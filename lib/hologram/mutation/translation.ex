@@ -57,7 +57,8 @@ defmodule Hologram.Mutation.Translation do
           left_out: %{String.t() => %{String.t() => any}},
           made: %{non_neg_integer => %{String.t() => String.t()}},
           names: %{String.t() => %{String.t() => String.t()}},
-          positions: list(non_neg_integer)
+          positions: list(non_neg_integer),
+          unwritten: %{String.t() => %{String.t() => any}}
         }
 
   @doc """
@@ -85,6 +86,9 @@ defmodule Hologram.Mutation.Translation do
     relationship deleted since, the target under the relationship, or what the write set the
     reference to under its field when the relationship was widened before. A nil a create sent is
     not one
+  - `unwritten` - per write as it arrived, what it sent that loses no value but writes nothing either,
+    spelled as `left_out` spells it: a nil set over nil in a reference widened since, and the target
+    of a link removed from a relationship deleted since
 
   A write left with nothing to write is dropped, and so is a delete or a cancel of a type deleted
   since, or a revocation of a role deleted since. Any other write of a deleted type, or grant of a
@@ -190,6 +194,7 @@ defmodule Hologram.Mutation.Translation do
           uncast: %{},
           unfillable: %{},
           unfilled: %{},
+          unwritten: %{},
           widened: MapSet.new(),
           writes: Enum.with_index(entries)
         }
@@ -228,7 +233,8 @@ defmodule Hologram.Mutation.Translation do
            left_out: %{},
            made: %{},
            names: %{},
-           positions: []
+           positions: [],
+           unwritten: %{}
          }}
     end
   end
@@ -284,7 +290,8 @@ defmodule Hologram.Mutation.Translation do
       left_out: walked.left_out,
       made: made_names(walked),
       names: names,
-      positions: Enum.map(walked.writes, fn {_entry, index} -> arrival(index) end)
+      positions: Enum.map(walked.writes, fn {_entry, index} -> arrival(index) end),
+      unwritten: walked.unwritten
     }
   end
 
@@ -2121,9 +2128,17 @@ defmodule Hologram.Mutation.Translation do
     read = Map.get(walked.read, index, MapSet.new())
 
     cond do
-      original["op"] in @edge_ops or spelled not in read -> put_left_out(walked, index, target)
-      filled?(walked, index, {:links, name}) -> walked
-      true -> put_taken_read(walked, index, target)
+      original["op"] == "delete_relationship" ->
+        put_unwritten(walked, index, %{spelled => original["target_id"]})
+
+      original["op"] in @edge_ops or spelled not in read ->
+        put_left_out(walked, index, target)
+
+      filled?(walked, index, {:links, name}) ->
+        walked
+
+      true ->
+        put_taken_read(walked, index, target)
     end
   end
 
@@ -2183,6 +2198,7 @@ defmodule Hologram.Mutation.Translation do
           walked
           |> move_field_at(index, field, links)
           |> put_widened(entry, index)
+          |> put_unwritten_clear(index, spelled(walked, label, field), edges)
 
         {[{taken, index} | Enum.map(edges, &{&1, index})], walked}
     end
@@ -2270,6 +2286,25 @@ defmodule Hologram.Mutation.Translation do
         put_values(walked, index, values)
     end
   end
+
+  defp put_unwritten(walked, index, values) do
+    position = Integer.to_string(index)
+
+    %{
+      walked
+      | unwritten: Map.update(walked.unwritten, position, values, &Map.merge(&1, values))
+    }
+  end
+
+  # An update setting a reference becomes no edge only when it sets nil over nil.
+  defp put_unwritten_clear(walked, index, spelled, []) do
+    case original(walked, index) do
+      %{"data" => %{^spelled => sent}} -> put_unwritten(walked, index, %{spelled => sent})
+      _not_sent -> walked
+    end
+  end
+
+  defp put_unwritten_clear(walked, _index, _spelled, _edges), do: walked
 
   defp put_values(walked, _index, values) when values == %{}, do: walked
 

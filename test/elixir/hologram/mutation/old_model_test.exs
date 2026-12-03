@@ -31,6 +31,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Mutation.Module10, as: Trip
+  alias Hologram.Test.Fixtures.Mutation.Module11, as: Tour
   alias Hologram.Test.Fixtures.Mutation.Module6, as: Ticket
   alias Hologram.Test.Fixtures.Mutation.Module9, as: Place
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
@@ -478,7 +479,7 @@ defmodule Hologram.Mutation.OldModelTest do
                  {:ok,
                   %{
                     "status" => "confirmed",
-                    "dropped" => %{},
+                    "dropped" => %{"0" => %{"memo" => "private words"}},
                     "kept" => %{},
                     "left_out" => %{"0" => %{"memo" => "private words"}}
                   }}
@@ -511,10 +512,165 @@ defmodule Hologram.Mutation.OldModelTest do
 
     {{:ok, answer}, _log} = with_log(fn -> run(envelope(writes), server()) end)
 
-    assert answer["dropped"] == %{"1" => %{"stage" => "review"}}
+    assert answer["dropped"] == %{"0" => %{"memo" => "x"}, "1" => %{"stage" => "review"}}
     # No lens serves a model a delete has passed, so what stands is left out.
     assert answer["kept"] == %{}
     assert answer["left_out"] == %{"0" => %{"memo" => "x"}}
+  end
+
+  test "drops an old value left out beside one the same write lost" do
+    stand_deletes()
+
+    task = create_task()
+    seen = task.__meta__.revisions.phase
+    newer = seen + 1_000_000
+
+    set_revisions(Task, task.id, %{"phase" => newer})
+
+    write =
+      update_write(task, %{"memo" => "x", "stage" => "review"},
+        based_on: %{"stage" => seen},
+        stamp: newer - 1
+      )
+
+    {{:ok, answer}, _log} = with_log(fn -> run(envelope([write]), server()) end)
+
+    assert answer["dropped"] == %{"0" => %{"memo" => "x", "stage" => "review"}}
+  end
+
+  test "drops no left out value of an old create" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[%{op: :add_attribute, entity: @old_note, name: :memo, type: :string, opts: []}],
+       [%{op: :delete_attribute, entity: Note, name: :memo}]}
+    )
+
+    write = old_note_create(%{"kind" => "ex", "memo" => "private words", "title" => "old"})
+
+    {answer, _log} = with_log(fn -> run(envelope([write]), server()) end)
+
+    assert answer ==
+             {:ok,
+              %{
+                "status" => "confirmed",
+                "dropped" => %{},
+                "kept" => %{},
+                "left_out" => %{"0" => %{"memo" => "private words"}}
+              }}
+  end
+
+  test "drops the left out amount and edge of old writes, and again for a resend" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :add_attribute, entity: Task, name: :score, type: :integer, opts: []},
+         %{op: :add_relationship, entity: Task, name: :watchers, type: [Label], opts: []}
+       ],
+       [
+         %{op: :delete_attribute, entity: Task, name: :score},
+         %{op: :delete_relationship, entity: Task, name: :watchers}
+       ]}
+    )
+
+    task = create_task()
+    target_id = Entity.generate_id()
+
+    amount =
+      task
+      |> update_write(%{"stage" => "review"})
+      |> Map.put("deltas", %{"score" => 2})
+
+    edge = %{
+      "op" => "add_relationship",
+      "type" => inspect(Task),
+      "id" => task.id,
+      "relationship" => "watchers",
+      "target_id" => target_id
+    }
+
+    raw = envelope([amount, edge, %{edge | "op" => "delete_relationship"}])
+    left_out = %{"0" => %{"$deltas" => %{"score" => 2}}, "1" => %{"watchers" => target_id}}
+
+    # A removal loses no value, so it's dropped without being left out.
+    dropped = Map.put(left_out, "2", %{"watchers" => target_id})
+
+    {answer, _log} = with_log(fn -> run(raw, server()) end)
+
+    assert answer ==
+             {:ok,
+              %{
+                "status" => "confirmed",
+                "dropped" => dropped,
+                "kept" => %{},
+                "left_out" => left_out
+              }}
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+    assert run(raw, server()) == answer
+  end
+
+  test "confirms an old batch whose left out value holds a NUL, and answers a resend" do
+    stand_deletes()
+
+    task = create_task()
+    raw = envelope([update_write(task, %{"memo" => "a\0b", "stage" => "review"})])
+
+    {answers, _log} = with_log(fn -> for _index <- 1..2, do: run(raw, server()) end)
+
+    # The record can't hold a NUL.
+    for {answer, memo} <- Enum.zip(answers, ["a\0b", "a\uFFFDb"]) do
+      left_out = %{"0" => %{"memo" => memo}}
+
+      assert answer ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "dropped" => left_out,
+                  "kept" => %{},
+                  "left_out" => left_out
+                }}
+    end
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+  end
+
+  test "confirms an old removal from a deleted to-many whose target holds a NUL, and answers a resend" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[%{op: :add_relationship, entity: Task, name: :watchers, type: [Label], opts: []}],
+       [%{op: :delete_relationship, entity: Task, name: :watchers}]}
+    )
+
+    task = create_task()
+
+    removal = %{
+      "op" => "delete_relationship",
+      "type" => inspect(Task),
+      "id" => task.id,
+      "relationship" => "watchers",
+      "target_id" => "a\0b"
+    }
+
+    raw = envelope([update_write(task, %{"stage" => "review"}), removal])
+
+    # The record can't hold a NUL.
+    for target_id <- ["a\0b", "a\uFFFDb"] do
+      assert run(raw, server()) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "dropped" => %{"1" => %{"watchers" => target_id}},
+                  "kept" => %{}
+                }}
+    end
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
   end
 
   test "refuses an old write of a deleted type and keeps the batch as it arrived" do
@@ -638,7 +794,7 @@ defmodule Hologram.Mutation.OldModelTest do
              {:ok,
               %{
                 "status" => "confirmed",
-                "dropped" => %{},
+                "dropped" => %{"0" => %{"memo" => "x"}},
                 "kept" => %{},
                 "left_out" => %{"0" => %{"memo" => "x"}}
               }}
@@ -3076,10 +3232,174 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => stale.id})
 
-    assert run(envelope([write]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
-
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
     assert linked_label_ids(task.id) == [newer.id]
+  end
+
+  # Other saves' effects on the same links, one of each kind, are none of the batch's.
+  test "drops an old pick or clear of a to-one widened since that changed no link" do
+    stand_widen()
+
+    task = create_task()
+    [held, other, gone] = for _index <- 1..3, do: DB.create!(Label.new())
+
+    for label <- [held, other, gone] do
+      :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
+    end
+
+    :ok = EntityOperations.delete_relationship(Task, task.id, :labels, gone.id)
+
+    writes = [
+      update_write(task, %{"stage" => "review", "tags_id" => held.id}),
+      update_write(task, %{"tags_id" => held.id}, was: %{"tags_id" => gone.id}),
+      update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => gone.id})
+    ]
+
+    for {write, target_id} <- Enum.zip(writes, [held.id, held.id, nil]) do
+      raw = envelope([write])
+
+      answer =
+        {:ok,
+         %{
+           "status" => "confirmed",
+           "dropped" => %{"0" => %{"tags_id" => target_id}},
+           "kept" => %{}
+         }}
+
+      assert run(raw, server()) == answer
+      assert run(raw, server()) == answer
+    end
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+    assert linked_label_ids(task.id) == Enum.sort([held.id, other.id])
+  end
+
+  test "drops an old clear of a to-one widened since that was clear before" do
+    stand_widen()
+
+    task = create_task()
+    [held, gone] = for _index <- 1..2, do: DB.create!(Label.new())
+
+    for label <- [held, gone] do
+      :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
+    end
+
+    :ok = EntityOperations.delete_relationship(Task, task.id, :labels, gone.id)
+
+    cleared = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => nil})
+
+    batches = [
+      [cleared],
+      [update_write(task, %{"stage" => "review", "tags_id" => nil}, was: %{"tags_id" => nil})],
+      # The first clear changes no link either.
+      [update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => gone.id}), cleared]
+    ]
+
+    for writes <- batches do
+      raw = envelope(writes)
+
+      dropped =
+        for index <- 0..(length(writes) - 1),
+            into: %{},
+            do: {Integer.to_string(index), %{"tags_id" => nil}}
+
+      answer = {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => %{}}}
+
+      assert run(raw, server()) == answer
+      assert run(raw, server()) == answer
+    end
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+    assert linked_label_ids(task.id) == [held.id]
+  end
+
+  test "drops no old pick or clear of a to-one widened since that changed a link" do
+    stand_widen()
+
+    task = create_task()
+    [held, previous, added] = for _index <- 1..3, do: DB.create!(Label.new())
+
+    for label <- [held, previous] do
+      :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
+    end
+
+    writes = [
+      # Adds no link, but removes one.
+      update_write(task, %{"tags_id" => held.id}, was: %{"tags_id" => previous.id}),
+      # Removes no link, but adds one.
+      update_write(task, %{"tags_id" => added.id}, was: %{"tags_id" => previous.id}),
+      update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => added.id})
+    ]
+
+    for write <- writes do
+      assert run(envelope([write]), server()) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+    end
+
+    assert linked_label_ids(task.id) == [held.id]
+  end
+
+  test "drops an old pick that changed no link only on the row the batch changed none of" do
+    stand_widen()
+
+    [moved, unmoved] = for _index <- 1..2, do: create_task()
+    [held, added] = for _index <- 1..2, do: DB.create!(Label.new())
+
+    for task <- [moved, unmoved] do
+      :ok = EntityOperations.add_relationship(Task, task.id, :labels, held.id)
+    end
+
+    writes = [
+      update_write(moved, %{"tags_id" => held.id}),
+      update_write(moved, %{"tags_id" => added.id}),
+      update_write(unmoved, %{"tags_id" => held.id})
+    ]
+
+    assert run(envelope(writes), server()) ==
+             {:ok,
+              %{
+                "status" => "confirmed",
+                "dropped" => %{"2" => %{"tags_id" => held.id}},
+                "kept" => %{}
+              }}
+  end
+
+  test "takes no attribute called relationship for a changed link of an old pick" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Place},
+         %{op: :create_entity, entity: Tour},
+         %{op: :add_attribute, entity: Tour, name: :relationship, type: :string, opts: []},
+         %{op: :add_relationship, entity: Tour, name: :places, type: Place, opts: []}
+       ], [%{op: :modify_relationship, entity: Tour, name: :places, changes: [type: [Place]]}]}
+    )
+
+    tour = DB.create!(Tour.new())
+
+    place =
+      [street: "Quay"]
+      |> Place.new()
+      |> DB.create!()
+
+    :ok = EntityOperations.add_relationship(Tour, tour.id, :places, place.id)
+
+    write =
+      tour
+      |> update_write(%{"places_id" => place.id, "relationship" => "places"})
+      |> Map.put("type", inspect(Tour))
+
+    assert run(envelope([write]), server()) ==
+             {:ok,
+              %{
+                "status" => "confirmed",
+                "dropped" => %{"0" => %{"places_id" => place.id}},
+                "kept" => %{}
+              }}
+
+    assert EntityOperations.get(Tour, tour.id).relationship == "places"
   end
 
   test "leaves out an old update's clear of a to-one widened since not saying what it was" do
@@ -3089,8 +3409,12 @@ defmodule Hologram.Mutation.OldModelTest do
     label = DB.create!(Label.new())
     :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
 
-    assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"tags_id" => nil}}}} =
-             run(envelope([update_write(task, %{"tags_id" => nil})]), server())
+    assert {:ok,
+            %{
+              "status" => "confirmed",
+              "dropped" => %{"0" => %{"tags_id" => nil}},
+              "left_out" => %{"0" => %{"tags_id" => nil}}
+            }} = run(envelope([update_write(task, %{"tags_id" => nil})]), server())
 
     assert linked_label_ids(task.id) == [label.id]
   end

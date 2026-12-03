@@ -137,7 +137,8 @@ defmodule Hologram.Mutation.TranslationTest do
              left_out: %{},
              made: %{},
              names: %{"0" => %{"phase" => "stage"}},
-             positions: [0]
+             positions: [0],
+             unwritten: %{}
            }
   end
 
@@ -388,6 +389,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert info.positions == [2]
     assert info.left_out == %{"0" => %{"tags" => "2"}}
+    assert info.unwritten == %{"1" => %{"tags" => "2"}}
   end
 
   test "opens a call whose leading write was dropped with the first of its writes left" do
@@ -2396,7 +2398,8 @@ defmodule Hologram.Mutation.TranslationTest do
                "0" => %{"board" => "board_id"},
                "1" => %{"board" => "board_id"}
              },
-             positions: [0, 0, 1]
+             positions: [0, 0, 1],
+             unwritten: %{}
            }
   end
 
@@ -2577,7 +2580,8 @@ defmodule Hologram.Mutation.TranslationTest do
              left_out: %{},
              made: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
-             positions: [0, 0, 0, 1]
+             positions: [0, 0, 0, 1],
+             unwritten: %{}
            }
   end
 
@@ -2626,6 +2630,26 @@ defmodule Hologram.Mutation.TranslationTest do
     assert link_2 == link("board", "7")
     assert info.left_out == %{}
     assert info.positions == [0, 1]
+    assert info.unwritten == %{"2" => %{"board_id" => nil}}
+  end
+
+  test "spells what an old batch sent that writes nothing the way it spelled it" do
+    ops = [
+      %{op: :rename_relationship, entity: Task, from: :board, to: :panel},
+      widen(:panel),
+      %{op: :rename_relationship, entity: Task, from: :tags, to: :labels},
+      %{op: :delete_relationship, entity: Task, name: :labels}
+    ]
+
+    writes = [
+      update(%{"board_id" => nil}, was: %{"board_id" => nil}),
+      removal("tags", "7")
+    ]
+
+    assert {:ok, %{"writes" => []}, info} = translate(batch(writes), steps(ops))
+
+    assert info.left_out == %{}
+    assert info.unwritten == %{"0" => %{"board_id" => nil}, "1" => %{"tags" => "7"}}
   end
 
   test "keeps the writes joined to an old update clearing a to-one widened since that held nothing" do
@@ -4052,7 +4076,8 @@ defmodule Hologram.Mutation.TranslationTest do
                 left_out: %{},
                 made: %{},
                 names: %{},
-                positions: []
+                positions: [],
+                unwritten: %{}
               }}
 
     malformed = batch([1, %{"type" => 2}])

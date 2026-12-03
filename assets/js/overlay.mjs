@@ -223,8 +223,18 @@ export default class Overlay {
         return;
       }
 
+      const droppedEntry = dropped?.[String(index)];
+
+      // An edge the server had nowhere to put. Only an edge write has a relationship.
+      if (
+        write.relationship !== undefined &&
+        Object.hasOwn(droppedEntry ?? {}, write.relationship)
+      ) {
+        return;
+      }
+
       Overlay.#promoteWrite(
-        Overlay.#withoutUnanswered(write, dropped?.[String(index)], keptEntry),
+        Overlay.#withoutUnanswered(write, droppedEntry, keptEntry),
       );
 
       if (awaitsMarker) {
@@ -740,7 +750,8 @@ export default class Overlay {
     );
   }
 
-  // The write without the columns it lost and got no value back for.
+  // The write without the columns it lost and got no value back for, and without the amounts the
+  // server had no counter for, which `dropped` names under $deltas.
   static #withoutUnanswered(write, dropped, kept) {
     const unanswered = Object.keys(dropped ?? {}).filter(
       (field) => !Object.hasOwn(kept ?? {}, field),
@@ -756,7 +767,13 @@ export default class Overlay {
       ),
     );
 
-    return {...write, data};
+    const deltas = Object.fromEntries(
+      Object.entries(write.deltas ?? {}).filter(
+        ([field]) => !Object.hasOwn(dropped.$deltas ?? {}, field),
+      ),
+    );
+
+    return {...write, data, deltas};
   }
 
   // Every pending write naming one row, in the order they were made.

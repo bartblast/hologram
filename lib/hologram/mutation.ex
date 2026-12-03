@@ -36,6 +36,7 @@ defmodule Hologram.Mutation do
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Merge
+  alias Hologram.DB.Oplog
   alias Hologram.DB.Writer
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -233,9 +234,13 @@ defmodule Hologram.Mutation do
         envelope.model_hash
       )
 
+      references = widened_references(envelope.writes, translation)
+      last_serial = if references != [], do: Oplog.last_serial()
+
       result =
         envelope.writes
         |> apply_writes()
+        |> put_unmoved(references, last_serial)
         |> put_left_out(translation)
 
       Record.complete!(envelope.replica_id, envelope.seq, recorded_result(result, translation))
@@ -732,18 +737,19 @@ defmodule Hologram.Mutation do
   # A rewritten batch's confirmation in the batch's own terms. Each write's entries go under the
   # place it had in the batch as sent, merged when one write became several. A dropped value takes
   # the field name and value the write gave it, and one a fill gave that the write didn't send is
-  # answered by what it was made from (see `old_dropped/3`). A kept row goes through the lens the
-  # batch's model is served by, the way a frame would reach its tab - left out when there is none,
-  # or when the rewritten writes to say what type each row is are gone, as on a replay after a
-  # deploy since: answered with nothing in its place, the browser keeps what it holds. A withheld
-  # row names no field, so it is answered withheld either way, which keeps the browser off the
-  # write's row.
+  # answered by what it was made from (see `old_dropped/3`). What no current write could carry is
+  # dropped too, and so is what wrote nothing, as the browser files as saved whatever isn't. A kept
+  # row goes through the lens the batch's model is served by, the way a frame would reach its tab -
+  # left out when there is none, or when the rewritten writes to say what type each row is are gone,
+  # as on a replay after a deploy since: answered with nothing in its place, the browser keeps what
+  # it holds. A withheld row names no field, so it is answered withheld either way, which keeps the
+  # browser off the write's row.
   defp old_answer(answer, nil), do: answer
 
   defp old_answer(%{"status" => "confirmed"} = answer, translation) do
     positions = translation.info.positions
 
-    dropped =
+    lost =
       Enum.reduce(answer["dropped"], %{}, fn {key, values}, acc ->
         position = position_key(positions, String.to_integer(key))
 
@@ -751,6 +757,20 @@ defmodule Hologram.Mutation do
           old_values when old_values == %{} -> acc
           old_values -> Map.update(acc, position, old_values, &Map.merge(&1, old_values))
         end
+      end)
+
+    # Read off the answer, which a replay has from the record. Nothing of a create's is named: the
+    # row's own frame replaces all of it.
+    left_out =
+      answer
+      |> Map.get("left_out", %{})
+      |> Map.reject(fn {position, _values} ->
+        match?(%{"op" => "create"}, sent_write(translation.raw, position))
+      end)
+
+    dropped =
+      Enum.reduce([left_out, translation.info.unwritten], lost, fn unsaved, acc ->
+        Map.merge(acc, unsaved, fn _position, named, more -> Map.merge(named, more) end)
       end)
 
     %{answer | "dropped" => dropped, "kept" => old_kept(answer["kept"], translation)}
@@ -766,7 +786,7 @@ defmodule Hologram.Mutation do
     filled = Map.get(info.filled, position, [])
 
     sent =
-      case Enum.at(raw["writes"], String.to_integer(position)) do
+      case sent_write(raw, position) do
         %{"data" => %{} = data} -> data
         _no_values -> %{}
       end
@@ -916,6 +936,40 @@ defmodule Hologram.Mutation do
 
   defp put_other_replica(answer, _record, _batch), do: Map.put(answer, "other_replica", true)
 
+  # A reference that became links but changed none is answered as dropped. No frame follows it, and
+  # the old tab can have been showing another of the links than the one it picked or cleared, so it
+  # goes back to showing what every other old tab does. One of the row's links changing anywhere in
+  # the batch is enough for a frame to bring the tab what stands.
+  #
+  # Told by what the batch logged, since another save can change the same links meanwhile. That
+  # save's frame can have reached the tab already, so only the batch's own effects count.
+  defp put_unmoved(result, [], _last_serial), do: result
+
+  defp put_unmoved(result, references, last_serial) do
+    moved =
+      references
+      |> Enum.uniq_by(&{&1.entity_type, &1.relationship})
+      |> Enum.flat_map(&moved_links(&1, last_serial))
+
+    unmoved =
+      references
+      |> Enum.group_by(&{&1.position, &1.entity_type, &1.relationship, &1.id})
+      |> Map.values()
+      |> Enum.reject(fn edges ->
+        Enum.any?(edges, &({&1.entity_type, &1.relationship, &1.id} in moved))
+      end)
+
+    dropped =
+      for [edge | _rest] <- unmoved, reduce: result["dropped"] do
+        dropped ->
+          values = %{Atom.to_string(edge.relationship) => edge.sent}
+
+          Map.update(dropped, Integer.to_string(edge.index), values, &Map.merge(&1, values))
+      end
+
+    %{result | "dropped" => dropped}
+  end
+
   # A write that lost nothing and a row that kept nothing are both spoken of by saying nothing -
   # an entry per write would make every answer carry a key for each of them.
   defp put_verdict(verdicts, _kind, _key, nil), do: verdicts
@@ -1040,7 +1094,8 @@ defmodule Hologram.Mutation do
       "holds" => translation.info.holds,
       "model_hash" => Model.hash(),
       "names" => translation.info.names,
-      "positions" => translation.info.positions
+      "positions" => translation.info.positions,
+      "unwritten" => translation.info.unwritten
     }
 
     Map.put(result, "$translation", stored)
@@ -1141,7 +1196,9 @@ defmodule Hologram.Mutation do
           left_out: %{},
           made: %{},
           names: recorded["names"],
-          positions: positions
+          positions: positions,
+          # An answer recorded before this was kept has none.
+          unwritten: Map.get(recorded, "unwritten", %{})
         }
 
         case recorded["model_hash"] == Model.hash() && retranslate(raw, positions, actor_id) do
@@ -1154,6 +1211,17 @@ defmodule Hologram.Mutation do
             old_answer(answer, %{info: info, raw: raw, translated: nil})
         end
     end
+  end
+
+  # The rows whose links the batch changed, of the relationship the given reference became.
+  defp moved_links(%{entity_type: entity_type, relationship: relationship}, last_serial) do
+    %{replica_id: replica_id, seq: seq} = Ref.get()
+    effects = Oplog.read_type_after(entity_type, last_serial, %{"relationship" => relationship})
+
+    for %{mutation_ref: %{"replica_id" => ^replica_id, "seq" => ^seq}, entity_id: id, op: op} <-
+          effects,
+        op in [:add_relationship, :del_relationship],
+        do: {entity_type, relationship, id}
   end
 
   # Recorded by a node whose model the batch was built against, so in the batch's own terms, each
@@ -1176,7 +1244,8 @@ defmodule Hologram.Mutation do
           left_out: %{},
           made: %{},
           names: %{},
-          positions: places
+          positions: places,
+          unwritten: %{}
         }
 
         remade =
@@ -1253,6 +1322,13 @@ defmodule Hologram.Mutation do
     |> Map.keys()
     |> Enum.sort()
   end
+
+  # The batch as a resend has it is whatever its sender chose, so the write may not be there.
+  defp sent_write(%{"writes" => writes}, position) when is_list(writes) do
+    Enum.at(writes, String.to_integer(position))
+  end
+
+  defp sent_write(_raw, _position), do: nil
 
   # Violations name the fields they're about. An exception names none.
   defp spelled_reason(%_struct{} = reason, _names), do: reason
@@ -1387,6 +1463,26 @@ defmodule Hologram.Mutation do
       Map.drop(revisions, Job.framework_field_names())
     else
       revisions
+    end
+  end
+
+  # The edges an old batch's updates of a to-one became, as it's a to-many now, each with its own
+  # index, the place of its update in the batch as sent and the target the update set.
+  defp widened_references(_writes, nil), do: []
+
+  defp widened_references(writes, %{info: info, raw: raw}) do
+    for {{%Write{op: op} = write, position}, index} <-
+          writes
+          |> Enum.zip(info.positions)
+          |> Enum.with_index(),
+        op in [:add_relationship, :delete_relationship],
+        key = Integer.to_string(position),
+        %{"op" => "update", "data" => %{} = data} <- [sent_write(raw, key)],
+        field = info.names[key][Atom.to_string(write.relationship)],
+        is_map_key(data, field) do
+      write
+      |> Map.take([:entity_type, :id, :relationship])
+      |> Map.merge(%{index: index, position: position, sent: data[field]})
     end
   end
 
