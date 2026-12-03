@@ -4433,18 +4433,20 @@ defmodule Hologram.Mutation.TranslationTest do
     id = Entity.generate_id()
 
     # A browser sends 2.0 as 2.
-    writes = [
-      create(%{}, id: id),
-      update(%{"stage" => "Main"}, id: id),
-      update(%{"rate" => 1}, id: id),
-      update(%{"rate" => 2}, id: id)
-    ]
+    for {earlier, later} <- [{1, 2}, {1.0, 2.0}] do
+      writes = [
+        create(%{}, id: id),
+        update(%{"stage" => "Main"}, id: id),
+        update(%{"rate" => earlier}, id: id),
+        update(%{"rate" => later}, id: id)
+      ]
 
-    assert {:ok, %{"writes" => [_task, place, _link]}, %{left_out: left_out}} =
-             translate(batch(writes), steps(ops, point), nil, %{}, fn -> steps(moved, model) end)
+      assert {:ok, %{"writes" => [_task, place, _link]}, %{left_out: left_out}} =
+               translate(batch(writes), steps(ops, point), nil, %{}, fn -> steps(moved, model) end)
 
-    assert %{"op" => "create", "data" => %{"price" => 2.0, "street" => "Main"}} = place
-    assert left_out == %{}
+      assert %{"op" => "create", "data" => %{"price" => 2.0, "street" => "Main"}} = place
+      assert left_out == %{}
+    end
   end
 
   test "asks for the steps before an old batch's point only for an update and a member given by a path" do
