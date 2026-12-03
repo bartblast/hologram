@@ -10,6 +10,7 @@ defmodule Hologram.Mutation.Translation.CastTest do
   test "reads an integer from text the way the pre-flight check does" do
     assert value(" -42 ", :string, :integer) == {:ok, -42}
     assert value("007", :string, :integer) == {:ok, 7}
+    assert value("-000", :string, :integer) == {:ok, 0}
     assert value("9223372036854775807", :string, :integer) == {:ok, "9223372036854775807"}
 
     for text <- ["4x", "4.0", "", "9223372036854775808", "-9223372036854775809"] do
@@ -22,7 +23,7 @@ defmodule Hologram.Mutation.Translation.CastTest do
     nines = String.duplicate("9", 1_400_000)
     zeros = String.duplicate("0", 1_400_000)
 
-    for text <- [nines, "-" <> nines, zeros <> nines] do
+    for text <- [nines, "-" <> nines, zeros <> nines, zeros <> "x"] do
       assert value(text, :string, :integer) == :error
       assert value(text, :string, :float) == :error
     end

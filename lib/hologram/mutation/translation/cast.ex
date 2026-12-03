@@ -27,7 +27,11 @@ defmodule Hologram.Mutation.Translation.Cast do
   # The pre-flight check's rules for a text read as a number (see `DDL.cast_check_statement/4`).
   @float8_text_length_limit 2000
   @float_regex ~r/\A\s*([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?\s*\z/
-  @integer_regex ~r/\A\s*([+-]?)0*([0-9]+)\s*\z/
+
+  # The digits after the leading zeros don't start with one, or the regex would try every way to split a
+  # long run of zeros between the two.
+  @integer_regex ~r/\A\s*([+-]?)0*(0|[1-9][0-9]*)\s*\z/
+
   @long_exponent_regex ~r/[eE][+-]?[0-9]{4,}\s*\z/
 
   # The exponents float8's text is spelled without one between, as printf's %g does.
