@@ -5956,7 +5956,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stored_stop(stop) == stop
 
     made = typed_write("create", Stop, Entity.generate_id(), %{"city" => "Bodø"})
-    stamp = made["stamp"] + 1
+    stamp = max(made["stamp"] + 1, stamp_above(stored_visit(visit)))
     point = visit_update(visit, %{"stop_id" => made["id"]}, stamp: stamp)
     change = %{point | "data" => %{"city" => "Skien"}, "stamp" => stamp + 1}
 
