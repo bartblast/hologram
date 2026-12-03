@@ -117,20 +117,36 @@ defmodule Hologram.Mutation.Translation.Moved do
       )
 
     cond do
-      life.gone or Enum.any?(life.changes, &sets_reference?(&1, reference.field)) -> false
-      life.base == :created -> Map.get(context, :client_knew?, false)
-      true -> unset_at_rest?(entry, reference, context)
+      life.gone ->
+        false
+
+      life.base == :created ->
+        Map.get(context, :client_knew?, false) and
+          not Enum.any?(life.changes, &sets_reference?(&1, reference.field))
+
+      true ->
+        unset_at_rest?(entry, life.changes, reference, context)
     end
   end
 
-  defp unset_at_rest?(entry, reference, context) do
+  defp unset_at_rest?(entry, changes, reference, context) do
     context = Map.merge(context, %{at_rest?: true, stamp: entry["stamp"]})
 
     # One set to nil at the very stamp of the update would beat the row it sets.
     case stored_reference(entry["id"], {reference.entity, reference.member}, context) do
-      {:ok, nil, revision} -> revision < context.stamp
-      _set_or_unreadable -> false
+      {:ok, nil, revision} ->
+        revision < context.stamp and not points?(changes, revision, reference.field)
+
+      _set_or_unreadable ->
+        false
     end
+  end
+
+  # Whether any of the changes points the reference, nil at rest, at a row. One that loses its merge doesn't.
+  defp points?(changes, revision, field) do
+    changes
+    |> Enum.scan({nil, revision}, &set_reference(&1, &2, field))
+    |> Enum.any?(fn {id, _revision} -> id != nil end)
   end
 
   defp sets_reference?({%{"data" => data}, _key, _unreadable}, field) when is_map(data),

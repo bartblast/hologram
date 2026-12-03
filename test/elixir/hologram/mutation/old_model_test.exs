@@ -6211,6 +6211,28 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stored_stop(stop) == stop
   end
 
+  test "makes the row of an old update's moved value when the batch's own to-one loses to a newer clearing" do
+    stand_stop_move()
+
+    stop = create_stop(%{city: "Oslo"})
+    visit = create_visit(%{})
+    stamp = stamp_above(visit) + 1_000_000
+
+    set_revisions(Visit, visit.id, %{"stop_id" => stamp + 1})
+
+    writes = [
+      visit_update(visit, %{"stop_id" => stop.id}, stamp: stamp),
+      visit_update(visit, %{"city" => "Moss"}, stamp: stamp + 2)
+    ]
+
+    assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope(writes), server())
+    refute Map.has_key?(answer, "left_out")
+
+    assert %Stop{city: "Moss"} = made = stored_stop(%{id: stored_visit(visit).stop_id})
+    assert made.id != stop.id
+    assert stored_stop(stop) == stop
+  end
+
   test "keeps a newer moved value sent after the update of its batch that made the row" do
     stand_stop_move()
 
