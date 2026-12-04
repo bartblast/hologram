@@ -1746,7 +1746,7 @@ defmodule Hologram.Compiler do
         ensure_bundle_size_within_limit!(@data_model_bundle_name, byte_size(js))
       end
 
-      file_name = "#{@data_model_bundle_name}-#{data_model_digest(js)}.js"
+      file_name = "#{@data_model_bundle_name}-#{data_model_bundle_digest(js)}.js"
 
       %{js: js, static_bundle_path: Path.join(static_dir, file_name)}
     end
@@ -4815,7 +4815,7 @@ defmodule Hologram.Compiler do
   # The hash a data model bundle is named by: 8 characters of the base32 alphabet, like the hash
   # esbuild names the other bundles by, which is what the asset path registry reads a bundle's hash
   # as.
-  defp data_model_digest(js) do
+  defp data_model_bundle_digest(js) do
     :sha256
     |> :crypto.hash(js)
     |> Base.encode32()

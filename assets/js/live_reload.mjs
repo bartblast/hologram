@@ -95,22 +95,27 @@ export default class LiveReload {
   }
 
   // Whether a page snapshot can be restored into the code given by the page digest, the
-  // runtime digest and the data model digest, which only a build with live reload asks: see
+  // runtime digest and the data model bundle digest, which only a build with live reload asks: see
   // snapshotMatches.
   static snapshotFits(
     snapshot,
     pageDigest,
     runtimeDigest,
-    dataModelDigest = null,
+    dataModelBundleDigest = null,
   ) {
     return (
       !globalThis.Hologram.config.liveReload ||
-      $.snapshotMatches(snapshot, pageDigest, runtimeDigest, dataModelDigest)
+      $.snapshotMatches(
+        snapshot,
+        pageDigest,
+        runtimeDigest,
+        dataModelBundleDigest,
+      )
     );
   }
 
   // Whether a page snapshot was taken with the code given by the page digest, the runtime
-  // digest and the data model digest: the snapshot holds component state shaped by
+  // digest and the data model bundle digest: the snapshot holds component state shaped by
   // the code it was taken with, and component code lives in the page bundle and, for
   // components the runtime carries, in the runtime bundle. Entity rows in that state are
   // shaped by the data model, which has a bundle of its own. A snapshot with no page stamp,
@@ -122,9 +127,9 @@ export default class LiveReload {
     snapshot,
     pageDigest,
     runtimeDigest,
-    dataModelDigest = null,
+    dataModelBundleDigest = null,
   ) {
-    if ((snapshot.dataModelDigest ?? null) !== dataModelDigest) {
+    if ((snapshot.dataModelBundleDigest ?? null) !== dataModelBundleDigest) {
       return false;
     }
 

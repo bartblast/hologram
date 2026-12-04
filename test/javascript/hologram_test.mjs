@@ -4239,10 +4239,10 @@ describe("Hologram", () => {
         // No page is mounted in these tests, so the tab holds no bundle for one.
         assert.isNull(snapshot.pageDigest);
         assert.equal(snapshot.runtimeDigest, "abc");
-        assert.equal(snapshot.dataModelDigest, "def");
+        assert.equal(snapshot.dataModelBundleDigest, "def");
       });
 
-      it("is stamped with no runtime or data model digest when the asset manifest names neither", async () => {
+      it("is stamped with no runtime or data model bundle digest when the asset manifest names neither", async () => {
         globalThis.Hologram.assetManifest = {};
 
         await Hologram.loadNewPage("/target", payloadFor("new"));
@@ -4250,7 +4250,7 @@ describe("Hologram", () => {
         const snapshot = serializeStub.firstCall.args[0];
 
         assert.isNull(snapshot.runtimeDigest);
-        assert.isNull(snapshot.dataModelDigest);
+        assert.isNull(snapshot.dataModelBundleDigest);
       });
 
       // The state a snapshot holds can carry values of struct types whose protocol implementations
@@ -10649,7 +10649,7 @@ describe("Hologram", () => {
         // A snapshot stamped with the build this document runs, but for the given fields.
         const restoreStamped = async (historyId, fields) => {
           seedSnapshot(historyId, {
-            dataModelDigest: "MODEL1",
+            dataModelBundleDigest: "MODEL1",
             identityPeriod: "a-period-of-another-document",
             identityTag: "1.tag-1",
             lazyAnswers,
@@ -10723,7 +10723,7 @@ describe("Hologram", () => {
         for (const [digest, fields] of [
           ["page bundle", {pageDigest: "restored-for-identity-0"}],
           ["runtime", {runtimeDigest: "RUNTIME0"}],
-          ["data model", {dataModelDigest: "MODEL0"}],
+          ["data model", {dataModelBundleDigest: "MODEL0"}],
         ]) {
           it(`stay out of a build with another ${digest}`, async () => {
             await restoreStamped(`history-answers-${digest}`, fields);
@@ -11287,14 +11287,14 @@ describe("Hologram", () => {
       try {
         assert.isFalse(
           Hologram.isDocumentSnapshotRestorable(
-            snapshot({dataModelDigest: "OLDMODEL"}),
+            snapshot({dataModelBundleDigest: "OLDMODEL"}),
             true,
           ),
         );
 
         assert.isTrue(
           Hologram.isDocumentSnapshotRestorable(
-            snapshot({dataModelDigest: "NEWMODEL"}),
+            snapshot({dataModelBundleDigest: "NEWMODEL"}),
             true,
           ),
         );
