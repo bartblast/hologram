@@ -14,6 +14,9 @@ defmodule Hologram.Entity.DerivedExpression do
   # position (a stage's other arguments, outside a pin) is left to the Hologram.Query macros as
   # written.
   #
+  # query(...) around the whole body marks it as a query. A value of the surrounding code is pinned in
+  # it wherever it stands, so there a pin is read in an Elixir position too.
+  #
   # A derived field is computed by the database, so anything else is refused at its line: Elixir
   # over a row is a plain def in the module. A def a derived body calls is a query builder, held to
   # the query vocabulary by the build's walk.
@@ -74,9 +77,13 @@ defmodule Hologram.Entity.DerivedExpression do
   function runs and whether that body calls a query builder - a function of another module, of a
   module the entity type imports it from, or of the entity type's own.
 
-  The env is the declaration's. `defines?` tells whether the module defines the given function,
-  which is known only once its body has run, and `attribute_values` holds what the module attributes
-  the function reads (see `module_attributes/1`) held at the declaration.
+  The env is the declaration's, and `end_env` the one at the end of the module, where an import
+  written below the declaration is in force. `defines?` tells whether the module defines the given
+  function, which is known only once its body has run, and `attribute_values` holds what the module
+  attributes the function reads (see `module_attributes/1`) held at the declaration.
+
+  `query(...)` around the whole body marks it as a query, and what it wraps is lowered as the body. A
+  module attribute or a literal can be pinned anywhere in it.
 
   An argument read in the body becomes a `Hologram.Entity.Derived.field/2` call naming the field, a
   dot chain on one names the path, a pipe is unpiped, a module attribute becomes its value, and an
@@ -91,15 +98,18 @@ defmodule Hologram.Entity.DerivedExpression do
   call into Elixir's or Erlang's own modules, an imported one included, a local call to a function
   the module neither defines nor imports, a function of Hologram.Query that is no stage a derived
   body calls, a query builder where a value goes, a query starting from an entity type, a condition
-  anywhere but the body and `if`, a comparison of something that is no field, a comparison of a field
-  with itself (naming what it always answers), `user_id()` in a query, a pinned name or path on the
-  right side of a query's comparison or search whose first name is a row a quantifier binds or no
-  argument (naming the spelling that reads the field), and a name no argument binds, located at the
-  head.
+  anywhere but the body and `if`, a comparison of something that is no field, a comparison of a
+  field with itself (naming what it always answers), `query(...)` around only a part of the body, or
+  beside a `query/1` the module defines or imports, a pipe into `query` without parentheses when it
+  does neither, a pinned field where its plain name reads it, `user_id()` in a query, a pinned name
+  or path on the right side of a query's comparison or search whose first name is a row a quantifier
+  binds or no argument (naming the spelling that reads the field), and a name no argument binds,
+  located at the head.
   """
   @spec function(
           Macro.t(),
           Macro.t(),
+          Macro.Env.t(),
           Macro.Env.t(),
           ({atom, arity} -> boolean),
           %{atom => any}
@@ -108,6 +118,7 @@ defmodule Hologram.Entity.DerivedExpression do
         name,
         {:fn, meta, [{:->, arrow_meta, [args, body]}]},
         env,
+        end_env,
         defines?,
         attribute_values
       ) do
@@ -117,9 +128,11 @@ defmodule Hologram.Entity.DerivedExpression do
       attribute_values: attribute_values,
       bindings: [],
       defines?: defines?,
+      end_env: end_env,
       env: env,
       field: "derived field #{Macro.to_string(name)} in #{inspect(env.module)}",
       head_line: arrow_meta[:line] || meta[:line] || env.line,
+      marked?: false,
       names: names
     }
 
@@ -211,8 +224,32 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
-  # The whole body: a condition, which makes a boolean field, or anything an Elixir position takes.
   defp body(ast, state) do
+    if marker = find_marker(ast), do: validate_query_untaken!(marker, state)
+
+    validate_marker_parentheses!(ast, state)
+
+    {inner, marked?} =
+      case marked_inner(ast) do
+        {inner} -> {inner, true}
+        nil -> {ast, false}
+      end
+
+    if nested_marker = find_marker(inner) do
+      compile_error!(
+        "#{state.field} holds query(...) in a part of its body - query(...) wraps the whole body of a derived field, got: #{Macro.to_string(ast)}",
+        nested_marker,
+        state
+      )
+    end
+
+    body_expression(inner, %{state | marked?: marked?})
+  end
+
+  # The whole body: a condition, which makes a boolean field, or anything an Elixir position takes.
+  defp body_expression({:__block__, _meta, [ast]}, state), do: body_expression(ast, state)
+
+  defp body_expression(ast, state) do
     if condition?(ast) do
       condition_call(ast, state)
     else
@@ -299,13 +336,14 @@ defmodule Hologram.Entity.DerivedExpression do
   # names, so the condition reads as a filter over the row. A refusal is located at the comparison,
   # since a value carries no line of its own.
   defp condition_name!(ast, comparison, state) do
-    path = field_path(ast, state)
+    value = unpinned!(ast, state)
+    path = field_path(value, state)
 
     cond do
       path != nil ->
         name_of(path)
 
-      literal?(ast) or module_attribute?(ast) ->
+      literal?(value) or module_attribute?(value) ->
         compile_error!(
           "#{state.field} compares #{Macro.to_string(ast)} on the left - a comparison reads a field on its left and what it is compared with on its right",
           comparison,
@@ -323,14 +361,16 @@ defmodule Hologram.Entity.DerivedExpression do
 
   # What a comparison reads on its right: a value, an @attribute or another field of the row.
   defp condition_operand!(ast, comparison, state) do
+    value = unpinned!(ast, state)
+
     cond do
-      module_attribute?(ast) ->
-        module_attribute_value(ast, state)
+      module_attribute?(value) ->
+        module_attribute_value(value, state)
 
-      literal?(ast) ->
-        ast
+      literal?(value) ->
+        value
 
-      path = field_path(ast, state) ->
+      path = field_path(value, state) ->
         {:attribute, name_of(path)}
 
       remote_call?(ast) ->
@@ -367,6 +407,12 @@ defmodule Hologram.Entity.DerivedExpression do
   defp elixir_position({:@, _meta, [{_name, _name_meta, context}]} = ast, _where, state)
        when is_atom(context) do
     module_attribute_value(ast, state)
+  end
+
+  defp elixir_position({:^, _meta, [_expr]} = ast, where, %{marked?: true} = state) do
+    ast
+    |> unpinned!(state)
+    |> elixir_position(where, state)
   end
 
   defp elixir_position({:__aliases__, _meta, _segments} = ast, _where, state) do
@@ -539,6 +585,19 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp field_path(_ast, _state), do: nil
 
+  # The outermost query(...) in the given code, piped or not, or nil when it holds none. Each pipe is
+  # unpiped on the way, since the right side of one is a call short of its first argument.
+  defp find_marker(ast) do
+    {_ast, marker} =
+      Macro.prewalk(ast, nil, fn node, marker ->
+        call = unpiped(node)
+
+        {call, marker || if(match?({:query, _meta, [_inner]}, call), do: call)}
+      end)
+
+    marker
+  end
+
   # Resolved through expand_import/5 rather than looked up, since the call is written out as a
   # remote one: the expansion is what tells the compiler the import is used, so it doesn't warn
   # that it is unused.
@@ -599,21 +658,36 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp local_call?(_ast), do: false
 
-  # The right side of in: a list of values and @attributes, or an @attribute holding the list.
-  defp membership!(ast, comparison, state) when is_list(ast) do
-    Enum.map(ast, fn element ->
-      cond do
-        module_attribute?(element) -> module_attribute_value(element, state)
-        literal?(element) -> element
-        true -> membership_error!(ast, comparison, state)
-      end
-    end)
+  # What query(...) wraps, in a tuple since the wrapped expression can be nil, or nil when the given
+  # code isn't marked.
+  defp marked_inner({:__block__, _meta, [ast]}), do: marked_inner(ast)
+
+  defp marked_inner(ast) do
+    case unpiped(ast) do
+      {:query, _meta, [inner]} -> {inner}
+      _other -> nil
+    end
   end
 
+  # The right side of in: a list of values and @attributes, or an @attribute holding the list.
   defp membership!(ast, comparison, state) do
-    if module_attribute?(ast),
-      do: module_attribute_value(ast, state),
-      else: membership_error!(ast, comparison, state)
+    value = membership_value!(ast, ast, comparison, state)
+
+    cond do
+      module_attribute?(value) -> module_attribute_value(value, state)
+      is_list(value) -> Enum.map(value, &membership_element!(&1, ast, comparison, state))
+      true -> membership_error!(ast, comparison, state)
+    end
+  end
+
+  defp membership_element!(element, list, comparison, state) do
+    value = membership_value!(element, list, comparison, state)
+
+    cond do
+      module_attribute?(value) -> module_attribute_value(value, state)
+      literal?(value) -> value
+      true -> membership_error!(list, comparison, state)
+    end
   end
 
   @spec membership_error!(Macro.t(), Macro.t(), map) :: no_return
@@ -624,6 +698,16 @@ defmodule Hologram.Entity.DerivedExpression do
       state
     )
   end
+
+  # A field doesn't stand on the right side of in, pinned or not, so a pinned one isn't told to drop the
+  # pin.
+  defp membership_value!({:^, _meta, [expr]} = pin, list, comparison, %{marked?: true} = state) do
+    if field_path(expr, state), do: membership_error!(list, comparison, state)
+
+    unpinned!(pin, state)
+  end
+
+  defp membership_value!(ast, _list, _comparison, _state), do: ast
 
   @spec misplaced_condition_error!(Macro.t(), map) :: no_return
   defp misplaced_condition_error!(ast, state) do
@@ -758,6 +842,17 @@ defmodule Hologram.Entity.DerivedExpression do
     )
   end
 
+  # The module the given env imports query/1 from, or nil. The call's own meta counts too, since code
+  # from a macro's quote carries the imports in force there.
+  defp query_import(env, meta) do
+    case Macro.Env.expand_import(env, meta, :query, 1, allow_locals: false) do
+      {:function, module, _name} -> module
+      {:macro, module, _expander} -> module
+      {:error, {:ambiguous, [module | _modules]}} -> module
+      {:error, _reason} -> nil
+    end
+  end
+
   defp query_position({:^, meta, [expr]}, state), do: {:^, meta, [pinned!(expr, state)]}
 
   # A quantifier's condition reads the row it binds through the bound name, which no argument is.
@@ -839,6 +934,18 @@ defmodule Hologram.Entity.DerivedExpression do
     do: Enum.map(list, &query_position(&1, state))
 
   defp query_position(ast, _state), do: ast
+
+  # What else a call to query/1 with the given meta could mean: the module's own function, or one
+  # imported at the field or below it. Nil when there is none.
+  defp query_taken_by(meta, state) do
+    if state.defines?.({:query, 1}) do
+      :definition
+    else
+      module = query_import(state.env, meta) || query_import(state.end_env, meta)
+
+      if module, do: {:import, module}
+    end
+  end
 
   # A call into another module is a query builder, standing where a query goes, its arguments read
   # as the body is.
@@ -926,6 +1033,41 @@ defmodule Hologram.Entity.DerivedExpression do
       line: state.head_line
   end
 
+  # What a pin in an Elixir position holds, in a body marked with query(...): an @attribute or
+  # a literal, judged by the position as if it weren't pinned. A field needs no pin there, since no
+  # other row's names are in reach. Any other code is returned as given.
+  defp unpinned!({:^, _meta, [expr]} = pin, %{marked?: true} = state) do
+    cond do
+      module_attribute?(expr) or literal?(expr) or Macro.quoted_literal?(expr) ->
+        expr
+
+      field_path(expr, state) ->
+        spelled = Macro.to_string(expr)
+
+        compile_error!(
+          "#{state.field} pins #{spelled} where its plain name reads the field - drop the pin: #{spelled}",
+          pin,
+          state
+        )
+
+      true ->
+        compile_error!(
+          "#{state.field} pins #{Macro.to_string(expr)} - a pin here takes an @attribute or a literal",
+          pin,
+          state
+        )
+    end
+  end
+
+  defp unpinned!(ast, _state), do: ast
+
+  # The call the given pipe makes, with the left side as its first argument. Any other code is returned
+  # as given.
+  defp unpiped({:|>, _meta, [left, {form, call_meta, args}]}) when is_list(args),
+    do: {form, call_meta, [left | args]}
+
+  defp unpiped(ast), do: ast
+
   # The unquote the given node is, if it's one - row.unquote(name) spells it as a call through the row.
   defp unquote_name({name, _meta, [_expr]}) when name in [:unquote, :unquote_splicing], do: name
 
@@ -943,9 +1085,55 @@ defmodule Hologram.Entity.DerivedExpression do
     :ok
   end
 
+  # A pipe into query without parentheses is no marker. It calls the query/1 the module defines or
+  # imports, and with none it's most likely the marker, so the refusal names the spelling that is one.
+  defp validate_marker_parentheses!(ast, state) do
+    Macro.prewalk(ast, fn
+      {:|>, _meta, [_left, {:query, query_meta, context} = query]} = pipe when is_atom(context) ->
+        if query_taken_by(query_meta, state) == nil do
+          compile_error!(
+            "#{state.field} pipes into query without parentheses - write it with them: |> query()",
+            query,
+            state
+          )
+        end
+
+        pipe
+
+      node ->
+        node
+    end)
+
+    :ok
+  end
+
+  # A query/1 the module defines or imports would be called by the same code the marker is written
+  # with, so letting either win would silently change what the body means.
+  defp validate_query_untaken!({:query, meta, _args} = marker, state) do
+    conflict =
+      case query_taken_by(meta, state) do
+        nil ->
+          nil
+
+        :definition ->
+          "define query/1 beside it - rename the function"
+
+        {:import, module} ->
+          "import query/1 from #{inspect(module)} beside it - rename the function or leave it out of the import"
+      end
+
+    if conflict do
+      compile_error!(
+        "#{state.field} uses query(...), which marks a derived field's body as a query, so this module can't #{conflict}",
+        marker,
+        state
+      )
+    end
+  end
+
   @spec vocabulary_error!(String.t(), Macro.t(), map) :: no_return
   defp vocabulary_error!(what, ast, state) do
-    # A word in the refused code itself is named before one elsewhere in the body, which function/5
+    # A word in the refused code itself is named before one elsewhere in the body, which function/6
     # would add.
     hint = Words.backfill_only_hint(ast)
 

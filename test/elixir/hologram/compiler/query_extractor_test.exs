@@ -22,6 +22,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
   alias Hologram.Test.Fixtures.Entity.Module33, as: Entity33
   alias Hologram.Test.Fixtures.Entity.Module36, as: Entity36
   alias Hologram.Test.Fixtures.Entity.Module43, as: Entity43
+  alias Hologram.Test.Fixtures.Entity.Module64, as: Entity64
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
 
   # A frame opens with the application it came from, which carries the framework's version - the
@@ -257,6 +258,22 @@ defmodule Hologram.Compiler.QueryExtractorTest do
                 }}
 
       assert read_modules == [Entity43]
+    end
+
+    test "follows a query builder called inside query(...)", %{ir_plt: ir_plt} do
+      {definition, read_modules} = derived_definition(Entity64, :latest, ir_plt)
+
+      assert definition ==
+               {:query,
+                %Query{
+                  entity: Entity33,
+                  filter: [{:position, :>, 1}],
+                  sort: [position: :asc, id: :asc],
+                  source: {Entity64, [:channel, :messages]},
+                  take: 2
+                }}
+
+      assert read_modules == [Entity64]
     end
 
     test "raises on a query builder of the entity type's own returning a value", %{

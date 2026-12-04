@@ -118,7 +118,7 @@ defmodule Hologram.Entity do
   end
 
   defmacro __before_compile__(env) do
-    lower_derived_fields(env.module)
+    lower_derived_fields(env)
 
     Validator.validate_roles!(env.module)
     Validator.validate_derived_heads!(env.module)
@@ -1368,7 +1368,7 @@ defmodule Hologram.Entity do
 
   # Lowers the function of each declared derived field, in declaration order. It waits for the end of
   # the module body, since only then is it known which functions the module defines.
-  defp lower_derived_fields(module) do
+  defp lower_derived_fields(%{module: module} = end_env) do
     functions = Module.get_attribute(module, :__derived_functions__, %{})
     defines? = &Module.defines?(module, &1)
 
@@ -1379,7 +1379,7 @@ defmodule Hologram.Entity do
       {definition, env} = Map.fetch!(functions, ref)
 
       {args, body, builder_call?} =
-        DerivedExpression.function(name, definition, env, defines?, attribute_values)
+        DerivedExpression.function(name, definition, env, end_env, defines?, attribute_values)
 
       Module.put_attribute(module, :__derived_bodies__, {name, args, body})
 
