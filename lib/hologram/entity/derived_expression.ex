@@ -414,7 +414,7 @@ defmodule Hologram.Entity.DerivedExpression do
       path != nil ->
         name_of(path)
 
-      literal?(value) or module_attribute?(value) ->
+      literal?(value) or module_attribute?(value) or pinned_struct?(ast) ->
         compile_error!(
           "#{state.field} compares #{Macro.to_string(ast)} on the left - a comparison reads a field on its left and what it is compared with on its right#{turned_comparison(comparison, state)}",
           comparison,
@@ -440,7 +440,7 @@ defmodule Hologram.Entity.DerivedExpression do
       module_attribute?(value) ->
         module_attribute_value(value, state)
 
-      literal?(value) ->
+      literal?(value) or pinned_struct?(ast) ->
         value
 
       path = field_path(value, state) ->
@@ -503,9 +503,11 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   defp elixir_position({:^, _meta, [_expr]} = ast, where, state) do
-    ast
-    |> unpinned!(state)
-    |> elixir_position(where, %{state | plain_attributes?: true})
+    value = unpinned!(ast, state)
+
+    if pinned_struct?(ast),
+      do: value,
+      else: elixir_position(value, where, %{state | plain_attributes?: true})
   end
 
   defp elixir_position({:__aliases__, _meta, _segments} = ast, _where, state) do
@@ -872,7 +874,8 @@ defmodule Hologram.Entity.DerivedExpression do
 
     cond do
       module_attribute?(value) -> module_attribute_value(value, state)
-      literal?(value) -> value
+      literal?(value) or pinned_struct?(element) -> value
+      pinned?(list) and struct_literal?(value) -> value
       true -> membership_error!(list, comparison, state)
     end
   end
@@ -970,15 +973,23 @@ defmodule Hologram.Entity.DerivedExpression do
     erlang_module? or elixir_app?
   end
 
+  defp pinned?(ast), do: match?({:^, _meta, [_expr]}, ast)
+
+  # Whether the given code is a pin on a struct written out, like ^%Date{...}, which a query takes only
+  # pinned.
+  defp pinned_struct?({:^, _meta, [expr]}), do: struct_literal?(expr)
+
+  defp pinned_struct?(_ast), do: false
+
   # A pinned value of a query is known when the definition is built: an argument, a chain on one, an
-  # @attribute or a literal.
+  # @attribute or a literal, whose aliases are those at the field.
   defp pinned!(ast, state) do
     cond do
       module_attribute?(ast) ->
         module_attribute_value(ast, state)
 
       literal?(ast) or Macro.quoted_literal?(ast) ->
-        ast
+        Macro.expand_literals(ast, state.env)
 
       path = field_path(ast, state) ->
         field_call(path, state)
@@ -1283,6 +1294,11 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
+  # A struct written out, with nothing in it to compute.
+  defp struct_literal?({:%, _meta, [_module, _fields]} = ast), do: Macro.quoted_literal?(ast)
+
+  defp struct_literal?(_ast), do: false
+
   defp taken_by_description(:definition), do: "the module's own function"
 
   defp taken_by_description({:import, modules}),
@@ -1382,11 +1398,14 @@ defmodule Hologram.Entity.DerivedExpression do
 
   # What a pin in an Elixir position of a query holds: an @attribute or a literal, judged by the
   # position as if it weren't pinned. A field needs no pin there, since no other row's names are in
-  # reach. Any other code is returned as given.
+  # reach. A literal's aliases are those at the field. Any other code is returned as given.
   defp unpinned!({:^, _meta, [expr]} = pin, state) do
     cond do
-      module_attribute?(expr) or literal?(expr) or Macro.quoted_literal?(expr) ->
+      module_attribute?(expr) ->
         expr
+
+      literal?(expr) or Macro.quoted_literal?(expr) ->
+        Macro.expand_literals(expr, state.env)
 
       field_path(expr, state) ->
         spelled = Macro.to_string(expr)

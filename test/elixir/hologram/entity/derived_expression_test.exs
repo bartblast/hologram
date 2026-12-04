@@ -1067,6 +1067,61 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
+    test "takes a pinned struct literal outside a stage's arguments inside query(...)" do
+      date = "%Date{year: 2026, month: 1, day: 2}"
+
+      for {body, lowered} <- [
+            {"due_on >= ^#{date}", "due_on: {:>=, #{date}}"},
+            {"due_on in [^#{date}]", "due_on: {:in, [#{date}]}"},
+            {"due_on not in ^[#{date}]", "due_on: {:not_in, [#{date}]}"},
+            {"if score > 1, do: ^#{date}", "#{date}, nil"}
+          ] do
+        {_names, lowered_body, builder_call?} =
+          lower("fn due_on, score -> query(#{body}) end")
+
+        refute builder_call?
+        assert emitted(lowered_body) =~ lowered
+      end
+    end
+
+    test "reads the alias in a pinned struct literal as it is at the field" do
+      env = %{env() | aliases: [{Elixir.Day, Date}]}
+
+      for body <- [
+            "due_on == ^%Day{year: 2026, month: 1, day: 2}",
+            "count(filter(messages, due_on == ^%Day{year: 2026, month: 1, day: 2}))"
+          ] do
+        {_names, lowered_body, _builder_call?} =
+          lower("fn due_on, messages -> query(#{body}) end", env: env, end_env: env())
+
+        assert emitted(lowered_body) =~ "%Date{year: 2026, month: 1, day: 2}"
+      end
+    end
+
+    test "raises on a struct literal without a pin inside query(...)" do
+      for {body, reason} <- [
+            {"due_on == %Date{year: 2026, month: 1, day: 2}",
+             "compares with %Date{year: 2026, month: 1, day: 2} - the other side of a comparison is a value, a ^@attribute or a field"},
+            {"due_on in [%Date{year: 2026, month: 1, day: 2}]",
+             "looks a field up in [%Date{year: 2026, month: 1, day: 2}] - the right side of in is a list of values or a ^@attribute"}
+          ] do
+        expected_msg = "lib/my_app/channel.ex:12: #{@field} #{reason}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn due_on -> query(#{body}) end")
+        end
+      end
+    end
+
+    test "raises on a pinned struct literal on the left of a comparison inside query(...)" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} compares ^%Date{year: 2026, month: 1, day: 2} on the left - a comparison reads a field on its left and what it is compared with on its right: due_on > ^%Date{year: 2026, month: 1, day: 2}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn due_on -> query(^%Date{year: 2026, month: 1, day: 2} < due_on) end")
+      end
+    end
+
     test "raises on a pinned field outside a stage's arguments inside query(...)" do
       for {body, spelled} <- [
             {"name <> ^title", "title"},
