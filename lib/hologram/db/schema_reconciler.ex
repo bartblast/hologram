@@ -1020,12 +1020,12 @@ defmodule Hologram.DB.SchemaReconciler do
   # The oplog's authority column says how the write got through access control (see
   # `Hologram.DB.Authority`). It has no default, so a write that names none fails.
   #
-  # The oplog's one index besides its key is BRIN rather than btree, and pruning is what reads it.
+  # The oplog's one index besides its key is BRIN rather than btree. Nothing reads it yet: it was
+  # built for a prune that's gone, and is kept for reading the history by time.
   # The table is append-only, so inserted_at runs with the physical order of the pages, which
   # is the one case BRIN is built for: kilobytes of index instead of gigabytes, and no
   # per-row tree descent on a table every entity write appends to. A btree here would put
-  # its rightmost page in the path of every write in the system to speed up an hourly
-  # chore.
+  # its rightmost page in the path of every write in the system to serve a read nothing does yet.
   #
   # No foreign key ties a model_hash to the model table: checking one locks the model's row, the
   # same row for every write of the fleet.
@@ -1033,6 +1033,11 @@ defmodule Hologram.DB.SchemaReconciler do
   # A unique index on the constant true keeps its table at one row, since every row has the same
   # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
   # column.
+  #
+  # The marker's managed_by column has a fixed set of values, so its type is an enum, named
+  # <table>_<column>_$enum as in entity tables, and PostgreSQL refuses any other value. A later
+  # value is added with ALTER TYPE ... ADD VALUE. An upgrade step can run that, but nothing can use
+  # the new value until the boot's transaction commits.
   #
   # Every environment gets the same tables, and which of them a database uses follows
   # from how it is managed: reconciliation writes the registry and never the migration
@@ -1043,10 +1048,14 @@ defmodule Hologram.DB.SchemaReconciler do
 
     [
       """
+      CREATE TYPE "#{system_schema}"."database_managed_by_$enum"
+      AS ENUM ('migrations', 'reconciliation')
+      """,
+      """
       CREATE TABLE "#{system_schema}"."database" (
         "otp_app" text NOT NULL,
         "env" text NOT NULL,
-        "managed_by" text NOT NULL,
+        "managed_by" "#{system_schema}"."database_managed_by_$enum" NOT NULL,
         "system_schema_version" integer NOT NULL,
         "local_database_rebuild_seq" integer NOT NULL DEFAULT 0,
         "local_database_rebuild_enabled" boolean NOT NULL DEFAULT false
