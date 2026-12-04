@@ -5858,20 +5858,31 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_visits(add_stop_with_fields(), [delete_city, needed])
 
-    visit = create_visit(%{})
+    stop = create_stop(%{city: "Oslo", label: "North"})
+    data = %{"city" => "Moss", "stop_id" => nil, "title" => "New"}
 
-    write =
-      visit
-      |> visit_update(%{"city" => "Moss", "stop_id" => nil, "title" => "New"})
-      |> Map.put("was", %{"stop_id" => Entity.generate_id()})
+    # One whose to-one another tab cleared before, and one it clears itself.
+    for {visit, unwritten} <- [
+          {create_visit(%{}), %{"city" => "Moss", "stop_id" => nil}},
+          {create_visit(%{stop_id: stop.id}), %{"city" => "Moss"}}
+        ] do
+      write =
+        visit
+        |> visit_update(data)
+        |> Map.put("was", %{"stop_id" => stop.id})
 
-    capture_log(fn ->
-      assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"city" => "Moss"}}}} =
-               run(envelope([write]), server())
-    end)
+      capture_log(fn ->
+        assert {:ok,
+                %{
+                  "dropped" => %{"0" => ^unwritten},
+                  "left_out" => %{"0" => %{"city" => "Moss"}},
+                  "status" => "confirmed"
+                }} = run(envelope([write]), server())
+      end)
 
-    assert %Visit{stop_id: nil, title: "New"} = stored_visit(visit)
-    assert DB.read(Stop) == []
+      assert %Visit{stop_id: nil, title: "New"} = stored_visit(visit)
+      assert DB.read(Stop) == [stop]
+    end
   end
 
   test "refuses no old update for a value the row made for an earlier one of its batch has already" do
