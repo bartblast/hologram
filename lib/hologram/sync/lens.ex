@@ -900,6 +900,28 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
+  Returns the members given to the tab for rows of the given entity type, by their old names. The tab
+  is sent nothing of a type new since.
+  """
+  @spec given(t, module) :: %{atom => given}
+  def given(lens, entity_type) do
+    case type_entry(lens, entity_type) do
+      %{old: @new} -> %{}
+      entry -> entry.given
+    end
+  end
+
+  @doc """
+  Returns the field a member given to the tab under the given old name travels as: a to-one's is its
+  reference field, and any other member's has its own name.
+  """
+  @spec given_key(atom, given) :: atom
+  def given_key(name, %{kind: :relationship, type: type}) when not is_list(type),
+    do: reference_key(name)
+
+  def given_key(name, _given), do: name
+
+  @doc """
   Returns the stand-ins of the members given to the tab for rows of the given entity type, by the
   members' old names.
   """
@@ -1021,14 +1043,6 @@ defmodule Hologram.Sync.Lens do
     _error in [ArgumentError, SystemLimitError] -> nil
   end
 
-  # The tab is sent nothing of a type new since.
-  defp given(lens, entity_type) do
-    case type_entry(lens, entity_type) do
-      %{old: @new} -> %{}
-      entry -> entry.given
-    end
-  end
-
   # The current fields the members given to the tab are computed from, each once.
   defp given_fields(entry) do
     entry.given
@@ -1041,12 +1055,6 @@ defmodule Hologram.Sync.Lens do
   defp given_labels(entry) do
     Enum.flat_map(entry.given, fn {_name, given} -> StandIn.labels(given.stand_in) end)
   end
-
-  # A to-one travels as its reference field, and a to-many under its own name.
-  defp given_key(name, %{kind: :relationship, type: type}) when not is_list(type),
-    do: reference_key(name)
-
-  defp given_key(name, _given), do: name
 
   # Whether some row can give nil for a member the tab's model requires. The stand-in was last
   # rewritten for the current model, whose definitions the modules of the entity types have.

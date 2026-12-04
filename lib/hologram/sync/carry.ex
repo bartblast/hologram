@@ -338,6 +338,10 @@ defmodule Hologram.Sync.Carry do
   # another query. So a shape this doesn't know is spelled by inspect/1 behind a mark the client
   # never writes. So is a term the client can't hold at all: a trusted one, whose answer reads past
   # the policies, and one with a source, which only an entity's derived field reads.
+  #
+  # Hologram.Sync.Lens.OldTerm.read/2 reads the key of a tab built against an older model back into
+  # its term, so a change of the spelling is a change there too. An old tab keeps spelling the way
+  # its own build did.
   @doc false
   @spec spell_query(Query.t()) :: String.t()
   def spell_query(%Query{source: nil, trust: false} = term) do

@@ -2669,6 +2669,34 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "given/2" do
+    test "gives the members given to the tab, by their old names" do
+      level = given_attribute({:field, :score}, :integer)
+      lens = giving!(%{level: level}, [])
+
+      assert given(lens, Module39) == %{level: level}
+    end
+
+    test "gives none for a type no member is given of or one new since" do
+      lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, [])
+
+      assert given(lens, Module34) == %{}
+      assert given(put_in(lens.types[Module39].old, new_since()), Module39) == %{}
+    end
+  end
+
+  describe "given_key/2" do
+    test "gives the reference field of a to-one and the name of any other member" do
+      level = given_attribute({:field, :score}, :integer)
+      buddy = given_relationship({:reference, :member_id}, Module34)
+      fans = given_relationship({:value, []}, [Module34])
+
+      assert given_key(:level, level) == :level
+      assert given_key(:buddy, buddy) == :buddy_id
+      assert given_key(:fans, fans) == :fans
+    end
+  end
+
   describe "given_stand_ins/2" do
     test "gives the stand-ins of the members given to the tab, by their old names" do
       level = given_attribute({:field, :score}, :integer)
