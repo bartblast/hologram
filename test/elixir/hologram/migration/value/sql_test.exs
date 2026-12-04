@@ -443,7 +443,9 @@ defmodule Hologram.Migration.Value.SQLTest do
     end
 
     test "gives each column with times the newest, and the others the stamp", %{written: written} do
-      rendered = {[{"city", "$1::text"}, {"rank", "$2::int8"}, {"street", "$3::text"}], "", []}
+      rendered =
+        {[{"city", "$1::text"}, {"rank", "$2::int8"}, {"street", "$3::text"}], "",
+         ["Rome", 2, "Main"]}
 
       times = %{"city" => ["a"], "rank" => [:migration, "b"], "street" => []}
 
@@ -454,10 +456,16 @@ defmodule Hologram.Migration.Value.SQLTest do
         })
 
       assert statement =~
-               ~s/$2::jsonb || jsonb_strip_nulls(jsonb_build_object('city', a) || / <>
+               ~s/$4::timestamptz, $5::jsonb || jsonb_strip_nulls(jsonb_build_object('city', a) || / <>
                  ~s/jsonb_build_object('rank', GREATEST(7::int8, b))) FROM/
 
-      assert List.last(params) == %{"owner_id" => 7, "state" => 7, "street" => 7, "trip_id" => 7}
+      assert params == [
+               "Rome",
+               2,
+               "Main",
+               written.written_at,
+               %{"owner_id" => 7, "state" => 7, "street" => 7, "trip_id" => 7}
+             ]
     end
   end
 
