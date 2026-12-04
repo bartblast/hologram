@@ -81,10 +81,10 @@ defmodule Hologram.Sync.SessionTest do
   @other_page MyApp.SettingsPage
   @page MyApp.BoardPage
   @other_log_id "00112233445566778899aabbccddeeff"
-  @policy_hash "0123456789abcdef0123456789abcdef"
+  @policy_digest "0123456789abcdef0123456789abcdef"
   @other_replica "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e10"
   @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
-  @types_hash "00112233445566778899aabbccddeeff"
+  @types_digest "00112233445566778899aabbccddeeff"
 
   setup do
     setup_query_cache(QueryCacheStub, false)
@@ -157,7 +157,7 @@ defmodule Hologram.Sync.SessionTest do
   defp cursor_at(seq, rebuild_seq \\ 0) do
     seq
     |> at_seq()
-    |> Cursor.encode(@log_id, @policy_hash, @types_hash, rebuild_seq)
+    |> Cursor.encode(@log_id, @policy_digest, @types_digest, rebuild_seq)
   end
 
   # Let into the sandbox, since the session reads the rows and the grant store itself to decide what
@@ -202,9 +202,9 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:page, @page)
       |> Keyword.put_new(:read_final, fn -> 0 end)
       |> Keyword.put_new(:read_log_id, fn -> @log_id end)
-      |> Keyword.put_new(:policy_hash, @policy_hash)
+      |> Keyword.put_new(:policy_digest, @policy_digest)
       |> Keyword.put_new(:rebuild_seq, 0)
-      |> Keyword.put_new(:types_hash, @types_hash)
+      |> Keyword.put_new(:types_digest, @types_digest)
       |> Keyword.put(:read_applied_seq, fn replica_id ->
         enter_sandbox.()
 
@@ -1931,7 +1931,7 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(read_edge: fn -> {edge, log_id} end, read_log_id: fn -> log_id end)
 
       assert_receive {:sync_synced, :all, cursor, _final_seq}, 1_000
-      assert cursor == Cursor.encode(edge, log_id, @policy_hash, @types_hash, 0)
+      assert cursor == Cursor.encode(edge, log_id, @policy_digest, @types_digest, 0)
     end
 
     test "names the log the edge is in on every frame a first arrival is sent" do
@@ -2440,14 +2440,14 @@ defmodule Hologram.Sync.SessionTest do
           client: self(),
           outbox: [raw: true],
           page: @page,
-          policy_hash: @policy_hash,
+          policy_digest: @policy_digest,
           read_applied_seq: fn _replica_id -> 0 end,
           read_edge: fn -> {at_seq(0), @log_id} end,
           read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
           read_final: fn -> 0 end,
           read_log_id: fn -> @other_log_id end,
           rebuild_seq: 0,
-          types_hash: @types_hash
+          types_digest: @types_digest
         )
 
       assert_receive {:EXIT, ^session, {:shutdown, :log_changed}}, 1_000
@@ -2554,12 +2554,12 @@ defmodule Hologram.Sync.SessionTest do
            client: stream,
            outbox: [max_unwritten: 1],
            page: @page,
-           policy_hash: @policy_hash,
+           policy_digest: @policy_digest,
            read_edge: fn -> {at_seq(0), @log_id} end,
            read_fill: fn Module3, _actor_user_id, _replica_id, _synced_types -> {rows, nil} end,
            read_log_id: fn -> @log_id end,
            rebuild_seq: 0,
-           types_hash: @types_hash}
+           types_digest: @types_digest}
         )
 
       send(stream, {:session, session})
@@ -3732,11 +3732,11 @@ defmodule Hologram.Sync.SessionTest do
           client: self(),
           outbox: [raw: true],
           page: @page,
-          policy_hash: @policy_hash,
+          policy_digest: @policy_digest,
           read_edge: fn -> {at_seq(0), @log_id} end,
           read_fill: read_fill,
           rebuild_seq: 0,
-          types_hash: @types_hash
+          types_digest: @types_digest
         )
 
       assert_receive {:EXIT, ^session, {:shutdown, :model_held}}, 1_000
@@ -3802,10 +3802,10 @@ defmodule Hologram.Sync.SessionTest do
         Session.start_link(
           client: self(),
           page: @page,
-          policy_hash: @policy_hash,
+          policy_digest: @policy_digest,
           read_gap: fn -> {:ok, []} end,
           rebuild_seq: 0,
-          types_hash: @types_hash
+          types_digest: @types_digest
         )
 
       wait_until(fn -> MapSet.size(:sys.get_state(gate).waiting) == 1 end)
@@ -3822,8 +3822,8 @@ defmodule Hologram.Sync.SessionTest do
         Session.start_link(
           client: self(),
           page: @page,
-          policy_hash: @policy_hash,
-          types_hash: @types_hash
+          policy_digest: @policy_digest,
+          types_digest: @types_digest
         )
       end
     end
@@ -6157,7 +6157,7 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, 209}
       assert_receive {:sync_synced, :all, cursor, 209}
 
-      assert {:ok, {200, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
+      assert {:ok, {200, _tx, _at}, _log_id, _policy_digest, _types_digest, _rebuild_seq} =
                Cursor.decode(cursor)
 
       assert_told_from_edge(200, 209)

@@ -11,17 +11,17 @@ defmodule Hologram.Sync.CatchupTest do
   alias Hologram.Sync.Cursor
 
   @entity_id "02y1zRviSAYGVwSyzxs4q7"
-  @policy_hash "0123456789abcdef0123456789abcdef"
-  @types_hash "00112233445566778899aabbccddeeff"
+  @policy_digest "0123456789abcdef0123456789abcdef"
+  @types_digest "00112233445566778899aabbccddeeff"
   @other_log_id "ffeeddccbbaa99887766554433221100"
 
   defp cursor(
          place,
-         policy_hash \\ @policy_hash,
-         types_hash \\ @types_hash,
+         policy_digest \\ @policy_digest,
+         types_digest \\ @types_digest,
          rebuild_seq \\ 0
        ) do
-    Cursor.encode(place, Oplog.log_id(), policy_hash, types_hash, rebuild_seq)
+    Cursor.encode(place, Oplog.log_id(), policy_digest, types_digest, rebuild_seq)
   end
 
   defp places(rows) do
@@ -89,17 +89,17 @@ defmodule Hologram.Sync.CatchupTest do
       place = seed(200)
       seed(201)
 
-      assert check(cursor(place), @policy_hash, @types_hash, 0) == :ok
+      assert check(cursor(place), @policy_digest, @types_digest, 0) == :ok
     end
 
     test "lets a client placed before the first entry resume" do
       seed(200)
 
-      assert check(cursor({0, 0, 0}), @policy_hash, @types_hash, 0) == :ok
+      assert check(cursor({0, 0, 0}), @policy_digest, @types_digest, 0) == :ok
     end
 
     test "sends everything again to a client whose place cannot be read" do
-      assert check("not a cursor", @policy_hash, @types_hash, 0) == {:full_resync, :cursor}
+      assert check("not a cursor", @policy_digest, @types_digest, 0) == {:full_resync, :cursor}
     end
 
     test "sends everything again to a client judged under other rules" do
@@ -107,15 +107,15 @@ defmodule Hologram.Sync.CatchupTest do
 
       cursor = cursor(place, "fedcba9876543210fedcba9876543210")
 
-      assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :policy_hash}
+      assert check(cursor, @policy_digest, @types_digest, 0) == {:full_resync, :policy_digest}
     end
 
     test "sends everything again to a client filled with other types" do
       place = seed(200)
 
-      cursor = cursor(place, @policy_hash, "ffeeddccbbaa99887766554433221100")
+      cursor = cursor(place, @policy_digest, "ffeeddccbbaa99887766554433221100")
 
-      assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :synced_types}
+      assert check(cursor, @policy_digest, @types_digest, 0) == {:full_resync, :synced_types}
     end
 
     # A dropped database claimed again starts its serials over, so the same place names other
@@ -123,16 +123,16 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again to a client placed in another log" do
       place = seed(200)
 
-      cursor = Cursor.encode(place, @other_log_id, @policy_hash, @types_hash, 0)
+      cursor = Cursor.encode(place, @other_log_id, @policy_digest, @types_digest, 0)
 
-      assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
+      assert check(cursor, @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end
 
     test "sends everything again to a client placed before the server crashed" do
       cursor = cursor(seed(200))
       :ok = crash_server()
 
-      assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
+      assert check(cursor, @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end
 
     test "sends everything again while the sync token renewed on write loss is missing" do
@@ -141,7 +141,7 @@ defmodule Hologram.Sync.CatchupTest do
       {:ok, _result} =
         Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
 
-      assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
+      assert check(cursor, @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end
 
     test "sends everything again when the log no longer holds the client's entry" do
@@ -149,66 +149,68 @@ defmodule Hologram.Sync.CatchupTest do
       seed(201)
       prune(place)
 
-      assert check(cursor(place), @policy_hash, @types_hash, 0) == {:full_resync, :retention}
+      assert check(cursor(place), @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end
 
     # What a server that lost the commit of the client's entry leaves at its seq.
     test "sends everything again when another entry is at the client's seq" do
       {seq, tx, inserted_at} = seed(200)
 
-      assert check(cursor({seq, tx + 1, inserted_at}), @policy_hash, @types_hash, 0) ==
+      assert check(cursor({seq, tx + 1, inserted_at}), @policy_digest, @types_digest, 0) ==
                {:full_resync, :retention}
     end
 
     test "sends everything again when the gap is too big to be worth replaying" do
       [place | _rest] = seed_many(Catchup.gap_limit() + 2)
 
-      assert check(cursor(place), @policy_hash, @types_hash, 0) == {:full_resync, :gap_too_large}
+      assert check(cursor(place), @policy_digest, @types_digest, 0) ==
+               {:full_resync, :gap_too_large}
     end
 
     test "sends everything again when the gap spans a change of model" do
       place = seed(200)
       seed(201, "written under another model")
 
-      assert check(cursor(place), @policy_hash, @types_hash, 0) == {:full_resync, :model_digest}
+      assert check(cursor(place), @policy_digest, @types_digest, 0) ==
+               {:full_resync, :model_digest}
     end
 
     test "sends everything again to a client behind the rebuild" do
-      cursor = cursor(seed(200), @policy_hash, @types_hash, 2)
+      cursor = cursor(seed(200), @policy_digest, @types_digest, 2)
 
-      assert check(cursor, @policy_hash, @types_hash, 3) == {:full_resync, :rebuild}
+      assert check(cursor, @policy_digest, @types_digest, 3) == {:full_resync, :rebuild}
     end
 
     test "lets a client resume from a place of the same rebuild" do
-      cursor = cursor(seed(200), @policy_hash, @types_hash, 3)
+      cursor = cursor(seed(200), @policy_digest, @types_digest, 3)
 
-      assert check(cursor, @policy_hash, @types_hash, 3) == :ok
+      assert check(cursor, @policy_digest, @types_digest, 3) == :ok
     end
 
     # A node that booted after this one can have started a rebuild this one doesn't know of.
     test "lets a client resume from a place of a later rebuild" do
-      cursor = cursor(seed(200), @policy_hash, @types_hash, 4)
+      cursor = cursor(seed(200), @policy_digest, @types_digest, 4)
 
-      assert check(cursor, @policy_hash, @types_hash, 3) == :ok
+      assert check(cursor, @policy_digest, @types_digest, 3) == :ok
     end
 
     # The browser told of a rebuild lets go of all it would for the rules.
     test "asks about the rebuild before the rules" do
-      cursor = cursor(seed(200), "fedcba9876543210fedcba9876543210", @types_hash, 2)
+      cursor = cursor(seed(200), "fedcba9876543210fedcba9876543210", @types_digest, 2)
 
-      assert check(cursor, @policy_hash, @types_hash, 3) == {:full_resync, :rebuild}
+      assert check(cursor, @policy_digest, @types_digest, 3) == {:full_resync, :rebuild}
     end
 
     test "asks about the rebuild before whether the log still holds the place" do
       place = seed(200)
-      cursor = cursor(place, @policy_hash, @types_hash, 2)
+      cursor = cursor(place, @policy_digest, @types_digest, 2)
       prune(place)
 
-      assert check(cursor, @policy_hash, @types_hash, 3) == {:full_resync, :rebuild}
+      assert check(cursor, @policy_digest, @types_digest, 3) == {:full_resync, :rebuild}
     end
 
     test "answers a place that cannot be read ahead of the rebuild" do
-      assert check("not a cursor", @policy_hash, @types_hash, 3) == {:full_resync, :cursor}
+      assert check("not a cursor", @policy_digest, @types_digest, 3) == {:full_resync, :cursor}
     end
   end
 
@@ -217,14 +219,14 @@ defmodule Hologram.Sync.CatchupTest do
       place = seed(200)
       seed(201)
 
-      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_hash, @types_hash, 0)
+      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_digest, @types_digest, 0)
       assert effect.tx == 201
     end
 
     test "returns nothing to replay for a client that missed nothing" do
       place = seed(200)
 
-      assert gap(cursor(place), nil, @policy_hash, @types_hash, 0) == {:ok, []}
+      assert gap(cursor(place), nil, @policy_digest, @types_digest, 0) == {:ok, []}
     end
 
     # Serials go out as saves write, so a later transaction's entry can sit below an earlier one's.
@@ -232,7 +234,7 @@ defmodule Hologram.Sync.CatchupTest do
       place = seed(201)
       seed(200)
 
-      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_hash, @types_hash, 0)
+      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_digest, @types_digest, 0)
       assert effect.tx == 200
     end
 
@@ -240,20 +242,22 @@ defmodule Hologram.Sync.CatchupTest do
       seed(200)
       seed(201)
 
-      assert {:ok, [first, second]} = gap(cursor({0, 0, 0}), nil, @policy_hash, @types_hash, 0)
+      assert {:ok, [first, second]} =
+               gap(cursor({0, 0, 0}), nil, @policy_digest, @types_digest, 0)
+
       assert {first.tx, second.tx} == {200, 201}
     end
 
     test "sends everything again to a client whose place cannot be read" do
       seed(200)
 
-      assert gap("not a cursor", nil, @policy_hash, @types_hash, 0) == {:full_resync, :cursor}
+      assert gap("not a cursor", nil, @policy_digest, @types_digest, 0) == {:full_resync, :cursor}
     end
 
     test "sends everything again to a client that named no place at all" do
       seed(200)
 
-      assert gap(nil, nil, @policy_hash, @types_hash, 0) == {:full_resync, :cursor}
+      assert gap(nil, nil, @policy_digest, @types_digest, 0) == {:full_resync, :cursor}
     end
 
     # A place beyond what the log's columns hold used to reach the driver and raise there, on a
@@ -262,9 +266,9 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again to a client whose place no row could carry" do
       seed(200)
 
-      forged = "99999999999999999999999.0.0.#{Oplog.log_id()}.#{@policy_hash}.#{@types_hash}"
+      forged = "99999999999999999999999.0.0.#{Oplog.log_id()}.#{@policy_digest}.#{@types_digest}"
 
-      assert gap(forged, nil, @policy_hash, @types_hash, 0) == {:full_resync, :cursor}
+      assert gap(forged, nil, @policy_digest, @types_digest, 0) == {:full_resync, :cursor}
     end
 
     # A deploy that changes who may read a row moves no row, so only the place's own record of the
@@ -274,7 +278,7 @@ defmodule Hologram.Sync.CatchupTest do
 
       cursor = cursor(place, "fedcba9876543210fedcba9876543210")
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 0) == {:full_resync, :policy_hash}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :policy_digest}
     end
 
     # A deploy that starts syncing a type moves no row of it either, so only the place's own record
@@ -282,9 +286,9 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again to a client filled with other types" do
       place = seed(200)
 
-      cursor = cursor(place, @policy_hash, "ffeeddccbbaa99887766554433221100")
+      cursor = cursor(place, @policy_digest, "ffeeddccbbaa99887766554433221100")
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 0) == {:full_resync, :synced_types}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :synced_types}
     end
 
     # The rules are asked about first, so a client judged under other rules and filled with other
@@ -295,7 +299,7 @@ defmodule Hologram.Sync.CatchupTest do
       cursor =
         cursor(place, "fedcba9876543210fedcba9876543210", "ffeeddccbbaa99887766554433221100")
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 0) == {:full_resync, :policy_hash}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :policy_digest}
     end
 
     # Asked before the log is, so a client judged under other rules is not first told its place is
@@ -305,22 +309,22 @@ defmodule Hologram.Sync.CatchupTest do
 
       cursor = cursor({seq + 1, tx, inserted_at}, "fedcba9876543210fedcba9876543210")
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 0) == {:full_resync, :policy_hash}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :policy_digest}
     end
 
     test "sends everything again to a client placed in another log" do
       place = seed(200)
 
-      cursor = Cursor.encode(place, @other_log_id, @policy_hash, @types_hash, 0)
+      cursor = Cursor.encode(place, @other_log_id, @policy_digest, @types_digest, 0)
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end
 
     test "sends everything again to a client placed before the server crashed" do
       cursor = cursor(seed(200))
       :ok = crash_server()
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end
 
     test "sends everything again when the log no longer holds the client's entry" do
@@ -328,7 +332,8 @@ defmodule Hologram.Sync.CatchupTest do
       seed(201)
       prune(place)
 
-      assert gap(cursor(place), nil, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
+      assert gap(cursor(place), nil, @policy_digest, @types_digest, 0) ==
+               {:full_resync, :retention}
     end
 
     # What a server that lost the commit of the client's entry leaves at its seq: the serials above
@@ -336,7 +341,7 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again when another entry is at the client's seq" do
       {seq, tx, inserted_at} = seed(200)
 
-      assert gap(cursor({seq, tx, inserted_at + 1}), nil, @policy_hash, @types_hash, 0) ==
+      assert gap(cursor({seq, tx, inserted_at + 1}), nil, @policy_digest, @types_digest, 0) ==
                {:full_resync, :retention}
     end
 
@@ -349,14 +354,14 @@ defmodule Hologram.Sync.CatchupTest do
       # One past the cap AFTER the cursor, which consumes the first row seeded.
       [place | _rest] = seed_many(Catchup.gap_limit() + 2)
 
-      assert gap(cursor(place), nil, @policy_hash, @types_hash, 0) ==
+      assert gap(cursor(place), nil, @policy_digest, @types_digest, 0) ==
                {:full_resync, :gap_too_large}
     end
 
     test "replays a gap that fits" do
       [place | _rest] = seed_many(3)
 
-      assert {:ok, effects} = gap(cursor(place), nil, @policy_hash, @types_hash, 0)
+      assert {:ok, effects} = gap(cursor(place), nil, @policy_digest, @types_digest, 0)
       assert length(effects) == 2
     end
 
@@ -367,7 +372,7 @@ defmodule Hologram.Sync.CatchupTest do
 
       # The gap is refused WHOLE, not up to the deploy: a replay stopping short would leave the
       # client holding rows of one model and a place that says it holds rows of both.
-      assert gap(cursor(place), nil, @policy_hash, @types_hash, 0) ==
+      assert gap(cursor(place), nil, @policy_digest, @types_digest, 0) ==
                {:full_resync, :model_digest}
     end
 
@@ -378,46 +383,46 @@ defmodule Hologram.Sync.CatchupTest do
 
       # The effect from before the client's place is of another model and is none of its business:
       # what it was away for is what comes after.
-      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_hash, @types_hash, 0)
+      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_digest, @types_digest, 0)
       assert effect.tx == 201
     end
 
     test "sends everything again to a client behind the rebuild" do
-      cursor = cursor(seed(200), @policy_hash, @types_hash, 2)
+      cursor = cursor(seed(200), @policy_digest, @types_digest, 2)
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 3) == {:full_resync, :rebuild}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 3) == {:full_resync, :rebuild}
     end
 
     test "returns the gap from a place of the same rebuild" do
-      cursor = cursor(seed(200), @policy_hash, @types_hash, 3)
+      cursor = cursor(seed(200), @policy_digest, @types_digest, 3)
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 3) == {:ok, []}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 3) == {:ok, []}
     end
 
     # A node that booted after this one can have started a rebuild this one doesn't know of.
     test "returns the gap from a place of a later rebuild" do
-      cursor = cursor(seed(200), @policy_hash, @types_hash, 4)
+      cursor = cursor(seed(200), @policy_digest, @types_digest, 4)
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 3) == {:ok, []}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 3) == {:ok, []}
     end
 
     # The browser told of a rebuild lets go of all it would for the rules.
     test "asks about the rebuild before the rules" do
-      cursor = cursor(seed(200), "fedcba9876543210fedcba9876543210", @types_hash, 2)
+      cursor = cursor(seed(200), "fedcba9876543210fedcba9876543210", @types_digest, 2)
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 3) == {:full_resync, :rebuild}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 3) == {:full_resync, :rebuild}
     end
 
     test "asks about the rebuild before whether the log still holds the place" do
       place = seed(200)
-      cursor = cursor(place, @policy_hash, @types_hash, 2)
+      cursor = cursor(place, @policy_digest, @types_digest, 2)
       prune(place)
 
-      assert gap(cursor, nil, @policy_hash, @types_hash, 3) == {:full_resync, :rebuild}
+      assert gap(cursor, nil, @policy_digest, @types_digest, 3) == {:full_resync, :rebuild}
     end
 
     test "answers a place that cannot be read ahead of the rebuild" do
-      assert gap("not a cursor", nil, @policy_hash, @types_hash, 3) == {:full_resync, :cursor}
+      assert gap("not a cursor", nil, @policy_digest, @types_digest, 3) == {:full_resync, :cursor}
     end
   end
 end

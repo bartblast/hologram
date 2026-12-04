@@ -43,25 +43,25 @@ defmodule Hologram.Sync.Cursor do
 
   @doc """
   Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`) in the log with the
-  given id (see `Hologram.DB.Oplog.log_id/0`), under the rules with the given policy hash
-  (see `Hologram.Policy.cursor_hash/0`) - the rules the rows a client holds there were judged by -
-  and with the given types hash (see `types_hash/4`), naming the entity types sync sends and the
+  given id (see `Hologram.DB.Oplog.log_id/0`), under the rules with the given policy digest
+  (see `Hologram.Policy.cursor_digest/0`) - the rules the rows a client holds there were judged by -
+  and with the given types digest (see `types_digest/4`), naming the entity types sync sends and the
   model the rows were read under - and with the given number of the last rebuild the client did
   (see `Hologram.Sync.Rebuild.seq/0`), 0 for none. A place is only worth resuming from under the
   rules that decided what it holds, with the types it was filled with, under the model it was
   filled under.
   """
   @spec encode(Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer) :: String.t()
-  def encode({seq, tx, inserted_at}, log_id, policy_hash, types_hash, rebuild_seq)
+  def encode({seq, tx, inserted_at}, log_id, policy_digest, types_digest, rebuild_seq)
       when is_binary(log_id) do
-    cursor = "#{seq}.#{tx}.#{inserted_at}.#{log_id}.#{policy_hash}.#{types_hash}"
+    cursor = "#{seq}.#{tx}.#{inserted_at}.#{log_id}.#{policy_digest}.#{types_digest}"
 
     if rebuild_seq == 0, do: cursor, else: "#{cursor}.#{rebuild_seq}"
   end
 
   @doc """
-  Returns the place the given cursor names, the id of the log it is in, the policy hash it was
-  judged under, the types hash it was filled with and the number of the last rebuild its client
+  Returns the place the given cursor names, the id of the log it is in, the policy digest it was
+  judged under, the types digest it was filled with and the number of the last rebuild its client
   did, 0 when it names none, or `:error` for one this build cannot read - which includes a place no
   row of the log could carry, since the columns it would be compared against have ceilings and an
   Elixir integer does not, and a cursor naming no log, no rules or no types, as one written before
@@ -70,7 +70,7 @@ defmodule Hologram.Sync.Cursor do
   @spec decode(term) ::
           {:ok, Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer} | :error
   def decode(cursor) when is_binary(cursor) do
-    with [seq, tx, inserted_at, log_id, policy_hash, types_hash | rest] <-
+    with [seq, tx, inserted_at, log_id, policy_digest, types_digest | rest] <-
            String.split(cursor, "."),
          {seq, ""} <- Integer.parse(seq),
          {tx, ""} <- Integer.parse(tx),
@@ -78,9 +78,9 @@ defmodule Hologram.Sync.Cursor do
          true <- in_range?(seq, @max_bigint) and in_range?(tx, @max_tx),
          true <- in_range?(inserted_at, @max_bigint),
          true <- String.match?(log_id, ~r/\A[0-9a-f]{32}\z/),
-         true <- hex?(policy_hash) and hex?(types_hash),
+         true <- hex?(policy_digest) and hex?(types_digest),
          {:ok, rebuild_seq} <- decode_rebuild_seq(rest) do
-      {:ok, {seq, tx, inserted_at}, log_id, policy_hash, types_hash, rebuild_seq}
+      {:ok, {seq, tx, inserted_at}, log_id, policy_digest, types_digest, rebuild_seq}
     else
       _unreadable -> :error
     end
@@ -89,18 +89,18 @@ defmodule Hologram.Sync.Cursor do
   def decode(_not_a_cursor), do: :error
 
   @doc """
-  Returns the hash a cursor names the given entity types by - the types sync sends (see
+  Returns the digest a cursor names the given entity types by - the types sync sends (see
   `Hologram.DB.QueryCache.synced_types/0`) - those of them sync sends only the rows queries read
   (see `Hologram.DB.QueryCache.lazy_types/0`), whether the browser checks permissions (see
   `Hologram.DB.QueryCache.permission_checking?/0`), and the digest of the data model the rows were
   read under (see `Hologram.Entity.Model.digest/0`), as the same short digest
-  `Hologram.Policy.hash/1` is. The types' order moves nothing.
+  `Hologram.Policy.digest/1` is. The types' order moves nothing.
 
   The lazy types are in it because a client filled while a type synced whole holds rows of it no
   query of its asks for, and one filled while it synced lazily holds none of the rows the fill
   sends now - a deploy changing a type's sync mode moves no row. A place naming other lazy types
   sends the client everything again, like a place filled with other types. No lazy type adds
-  nothing, so a place written before types could sync lazily keeps its hash.
+  nothing, so a place written before types could sync lazily keeps its digest.
 
   Whether the browser checks permissions is in it because the rows a client holds carry the server's
   verdicts only when it does (see `Hologram.Sync.Frame.row_verdicts/2`): a client filled without
@@ -113,8 +113,8 @@ defmodule Hologram.Sync.Cursor do
   older model keeps across the deploy the rows it was filled with. A client of the current model
   never names a place from another: its store is one per model digest.
   """
-  @spec types_hash(list(module), list(module), boolean, String.t()) :: String.t()
-  def types_hash(entity_types, lazy_types, permission_checking?, model_digest) do
+  @spec types_digest(list(module), list(module), boolean, String.t()) :: String.t()
+  def types_digest(entity_types, lazy_types, permission_checking?, model_digest) do
     lazy = if lazy_types == [], do: "", else: ";lazy:" <> labels(lazy_types)
     checks = if permission_checking?, do: ";checks", else: ""
 
@@ -147,5 +147,5 @@ defmodule Hologram.Sync.Cursor do
 
   defp in_range?(value, ceiling), do: value >= 0 and value <= ceiling
 
-  defp hex?(hash), do: String.match?(hash, ~r/\A[0-9a-f]+\z/)
+  defp hex?(digest), do: String.match?(digest, ~r/\A[0-9a-f]+\z/)
 end

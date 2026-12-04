@@ -209,7 +209,7 @@ defmodule Hologram.Compiler do
           lazy_types: list(module),
           model_digest: String.t() | nil,
           page_types: %{module => list(module)},
-          policy_hash: String.t() | nil,
+          policy_digest: String.t() | nil,
           role_modules: list(module),
           synced_types: list(module),
           user_entity: module | nil
@@ -2609,7 +2609,7 @@ defmodule Hologram.Compiler do
   @doc """
   Returns what the client's data layer is compiled with, derived from what the data layer keeps of
   each page's reach (see `build_kept_page_reach/4`). Nothing is walked here, beyond the rules every
-  entity type declares, which the policy hash is taken over.
+  entity type declares, which the policy digest is taken over.
 
   `:entity_types` are the types a client can ever hold or mention - every entity type the pages'
   client code mentions, the ones it reaches from them by the names it spells (see `:synced_types`),
@@ -2649,9 +2649,9 @@ defmodule Hologram.Compiler do
   the module info PLT records, whatever the pages reach. It is nil when the PLT records no entity
   type: the application declares no data model.
 
-  `:policy_hash` is the hash of the rules of those same entity types (see `Hologram.Policy.hash/1`),
-  nil with the model digest. A client greets with it, and a server running other rules sends it the
-  ones it enforces.
+  `:policy_digest` is the digest of the rules of those same entity types (see
+  `Hologram.Policy.digest/1`), nil with the model digest. A client greets with it, and a server
+  running other rules sends it the ones it enforces.
 
   `:synced_types` are the entity types sync sends rows of, sorted by name: the types the pages'
   client code mentions, those it reaches from them by the names it spells (a relationship it
@@ -2781,7 +2781,7 @@ defmodule Hologram.Compiler do
       lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
       model_digest: model_digest(all_entity_types, role_modules),
       page_types: page_types,
-      policy_hash: policy_hash(all_entity_types),
+      policy_digest: policy_digest(all_entity_types),
       role_modules: role_modules,
       synced_types: synced_types,
       user_entity: if(MapSet.member?(entity_types, user_entity), do: user_entity)
@@ -2792,7 +2792,7 @@ defmodule Hologram.Compiler do
   Builds the JavaScript statement that sets the client's data layer constants,
   `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/2`): the
   global roles with the role modules carrying each, the model of the entity types the client holds,
-  the digest of the project's data model, the hash of the rules it was rendered with, the sync
+  the digest of the project's data model, the digest of the rules it was rendered with, the sync
   protocol version, the entity types sync sends rows of - which a query the browser answers may
   only read - those of them sync sends only the rows of the queries reading them, and the user
   entity type.
@@ -2821,7 +2821,7 @@ defmodule Hologram.Compiler do
 
   The model is rendered from what the entity types declare when this is called, which is why the
   compile task keeps the statement with the data layer it derived, and builds the constants and
-  the statement together: the rules the model renders are the ones the policy hash was taken over
+  the statement together: the rules the model renders are the ones the policy digest was taken over
   only while nothing between the two moved them.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_sync_constants_js_1/README.md
@@ -2835,7 +2835,7 @@ defmodule Hologram.Compiler do
 
       expanded_roles = render_global_expanded_roles(sync_constants.role_modules)
 
-      policy_hash = Jason.encode!(sync_constants.policy_hash)
+      policy_digest = Jason.encode!(sync_constants.policy_digest)
 
       synced_types =
         sync_constants.synced_types
@@ -2849,7 +2849,7 @@ defmodule Hologram.Compiler do
 
       user_entity = render_user_entity(sync_constants.user_entity)
 
-      ~s/globalThis.Hologram.sync = {expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, modelDigest: "#{sync_constants.model_digest}", policyHash: #{policy_hash}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
+      ~s/globalThis.Hologram.sync = {expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, modelDigest: "#{sync_constants.model_digest}", policyDigest: #{policy_digest}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
     end
   end
 
@@ -5066,11 +5066,11 @@ defmodule Hologram.Compiler do
     put_compared_module_info(plt, module, old_info, new_info)
   end
 
-  # The hash of the rules of the given entity types, or nil for a project that declares no entity
+  # The digest of the rules of the given entity types, or nil for a project that declares no entity
   # type, the way its model digest is.
-  defp policy_hash([]), do: nil
+  defp policy_digest([]), do: nil
 
-  defp policy_hash(entity_types), do: Policy.hash(entity_types)
+  defp policy_digest(entity_types), do: Policy.digest(entity_types)
 
   # The grant store, when the given entity types of a data model hold it - which they do exactly
   # when it designates a user entity type.
@@ -6261,7 +6261,7 @@ defmodule Hologram.Compiler do
   # reader spells both. The types are those of the rows the clauses are read on, nearest first: the
   # rule's own row alone outside any quantifier. The predicates come masked (see
   # Policy.masked_predicates/2): what a browser may not see stands as :server_only, the marker a
-  # client answers as unknown, so the bundle and the public hashes hide the same parts.
+  # client answers as unknown, so the bundle and the public digests hide the same parts.
   defp render_policy_predicates(types, predicates) do
     predicates
     |> Enum.map_join(",", &render_policy_clause(types, &1))

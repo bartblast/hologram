@@ -147,7 +147,7 @@ describe("Tabs", () => {
 
     globalThis.Hologram.sync = {
       model: {},
-      policyHash: "0123456789abcdef",
+      policyDigest: "0123456789abcdef",
       protocolVersion: 1,
     };
   });
@@ -2013,7 +2013,7 @@ describe("Tabs", () => {
 
       globalThis.Hologram.sync = {
         model: {"MyApp.Doc": {policy: {}}},
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -2026,7 +2026,7 @@ describe("Tabs", () => {
       }
 
       assert.deepStrictEqual(posting.firstCall.args[0].rules, {
-        policy_hash: "0123456789abcdef",
+        policy_digest: "0123456789abcdef",
         protocol_version: 1,
         rules: {"MyApp.Doc": {constraints: {}, defaults: {}, policy: {}}},
       });
@@ -2035,7 +2035,7 @@ describe("Tabs", () => {
     it("hands over the rules the server handed this tab in place of its bundle's", () => {
       const posting = sinon.stub(Tabs, "post");
       const rules = {
-        policy_hash: "fedcba9876543210",
+        policy_digest: "fedcba9876543210",
         protocol_version: 1,
         rules: {},
       };
@@ -2545,12 +2545,12 @@ describe("Tabs", () => {
     // answers by others takes those.
     it("takes the rules the group syncs under when its bundle's are others", () => {
       const rules = {
-        policy_hash: "fedcba9876543210",
+        policy_digest: "fedcba9876543210",
         protocol_version: 1,
         rules: {},
       };
 
-      globalThis.Hologram.sync = {policyHash: "0123456789abcdef"};
+      globalThis.Hologram.sync = {policyDigest: "0123456789abcdef"};
 
       Tabs.receive({
         cursor: null,
@@ -2569,14 +2569,14 @@ describe("Tabs", () => {
     });
 
     it("keeps its bundle's rules when they are the ones the group syncs under", () => {
-      globalThis.Hologram.sync = {policyHash: "fedcba9876543210"};
+      globalThis.Hologram.sync = {policyDigest: "fedcba9876543210"};
 
       Tabs.receive({
         cursor: null,
         kind: "state",
         replica: {id: null, token: null},
         rules: {
-          policy_hash: "fedcba9876543210",
+          policy_digest: "fedcba9876543210",
           protocol_version: 1,
           rules: {},
         },

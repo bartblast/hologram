@@ -174,7 +174,7 @@ describe("SyncStream", () => {
         $verdicts: {"delete:aa": true},
       });
 
-      eventSource.listeners.sync_resync({data: resyncFrame("policy_hash")});
+      eventSource.listeners.sync_resync({data: resyncFrame("policy_digest")});
 
       assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1"), {
         id: "t1",
@@ -408,14 +408,14 @@ describe("SyncStream", () => {
     it("tells the server what the bundle speaks, what it was built against, and where it is", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
       assert.deepStrictEqual(SyncStream.buildGreeting(pageModule), {
         model_digest: "a3f9c2",
         page: "MyApp.BoardPage",
-        policy_hash: "0123456789abcdef",
+        policy_digest: "0123456789abcdef",
         protocol_version: 1,
       });
     });
@@ -423,7 +423,7 @@ describe("SyncStream", () => {
     it("names the entity types the bundle reads rows of", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card", "MyApp.List"],
       };
@@ -437,7 +437,7 @@ describe("SyncStream", () => {
     it("names an empty list for a bundle reading rows of no type", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: [],
       };
@@ -448,7 +448,7 @@ describe("SyncStream", () => {
     it("names no types for a bundle built before bundles named them", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -467,7 +467,7 @@ describe("SyncStream", () => {
 
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: [label, "Y"],
       };
@@ -496,7 +496,7 @@ describe("SyncStream", () => {
 
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: Array.from(
           {length: 40},
@@ -518,7 +518,7 @@ describe("SyncStream", () => {
       globalThis.Hologram.sync = {
         lazyTypes: ["MyApp.Card"],
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card", "MyApp.List"],
       };
@@ -533,7 +533,7 @@ describe("SyncStream", () => {
       globalThis.Hologram.sync = {
         lazyTypes: [],
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card"],
       };
@@ -544,7 +544,7 @@ describe("SyncStream", () => {
     it("names no lazy types for a bundle built before bundles named them", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card"],
       };
@@ -566,7 +566,7 @@ describe("SyncStream", () => {
       globalThis.Hologram.sync = {
         lazyTypes: ["Y", "Z"],
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: [label, "X"],
       };
@@ -587,7 +587,7 @@ describe("SyncStream", () => {
       // nothing to do with which tab leads.
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -604,7 +604,7 @@ describe("SyncStream", () => {
     it("remembers whether it asked for sync", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -630,7 +630,7 @@ describe("SyncStream", () => {
     it("keeps a count the client can't count yet when it greets with no place", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -655,7 +655,7 @@ describe("SyncStream", () => {
     it("says nothing for a tab still settling the lead it took", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -682,7 +682,7 @@ describe("SyncStream", () => {
     it("says nothing before the page has mounted", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -694,7 +694,7 @@ describe("SyncStream", () => {
     it("names the place the client has been brought up to", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -704,7 +704,7 @@ describe("SyncStream", () => {
         cursor: "Nzc4LjA",
         model_digest: "a3f9c2",
         page: "MyApp.BoardPage",
-        policy_hash: "0123456789abcdef",
+        policy_digest: "0123456789abcdef",
         protocol_version: 1,
       });
     });
@@ -712,7 +712,7 @@ describe("SyncStream", () => {
     it("names no place for a client arriving with nothing", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -725,7 +725,7 @@ describe("SyncStream", () => {
     it("tells the group it starts over when it names no place", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -746,7 +746,7 @@ describe("SyncStream", () => {
     it("drops the stored rows when it names no place", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -760,7 +760,7 @@ describe("SyncStream", () => {
     it("keeps the stored rows when it names a place", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -775,7 +775,7 @@ describe("SyncStream", () => {
     it("tells the group nothing when it names a place", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -792,7 +792,7 @@ describe("SyncStream", () => {
     it("presents the replica identity the browser holds", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       Replica.adopt({id: "r1", token: "SFMyNTY.stated"});
@@ -808,7 +808,7 @@ describe("SyncStream", () => {
     it("presents neither half when the browser holds no identity", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -821,7 +821,7 @@ describe("SyncStream", () => {
     it("presents neither half for an id with no statement beside it", () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       Replica.adopt({id: "r1", token: null});
@@ -1047,7 +1047,7 @@ describe("SyncStream", () => {
     it("hands on nothing before this tab's stream has served it", () => {
       globalThis.Hologram.sync = {
         model: {},
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -1190,12 +1190,12 @@ describe("SyncStream", () => {
 
     it("hands on the rules a server handed this tab", () => {
       const frame = {
-        policy_hash: "fedcba9876543210",
+        policy_digest: "fedcba9876543210",
         protocol_version: 1,
         rules: {},
       };
 
-      globalThis.Hologram.sync = {model: {}, policyHash: "0123456789abcdef"};
+      globalThis.Hologram.sync = {model: {}, policyDigest: "0123456789abcdef"};
       SyncStream.rules = frame;
 
       assert.deepStrictEqual(SyncStream.rulesForGroup(), frame);
@@ -1208,12 +1208,12 @@ describe("SyncStream", () => {
 
       globalThis.Hologram.sync = {
         model: {"MyApp.Doc": {attributes: {id: "id"}, policy: {}}},
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
       assert.deepStrictEqual(SyncStream.rulesForGroup(), {
-        policy_hash: "0123456789abcdef",
+        policy_digest: "0123456789abcdef",
         protocol_version: 1,
         rules: {
           "MyApp.Doc": {
@@ -3009,7 +3009,7 @@ describe("SyncStream", () => {
 
     const envelope = () =>
       JSON.stringify({
-        policy_hash: "fedcba9876543210",
+        policy_digest: "fedcba9876543210",
         protocol_version: 1,
         rules: {
           [DOC]: {derived: {}, inverses: {}, operations: [], policy},
@@ -3028,7 +3028,7 @@ describe("SyncStream", () => {
             relationships: {},
           },
         },
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
       };
     });
 
@@ -3073,10 +3073,10 @@ describe("SyncStream", () => {
     });
 
     // So a reconnect greets as current and is not handed them again.
-    it("answers by the hash the rules go by from then on", () => {
+    it("answers by the digest the rules go by from then on", () => {
       eventSource.listeners.sync_rules({data: envelope()});
 
-      assert.equal(globalThis.Hologram.sync.policyHash, "fedcba9876543210");
+      assert.equal(globalThis.Hologram.sync.policyDigest, "fedcba9876543210");
     });
 
     // What a permission check answers can change with them, so the page is drawn again.
@@ -3431,7 +3431,7 @@ describe("SyncStream", () => {
         );
       };
 
-      for (const reason of ["policy_hash", "gap_too_large"]) {
+      for (const reason of ["policy_digest", "gap_too_large"]) {
         it(`shows no number and drops the held ones when a refill comes from another log (${reason})`, () => {
           holdFromFirstLog();
 
@@ -3729,7 +3729,7 @@ describe("SyncStream", () => {
       globalThis.Hologram.sync = {
         lazyTypes: ["MyApp.Product"],
         model: {},
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
       };
 
       const posting = sinon.stub(Tabs, "post");
@@ -3756,7 +3756,7 @@ describe("SyncStream", () => {
 
         eventSource.listeners.sync_rules({
           data: JSON.stringify({
-            policy_hash: "fedcba9876543210",
+            policy_digest: "fedcba9876543210",
             protocol_version: 1,
             rules: {},
           }),

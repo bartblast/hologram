@@ -599,7 +599,7 @@ describe("Sse", () => {
       setDataLayer();
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -1478,7 +1478,7 @@ describe("Sse", () => {
     it("greets with nothing and listens for no sync kind without a data layer", async () => {
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1505,7 +1505,7 @@ describe("Sse", () => {
       setDataLayer();
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1518,7 +1518,7 @@ describe("Sse", () => {
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_hash=0123456789abcdef",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef",
       );
     });
 
@@ -1528,7 +1528,7 @@ describe("Sse", () => {
       setDataLayer();
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1549,7 +1549,7 @@ describe("Sse", () => {
       setDataLayer();
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1572,7 +1572,7 @@ describe("Sse", () => {
       setDataLayer();
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1600,7 +1600,7 @@ describe("Sse", () => {
       globalThis.Hologram.sync = {
         model: {},
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1618,7 +1618,7 @@ describe("Sse", () => {
 
       sinon.assert.calledWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_hash=0123456789abcdef&cursor=Nzc4LjA",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef&cursor=Nzc4LjA",
       );
     });
 
@@ -2178,7 +2178,7 @@ describe("Sse", () => {
       // A build that ships the data layer carries its sync constants.
       globalThis.Hologram.sync = {
         modelDigest: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       setDataLayer();

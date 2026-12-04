@@ -23,9 +23,9 @@ defmodule Hologram.Sync.Handshake do
   @doc """
   Decides what a connection carrying the given greeting gets.
 
-  Answers `{:sync, page, cursor, policy_hash, stale_rules?, serving}` when the client can be served,
-  `{:reload, reason}` when its bundle disagrees with this build in a way it can't be served across,
-  and `:no_sync` when there is nothing to serve - which is
+  Answers `{:sync, page, cursor, policy_digest, stale_rules?, serving}` when the client can be
+  served, `{:reload, reason}` when its bundle disagrees with this build in a way it can't be served
+  across, and `:no_sync` when there is nothing to serve - which is
   either a client that said nothing about sync (what one built before any of this existed looks
   like) or a build with no data model at all. Both keep the realtime stream they already have.
 
@@ -41,8 +41,8 @@ defmodule Hologram.Sync.Handshake do
   the place it names can still be reached is a question about the log, and this is about the
   bundle.
 
-  `policy_hash` is the hash of the rules this build enforces (see `Hologram.Policy.hash/0`), read
-  once here so that whatever the client is served is judged by the rules it was compared with.
+  `policy_digest` is the digest of the rules this build enforces (see `Hologram.Policy.digest/0`),
+  read once here so that whatever the client is served is judged by the rules it was compared with.
   `stale_rules?` is whether the bundle was built with rules other than those - a deploy that
   changed only policies leaves the model digest as it was, so a client is served with them either
   way, and told the current ones beside its rows. A greeting naming no rules - a test client's,
@@ -105,15 +105,16 @@ defmodule Hologram.Sync.Handshake do
     StaleModelError -> :held
   end
 
-  defp stale_rules?(nil, _policy_hash), do: false
+  defp stale_rules?(nil, _policy_digest), do: false
 
-  defp stale_rules?(greeting_policy_hash, policy_hash), do: greeting_policy_hash != policy_hash
+  defp stale_rules?(greeting_policy_digest, policy_digest),
+    do: greeting_policy_digest != policy_digest
 
   defp sync(greeting, page) do
-    policy_hash = Policy.hash()
+    policy_digest = Policy.digest()
 
-    {:sync, page, greeting[:cursor], policy_hash,
-     stale_rules?(greeting[:policy_hash], policy_hash), %{lens: nil, types: nil}}
+    {:sync, page, greeting[:cursor], policy_digest,
+     stale_rules?(greeting[:policy_digest], policy_digest), %{lens: nil, types: nil}}
   end
 
   defp sync_model(greeting, page, current_digest, current_digest) do
@@ -135,7 +136,7 @@ defmodule Hologram.Sync.Handshake do
          :ok <- served_lazy_types(lens, greeting[:lazy_types], types) do
       serving = %{lens: lens, model_digest: lens.model_digest, types: types}
 
-      {:sync, page, greeting[:cursor], Policy.hash(), false, serving}
+      {:sync, page, greeting[:cursor], Policy.digest(), false, serving}
     else
       {:reload, :sync_mode} -> {:reload, :sync_mode}
       _unservable -> {:reload, :model_digest}

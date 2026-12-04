@@ -6,10 +6,10 @@ defmodule HologramSyncBenchmark.Cases.Deploy do
   # Run on the board's data or the tenants' data. Each step connects all its clients at the same
   # moment and times until the last of them holds its whole pot again.
   #
-  # The clients come back with no cursor, greeting with a policy hash that isn't the server's. A
+  # The clients come back with no cursor, greeting with a policy digest that isn't the server's. A
   # client whose cursor names other rules is told to start over and then filled exactly as one
   # with no cursor (`Hologram.Sync.Catchup.check/3` checks the rules before reading the log), so
-  # the server's cost is the same, and this doesn't depend on the cursor's format. The stale hash
+  # the server's cost is the same, and this doesn't depend on the cursor's format. The stale digest
   # is what makes the server send its rules, as after a real deploy. A real browser also greets
   # with its replica id and token, which costs the server one pooled query per client before the
   # session starts and one more per entity type its fill reads. These clients make no writes, so
@@ -28,8 +28,8 @@ defmodule HologramSyncBenchmark.Cases.Deploy do
   # around a few hundred.
   @counts [10, 100, 200, 500, 1_000, 5_000]
 
-  # Any hash other than the server's, as a bundle built before the deploy has.
-  @stale_policy_hash "rules-before-the-deploy"
+  # Any digest other than the server's, as a bundle built before the deploy has.
+  @stale_policy_digest "rules-before-the-deploy"
 
   @doc """
   Returns the deploy case on the given data, `:board` or `:tenants`, for the given options.
@@ -41,7 +41,8 @@ defmodule HologramSyncBenchmark.Cases.Deploy do
     %{
       burst: &Enum.max/1,
       check!: source.check!,
-      clients: "#{source.clients}, connecting all at once with a stale policy hash and no cursor",
+      clients:
+        "#{source.clients}, connecting all at once with a stale policy digest and no cursor",
       counts: source.counts,
       name: if(data == :board, do: "deploy", else: "deploy_tenants"),
       options: source.options,
@@ -133,7 +134,7 @@ defmodule HologramSyncBenchmark.Cases.Deploy do
     base =
       peer
       |> Clients.base_opts(page)
-      |> Keyword.put(:policy_hash, @stale_policy_hash)
+      |> Keyword.put(:policy_digest, @stale_policy_digest)
 
     clients =
       cookie_paths

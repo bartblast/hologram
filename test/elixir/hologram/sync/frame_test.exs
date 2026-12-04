@@ -781,7 +781,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_rules_envelope/3" do
     # The rules arrive rendered, so they are carried as JSON rather than as a string holding it.
-    test "wraps the rules and their hash in a sync_rules SSE event envelope" do
+    test "wraps the rules and their digest in a sync_rules SSE event envelope" do
       rules = ~s({"derived":{},"inverses":{},"policies":{}})
 
       assert "event: sync_rules\nid: 42\ndata: " <> data =
@@ -790,7 +790,7 @@ defmodule Hologram.Sync.FrameTest do
       assert String.ends_with?(data, "\n\n")
 
       assert Jason.decode!(data) == %{
-               "policy_hash" => "0123456789abcdef",
+               "policy_digest" => "0123456789abcdef",
                "protocol_version" => 5,
                "rules" => %{"derived" => %{}, "inverses" => %{}, "policies" => %{}}
              }

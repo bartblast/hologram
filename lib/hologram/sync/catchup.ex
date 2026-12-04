@@ -101,12 +101,12 @@ defmodule Hologram.Sync.Catchup do
   can move in between.
   """
   @spec check(term, String.t(), String.t(), non_neg_integer) :: :ok | {:full_resync, atom}
-  def check(cursor, policy_hash, types_hash, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash,
+  def check(cursor, policy_digest, types_digest, rebuild_seq) do
+    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_digest, cursor_types_digest,
           cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
-         :ok <- check_rules(cursor_policy_hash, policy_hash),
-         :ok <- check_types(cursor_types_hash, types_hash),
+         :ok <- check_rules(cursor_policy_digest, policy_digest),
+         :ok <- check_types(cursor_types_digest, types_digest),
          :ok <- check_retention(place, log_id) do
       limit = gap_limit()
 
@@ -121,9 +121,10 @@ defmodule Hologram.Sync.Catchup do
   @doc """
   Returns the effects written since the given cursor, in seq order and without their payloads (see
   `Hologram.DB.Oplog.read_after/2`) - or why everything must be sent again: a cursor judged under
-  rules other than the given policy hash's (see `Hologram.Policy.cursor_hash/0`), one filled with
-  entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/4`), and one
-  naming a rebuild before the given one (see `Hologram.Sync.Rebuild.seq/0`), among the reasons.
+  rules other than the given policy digest's (see `Hologram.Policy.cursor_digest/0`), one filled
+  with entity types other than the given types digest's (see `Hologram.Sync.Cursor.types_digest/4`),
+  and one naming a rebuild before the given one (see `Hologram.Sync.Rebuild.seq/0`), among the
+  reasons.
 
   What comes back names WHICH rows moved, never what they now hold - the values come from reading
   those rows as they stand. That is what makes the log safe to read as history: its order is not
@@ -142,12 +143,12 @@ defmodule Hologram.Sync.Catchup do
           String.t(),
           non_neg_integer
         ) :: {:ok, list(map)} | {:full_resync, atom}
-  def gap(cursor, _actor_user_id, policy_hash, types_hash, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash,
+  def gap(cursor, _actor_user_id, policy_digest, types_digest, rebuild_seq) do
+    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_digest, cursor_types_digest,
           cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
-         :ok <- check_rules(cursor_policy_hash, policy_hash),
-         :ok <- check_types(cursor_types_hash, types_hash),
+         :ok <- check_rules(cursor_policy_digest, policy_digest),
+         :ok <- check_types(cursor_types_digest, types_digest),
          :ok <- check_retention(place, log_id) do
       seq
       |> Oplog.read_after(gap_limit() + 1)
@@ -191,17 +192,17 @@ defmodule Hologram.Sync.Catchup do
   # protects nothing, and it would empty every returning client's pages on every deploy that
   # touches a rule. It is the same window a grant revoked under a connected client has, until the
   # round that takes its rows away.
-  defp check_rules(policy_hash, policy_hash), do: :ok
+  defp check_rules(policy_digest, policy_digest), do: :ok
 
-  defp check_rules(_cursor_policy_hash, _policy_hash), do: {:full_resync, :policy_hash}
+  defp check_rules(_cursor_policy_digest, _policy_digest), do: {:full_resync, :policy_digest}
 
   # A client filled before a deploy changed which types sync sends holds none of a type added since,
   # and nothing in the log says so - the rows were always there, the client was just never sent
   # them. Only filling it again does. The same goes for one filled under another model, whose rows a
-  # migration can have changed at rest (see `Hologram.Sync.Cursor.types_hash/4`).
-  defp check_types(types_hash, types_hash), do: :ok
+  # migration can have changed at rest (see `Hologram.Sync.Cursor.types_digest/4`).
+  defp check_types(types_digest, types_digest), do: :ok
 
-  defp check_types(_cursor_types_hash, _types_hash), do: {:full_resync, :synced_types}
+  defp check_types(_cursor_types_digest, _types_digest), do: {:full_resync, :synced_types}
 
   # The cursor came from a frame, so the entry it names was written, in the log it names. A log of
   # another id is one a dropped database was claimed again with, whose serials start over. And an

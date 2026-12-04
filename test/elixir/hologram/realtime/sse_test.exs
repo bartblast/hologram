@@ -417,7 +417,7 @@ defmodule Hologram.Realtime.SSETest do
                lazy_types: nil,
                model_digest: "a3f9c2",
                page: MyApp.BoardPage,
-               policy_hash: nil,
+               policy_digest: nil,
                protocol_version: 1,
                replica_id: nil,
                replica_token: nil,
@@ -462,9 +462,9 @@ defmodule Hologram.Realtime.SSETest do
     end
 
     test "reads the rules a bundle checking permissions was built with" do
-      conn = Plug.Test.conn(:get, sync_query_string("&policy_hash=0123456789abcdef"))
+      conn = Plug.Test.conn(:get, sync_query_string("&policy_digest=0123456789abcdef"))
 
-      assert greeting(conn).policy_hash == "0123456789abcdef"
+      assert greeting(conn).policy_digest == "0123456789abcdef"
     end
 
     # A change of identity starts syncing again from the same request, and a client this stream
@@ -472,10 +472,10 @@ defmodule Hologram.Realtime.SSETest do
     test "reads the rules this stream handed the client over the ones its bundle greeted with" do
       conn =
         :get
-        |> Plug.Test.conn(sync_query_string("&policy_hash=0123456789abcdef"))
-        |> Plug.Conn.assign(:hologram_sync_policy_hash, "fedcba9876543210")
+        |> Plug.Test.conn(sync_query_string("&policy_digest=0123456789abcdef"))
+        |> Plug.Conn.assign(:hologram_sync_policy_digest, "fedcba9876543210")
 
-      assert greeting(conn).policy_hash == "fedcba9876543210"
+      assert greeting(conn).policy_digest == "fedcba9876543210"
     end
 
     test "reads the replica a client presents" do
@@ -547,16 +547,16 @@ defmodule Hologram.Realtime.SSETest do
   end
 
   describe "sync_session_opts/4" do
-    @cursor_hash "0123456789abcdef0123456789abcdef"
-    @types_hash "00112233445566778899aabbccddeeff"
+    @cursor_digest "0123456789abcdef0123456789abcdef"
+    @types_digest "00112233445566778899aabbccddeeff"
 
     defp sync_start(cursor) do
       %{
         cursor: cursor,
-        cursor_hash: @cursor_hash,
+        cursor_digest: @cursor_digest,
         rebuild_seq: 4,
         rules: nil,
-        types_hash: @types_hash
+        types_digest: @types_digest
       }
     end
 
@@ -564,12 +564,12 @@ defmodule Hologram.Realtime.SSETest do
       %{applied_seq: 3, replica_id: nil}
     end
 
-    # What the places the session hands over are stamped with: the rules by the cursor hash.
-    test "hands the session the cursor and types hashes the start read decided" do
+    # What the places the session hands over are stamped with: the rules by the cursor digest.
+    test "hands the session the cursor and types digests the start read decided" do
       opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
 
-      assert opts[:types_hash] == @types_hash
-      assert opts[:policy_hash] == @cursor_hash
+      assert opts[:types_digest] == @types_digest
+      assert opts[:policy_digest] == @cursor_digest
     end
 
     test "hands the session the rebuild the start read decided" do
@@ -913,7 +913,7 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
-  describe "process_message/4 on {:sync_rules, policy_hash, rules}" do
+  describe "process_message/4 on {:sync_rules, policy_digest, rules}" do
     test "pushes a sync_rules SSE event" do
       conn = prepared_test_conn()
       send(self(), {:sync_rules, "0123456789abcdef", ~s({"policies":{}})})

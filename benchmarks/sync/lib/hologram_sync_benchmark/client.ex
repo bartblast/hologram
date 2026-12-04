@@ -40,7 +40,7 @@ defmodule HologramSyncBenchmark.Client do
   # characters travels with its quotes escaped.
   @cursor_prefix ~s("cursor":")
 
-  # The prefix, a transaction id of 20 digits, a sequence number of 19, two hashes of 32
+  # The prefix, a transaction id of 20 digits, a sequence number of 19, two digests of 32
   # characters, the three dots between them and the closing quote.
   @max_cursor_bytes 117
 
@@ -222,7 +222,7 @@ defmodule HologramSyncBenchmark.Client do
   @doc """
   Starts a client that hasn't connected yet.
 
-  `:policy_hash` is the hash of the rules the client's bundle was built with, absent for one
+  `:policy_digest` is the digest of the rules the client's bundle was built with, absent for one
   holding the current ones.
 
   `:replica` has the client greet with the replica identity its cookie page hands it, as a browser
@@ -648,7 +648,7 @@ defmodule HologramSyncBenchmark.Client do
   defp take_match(state, @rules_pattern, received_at) do
     %{
       state
-      | greeting: List.keydelete(state.greeting, :policy_hash, 0),
+      | greeting: List.keydelete(state.greeting, :policy_digest, 0),
         rules_at: state.rules_at || received_at
     }
   end
@@ -734,14 +734,14 @@ defmodule HologramSyncBenchmark.Client do
     end
   end
 
-  # A `:policy_hash` travels only when given: a client naming none is served as one holding the
+  # A `:policy_digest` travels only when given: a client naming none is served as one holding the
   # current rules, and one naming others is sent the server's.
   defp greeting(opts) do
     base = Enum.map([:model_digest, :page, :protocol_version], &{&1, Keyword.fetch!(opts, &1)})
 
-    case Keyword.get(opts, :policy_hash) do
+    case Keyword.get(opts, :policy_digest) do
       nil -> base
-      policy_hash -> [{:policy_hash, policy_hash} | base]
+      policy_digest -> [{:policy_digest, policy_digest} | base]
     end
   end
 

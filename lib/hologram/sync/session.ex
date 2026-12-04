@@ -127,23 +127,23 @@ defmodule Hologram.Sync.Session do
   round never tells, reads it here, and claims it as final once what it reads after holds it. It
   defaults to reading the node's published limit.
 
-  `:policy_hash` names the rules this session judges rows by, as a cursor names them (see
-  `Hologram.Policy.cursor_hash/0`), taken once where the session is started and stamped on every
+  `:policy_digest` names the rules this session judges rows by, as a cursor names them (see
+  `Hologram.Policy.cursor_digest/0`), taken once where the session is started and stamped on every
   place a frame hands over: a place is a claim about what the client holds, and what it holds is
   what these rules let it see. Taken once rather than read per frame, because the rules can change
   under a running session - a live reload does that - and a place stamped with the new rules would
   vouch for rows the old ones decided.
 
-  `:types_hash` is the hash of the entity types sync sends, those of them it sends lazily, whether
-  the browser checks permissions and the model the rows are read under (see
-  `Hologram.Sync.Cursor.types_hash/4`), taken where the session is started and stamped on every
-  place beside the policy hash, for the same reason: a client filled with other types holds none of
-  a type added since, and one filled under another model holds rows a migration may have changed
+  `:types_digest` is the digest of the entity types sync sends, those of them it sends lazily,
+  whether the browser checks permissions and the model the rows are read under (see
+  `Hologram.Sync.Cursor.types_digest/4`), taken where the session is started and stamped on every
+  place beside the policy digest, for the same reason: a client filled with other types holds none
+  of a type added since, and one filled under another model holds rows a migration may have changed
   since.
 
   `:rebuild_seq` is the number of the last rebuild of its local database the client has done (see
   `Hologram.Sync.Rebuild.seq/0`), 0 for none, taken where the session is started and stamped on
-  every place beside the types hash.
+  every place beside the types digest.
 
   `:replica_id` is the browser's own copy of the data, when the client presented one this stream
   could vouch for - it is what tells this session's frames which of the effects they carry are
@@ -282,7 +282,7 @@ defmodule Hologram.Sync.Session do
       # A returning client's frames claim no place until a chunk of its gap is told: until then it
       # is where it came back from. A first arrival's is the edge read before its fill.
       place: nil,
-      policy_hash: Keyword.fetch!(opts, :policy_hash),
+      policy_digest: Keyword.fetch!(opts, :policy_digest),
       pot: Pot.new(),
       # The lazy queries the client is subscribed to, by key.
       queries: %{},
@@ -309,7 +309,7 @@ defmodule Hologram.Sync.Session do
       token: token(),
       told_verdicts: %{},
       trust_edge: nil,
-      types_hash: Keyword.fetch!(opts, :types_hash),
+      types_digest: Keyword.fetch!(opts, :types_digest),
       unsent: nil,
       wake_dispatcher: Keyword.get(opts, :wake_dispatcher, &wake_node_dispatcher/0)
     }
@@ -1686,8 +1686,8 @@ defmodule Hologram.Sync.Session do
         Cursor.encode(
           place,
           state.log_id,
-          state.policy_hash,
-          state.types_hash,
+          state.policy_digest,
+          state.types_digest,
           state.rebuild_seq
         )
 

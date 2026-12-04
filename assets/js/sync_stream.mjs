@@ -131,7 +131,7 @@ export default class SyncStream {
     };
 
     // The rules this client holds, which are the bundle's until a server hands it others.
-    greeting.policy_hash = sync.policyHash;
+    greeting.policy_digest = sync.policyDigest;
 
     // The entity types this bundle reads rows of. A server of the same model serves its own list,
     // which a deploy changing only rules can widen past these. One running another model can't
@@ -585,7 +585,7 @@ export default class SyncStream {
           // which repairs what the server sent, and those of a place that can't be read, since the
           // server can't tell whether either happened since.
           if (
-            frame.reason === "policy_hash" ||
+            frame.reason === "policy_digest" ||
             frame.reason === "cursor" ||
             frame.reason === "rebuild"
           ) {
@@ -602,7 +602,7 @@ export default class SyncStream {
 
       // The rules the server enforces, handed over because this bundle was built with others, on a
       // deploy that changed only policies: taken in place, so permission checks answer by them from
-      // the next render, without throwing away what the person was doing. The hash they go by is
+      // the next render, without throwing away what the person was doing. The digest they go by is
       // what this client greets with from then on.
       case "sync_rules":
         $.rules = frame;
@@ -612,7 +612,7 @@ export default class SyncStream {
         // Rules can bring a type this bundle never carried, whose rows can arrive with them.
         defineStructFunctions();
 
-        globalThis.Hologram.sync.policyHash = frame.policy_hash;
+        globalThis.Hologram.sync.policyDigest = frame.policy_digest;
 
         $.scheduleRender();
 
@@ -815,7 +815,7 @@ export default class SyncStream {
     const sync = globalThis.Hologram.sync;
 
     return {
-      policy_hash: sync.policyHash,
+      policy_digest: sync.policyDigest,
       protocol_version: sync.protocolVersion,
       rules: Model.serializedEntries(),
     };

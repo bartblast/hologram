@@ -1217,7 +1217,7 @@ export default class Tabs {
     // bundle answers by others takes those - a page served by a node still on the old build, say.
     if (
       message.rules &&
-      message.rules.policy_hash !== globalThis.Hologram.sync?.policyHash
+      message.rules.policy_digest !== globalThis.Hologram.sync?.policyDigest
     ) {
       SyncStream.receiveFrame("sync_rules", message.rules);
     }

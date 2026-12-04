@@ -755,8 +755,8 @@ defmodule Hologram.ControllerTest do
       %{
         state
         | pass: %{
-            cursor_hash_checked?: false,
-            cursor_hash_moved?: false,
+            cursor_digest_checked?: false,
+            cursor_digest_moved?: false,
             hold: nil,
             ref: pass_ref,
             registries_reloaded?: true
@@ -5426,8 +5426,8 @@ defmodule Hologram.ControllerTest do
         %{
           state
           | pass: %{
-              cursor_hash_checked?: false,
-              cursor_hash_moved?: false,
+              cursor_digest_checked?: false,
+              cursor_digest_moved?: false,
               hold: nil,
               ref: pass_ref,
               registries_reloaded?: true

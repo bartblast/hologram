@@ -64,9 +64,9 @@ defmodule Hologram.Test.SyncClientTest do
     end
 
     test "names the rules a bundle checking permissions was built with" do
-      params = greeting_params(page: "MyApp.BoardPage", policy_hash: "0123456789abcdef")
+      params = greeting_params(page: "MyApp.BoardPage", policy_digest: "0123456789abcdef")
 
-      assert params[:policy_hash] == "0123456789abcdef"
+      assert params[:policy_digest] == "0123456789abcdef"
     end
 
     test "names the entity types a bundle reads rows of, joined as the browser joins them" do

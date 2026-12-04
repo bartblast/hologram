@@ -6159,7 +6159,7 @@ describe("DataLayer", () => {
           },
         },
         modelDigest: "model-a",
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 7,
       };
 

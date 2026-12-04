@@ -12,11 +12,11 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
   alias Hologram.Sync.Cursor
 
   @entity_id "02y1zRviSAYGVwSyzxs4q7"
-  @policy_hash "0123456789abcdef0123456789abcdef"
-  @types_hash "00112233445566778899aabbccddeeff"
+  @policy_digest "0123456789abcdef0123456789abcdef"
+  @types_digest "00112233445566778899aabbccddeeff"
 
   defp cursor(place) do
-    Cursor.encode(place, Oplog.log_id(), @policy_hash, @types_hash, 0)
+    Cursor.encode(place, Oplog.log_id(), @policy_digest, @types_digest, 0)
   end
 
   defp seed(tx) do
@@ -48,7 +48,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
       place = seed_gap(1)
 
-      assert check(cursor(place), @policy_hash, @types_hash, 0) == :ok
+      assert check(cursor(place), @policy_digest, @types_digest, 0) == :ok
     end
 
     test "sends everything again when the gap is over the limit set" do
@@ -56,7 +56,8 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
       place = seed_gap(2)
 
-      assert check(cursor(place), @policy_hash, @types_hash, 0) == {:full_resync, :gap_too_large}
+      assert check(cursor(place), @policy_digest, @types_digest, 0) ==
+               {:full_resync, :gap_too_large}
     end
   end
 
@@ -66,7 +67,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
       place = seed_gap(1)
 
-      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_hash, @types_hash, 0)
+      assert {:ok, [effect]} = gap(cursor(place), nil, @policy_digest, @types_digest, 0)
       assert effect.tx == 201
     end
 
@@ -75,7 +76,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
       place = seed_gap(2)
 
-      assert gap(cursor(place), nil, @policy_hash, @types_hash, 0) ==
+      assert gap(cursor(place), nil, @policy_digest, @types_digest, 0) ==
                {:full_resync, :gap_too_large}
     end
   end

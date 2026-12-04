@@ -365,18 +365,18 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Builds the SSE event-stream chunk handing a client the rules this build enforces, rendered (see
-  `Hologram.Compiler.render_rules/1`), with the hash they go by.
+  `Hologram.Compiler.render_rules/1`), with the digest they go by.
 
   Sent to a client whose bundle was built with other rules but the same model - a deploy that
   changed only policies - so it answers permission checks the way the server does from its next
-  render, without reloading. The hash is what the client greets with from then on, so a reconnect
+  render, without reloading. The digest is what the client greets with from then on, so a reconnect
   is not sent them again. The rules are spliced in as rendered rather than encoded again: they are
   JSON already, cached once for every client a deploy sends back.
   """
   @spec encode_rules_envelope(integer, String.t(), String.t()) :: String.t()
-  def encode_rules_envelope(id, policy_hash, rules) do
+  def encode_rules_envelope(id, policy_digest, rules) do
     payload = %{
-      policy_hash: policy_hash,
+      policy_digest: policy_digest,
       protocol_version: @protocol_version,
       rules: Jason.Fragment.new(rules)
     }
