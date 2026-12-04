@@ -792,7 +792,9 @@ defmodule Hologram.Migration.Diff do
         if field == :id and made_only?(link, move.target, replayed, current), do: link
       end)
 
-    if link != nil and readable?(link), do: {:most_common, move.target, link, name}
+    # The filter names the link's field, which can't be written for a link named with ? or !.
+    if link != nil and readable?(link) and not String.ends_with?("#{link}", ["?", "!"]),
+      do: {:most_common, move.target, link, name}
   end
 
   # What old_clients_get can be on the delete, or [] when it isn't for it. Old tabs reload when the

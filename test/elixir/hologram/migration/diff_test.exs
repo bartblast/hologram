@@ -1558,6 +1558,13 @@ defmodule Hologram.Migration.DiffTest do
                city: [{:most_common, MyApp.Address, :trip, :city}, :value, nil],
                code: [:value]
              ]
+
+      # No filter can name the field of such a link.
+      for name <- [:trip?, :trip!] do
+        unnamable = Map.put(address, :relationships, [{name, MyApp.Trip, []}])
+
+        assert values.(unnamable, %{}) == [city: [:value, nil], code: [:value]]
+      end
     end
 
     test "reads a moved attribute for old tabs in the question about one that could be a rename" do
