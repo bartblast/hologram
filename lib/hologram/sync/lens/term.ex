@@ -341,14 +341,14 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   # An atom is an enum value or a boolean, and the lens knows values of enum attributes alone, so any
-  # other attribute's value comes back as it is. A derived field's value can come from any enum (see
-  # `Hologram.Sync.Lens.changed_enum_value?/2`).
+  # other attribute's value comes back as it is. A derived enum's value can come from any enum (see
+  # `Hologram.Sync.Lens.changed_enum_value?/2`), while a derived boolean's is no enum value.
   defp old_value(lens, entity_type, name, value) when is_atom(value) and value != nil do
     cond do
       not Derived.declared?(entity_type, name) ->
         known(old_enum_value(lens, entity_type, name, value))
 
-      Lens.changed_enum_value?(lens, value) ->
+      enum_values({entity_type, name}) != [] and Lens.changed_enum_value?(lens, value) ->
         throw(:new_since)
 
       true ->

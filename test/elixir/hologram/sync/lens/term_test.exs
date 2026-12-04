@@ -628,6 +628,15 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert refused?(sort(Task, position: :asc, status: :desc), [@add_done_as_open])
     end
 
+    test "leaves a derived boolean compared with a value name of an enum it isn't computed from" do
+      ops = [%{@add_done_as_open | value: false}]
+
+      for value <- [true, false] do
+        refute refused?(filter(Task, noted? == ^value), ops)
+        assert refused?(filter(Task, open? == ^value), ops)
+      end
+    end
+
     test "refuses a derived field compared with either value" do
       assert refused?(filter(Task, stage == :done), [@add_done_as_open])
       assert refused?(filter(Task, stage == :open), [@add_done_as_open])
