@@ -1094,7 +1094,9 @@ defmodule Hologram.Migration.Generator do
 
     entries =
       for {value, outcome} <- [
-            {:value, "and get this, a constant or an expression over the row's other fields"},
+            {:value,
+             "and get this, a constant or an expression over the row's other fields, with the rows " <>
+               "it has no value for hidden from them if it was required"},
             {nil, "and see it as empty, for a member that was optional"},
             {[], "and see none, for a to-many"}
           ],
@@ -1114,7 +1116,7 @@ defmodule Hologram.Migration.Generator do
 
   defp old_value_outcome(_kind, :value) do
     "and get this, a constant or an expression over the row's other fields, those added above " <>
-      "this line included"
+      "this line included, with the rows it has no value for hidden from them if it was required"
   end
 
   defp old_value_outcome(_kind, nil) do
