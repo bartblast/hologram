@@ -61,7 +61,7 @@ defmodule Hologram.Runtime.Cookie do
   @doc """
   Encodes a term into a Base64-encoded string with a Hologram-specific prefix.
 
-  The term is first converted to binary using Erlang's term_to_binary/1, then
+  The term is first converted to binary using Erlang's term_to_binary/2, then
   Base64-encoded without padding, and finally prefixed with "%H" to identify
   it as a Hologram-encoded cookie value. The "%H" prefix is invalid in URL
   encoding, ensuring clear distinction from other cookie formats.
@@ -77,7 +77,7 @@ defmodule Hologram.Runtime.Cookie do
   @spec encode(term()) :: String.t()
   def encode(value) do
     value
-    |> :erlang.term_to_binary()
+    |> :erlang.term_to_binary(minor_version: 2)
     |> Base.encode64(padding: false)
     |> StringUtils.prepend("%H")
   end

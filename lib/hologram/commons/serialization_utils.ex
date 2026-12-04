@@ -26,6 +26,6 @@ defmodule Hologram.Commons.SerializationUtils do
   """
   @spec serialize(term) :: binary
   def serialize(term) do
-    :erlang.term_to_binary(term)
+    :erlang.term_to_binary(term, minor_version: 2)
   end
 end

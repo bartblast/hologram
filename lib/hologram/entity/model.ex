@@ -94,8 +94,10 @@ defmodule Hologram.Entity.Model do
   """
   @spec digest(%{atom => any}) :: String.t()
   def digest(model) do
+    # The minor version keeps the digest the same on every Erlang version. A digest that changes makes
+    # every browser download its data again.
     model
-    |> :erlang.term_to_binary([:deterministic])
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
     |> CryptographicUtils.short_digest(@digest_bytes)
   end
 
