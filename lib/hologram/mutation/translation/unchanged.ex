@@ -151,8 +151,8 @@ defmodule Hologram.Mutation.Translation.Unchanged do
 
   defp row_key(_malformed), do: nil
 
-  # An update marked same_call is no write a client sends, so it's left for the parse to refuse.
-  defp sets_fields?(%{"same_call" => true}), do: false
+  # An update with a same_call marker is no write a client sends, so it's left for the parse to refuse.
+  defp sets_fields?(%{"same_call" => marker}) when marker != nil, do: false
 
   defp sets_fields?(%{"op" => "update", "type" => label, "id" => id, "data" => %{} = data})
        when is_binary(label) and data != %{},
