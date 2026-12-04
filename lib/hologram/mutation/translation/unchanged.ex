@@ -31,11 +31,11 @@ defmodule Hologram.Mutation.Translation.Unchanged do
   nothing, for the parse to refuse. Has to be called outside a transaction.
   """
   @spec find(map, Entity.id() | nil) :: %{String.t() => list(String.t())}
-  def find(%{"model_hash" => model_hash, "writes" => entries}, actor_id)
-      when is_binary(model_hash) and is_list(entries) do
+  def find(%{"model_digest" => model_digest, "writes" => entries}, actor_id)
+      when is_binary(model_digest) and is_list(entries) do
     # Most batches need no lens.
     with true <- Enum.any?(entries, &sets_fields?/1),
-         {:ok, lens} <- Lens.for_hash(model_hash) do
+         {:ok, lens} <- Lens.for_digest(model_digest) do
       writes =
         entries
         |> Enum.with_index()

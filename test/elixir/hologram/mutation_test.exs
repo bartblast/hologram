@@ -185,7 +185,7 @@ defmodule Hologram.MutationTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
-      "model_hash" => Keyword.get(opts, :model_hash, Model.hash()),
+      "model_digest" => Keyword.get(opts, :model_digest, Model.digest()),
       "seq" => Keyword.get(opts, :seq, 1),
       "writes" => writes
     }
@@ -3687,47 +3687,47 @@ defmodule Hologram.MutationTest do
       assert record(replica_id, 1) == nil
     end
 
-    test "names the log the answer is sent under" do
+    test "names the digest of the sync tokens the answer is sent under" do
       batch = envelope([public_write(Entity.generate_id())])
 
-      assert {:ok, %{"status" => "confirmed", "log_id" => "log-1"}} =
-               FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+      assert {:ok, %{"status" => "confirmed", "sync_tokens_digest" => "digest-1"}} =
+               FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server()) end)
     end
 
-    test "names the log a replay is sent under, not the one the batch landed under" do
+    test "names the digest of the sync tokens a replay is sent under, not the one the batch landed under" do
       %{holder: holder, write: write} = repeated_grant()
       batch = envelope([write])
 
-      assert {:ok, %{"log_id" => "log-1", "kept" => kept}} =
-               FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server(holder.id)) end)
+      assert {:ok, %{"sync_tokens_digest" => "digest-1", "kept" => kept}} =
+               FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server(holder.id)) end)
 
-      assert {:ok, %{"log_id" => "log-2", "kept" => ^kept}} =
-               FinalSeq.with_pinned(4_216, "log-2", fn -> run(batch, server(holder.id)) end)
+      assert {:ok, %{"sync_tokens_digest" => "digest-2", "kept" => ^kept}} =
+               FinalSeq.with_pinned(4_216, "digest-2", fn -> run(batch, server(holder.id)) end)
     end
 
-    test "names no log in an answer sent while none is known, whatever log the batch landed under" do
+    test "names no digest of the sync tokens in an answer sent while none is known, whatever the batch landed under" do
       batch = envelope([public_write(Entity.generate_id())])
 
-      FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+      FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server()) end)
 
       assert run(batch, server()) ==
                {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
     end
 
-    test "names no log in a refusal" do
-      raw = %{envelope([public_write(Entity.generate_id())]) | "model_hash" => "stale"}
+    test "names no digest of the sync tokens in a refusal" do
+      raw = %{envelope([public_write(Entity.generate_id())]) | "model_digest" => "stale"}
 
       assert {:ok, %{"status" => "rejected"} = answer} =
-               FinalSeq.with_pinned(4_216, "log-1", fn -> run(raw, server()) end)
+               FinalSeq.with_pinned(4_216, "digest-1", fn -> run(raw, server()) end)
 
-      refute Map.has_key?(answer, "log_id")
+      refute Map.has_key?(answer, "sync_tokens_digest")
     end
 
-    test "records no log id" do
+    test "records no digest of the sync tokens" do
       replica_id = Entity.generate_id()
       batch = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
-      FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+      FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server()) end)
 
       assert record(replica_id, 1).result ==
                %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
@@ -3875,7 +3875,7 @@ defmodule Hologram.MutationTest do
       replica_id = Entity.generate_id()
       write = create_write(Module2, id, %{"c" => "x"})
 
-      raw = envelope([write], replica_id: replica_id, model_hash: "other")
+      raw = envelope([write], replica_id: replica_id, model_digest: "other")
 
       assert run(raw, server()) == rejected(nil, :stale_build)
 
@@ -3888,9 +3888,9 @@ defmodule Hologram.MutationTest do
                {:invalid, "writes must be a list"}
     end
 
-    test "answers an envelope carrying no model hash with what is wrong" do
-      assert run(%{envelope([]) | "model_hash" => 1}, server()) ==
-               {:invalid, "model_hash must be a string"}
+    test "answers an envelope carrying no model digest with what is wrong" do
+      assert run(%{envelope([]) | "model_digest" => 1}, server()) ==
+               {:invalid, "model_digest must be a string"}
     end
   end
 end

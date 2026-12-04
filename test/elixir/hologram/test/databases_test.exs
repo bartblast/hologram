@@ -1218,7 +1218,7 @@ defmodule Hologram.Test.DatabasesTest do
       second = lease()
 
       assert second.database == run.database <> "_run_0123abcd_s2"
-      assert within(second, fn -> Oplog.log_id() end)
+      assert within(second, fn -> Oplog.sync_tokens_digest() end)
     end
   end
 
@@ -1830,7 +1830,7 @@ defmodule Hologram.Test.DatabasesTest do
                [[role]]
 
       write(first, "x")
-      log_id = within(first, fn -> Oplog.log_id() end)
+      sync_tokens_digest = within(first, fn -> Oplog.sync_tokens_digest() end)
 
       release_and_reset(databases, self())
 
@@ -1838,7 +1838,7 @@ defmodule Hologram.Test.DatabasesTest do
 
       assert second.database == first.database
       assert within(second, fn -> count(table(Module2)) end) == 0
-      assert within(second, fn -> Oplog.log_id() end) != log_id
+      assert within(second, fn -> Oplog.sync_tokens_digest() end) != sync_tokens_digest
     end
 
     test "leases sandboxes", %{role: role, run: run} do

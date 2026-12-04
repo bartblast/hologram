@@ -857,7 +857,7 @@ export default class Batches {
 
           SyncStream.buildRefused = true;
 
-          const frame = {reason: "model_hash"};
+          const frame = {reason: "model_digest"};
 
           SyncStream.receiveFrame("sync_reload", frame);
           SyncStream.tell("sync_reload", frame);
@@ -1139,7 +1139,7 @@ export default class Batches {
         dropped: answer.dropped,
         fillPending:
           SyncStream.syncCursor === null && !LocalDatabase.isAllSynced(),
-        logId: answer.log_id,
+        syncTokensDigest: answer.sync_tokens_digest,
       });
     } else {
       Batches.#reject(batch, answer);

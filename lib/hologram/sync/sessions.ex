@@ -20,7 +20,7 @@ defmodule Hologram.Sync.Sessions do
   alias Hologram.Policy.Edges
 
   @typedoc """
-  What a tab built against an older data model is given values read from: the hash of the current
+  What a tab built against an older data model is given values read from: the digest of the current
   model its lens leads to, and the related rows the values are computed from (see
   `Hologram.Sync.Lens.related_paths/1`). It's nil for a tab given no such value, and for a current
   one: a change of a row is all either has to hear of.

@@ -155,8 +155,8 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
-  Keeps the cell and the log id the instance with the given id publishes its final limit with (see
-  `Hologram.Sync.FinalSeq`).
+  Keeps the cell and the digest of the sync tokens the instance with the given id publishes its
+  final limit with (see `Hologram.Sync.FinalSeq`).
   """
   @spec put_final_seq(String.t(), {:atomics.atomics_ref(), String.t() | nil}) :: :ok
   def put_final_seq(instance_id, published) do

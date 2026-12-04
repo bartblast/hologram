@@ -331,7 +331,7 @@ defmodule Hologram.Controller do
       # doesn't send.
       client_identity = %{
         identity_tag: Map.get(payload, :identity_tag),
-        model_hash: Map.get(payload, :model_hash)
+        model_digest: Map.get(payload, :model_digest)
       }
 
       if caller_owns_instance_id?(conn, instance_id) do
@@ -1604,14 +1604,14 @@ defmodule Hologram.Controller do
       identityTag: identity_tag
     }
 
-    {user_rows, log_id} =
+    {user_rows, sync_tokens_digest} =
       Renderer.try_session_user_rows(user_id, fn ->
-        client_identity.model_hash == Model.hash()
+        client_identity.model_digest == Model.digest()
       end)
 
     identity_with_row =
       if user_rows do
-        Map.merge(identity, %{logId: log_id, userRow: user_rows})
+        Map.merge(identity, %{syncTokensDigest: sync_tokens_digest, userRow: user_rows})
       else
         identity
       end
@@ -1664,9 +1664,9 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user, the rows the render read, the point it read them at, the id of the log the
-  # point is from and the node's rebuild seq are plain JSON, which the data layer reads as it is, so
-  # they are nested as they are rather than serialized as terms.
+  # The acting user, the rows the render read, the point it read them at, the digest of the sync
+  # tokens the point was worked out under and the node's rebuild seq are plain JSON, which the data
+  # layer reads as it is, so they are nested as they are rather than serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.owner_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -1700,10 +1700,10 @@ defmodule Hologram.Controller do
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
       syncLazyKeys: mount_data.sync_lazy_keys,
-      syncLogId: mount_data.sync_log_id,
       syncPoint: mount_data.sync_point,
       syncRebuildSeq: mount_data.sync_rebuild_seq,
-      syncRows: mount_data.sync_rows
+      syncRows: mount_data.sync_rows,
+      syncTokensDigest: mount_data.sync_tokens_digest
     }
 
     fields

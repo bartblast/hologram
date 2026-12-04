@@ -143,7 +143,7 @@ defmodule Hologram.Runtime.Serializer do
   defp serialize_reference(reference) do
     {node_str, creation, id_words} =
       reference
-      |> :erlang.term_to_binary()
+      |> :erlang.term_to_binary(minor_version: 2)
       |> Encoder.parse_reference_binary()
 
     serialized_node = serialize_string("j#{node_str}")

@@ -369,9 +369,9 @@ defmodule HologramSyncTests.Consistency.Run do
 
   defp gap_too_large?(%{cursor: cursor}) when is_binary(cursor) do
     case Cursor.decode(cursor) do
-      {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} ->
+      {:ok, {seq, _tx, _at}, _sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} ->
         limit = Catchup.gap_limit()
-        {count, _other_model?} = Oplog.count_after(seq, limit + 1, EntityModel.hash())
+        {count, _other_model?} = Oplog.count_after(seq, limit + 1, EntityModel.digest())
 
         count > limit
 

@@ -8,6 +8,8 @@ defmodule Hologram.Runtime.ReplicaIdentity do
   # encrypted: it is a statement rather than a secret, and presenting it proves nothing without
   # the session it names.
 
+  alias Hologram.Commons.CryptographicUtils
+
   @salt "hologram replica identity"
 
   @type subject :: {:session, String.t()} | {:user, term}
@@ -27,7 +29,7 @@ defmodule Hologram.Runtime.ReplicaIdentity do
   """
   @spec issue_for(String.t(), subject) :: String.t()
   def issue_for(replica_id, subject) do
-    Phoenix.Token.sign(Hologram.secret_key_base(), @salt, {replica_id, subject})
+    CryptographicUtils.sign_token(Hologram.secret_key_base(), @salt, {replica_id, subject})
   end
 
   @doc """

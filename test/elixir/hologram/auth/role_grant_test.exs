@@ -315,8 +315,8 @@ defmodule Hologram.Auth.RoleGrantTest do
              }
     end
 
-    # The fixed shape is what the model term carries and the model hash covers, so a field the
-    # struct gains without it would be a store column no hash change announces.
+    # The fixed shape is what the model term carries and the model digest covers, so a field the
+    # struct gains without it would be a store column no digest change announces.
     test "defines, beyond the metadata and the system attributes, exactly the fixed shape's fields" do
       %{attributes: attributes, relationships: relationships} = RoleGrant.fixed_shape()
 

@@ -54,7 +54,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
   defp translate(raw, steps), do: translate(raw, steps, nil)
 
-  defp batch(writes), do: %{"model_hash" => "0ld", "seq" => 1, "writes" => writes}
+  defp batch(writes), do: %{"model_digest" => "0ld", "seq" => 1, "writes" => writes}
 
   defp update(data, opts \\ []) do
     %{
@@ -128,7 +128,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert translated["deltas"] == %{"phase" => 1}
     assert translated["based_on"] == %{"phase" => 3}
     assert translated["stamp"] == 5
-    assert raw["model_hash"] == "0ld"
+    assert raw["model_digest"] == "0ld"
 
     assert info == %{
              filled: %{},
@@ -4773,7 +4773,7 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "passes a malformed batch through for the parse to refuse" do
-    raw = %{"model_hash" => "0ld", "writes" => "nope"}
+    raw = %{"model_digest" => "0ld", "writes" => "nope"}
 
     assert translate(raw, steps([@rename_stage])) ==
              {:ok, raw,

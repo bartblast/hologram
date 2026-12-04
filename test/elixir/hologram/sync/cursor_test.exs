@@ -6,65 +6,84 @@ defmodule Hologram.Sync.CursorTest do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module3
 
-  @policy_hash "0123456789abcdef0123456789abcdef"
-  @types_hash "fedcba9876543210fedcba9876543210"
-  @log_id "00112233445566778899aabbccddeeff"
-  @other_log_id "ffeeddccbbaa99887766554433221100"
+  @policy_digest "0123456789abcdef0123456789abcdef"
+  @types_digest "fedcba9876543210fedcba9876543210"
+  @sync_tokens_digest "00112233445566778899aabbccddeeff"
+  @other_sync_tokens_digest "ffeeddccbbaa99887766554433221100"
 
   # What follows a place in a cursor.
-  @rest "#{@log_id}.#{@policy_hash}.#{@types_hash}"
+  @rest "#{@sync_tokens_digest}.#{@policy_digest}.#{@types_digest}"
 
   describe "encode/5" do
-    test "names a place in the given log under the given rules and types, and no rebuild when there was none" do
-      assert encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
-               "1234.56.789.#{@log_id}.#{@policy_hash}.#{@types_hash}"
+    test "names a place under the given sync tokens, rules and types, and no rebuild when there was none" do
+      assert encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0) ==
+               "1234.56.789.#{@sync_tokens_digest}.#{@policy_digest}.#{@types_digest}"
     end
 
     test "names different places differently" do
-      cursor = encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0)
+      cursor = encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0)
 
-      refute cursor == encode({1_235, 56, 789}, @log_id, @policy_hash, @types_hash, 0)
-      refute cursor == encode({1_234, 57, 789}, @log_id, @policy_hash, @types_hash, 0)
-      refute cursor == encode({1_234, 56, 790}, @log_id, @policy_hash, @types_hash, 0)
+      refute cursor ==
+               encode({1_235, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0)
+
+      refute cursor ==
+               encode({1_234, 57, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0)
+
+      refute cursor ==
+               encode({1_234, 56, 790}, @sync_tokens_digest, @policy_digest, @types_digest, 0)
     end
 
-    test "names one place in another log differently" do
-      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
-               encode({1_234, 56, 789}, @other_log_id, @policy_hash, @types_hash, 0)
+    test "names one place under other sync tokens differently" do
+      refute encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0) ==
+               encode(
+                 {1_234, 56, 789},
+                 @other_sync_tokens_digest,
+                 @policy_digest,
+                 @types_digest,
+                 0
+               )
     end
 
     test "names one place under different rules differently" do
-      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
-               encode({1_234, 56, 789}, @log_id, "fedcba9876543210", @types_hash, 0)
+      refute encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0) ==
+               encode({1_234, 56, 789}, @sync_tokens_digest, "fedcba9876543210", @types_digest, 0)
     end
 
     test "names one place with different types differently" do
-      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
-               encode({1_234, 56, 789}, @log_id, @policy_hash, "0123456789abcdef", 0)
+      refute encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0) ==
+               encode(
+                 {1_234, 56, 789},
+                 @sync_tokens_digest,
+                 @policy_digest,
+                 "0123456789abcdef",
+                 0
+               )
     end
 
     test "names the rebuild last, when there was one" do
-      assert encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 12) ==
+      assert encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 12) ==
                "1234.56.789.#{@rest}.12"
     end
   end
 
   describe "decode/1" do
-    test "returns the place a cursor names, its log, the rules it was judged under and its types" do
-      assert decode(encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0)) ==
-               {:ok, {1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0}
+    test "returns the place a cursor names, its sync tokens, the rules it was judged under and its types" do
+      assert decode(
+               encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0)
+             ) ==
+               {:ok, {1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0}
     end
 
     test "returns the place before the first entry" do
-      assert decode(encode({0, 0, 0}, @log_id, @policy_hash, @types_hash, 0)) ==
-               {:ok, {0, 0, 0}, @log_id, @policy_hash, @types_hash, 0}
+      assert decode(encode({0, 0, 0}, @sync_tokens_digest, @policy_digest, @types_digest, 0)) ==
+               {:ok, {0, 0, 0}, @sync_tokens_digest, @policy_digest, @types_digest, 0}
     end
 
     test "returns the place a transaction id far beyond 32 bits names" do
       tx = 9_000_000_000
 
-      assert decode(encode({1, tx, 789}, @log_id, @policy_hash, @types_hash, 0)) ==
-               {:ok, {1, tx, 789}, @log_id, @policy_hash, @types_hash, 0}
+      assert decode(encode({1, tx, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0)) ==
+               {:ok, {1, tx, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0}
     end
 
     test "refuses a cursor that is not a place at all" do
@@ -100,7 +119,8 @@ defmodule Hologram.Sync.CursorTest do
       assert decode(topmost) ==
                {:ok,
                 {9_223_372_036_854_775_807, 18_446_744_073_709_551_615,
-                 9_223_372_036_854_775_807}, @log_id, @policy_hash, @types_hash, 0}
+                 9_223_372_036_854_775_807}, @sync_tokens_digest, @policy_digest, @types_digest,
+                0}
     end
 
     test "refuses a cursor holding a number with something after it" do
@@ -109,49 +129,57 @@ defmodule Hologram.Sync.CursorTest do
       assert decode("1.2.3x.#{@rest}") == :error
     end
 
-    # What a cursor written before cursors named their log looks like.
+    # What a cursor written before cursors named the sync tokens looks like.
     test "refuses a cursor naming a place by transaction" do
-      assert decode("1.2.#{@policy_hash}.#{@types_hash}") == :error
+      assert decode("1.2.#{@policy_digest}.#{@types_digest}") == :error
     end
 
-    test "refuses a cursor naming no log, or one that isn't 32 lowercase hex digits" do
-      assert decode("1.2.3..#{@policy_hash}.#{@types_hash}") == :error
-      assert decode("1.2.3.abc.#{@policy_hash}.#{@types_hash}") == :error
-      assert decode("1.2.3.#{String.upcase(@log_id)}.#{@policy_hash}.#{@types_hash}") == :error
+    test "refuses a cursor naming no sync tokens, or a digest of them that isn't 32 lowercase hex digits" do
+      assert decode("1.2.3..#{@policy_digest}.#{@types_digest}") == :error
+      assert decode("1.2.3.abc.#{@policy_digest}.#{@types_digest}") == :error
+
+      assert decode(
+               "1.2.3.#{String.upcase(@sync_tokens_digest)}.#{@policy_digest}.#{@types_digest}"
+             ) ==
+               :error
     end
 
     test "refuses a cursor naming no rules or no types" do
-      assert decode("1.2.3.#{@log_id}") == :error
-      assert decode("1.2.3.#{@log_id}.#{@policy_hash}") == :error
+      assert decode("1.2.3.#{@sync_tokens_digest}") == :error
+      assert decode("1.2.3.#{@sync_tokens_digest}.#{@policy_digest}") == :error
     end
 
     test "refuses a cursor naming empty rules or types" do
-      assert decode("1.2.3.#{@log_id}..#{@types_hash}") == :error
-      assert decode("1.2.3.#{@log_id}.#{@policy_hash}.") == :error
+      assert decode("1.2.3.#{@sync_tokens_digest}..#{@types_digest}") == :error
+      assert decode("1.2.3.#{@sync_tokens_digest}.#{@policy_digest}.") == :error
     end
 
-    test "refuses a cursor naming rules or types that are not a hash" do
-      assert decode("1.2.3.#{@log_id}.XYZ.#{@types_hash}") == :error
-      assert decode("1.2.3.#{@log_id}.#{@policy_hash}.XYZ") == :error
+    test "refuses a cursor naming rules or types that are not a digest" do
+      assert decode("1.2.3.#{@sync_tokens_digest}.XYZ.#{@types_digest}") == :error
+      assert decode("1.2.3.#{@sync_tokens_digest}.#{@policy_digest}.XYZ") == :error
     end
 
     test "refuses a cursor naming rules or types in uppercase" do
-      assert decode("1.2.3.#{@log_id}.ABCDEF.#{@types_hash}") == :error
-      assert decode("1.2.3.#{@log_id}.#{@policy_hash}.ABCDEF") == :error
+      assert decode("1.2.3.#{@sync_tokens_digest}.ABCDEF.#{@types_digest}") == :error
+      assert decode("1.2.3.#{@sync_tokens_digest}.#{@policy_digest}.ABCDEF") == :error
     end
 
     test "returns the rebuild a cursor names" do
-      assert decode(encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 12)) ==
-               {:ok, {1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 12}
+      assert decode(
+               encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 12)
+             ) ==
+               {:ok, {1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 12}
     end
 
     test "returns rebuild 0 for a cursor naming none" do
-      assert decode("1.2.3.#{@rest}") == {:ok, {1, 2, 3}, @log_id, @policy_hash, @types_hash, 0}
+      assert decode("1.2.3.#{@rest}") ==
+               {:ok, {1, 2, 3}, @sync_tokens_digest, @policy_digest, @types_digest, 0}
     end
 
     test "reads a rebuild at the very top of what a bigint holds" do
       assert decode("1.2.3.#{@rest}.9223372036854775807") ==
-               {:ok, {1, 2, 3}, @log_id, @policy_hash, @types_hash, 9_223_372_036_854_775_807}
+               {:ok, {1, 2, 3}, @sync_tokens_digest, @policy_digest, @types_digest,
+                9_223_372_036_854_775_807}
     end
 
     test "refuses a rebuild beyond what a bigint holds" do
@@ -179,44 +207,44 @@ defmodule Hologram.Sync.CursorTest do
     end
   end
 
-  describe "types_hash/4" do
-    test "hashes the types as lowercase hex" do
-      assert types_hash([Module2], [], false, "m0") =~ ~r/\A[0-9a-f]+\z/
+  describe "types_digest/4" do
+    test "digests the types as lowercase hex" do
+      assert types_digest([Module2], [], false, "m0") =~ ~r/\A[0-9a-f]+\z/
     end
 
-    test "hashes different types differently" do
-      refute types_hash([Module2], [], false, "m0") ==
-               types_hash([Module2, Module3], [], false, "m0")
+    test "digests different types differently" do
+      refute types_digest([Module2], [], false, "m0") ==
+               types_digest([Module2, Module3], [], false, "m0")
     end
 
-    test "hashes the same types the same whatever their order" do
-      assert types_hash([Module2, Module3], [], false, "m0") ==
-               types_hash([Module3, Module2], [], false, "m0")
+    test "digests the same types the same whatever their order" do
+      assert types_digest([Module2, Module3], [], false, "m0") ==
+               types_digest([Module3, Module2], [], false, "m0")
     end
 
-    test "hashes the same types differently under another model" do
-      refute types_hash([Module2], [], false, "m0") == types_hash([Module2], [], false, "m1")
+    test "digests the same types differently under another model" do
+      refute types_digest([Module2], [], false, "m0") == types_digest([Module2], [], false, "m1")
     end
 
-    test "hashes the same types differently when the browser checks permissions" do
-      refute types_hash([Module2], [], true, "m0") == types_hash([Module2], [], false, "m0")
+    test "digests the same types differently when the browser checks permissions" do
+      refute types_digest([Module2], [], true, "m0") == types_digest([Module2], [], false, "m0")
     end
 
     # A deploy changing a type's sync mode moves no row, so a place filled under the other mode
     # sends the client everything again.
-    test "hashes the same types differently when one of them syncs lazily" do
-      refute types_hash([Module2, Module3], [Module3], false, "m0") ==
-               types_hash([Module2, Module3], [], false, "m0")
+    test "digests the same types differently when one of them syncs lazily" do
+      refute types_digest([Module2, Module3], [Module3], false, "m0") ==
+               types_digest([Module2, Module3], [], false, "m0")
     end
 
-    test "hashes the same types differently when another of them syncs lazily" do
-      refute types_hash([Module2, Module3], [Module3], false, "m0") ==
-               types_hash([Module2, Module3], [Module2], false, "m0")
+    test "digests the same types differently when another of them syncs lazily" do
+      refute types_digest([Module2, Module3], [Module3], false, "m0") ==
+               types_digest([Module2, Module3], [Module2], false, "m0")
     end
 
-    test "hashes the same lazy types the same whatever their order" do
-      assert types_hash([Module2, Module3], [Module2, Module3], false, "m0") ==
-               types_hash([Module2, Module3], [Module3, Module2], false, "m0")
+    test "digests the same lazy types the same whatever their order" do
+      assert types_digest([Module2, Module3], [Module2, Module3], false, "m0") ==
+               types_digest([Module2, Module3], [Module3, Module2], false, "m0")
     end
   end
 end

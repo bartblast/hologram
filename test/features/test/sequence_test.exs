@@ -15,7 +15,7 @@ defmodule HologramFeatureTests.SequenceTest do
   alias HologramFeatureTests.Entities.Notice
   alias HologramFeatureTests.SequencePage
 
-  @other_log_id String.duplicate("0", 32)
+  @other_digest String.duplicate("0", 32)
 
   setup do
     truncate_every_entity_table()
@@ -158,14 +158,16 @@ defmodule HologramFeatureTests.SequenceTest do
     |> await_local_read("Show updated", "updated", "first, second")
   end
 
-  # The stored place and point are rewritten to name another log, one that had gone further, as a
-  # database claimed again leaves them. The later notice's number is below that point, which says
-  # nothing about it.
+  # The stored place and point are rewritten as ones taken under another digest of the sync tokens,
+  # in a log that had gone further, as a database claimed again leaves them. The later notice's
+  # number is below that point, which says nothing about it.
   #
   # The stream is held back, so the server refuses the stored place long after the store is read.
   # Only the store holds the gone notice, so the text with it is a render that read the store, and
   # the text without it comes from the refill.
-  feature "never takes a number as final by a point stored from another log", %{session: session} do
+  feature "never takes a number as final by a point stored under another digest", %{
+    session: session
+  } do
     session
     |> visit(SequencePage, carried: :notices)
     |> await_local_fill()
@@ -178,7 +180,7 @@ defmodule HologramFeatureTests.SequenceTest do
     session
     |> await_stored_final(gone)
     |> simulate_slow_sse_attach(5_000)
-    |> put_store_in_other_log()
+    |> put_store_under_other_digest()
 
     DB.delete!(Notice, gone.id)
 
@@ -192,7 +194,7 @@ defmodule HologramFeatureTests.SequenceTest do
     |> assert_text(css("#numbers"), "gone (final)")
     |> assert_script_result(
       "return globalThis.Hologram.durability.cursor().split('.')[3];",
-      @other_log_id
+      @other_digest
     )
     |> assert_text(css("#numbers"), ~r/^after \(waiting\), first \(final\)$/)
     |> await_local_fill()
@@ -299,9 +301,10 @@ defmodule HologramFeatureTests.SequenceTest do
     FinalSeq.publish(0)
   end
 
-  # Rewrites the stored place and final point to another log's, further on in it than the test's log
-  # gets. Run from a document with no tab of the group's, so nothing writes the store meanwhile.
-  defp put_store_in_other_log(session) do
+  # Rewrites the stored place and final point as ones taken under another digest of the sync tokens,
+  # further on than the test's log gets. Run from a document with no tab of the group's, so nothing
+  # writes the store meanwhile.
+  defp put_store_under_other_digest(session) do
     script = """
     return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
       const name = databases
@@ -327,13 +330,13 @@ defmodule HologramFeatureTests.SequenceTest do
         };
 
         finalSeq.onsuccess = () => {
-          const [seq, tx, insertedAt, _logId, ...hashes] = cursor.result.split(".");
+          const [seq, tx, insertedAt, _syncTokensDigest, ...digests] = cursor.result.split(".");
 
-          const place = [Number(seq) + 1_000_000, tx, insertedAt, "#{@other_log_id}", ...hashes];
+          const place = [Number(seq) + 1_000_000, tx, insertedAt, "#{@other_digest}", ...digests];
 
           meta.put(place.join("."), "cursor");
           meta.put(Number(finalSeq.result) + 1_000_000, "finalSeq");
-          meta.put("#{@other_log_id}", "logId");
+          meta.put("#{@other_digest}", "syncTokensDigest");
         };
       };
     }));

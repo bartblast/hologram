@@ -48,7 +48,8 @@ defmodule HologramClusterTests.OldBatchTest do
   end
 
   # Posts the writes as a tab of the model at the given point does, and returns the answer, without
-  # the log its rows are numbered by, which a peer may or may not know yet.
+  # the digest of the sync tokens its rows' numbers were taken under, which a peer may or may not
+  # know yet.
   defp post_old_batch(peer, writes, version \\ @old_version) do
     %{boot_data: boot_data, cookie: cookie} = load_tab(peer)
 
@@ -56,7 +57,7 @@ defmodule HologramClusterTests.OldBatchTest do
       "actor_user_id" => nil,
       "batch_id" => Entity.generate_id(),
       "instance_id" => boot_data["instanceId"],
-      "model_hash" => recorded_hash(version),
+      "model_digest" => recorded_digest(version),
       "replica_id" => boot_data["replicaId"],
       "replica_token" => boot_data["replicaToken"],
       "seq" => 1,
@@ -73,7 +74,7 @@ defmodule HologramClusterTests.OldBatchTest do
 
     response.body
     |> Jason.decode!()
-    |> Map.delete("log_id")
+    |> Map.delete("sync_tokens_digest")
   end
 
   # The migration applies to rows written under the old model, so they're put in as that model's

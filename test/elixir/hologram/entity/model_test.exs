@@ -1,9 +1,9 @@
 defmodule Hologram.Entity.ModelTest do
-  # async: false - the hash cache is one persistent term for the whole node, and proving it is READ
-  # means standing a value in it that is not the real hash. Every concurrent caller of hash/0 sees
-  # that value while it stands, and the sync tests compare two reads of it against each other: one
-  # landing either side of the write disagrees with itself. The window is small - small enough that
-  # it has never been caught - but it is the whole suite that would pay for it.
+  # async: false - the digest cache is one persistent term for the whole node, and proving it is
+  # READ means standing a value in it that is not the real digest. Every concurrent caller of
+  # digest/0 sees that value while it stands, and the sync tests compare two reads of it against
+  # each other: one landing either side of the write disagrees with itself. The window is small -
+  # small enough that it has never been caught - but it is the whole suite that would pay for it.
   use Hologram.Test.BasicCase, async: false
 
   import ExUnit.CaptureIO
@@ -30,8 +30,8 @@ defmodule Hologram.Entity.ModelTest do
   alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
 
+  @digest_key {Hologram.Entity.Model, :digest}
   @facts_key {Hologram.Entity.Model, :facts}
-  @hash_key {Hologram.Entity.Model, :hash}
 
   @first_build_msg "this code runs while its module compiles and needs the data model, which isn't built yet - move the code into a function"
 
@@ -220,13 +220,13 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "answers from the cache once it has been derived" do
-      :persistent_term.put(@hash_key, {"cached", empty()})
+      :persistent_term.put(@digest_key, {"cached", empty()})
 
       assert current() == empty()
     end
 
-    test "returns the term hash/0 is the hash of" do
-      assert hash(current()) == hash()
+    test "returns the term digest/0 is the digest of" do
+      assert digest(current()) == digest()
     end
 
     test "follows the stored entity types and roles" do
@@ -267,6 +267,266 @@ defmodule Hologram.Entity.ModelTest do
       assert is_integer(first_hold) and first_hold > 0
       assert is_integer(second_hold) and second_hold > 0
       refute second_hold == first_hold
+    end
+  end
+
+  # The cache is process-global, so these leave it holding the project's real digest rather than
+  # anything a concurrently running test could be surprised by.
+  describe "digest/0" do
+    setup do
+      on_exit(&reset_caches/0)
+
+      reset_caches()
+    end
+
+    test "hashes the project's compiled data model" do
+      derived =
+        Reflection.list_entities()
+        |> from_modules(Reflection.list_roles())
+        |> digest()
+
+      assert digest() == derived
+    end
+
+    test "answers from the cache once it has been derived" do
+      derived = digest()
+
+      :persistent_term.put(@digest_key, {"cached", empty()})
+
+      assert digest() == "cached"
+
+      reset_caches()
+
+      refute derived == "cached"
+    end
+
+    test "keeps the derived digest for the calls after it" do
+      assert :persistent_term.get(@digest_key, nil) == nil
+
+      derived = digest()
+
+      assert {^derived, _model} = :persistent_term.get(@digest_key, nil)
+    end
+
+    test "raises when the model is under a hold, even when cached" do
+      on_exit(&release/0)
+
+      digest()
+      hold()
+
+      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> digest() end
+    end
+  end
+
+  describe "digest/1" do
+    test "returns a lowercase hex string of the truncated SHA-256" do
+      model_digest =
+        %{attributes: [{:title, :string, []}]}
+        |> task_model()
+        |> digest()
+
+      assert model_digest == "8cbee4910b4ae457982c9aaf7a5641e6"
+    end
+
+    # Erlang stores a map with more than 32 keys in another way, and promises the same bytes for it
+    # from :deterministic only within a major version.
+    test "gives a fixed digest for a data model with more than 32 entity types" do
+      entry = %{attributes: [{:title, :string, []}], relationships: [], roles: [], uniques: []}
+
+      entities =
+        Map.new(1..40, fn number ->
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          {Module.concat(MyApp, "Entity#{number}"), entry}
+        end)
+
+      model = %{empty() | entities: entities, roles: %{}, user_entity: nil}
+
+      assert digest(model) == "52dfd8898acce9aad111bc735bb41272"
+    end
+
+    test "tells apart two terms differing only in the role grant store's fixed shape" do
+      model = task_model(%{attributes: [{:title, :string, []}]})
+
+      role_grant =
+        Map.update!(
+          model.role_grant,
+          :attributes,
+          &[{:expires_at, :datetime, [optional: true]} | &1]
+        )
+
+      assert digest(model) != digest(%{model | role_grant: role_grant})
+    end
+
+    test "tells apart two terms differing only in the system attributes" do
+      model = task_model(%{attributes: [{:title, :string, []}]})
+      system_attributes = [{:deleted_at, :datetime, []} | model.system_attributes]
+
+      assert digest(model) != digest(%{model | system_attributes: system_attributes})
+    end
+
+    test "tells apart two terms differing only in their keys" do
+      attributes = [{:slug, :string, []}, {:title, :string, []}]
+
+      without_key = task_model(%{attributes: attributes})
+      with_key = task_model(%{attributes: attributes, uniques: [[:slug, :title]]})
+
+      assert digest(without_key) != digest(with_key)
+    end
+
+    test "an entity type hashes the same whichever sync mode it declares" do
+      eager_digest = digest(sync_mode_model(", sync_mode: :eager"))
+
+      assert digest(sync_mode_model(", sync_mode: :lazy")) == eager_digest
+    end
+
+    test "terms describing the same model share a digest" do
+      one_term =
+        %{attributes: [{:title, :string, []}]}
+        |> task_model()
+        |> digest()
+
+      other_term =
+        %{attributes: [{:title, :string, []}]}
+        |> task_model()
+        |> digest()
+
+      assert one_term == other_term
+    end
+
+    test "a model read twice hashes the same when an option holds a regex" do
+      one_read =
+        [Module10]
+        |> from_modules()
+        |> digest()
+
+      other_read =
+        [Module10]
+        |> from_modules()
+        |> digest()
+
+      assert one_read == other_read
+    end
+
+    test "a role declared once and a role declared in a policy and the entity digest the same" do
+      defmodule InlineDigestRolesPolicyFixture do
+        use Hologram.Policy
+
+        role :editor
+        role :owner, extends: :editor
+      end
+
+      defmodule InlineDigestRoleOnceFixture do
+        use Hologram.Entity
+
+        attribute :title, :string
+
+        role :editor
+        role :owner, extends: :editor, granted_to: :creator
+      end
+
+      defmodule InlineDigestRoleTwiceFixture do
+        use Hologram.Entity
+
+        attribute :title, :string
+
+        policy InlineDigestRolesPolicyFixture
+
+        role :owner, granted_to: :creator
+      end
+
+      # Each entry goes under one entity type name, since the two fixtures' own names differ.
+      once_digest =
+        [InlineDigestRoleOnceFixture]
+        |> from_modules()
+        |> get_in([:entities, InlineDigestRoleOnceFixture])
+        |> task_model()
+        |> digest()
+
+      twice_digest =
+        [InlineDigestRoleTwiceFixture]
+        |> from_modules()
+        |> get_in([:entities, InlineDigestRoleTwiceFixture])
+        |> task_model()
+        |> digest()
+
+      assert once_digest == twice_digest
+    end
+
+    test "adding an entity type changes the digest" do
+      one_entity = task_model(%{attributes: [{:title, :string, []}]})
+
+      two_entities =
+        put_in(one_entity, [:entities, Module1], %{
+          attributes: [],
+          relationships: [],
+          roles: [],
+          uniques: []
+        })
+
+      refute digest(two_entities) == digest(one_entity)
+    end
+
+    test "changing an attribute's type changes the digest" do
+      integer_title =
+        %{attributes: [{:title, :integer, []}]}
+        |> task_model()
+        |> digest()
+
+      string_title =
+        %{attributes: [{:title, :string, []}]}
+        |> task_model()
+        |> digest()
+
+      refute integer_title == string_title
+    end
+
+    test "changing an attribute's options changes the digest" do
+      server_only_title =
+        %{attributes: [{:title, :string, [server_only: true]}]}
+        |> task_model()
+        |> digest()
+
+      plain_title =
+        %{attributes: [{:title, :string, []}]}
+        |> task_model()
+        |> digest()
+
+      refute server_only_title == plain_title
+    end
+
+    test "adding a relationship changes the digest" do
+      with_author =
+        %{relationships: [{:author, Module1, []}]}
+        |> task_model()
+        |> digest()
+
+      without_author =
+        %{relationships: []}
+        |> task_model()
+        |> digest()
+
+      refute with_author == without_author
+    end
+
+    test "changing a role declaration changes the digest" do
+      creator_owner =
+        %{roles: [{:owner, [granted_to: :creator]}]}
+        |> task_model()
+        |> digest()
+
+      plain_owner =
+        %{roles: [{:owner, []}]}
+        |> task_model()
+        |> digest()
+
+      refute creator_owner == plain_owner
+    end
+
+    test "moving the user entity designation changes the digest" do
+      undesignated = task_model(%{attributes: []})
+      designated = %{undesignated | user_entity: Module14}
+
+      refute digest(designated) == digest(undesignated)
     end
   end
 
@@ -2754,7 +3014,7 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     # An inverse stores nothing, so declaring or removing one is no change to the model term - no
-    # migration, and no new hash to reload the clients over.
+    # migration, and no new digest to reload the clients over.
     test "leaves out inverse relationships" do
       model = from_modules([Module26, Module27, Module28, Module29])
 
@@ -2769,7 +3029,7 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     # An order shapes reads only, so declaring or changing one is no change to the model term - no
-    # migration, and no new hash to reload the clients over.
+    # migration, and no new digest to reload the clients over.
     test "leaves out a to-many's sort option" do
       defmodule InlineSortedToManyFixture do
         use Hologram.Entity
@@ -2937,54 +3197,6 @@ defmodule Hologram.Entity.ModelTest do
     end
   end
 
-  # The cache is process-global, so these leave it holding the project's real hash rather than
-  # anything a concurrently running test could be surprised by.
-  describe "hash/0" do
-    setup do
-      on_exit(&reset_caches/0)
-
-      reset_caches()
-    end
-
-    test "hashes the project's compiled data model" do
-      derived =
-        Reflection.list_entities()
-        |> from_modules(Reflection.list_roles())
-        |> hash()
-
-      assert hash() == derived
-    end
-
-    test "answers from the cache once it has been derived" do
-      derived = hash()
-
-      :persistent_term.put(@hash_key, {"cached", empty()})
-
-      assert hash() == "cached"
-
-      reset_caches()
-
-      refute derived == "cached"
-    end
-
-    test "keeps the derived hash for the calls after it" do
-      assert :persistent_term.get(@hash_key, nil) == nil
-
-      derived = hash()
-
-      assert {^derived, _model} = :persistent_term.get(@hash_key, nil)
-    end
-
-    test "raises when the model is under a hold, even when cached" do
-      on_exit(&release/0)
-
-      hash()
-      hold()
-
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> hash() end
-    end
-  end
-
   describe "held?/0" do
     setup do
       on_exit(&release/0)
@@ -3029,22 +3241,22 @@ defmodule Hologram.Entity.ModelTest do
       reset_caches()
     end
 
-    test "returns the hash of the project's compiled data model with its term" do
+    test "returns the digest of the project's compiled data model with its term" do
       model = from_modules(Reflection.list_entities(), Reflection.list_roles())
 
-      assert identified() == {hash(model), model}
+      assert identified() == {digest(model), model}
     end
 
     test "keeps the derived pair for the calls after it" do
-      assert :persistent_term.get(@hash_key, nil) == nil
+      assert :persistent_term.get(@digest_key, nil) == nil
 
       derived = identified()
 
-      assert :persistent_term.get(@hash_key, nil) == derived
+      assert :persistent_term.get(@digest_key, nil) == derived
     end
 
     test "answers from the cache once it has been derived" do
-      :persistent_term.put(@hash_key, {"cached", empty()})
+      :persistent_term.put(@digest_key, {"cached", empty()})
 
       assert identified() == {"cached", empty()}
     end
@@ -3055,7 +3267,7 @@ defmodule Hologram.Entity.ModelTest do
 
       model = from_modules([Module1], [RoleModule1])
 
-      assert identified() == {hash(model), model}
+      assert identified() == {digest(model), model}
     end
 
     test "derives the pair again once the caches are reset" do
@@ -3065,7 +3277,7 @@ defmodule Hologram.Entity.ModelTest do
 
       model = from_modules(Reflection.list_entities(), Reflection.list_roles())
 
-      assert identified() == {hash(model), model}
+      assert identified() == {digest(model), model}
     end
 
     test "raises when the model is under a hold, even when cached" do
@@ -3085,11 +3297,11 @@ defmodule Hologram.Entity.ModelTest do
       reset_caches()
     end
 
-    test "drops the hash derived from the previous facts" do
-      hash()
+    test "drops the digest derived from the previous facts" do
+      digest()
 
       assert put_facts([Module1], [RoleModule1], Module1) == :ok
-      assert :persistent_term.get(@hash_key, nil) == nil
+      assert :persistent_term.get(@digest_key, nil) == nil
     end
 
     test "stores the given entity types, roles and user entity type" do
@@ -3100,15 +3312,15 @@ defmodule Hologram.Entity.ModelTest do
       assert user_entity() == Module1
     end
 
-    test "the hash is derived from the stored entity types and roles" do
+    test "the digest is derived from the stored entity types and roles" do
       put_facts([Module1], [RoleModule1], nil)
 
       expected =
         [Module1]
         |> from_modules([RoleModule1])
-        |> hash()
+        |> digest()
 
-      assert hash() == expected
+      assert digest() == expected
     end
   end
 
@@ -3129,11 +3341,11 @@ defmodule Hologram.Entity.ModelTest do
   end
 
   describe "reset_caches/0" do
-    test "drops the derived hash" do
-      hash()
+    test "drops the derived digest" do
+      digest()
 
       assert reset_caches() == :ok
-      assert :persistent_term.get(@hash_key, nil) == nil
+      assert :persistent_term.get(@digest_key, nil) == nil
     end
 
     # Both, or a recompiled model would be picked up by one answer and not the others.
@@ -3297,202 +3509,6 @@ defmodule Hologram.Entity.ModelTest do
       hold()
 
       assert_error Hologram.StaleModelError, @stale_model_msg, fn -> exists?() end
-    end
-  end
-
-  describe "hash/1" do
-    test "returns a lowercase hex string of the truncated SHA-256" do
-      model_hash =
-        %{attributes: [{:title, :string, []}]}
-        |> task_model()
-        |> hash()
-
-      assert model_hash == "8cbee4910b4ae457982c9aaf7a5641e6"
-    end
-
-    test "tells apart two terms differing only in the role grant store's fixed shape" do
-      model = task_model(%{attributes: [{:title, :string, []}]})
-
-      role_grant =
-        Map.update!(
-          model.role_grant,
-          :attributes,
-          &[{:expires_at, :datetime, [optional: true]} | &1]
-        )
-
-      assert hash(model) != hash(%{model | role_grant: role_grant})
-    end
-
-    test "tells apart two terms differing only in the system attributes" do
-      model = task_model(%{attributes: [{:title, :string, []}]})
-      system_attributes = [{:deleted_at, :datetime, []} | model.system_attributes]
-
-      assert hash(model) != hash(%{model | system_attributes: system_attributes})
-    end
-
-    test "tells apart two terms differing only in their keys" do
-      attributes = [{:slug, :string, []}, {:title, :string, []}]
-
-      without_key = task_model(%{attributes: attributes})
-      with_key = task_model(%{attributes: attributes, uniques: [[:slug, :title]]})
-
-      assert hash(without_key) != hash(with_key)
-    end
-
-    test "an entity type hashes the same whichever sync mode it declares" do
-      eager_hash = hash(sync_mode_model(", sync_mode: :eager"))
-
-      assert hash(sync_mode_model(", sync_mode: :lazy")) == eager_hash
-    end
-
-    test "terms describing the same model share a hash" do
-      one_term =
-        %{attributes: [{:title, :string, []}]}
-        |> task_model()
-        |> hash()
-
-      other_term =
-        %{attributes: [{:title, :string, []}]}
-        |> task_model()
-        |> hash()
-
-      assert one_term == other_term
-    end
-
-    test "a model read twice hashes the same when an option holds a regex" do
-      one_read =
-        [Module10]
-        |> from_modules()
-        |> hash()
-
-      other_read =
-        [Module10]
-        |> from_modules()
-        |> hash()
-
-      assert one_read == other_read
-    end
-
-    test "a role declared once and a role declared in a policy and the entity hash the same" do
-      defmodule InlineHashRolesPolicyFixture do
-        use Hologram.Policy
-
-        role :editor
-        role :owner, extends: :editor
-      end
-
-      defmodule InlineHashRoleOnceFixture do
-        use Hologram.Entity
-
-        attribute :title, :string
-
-        role :editor
-        role :owner, extends: :editor, granted_to: :creator
-      end
-
-      defmodule InlineHashRoleTwiceFixture do
-        use Hologram.Entity
-
-        attribute :title, :string
-
-        policy InlineHashRolesPolicyFixture
-
-        role :owner, granted_to: :creator
-      end
-
-      # Each entry goes under one entity type name, since the two fixtures' own names differ.
-      once_hash =
-        [InlineHashRoleOnceFixture]
-        |> from_modules()
-        |> get_in([:entities, InlineHashRoleOnceFixture])
-        |> task_model()
-        |> hash()
-
-      twice_hash =
-        [InlineHashRoleTwiceFixture]
-        |> from_modules()
-        |> get_in([:entities, InlineHashRoleTwiceFixture])
-        |> task_model()
-        |> hash()
-
-      assert once_hash == twice_hash
-    end
-
-    test "adding an entity type changes the hash" do
-      one_entity = task_model(%{attributes: [{:title, :string, []}]})
-
-      two_entities =
-        put_in(one_entity, [:entities, Module1], %{
-          attributes: [],
-          relationships: [],
-          roles: [],
-          uniques: []
-        })
-
-      refute hash(two_entities) == hash(one_entity)
-    end
-
-    test "changing an attribute's type changes the hash" do
-      integer_title =
-        %{attributes: [{:title, :integer, []}]}
-        |> task_model()
-        |> hash()
-
-      string_title =
-        %{attributes: [{:title, :string, []}]}
-        |> task_model()
-        |> hash()
-
-      refute integer_title == string_title
-    end
-
-    test "changing an attribute's options changes the hash" do
-      server_only_title =
-        %{attributes: [{:title, :string, [server_only: true]}]}
-        |> task_model()
-        |> hash()
-
-      plain_title =
-        %{attributes: [{:title, :string, []}]}
-        |> task_model()
-        |> hash()
-
-      refute server_only_title == plain_title
-    end
-
-    test "adding a relationship changes the hash" do
-      with_author =
-        %{relationships: [{:author, Module1, []}]}
-        |> task_model()
-        |> hash()
-
-      without_author =
-        %{relationships: []}
-        |> task_model()
-        |> hash()
-
-      refute with_author == without_author
-    end
-
-    test "changing a role declaration changes the hash" do
-      creator_owner =
-        %{roles: [{:owner, [granted_to: :creator]}]}
-        |> task_model()
-        |> hash()
-
-      plain_owner =
-        %{roles: [{:owner, []}]}
-        |> task_model()
-        |> hash()
-
-      refute creator_owner == plain_owner
-    end
-
-    test "moving the user entity designation changes the hash" do
-      undesignated = task_model(%{attributes: []})
-      designated = %{undesignated | user_entity: Module14}
-
-      refute hash(designated) == hash(undesignated)
     end
   end
 

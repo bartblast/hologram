@@ -133,7 +133,7 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
       scratch_opts: scratch_opts
     } do
       model = Model.from_modules([Module1])
-      model_hash = Model.hash(model)
+      model_digest = Model.digest(model)
 
       claim_context = reconcile_context([])
       context = Map.put(claim_context, :model, model)
@@ -162,7 +162,7 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
           end)
 
         assert Task.await(reconciler, 30_000) == :managed
-        assert {:ok, _fetched} = ModelHistory.fetch_model(model_hash)
+        assert {:ok, _fetched} = ModelHistory.fetch_model(model_digest)
       end)
     end
 

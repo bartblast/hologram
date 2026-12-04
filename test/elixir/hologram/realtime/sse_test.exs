@@ -96,7 +96,7 @@ defmodule Hologram.Realtime.SSETest do
 
   # What a client built with this build's protocol and another model greets a stream with.
   defp greeting_query do
-    "model_hash=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
+    "model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
   end
 
   defp build_session(opts) do
@@ -406,7 +406,7 @@ defmodule Hologram.Realtime.SSETest do
 
   describe "greeting/1" do
     defp sync_query_string(extra \\ "") do
-      "/?model_hash=a3f9c2&page=MyApp.BoardPage&protocol_version=1" <> extra
+      "/?model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1" <> extra
     end
 
     test "reads what a client said about sync" do
@@ -415,9 +415,9 @@ defmodule Hologram.Realtime.SSETest do
       assert greeting(conn) == %{
                cursor: nil,
                lazy_types: nil,
-               model_hash: "a3f9c2",
+               model_digest: "a3f9c2",
                page: MyApp.BoardPage,
-               policy_hash: nil,
+               policy_digest: nil,
                protocol_version: 1,
                replica_id: nil,
                replica_token: nil,
@@ -462,9 +462,9 @@ defmodule Hologram.Realtime.SSETest do
     end
 
     test "reads the rules a bundle checking permissions was built with" do
-      conn = Plug.Test.conn(:get, sync_query_string("&policy_hash=0123456789abcdef"))
+      conn = Plug.Test.conn(:get, sync_query_string("&policy_digest=0123456789abcdef"))
 
-      assert greeting(conn).policy_hash == "0123456789abcdef"
+      assert greeting(conn).policy_digest == "0123456789abcdef"
     end
 
     # A change of identity starts syncing again from the same request, and a client this stream
@@ -472,10 +472,10 @@ defmodule Hologram.Realtime.SSETest do
     test "reads the rules this stream handed the client over the ones its bundle greeted with" do
       conn =
         :get
-        |> Plug.Test.conn(sync_query_string("&policy_hash=0123456789abcdef"))
-        |> Plug.Conn.assign(:hologram_sync_policy_hash, "fedcba9876543210")
+        |> Plug.Test.conn(sync_query_string("&policy_digest=0123456789abcdef"))
+        |> Plug.Conn.assign(:hologram_sync_policy_digest, "fedcba9876543210")
 
-      assert greeting(conn).policy_hash == "fedcba9876543210"
+      assert greeting(conn).policy_digest == "fedcba9876543210"
     end
 
     test "reads the replica a client presents" do
@@ -547,16 +547,16 @@ defmodule Hologram.Realtime.SSETest do
   end
 
   describe "sync_session_opts/4" do
-    @cursor_hash "0123456789abcdef0123456789abcdef"
-    @types_hash "00112233445566778899aabbccddeeff"
+    @cursor_digest "0123456789abcdef0123456789abcdef"
+    @types_digest "00112233445566778899aabbccddeeff"
 
     defp sync_start(cursor) do
       %{
         cursor: cursor,
-        cursor_hash: @cursor_hash,
+        cursor_digest: @cursor_digest,
         rebuild_seq: 4,
         rules: nil,
-        types_hash: @types_hash
+        types_digest: @types_digest
       }
     end
 
@@ -564,12 +564,12 @@ defmodule Hologram.Realtime.SSETest do
       %{applied_seq: 3, replica_id: nil}
     end
 
-    # What the places the session hands over are stamped with: the rules by the cursor hash.
-    test "hands the session the cursor and types hashes the start read decided" do
+    # What the places the session hands over are stamped with: the rules by the cursor digest.
+    test "hands the session the cursor and types digests the start read decided" do
       opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
 
-      assert opts[:types_hash] == @types_hash
-      assert opts[:policy_hash] == @cursor_hash
+      assert opts[:types_digest] == @types_digest
+      assert opts[:policy_digest] == @cursor_digest
     end
 
     test "hands the session the rebuild the start read decided" do
@@ -788,12 +788,12 @@ defmodule Hologram.Realtime.SSETest do
   describe "process_message/4 on {:sync_reload, ...}" do
     test "pushes a sync_reload SSE event naming what disagreed" do
       conn = prepared_test_conn()
-      send(self(), {:sync_reload, :model_hash})
+      send(self(), {:sync_reload, :model_digest})
 
       {:cont, updated_conn} = process_message(conn, nil, nil)
 
       assert updated_conn.resp_body =~ "event: sync_reload\nid: "
-      assert updated_conn.resp_body =~ ~s["reason":"model_hash"]
+      assert updated_conn.resp_body =~ ~s["reason":"model_digest"]
     end
   end
 
@@ -913,7 +913,7 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
-  describe "process_message/4 on {:sync_rules, policy_hash, rules}" do
+  describe "process_message/4 on {:sync_rules, policy_digest, rules}" do
     test "pushes a sync_rules SSE event" do
       conn = prepared_test_conn()
       send(self(), {:sync_rules, "0123456789abcdef", ~s({"policies":{}})})
@@ -1381,7 +1381,7 @@ defmodule Hologram.Realtime.SSETest do
                process_message(conn, "session-1", 7, sync_session: old_session)
 
       assert_received {:sync_resync, :gap_too_large}
-      assert_received {:sync_reload, :model_hash}
+      assert_received {:sync_reload, :model_digest}
       assert_receive {:sync_stop_received, ^old_session}
       {:links, links} = Process.info(self(), :links)
       refute old_session in links
@@ -1435,7 +1435,7 @@ defmodule Hologram.Realtime.SSETest do
       assert {:cont, _conn, "session-1", 7, nil} =
                process_message(conn, "session-1", 7, sync_session: {:held, true})
 
-      assert_received {:sync_reload, :model_hash}
+      assert_received {:sync_reload, :model_digest}
     end
 
     test "keeps a stream waiting while the data model is still held" do
@@ -1482,7 +1482,7 @@ defmodule Hologram.Realtime.SSETest do
       assert {:cont, _conn, "session-1", 7, nil} =
                process_message(conn, "session-1", 7, sync_session: {:held, true})
 
-      assert_received {:sync_reload, :model_hash}
+      assert_received {:sync_reload, :model_digest}
     end
 
     test "starts no syncing in a stream of a sandbox, with no warning" do
@@ -1691,8 +1691,8 @@ defmodule Hologram.Realtime.SSETest do
                "actor_entity_id" => nil,
                "actor_user_id" => "i8",
                "identity_tag" => "1.tag",
-               "log_id" => nil,
-               "protocol_version" => 4
+               "protocol_version" => 1,
+               "sync_tokens_digest" => nil
              }
     end
 
@@ -1712,7 +1712,7 @@ defmodule Hologram.Realtime.SSETest do
 
     # A raise would end the stream, and the tab would never hear of the change. This suite stands
     # up no query cache, so the read of a user's row raises.
-    test "tells the client without the user's row or a log id when reading it fails" do
+    test "tells the client without the user's row or a digest of the sync tokens when reading it fails" do
       user_id = "3rrX7lDxWDEFgiyP0LHGP9"
       conn = Plug.Conn.fetch_query_params(prepared_test_conn())
       send(self(), {:identity_changed, "session-1", user_id, "1.tag"})
@@ -1735,7 +1735,7 @@ defmodule Hologram.Realtime.SSETest do
       assert %{"actor_entity_id" => ^user_id, "identity_tag" => "1.tag"} =
                payload = Jason.decode!(data)
 
-      assert Map.fetch!(payload, "log_id") == nil
+      assert Map.fetch!(payload, "sync_tokens_digest") == nil
       refute Map.has_key?(payload, "user_row")
 
       assert log =~ "reading the session user's row failed"

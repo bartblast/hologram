@@ -9,10 +9,10 @@ defmodule Hologram.Sync.FinalSeq do
   # works it out. The cell is made on the first publish; a node that has published nothing answers
   # 0, below every serial, so no number reads as final until the dispatcher's first round has run.
   #
-  # The limit is published with the id of the log it was worked out in (see
-  # `Hologram.DB.Oplog.log_id/0`), as a number is final only in its own log. The cell and the id
-  # are kept as one term, and another id comes with a new cell, so a reader never pairs the limit
-  # of one log with the id of another.
+  # The limit is published with the digest of the sync tokens it was worked out under (see
+  # `Hologram.DB.Oplog.sync_tokens_digest/0`), as a number is final only under its own digest. The
+  # cell and the digest are kept as one term, and another digest comes with a new cell, so a reader
+  # never pairs the limit worked out under one digest with another.
   #
   # Each instance (see `Hologram.DB.Instance`) has a pair of its own, and a process reads its
   # instance's. The default one's is a persistent term. Another's is in the store's table, since one
@@ -54,73 +54,74 @@ defmodule Hologram.Sync.FinalSeq do
   """
   @spec current() :: non_neg_integer
   def current do
-    {seq, _log_id} = current_pair()
+    {seq, _sync_tokens_digest} = current_pair()
 
     seq
   end
 
   @doc """
-  Returns the id of the log the limit was worked out in (see `Hologram.DB.Oplog.log_id/0`): the
-  pinned one while a pin is set, else the published one, or nil when nothing was published or a
-  loss was found. It's sure to belong to the limit `current/0` returns only while a pin is set,
-  since another pair can be published between the two reads.
+  Returns the digest of the sync tokens the limit was worked out under (see
+  `Hologram.DB.Oplog.sync_tokens_digest/0`): the pinned one while a pin is set, else the published
+  one, or nil when nothing was published or a loss was found. It's sure to belong to the limit
+  `current/0` returns only while a pin is set, since another pair can be published between the two
+  reads.
 
-  A process in a test's sandbox gets nil, as its limit comes from no log.
+  A process in a test's sandbox gets nil, as its limit is worked out under no digest.
   """
-  @spec log_id() :: String.t() | nil
-  def log_id do
-    {_seq, log_id} = current_pair()
+  @spec sync_tokens_digest() :: String.t() | nil
+  def sync_tokens_digest do
+    {_seq, sync_tokens_digest} = current_pair()
 
-    log_id
+    sync_tokens_digest
   end
 
   @doc """
-  Publishes a new limit for every process of the calling process's instance, worked out in the log
-  already published.
+  Publishes a new limit for every process of the calling process's instance, worked out under the
+  digest of the sync tokens already published.
   """
   @spec publish(non_neg_integer) :: :ok
   def publish(seq) do
-    {_seq, log_id} = published_pair()
+    {_seq, sync_tokens_digest} = published_pair()
 
-    publish(seq, log_id)
+    publish(seq, sync_tokens_digest)
   end
 
   @doc """
-  Publishes a new limit for every process of the calling process's instance, with the id of the log
-  it was worked out in, or nil when it comes from no log.
+  Publishes a new limit for every process of the calling process's instance, with the digest of the
+  sync tokens it was worked out under, or nil when it was worked out under none.
   """
   @spec publish(non_neg_integer, String.t() | nil) :: :ok
-  def publish(seq, log_id) when is_integer(seq) and seq >= 0 do
+  def publish(seq, sync_tokens_digest) when is_integer(seq) and seq >= 0 do
     instance = Instance.current()
 
     case get_published(instance) do
-      {ref, ^log_id} ->
+      {ref, ^sync_tokens_digest} ->
         :atomics.put(ref, 1, seq)
 
-      # A persistent term put again makes every process copy it anew, so it's put only when the id
-      # changes. Only the instance's dispatcher publishes, so two puts never race.
-      _none_or_other_log ->
+      # A persistent term put again makes every process copy it anew, so it's put only when the
+      # digest changes. Only the instance's dispatcher publishes, so two puts never race.
+      _none_or_other_digest ->
         ref = :atomics.new(1, signed: true)
         :atomics.put(ref, 1, seq)
-        put_published(instance, {ref, log_id})
+        put_published(instance, {ref, sync_tokens_digest})
     end
   end
 
   @doc """
-  Runs the function with the limit and the log id pinned at the ones published now, and restores
-  what was pinned before once it returns or raises. A pin already set is kept, so a pinned render
-  calling another keeps one pair throughout.
+  Runs the function with the limit and the digest of the sync tokens pinned at the ones published
+  now, and restores what was pinned before once it returns or raises. A pin already set is kept, so
+  a pinned render calling another keeps one pair throughout.
   """
   @spec with_pinned((-> result)) :: result when result: any
   def with_pinned(fun) do
-    {seq, log_id} = current_pair()
+    {seq, sync_tokens_digest} = current_pair()
 
-    with_pinned(seq, log_id, fun)
+    with_pinned(seq, sync_tokens_digest, fun)
   end
 
   @doc """
-  Runs the function with the limit pinned at the given one and no log id, and restores what was
-  pinned before once it returns or raises.
+  Runs the function with the limit pinned at the given one and no digest of the sync tokens, and
+  restores what was pinned before once it returns or raises.
   """
   @spec with_pinned(non_neg_integer, (-> result)) :: result when result: any
   def with_pinned(seq, fun) do
@@ -128,12 +129,12 @@ defmodule Hologram.Sync.FinalSeq do
   end
 
   @doc """
-  Runs the function with the limit and the log id pinned at the given ones, and restores what was
-  pinned before once it returns or raises.
+  Runs the function with the limit and the digest of the sync tokens pinned at the given ones, and
+  restores what was pinned before once it returns or raises.
   """
   @spec with_pinned(non_neg_integer, String.t() | nil, (-> result)) :: result when result: any
-  def with_pinned(seq, log_id, fun) when is_integer(seq) and seq >= 0 do
-    previous = Process.put(@pin_key, {seq, log_id})
+  def with_pinned(seq, sync_tokens_digest, fun) when is_integer(seq) and seq >= 0 do
+    previous = Process.put(@pin_key, {seq, sync_tokens_digest})
 
     try do
       fun.()
@@ -148,7 +149,7 @@ defmodule Hologram.Sync.FinalSeq do
   """
   @spec published() :: non_neg_integer
   def published do
-    {seq, _log_id} = published_pair()
+    {seq, _sync_tokens_digest} = published_pair()
 
     seq
   end
@@ -168,7 +169,7 @@ defmodule Hologram.Sync.FinalSeq do
   defp published_pair do
     case get_published(Instance.current()) do
       nil -> {0, nil}
-      {ref, log_id} -> {:atomics.get(ref, 1), log_id}
+      {ref, sync_tokens_digest} -> {:atomics.get(ref, 1), sync_tokens_digest}
     end
   end
 

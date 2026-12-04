@@ -77,10 +77,10 @@ export default class SyncStream {
   // same thing, and a tab joining the group is told by the tab that heard it.
   static stopReason = null;
 
-  // The hash of the model the server runs, as its frames last said, or null until one did. A server
-  // of a newer model serves this tab its rows in the shape this bundle reads (see servedAcrossModels),
-  // but the pages it renders are the new build's.
-  static servedModelHash = null;
+  // The digest of the model the server runs, as its frames last said, or null until one did. A
+  // server of a newer model serves this tab its rows in the shape this bundle reads (see
+  // servedAcrossModels), but the pages it renders are the new build's.
+  static servedModelDigest = null;
 
   // Whether a frame or a batch changed rows since the last render, which computed the derived
   // fields from the rows it saw (see DataLayer.rowsChangedSinceRender).
@@ -125,13 +125,13 @@ export default class SyncStream {
     const pageModuleName = Interpreter.moduleExName(pageModule);
 
     const greeting = {
-      model_hash: sync.modelHash,
+      model_digest: sync.modelDigest,
       page: pageModuleName,
       protocol_version: sync.protocolVersion,
     };
 
     // The rules this client holds, which are the bundle's until a server hands it others.
-    greeting.policy_hash = sync.policyHash;
+    greeting.policy_digest = sync.policyDigest;
 
     // The entity types this bundle reads rows of. A server of the same model serves its own list,
     // which a deploy changing only rules can widen past these. One running another model can't
@@ -235,7 +235,7 @@ export default class SyncStream {
         actorEntityId: frame.actor_entity_id,
         actorUserId: frame.actor_user_id,
         identityTag: frame.identity_tag,
-        logId: frame.log_id,
+        syncTokensDigest: frame.sync_tokens_digest,
         userRow: frame.user_row,
       });
 
@@ -255,7 +255,7 @@ export default class SyncStream {
         return;
       }
 
-      $.markServedBy(frame.model_hash);
+      $.markServedBy(frame.model_digest);
       const written = $.receiveFrame("sync_deltas", frame);
 
       // Behind memory, and only what the STREAM delivered: the rows this frame wrote, and the
@@ -378,7 +378,7 @@ export default class SyncStream {
         return;
       }
 
-      $.markServedBy(frame.model_hash);
+      $.markServedBy(frame.model_digest);
 
       const written = $.receiveFrame("synced", frame);
       const factRemovals = LocalDatabase.takeStoredFactRemovals();
@@ -471,12 +471,12 @@ export default class SyncStream {
   static receiveFrame(event, frame) {
     switch (event) {
       case "sync_deltas": {
-        // Before the rows are filed, so none of them is judged by a point of another log. Whatever
-        // another log said is forgotten here, for whichever reason the server started over. A frame
-        // naming no log enters none.
-        LocalDatabase.enterLog(frame.log_id);
+        // Before the rows are filed, so none of them is judged by a point taken under another
+        // digest of the sync tokens. Whatever was said under another digest is forgotten here, for
+        // whichever reason the server started over. A frame naming no digest has none adopted.
+        LocalDatabase.adoptSyncTokensDigest(frame.sync_tokens_digest);
 
-        $.noteServedModel(frame.model_hash);
+        $.noteServedModel(frame.model_digest);
 
         const written = Deltas.apply(frame.deltas);
 
@@ -533,7 +533,7 @@ export default class SyncStream {
           $.stopReason = frame.reason;
 
           $.scheduleRender();
-        } else if (frame.reason === "model_hash") {
+        } else if (frame.reason === "model_digest") {
           $.stopReason = frame.reason;
         }
 
@@ -566,11 +566,12 @@ export default class SyncStream {
           LocalDatabase.beginRefill({hadPlace: $.syncCursor !== null});
 
           // A refill keeps how far the numbers are final, since the rows below the point stay held
-          // until its markers say which go - unless the log they came from is gone, or the place
-          // naming it can't be read: a log claimed again numbers its saves from the start. A refill
-          // of any other reason that turns out to come from another log says so with its first
-          // frame (see LocalDatabase.enterLog). A rebuild forgets the point too, since the point or
-          // a number below it can be among what went wrong, and a held number or point would be
+          // until its markers say which go - unless the digest of the sync tokens they were taken
+          // under is no longer the server's, or the place naming it can't be read: under another
+          // digest the server may give the same numbers to other saves. A refill of any other
+          // reason that turns out to come under another digest says so with its first frame (see
+          // LocalDatabase.adoptSyncTokensDigest). A rebuild forgets the point too, since the point
+          // or a number below it can be among what went wrong, and a held number or point would be
           // kept over the one the refill sends.
           if (
             frame.reason === "retention" ||
@@ -585,7 +586,7 @@ export default class SyncStream {
           // which repairs what the server sent, and those of a place that can't be read, since the
           // server can't tell whether either happened since.
           if (
-            frame.reason === "policy_hash" ||
+            frame.reason === "policy_digest" ||
             frame.reason === "cursor" ||
             frame.reason === "rebuild"
           ) {
@@ -602,7 +603,7 @@ export default class SyncStream {
 
       // The rules the server enforces, handed over because this bundle was built with others, on a
       // deploy that changed only policies: taken in place, so permission checks answer by them from
-      // the next render, without throwing away what the person was doing. The hash they go by is
+      // the next render, without throwing away what the person was doing. The digest they go by is
       // what this client greets with from then on.
       case "sync_rules":
         $.rules = frame;
@@ -612,7 +613,7 @@ export default class SyncStream {
         // Rules can bring a type this bundle never carried, whose rows can arrive with them.
         defineStructFunctions();
 
-        globalThis.Hologram.sync.policyHash = frame.policy_hash;
+        globalThis.Hologram.sync.policyDigest = frame.policy_digest;
 
         $.scheduleRender();
 
@@ -629,9 +630,9 @@ export default class SyncStream {
       // front of an old node.
       case "synced": {
         // Before the point the marker names is taken, as for a deltas frame.
-        LocalDatabase.enterLog(frame.log_id);
+        LocalDatabase.adoptSyncTokensDigest(frame.sync_tokens_digest);
 
-        $.noteServedModel(frame.model_hash);
+        $.noteServedModel(frame.model_digest);
 
         // What a frame relayed to this tab left, which only the tab storing that frame takes. Kept,
         // it could take out a pair told again since (see LocalDatabase.takeStoredFactRemovals).
@@ -754,12 +755,15 @@ export default class SyncStream {
 
   // Keeps the model the server says it runs, answering whether that changed what this tab knew. A
   // frame of a build from before frames named it names none, which says nothing.
-  static noteServedModel(modelHash) {
-    if (typeof modelHash !== "string" || modelHash === $.servedModelHash) {
+  static noteServedModel(modelDigest) {
+    if (
+      typeof modelDigest !== "string" ||
+      modelDigest === $.servedModelDigest
+    ) {
       return false;
     }
 
-    $.servedModelHash = modelHash;
+    $.servedModelDigest = modelDigest;
 
     return true;
   }
@@ -770,9 +774,9 @@ export default class SyncStream {
   // rest of the state (see markServed). A model the server names later - the first frame of a
   // returning tab is a resync, which names none, and a reconnect can reach a node of another
   // build - is told with the state again.
-  static markServedBy(modelHash) {
+  static markServedBy(modelDigest) {
     const wasServed = $.served;
-    const changed = $.noteServedModel(modelHash);
+    const changed = $.noteServedModel(modelDigest);
 
     $.markServed();
 
@@ -788,8 +792,8 @@ export default class SyncStream {
   // new build (see DataLayer.stopped), without stopping anything until then.
   static servedAcrossModels() {
     return (
-      $.servedModelHash !== null &&
-      $.servedModelHash !== globalThis.Hologram.sync?.modelHash
+      $.servedModelDigest !== null &&
+      $.servedModelDigest !== globalThis.Hologram.sync?.modelDigest
     );
   }
 
@@ -812,7 +816,7 @@ export default class SyncStream {
     const sync = globalThis.Hologram.sync;
 
     return {
-      policy_hash: sync.policyHash,
+      policy_digest: sync.policyDigest,
       protocol_version: sync.protocolVersion,
       rules: Model.serializedEntries(),
     };

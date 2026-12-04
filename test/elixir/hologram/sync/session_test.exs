@@ -82,18 +82,18 @@ defmodule Hologram.Sync.SessionTest do
 
   setup :set_mox_global
 
-  @log_id "ffeeddccbbaa99887766554433221100"
   @logged_at ~U[2026-11-24 00:00:00Z]
   @logged_tx 900
   @made_up_seqs_below 1_000_000
   @max_memory 10 * 1024 * 1024
   @other_page MyApp.SettingsPage
   @page MyApp.BoardPage
-  @other_log_id "00112233445566778899aabbccddeeff"
-  @policy_hash "0123456789abcdef0123456789abcdef"
+  @other_sync_tokens_digest "00112233445566778899aabbccddeeff"
+  @policy_digest "0123456789abcdef0123456789abcdef"
   @other_replica "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e10"
   @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
-  @types_hash "00112233445566778899aabbccddeeff"
+  @sync_tokens_digest "ffeeddccbbaa99887766554433221100"
+  @types_digest "00112233445566778899aabbccddeeff"
 
   setup do
     setup_query_cache(QueryCacheStub, false)
@@ -146,7 +146,7 @@ defmodule Hologram.Sync.SessionTest do
       data: data,
       entity_id: entity_id,
       inserted_at: @logged_at,
-      model_hash: "h",
+      model_digest: "h",
       mutation_ref: mutation_ref,
       old: nil,
       op: op,
@@ -166,7 +166,7 @@ defmodule Hologram.Sync.SessionTest do
   defp cursor_at(seq, rebuild_seq \\ 0) do
     seq
     |> at_seq()
-    |> Cursor.encode(@log_id, @policy_hash, @types_hash, rebuild_seq)
+    |> Cursor.encode(@sync_tokens_digest, @policy_digest, @types_digest, rebuild_seq)
   end
 
   # Let into the sandbox, since the session reads the rows and the grant store itself to decide what
@@ -212,10 +212,10 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:outbox, raw: true)
       |> Keyword.put_new(:page, @page)
       |> Keyword.put_new(:read_final, fn -> 0 end)
-      |> Keyword.put_new(:read_log_id, fn -> @log_id end)
-      |> Keyword.put_new(:policy_hash, @policy_hash)
+      |> Keyword.put_new(:read_sync_tokens_digest, fn -> @sync_tokens_digest end)
+      |> Keyword.put_new(:policy_digest, @policy_digest)
       |> Keyword.put_new(:rebuild_seq, 0)
-      |> Keyword.put_new(:types_hash, @types_hash)
+      |> Keyword.put_new(:types_digest, @types_digest)
       |> Keyword.put(:read_applied_seq, fn replica_id ->
         enter_sandbox.()
 
@@ -292,7 +292,7 @@ defmodule Hologram.Sync.SessionTest do
         do: Keyword.put(rest, :read_gap, fn -> {:ok, gap} end),
         else: rest
 
-    Keyword.put_new(session_opts, :read_edge, fn -> {edge_place, @log_id} end)
+    Keyword.put_new(session_opts, :read_edge, fn -> {edge_place, @sync_tokens_digest} end)
   end
 
   # An edge at the given seq and a published limit at the other. The edge is read once before the
@@ -307,7 +307,7 @@ defmodule Hologram.Sync.SessionTest do
     read_edge = fn ->
       Process.put(:edge_read_registered?, registered?())
 
-      {at_seq(edge_seq), @log_id}
+      {at_seq(edge_seq), @sync_tokens_digest}
     end
 
     read_final = fn ->
@@ -1167,14 +1167,14 @@ defmodule Hologram.Sync.SessionTest do
       end
     end
 
-    # The rows the frames told by hash, per type, each checked against the hashes of the given
+    # The rows the frames told by hash, per type, each checked against the digests of the given
     # candidates.
     defp hashed(frames, candidates) do
       for {deltas, _seq} <- frames,
-          %{data: %{hashes: hashes, salt: salt}, op: :unsync_hashed, type: type} <- deltas,
-          hash <- hashes,
+          %{data: %{digests: digests, salt: salt}, op: :unsync_hashed, type: type} <- deltas,
+          digest <- digests,
           id <- candidates,
-          Frame.drop_hash(salt, id) == hash,
+          Frame.drop_digest(salt, id) == digest,
           do: {type, id}
     end
 
@@ -1451,7 +1451,7 @@ defmodule Hologram.Sync.SessionTest do
     # its user's away - an entry of the gap naming it, at its place.
     defp logged_grant_delete(grant) do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_hash", "authority")
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_digest", "authority")
       VALUES ('delete', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
       RETURNING "seq"
       """
@@ -1526,7 +1526,7 @@ defmodule Hologram.Sync.SessionTest do
 
       keep = Enum.find(keeps, &(&1.type == "Hologram.Test.Fixtures.Policy.Module1"))
 
-      assert keep.data.hashes == [Frame.drop_hash(keep.data.salt, readable.id)]
+      assert keep.data.digests == [Frame.drop_digest(keep.data.salt, readable.id)]
 
       for {deltas, seq} <- frames, Enum.any?(deltas, &(&1.op == :keep_hashed)) do
         assert seq == nil
@@ -1598,7 +1598,7 @@ defmodule Hologram.Sync.SessionTest do
                  &(&1.op == :keep_hashed and &1.type == "Hologram.Auth.RoleGrant")
                )
 
-      assert keep.data.hashes == [Frame.drop_hash(keep.data.salt, own_grant.id)]
+      assert keep.data.digests == [Frame.drop_digest(keep.data.salt, own_grant.id)]
     end
 
     # The second read of what the user may read of grants stands for one made after the held ids
@@ -1680,7 +1680,7 @@ defmodule Hologram.Sync.SessionTest do
                  &(&1.op == :keep_hashed and &1.type == "Hologram.Auth.RoleGrant")
                )
 
-      assert keep.data.hashes == [Frame.drop_hash(keep.data.salt, made_meanwhile)]
+      assert keep.data.digests == [Frame.drop_digest(keep.data.salt, made_meanwhile)]
       assert Frame.unsync_entity(made_meanwhile, RoleGrant) in deltas
     end
 
@@ -1894,7 +1894,7 @@ defmodule Hologram.Sync.SessionTest do
         :counters.add(reads, 1, 1)
 
         if :counters.get(reads, 1) == 1 do
-          {at_seq(0), @log_id}
+          {at_seq(0), @sync_tokens_digest}
         else
           send(test_pid, {:reading_edge_again, self()})
 
@@ -1928,7 +1928,7 @@ defmodule Hologram.Sync.SessionTest do
     test "joins the node's sessions once there is an edge" do
       page_types(%{})
 
-      {:ok, edges} = Agent.start_link(fn -> [nil, nil, {at_seq(0), @log_id}] end)
+      {:ok, edges} = Agent.start_link(fn -> [nil, nil, {at_seq(0), @sync_tokens_digest}] end)
 
       read_edge = fn ->
         Agent.get_and_update(edges, fn
@@ -1943,53 +1943,56 @@ defmodule Hologram.Sync.SessionTest do
       assert Sessions.list() == [{session, nil, nil}]
     end
 
-    test "stamps the places it hands over with the log id the edge is in" do
+    test "stamps the places it hands over with the digest of the sync tokens the edge is under" do
       page_types(%{})
 
-      log_id = "0123456789abcdef0123456789abcdef"
+      sync_tokens_digest = "0123456789abcdef0123456789abcdef"
       edge = at_seq(0)
 
-      start_session!(read_edge: fn -> {edge, log_id} end, read_log_id: fn -> log_id end)
+      start_session!(
+        read_edge: fn -> {edge, sync_tokens_digest} end,
+        read_sync_tokens_digest: fn -> sync_tokens_digest end
+      )
 
       assert_receive {:sync_synced, :all, cursor, _final_seq}, 1_000
-      assert cursor == Cursor.encode(edge, log_id, @policy_hash, @types_hash, 0)
+      assert cursor == Cursor.encode(edge, sync_tokens_digest, @policy_digest, @types_digest, 0)
     end
 
-    test "names the log the edge is in on every frame a first arrival is sent" do
+    test "names the digest of the sync tokens the edge is under on every frame a first arrival is sent" do
       page_types(%{})
       create("first")
 
-      log_id = "0123456789abcdef0123456789abcdef"
+      sync_tokens_digest = "0123456789abcdef0123456789abcdef"
 
       start_session!(
         outbox: [],
-        read_edge: fn -> {at_seq(0), log_id} end,
-        read_log_id: fn -> log_id end
+        read_edge: fn -> {at_seq(0), sync_tokens_digest} end,
+        read_sync_tokens_digest: fn -> sync_tokens_digest end
       )
 
       assert {deltas, markers} = told_chunks()
       assert deltas != []
       assert Enum.any?(markers, &(&1["scope"] == "types"))
 
-      for data <- deltas ++ markers, do: assert(data["log_id"] == log_id)
+      for data <- deltas ++ markers, do: assert(data["sync_tokens_digest"] == sync_tokens_digest)
     end
 
-    test "names the log the edge is in on every frame a returning client is sent" do
+    test "names the digest of the sync tokens the edge is under on every frame a returning client is sent" do
       renamed = create("renamed")
-      log_id = "0123456789abcdef0123456789abcdef"
+      sync_tokens_digest = "0123456789abcdef0123456789abcdef"
       gap = [logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301)]
 
       start_session!(
         gap: gap,
         outbox: [],
-        read_edge: fn -> {at_seq(301), log_id} end,
-        read_log_id: fn -> log_id end
+        read_edge: fn -> {at_seq(301), sync_tokens_digest} end,
+        read_sync_tokens_digest: fn -> sync_tokens_digest end
       )
 
       assert {deltas, markers} = told_chunks()
       assert deltas != []
 
-      for data <- deltas ++ markers, do: assert(data["log_id"] == log_id)
+      for data <- deltas ++ markers, do: assert(data["sync_tokens_digest"] == sync_tokens_digest)
     end
 
     test "asks for the edge less often the longer there is none" do
@@ -2047,15 +2050,15 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   describe "start_link/1 - a log replaced before the node finds it" do
-    # A session over a database holding another log than the node's edge is in, unless told what it
-    # holds. It traps exits (see `start_session!/1`) and stops only once its queue is read, so what
-    # it sent arrives ahead of the test hearing it stop.
+    # A session over a database whose digest of the sync tokens is another than the one the node's
+    # edge is under, unless told what it is. It traps exits (see `start_session!/1`) and stops only
+    # once its queue is read, so what it sent arrives ahead of the test hearing it stop.
     defp assert_cut(opts) do
       test_pid = self()
 
       session =
         opts
-        |> Keyword.put_new(:read_log_id, fn -> @other_log_id end)
+        |> Keyword.put_new(:read_sync_tokens_digest, fn -> @other_sync_tokens_digest end)
         |> Keyword.put(:wake_dispatcher, hold_until_watched(test_pid))
         |> start_session!()
 
@@ -2085,14 +2088,14 @@ defmodule Hologram.Sync.SessionTest do
       refute_received {:sync_synced, _scope, _cursor, _final_seq}
     end
 
-    # The database's id at each read of it in turn, the last one staying.
-    defp log_ids(ids) do
-      held = start_supervised!({Agent, fn -> ids end}, id: make_ref())
+    # The database's digest at each read of it in turn, the last one staying.
+    defp sync_tokens_digests(digests) do
+      held = start_supervised!({Agent, fn -> digests end}, id: make_ref())
 
       fn ->
         Agent.get_and_update(held, fn
-          [id] -> {id, [id]}
-          [id | later] -> {id, later}
+          [digest] -> {digest, [digest]}
+          [digest | later] -> {digest, later}
         end)
       end
     end
@@ -2110,17 +2113,17 @@ defmodule Hologram.Sync.SessionTest do
       page_types(%{})
       test_pid = self()
 
-      read_log_id = fn ->
+      read_sync_tokens_digest = fn ->
         send(test_pid, {:reading, self()})
 
         receive do
-          :read -> @other_log_id
+          :read -> @other_sync_tokens_digest
         end
       end
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          session = start_session!(read_log_id: read_log_id)
+          session = start_session!(read_sync_tokens_digest: read_sync_tokens_digest)
           ref = Process.monitor(session)
 
           assert_receive {:reading, reader}, 1_000
@@ -2141,7 +2144,10 @@ defmodule Hologram.Sync.SessionTest do
         |> PolicyModule1.new()
         |> DB.create!()
 
-      assert_cut(read_log_id: log_ids([@log_id, @other_log_id]))
+      assert_cut(
+        read_sync_tokens_digest:
+          sync_tokens_digests([@sync_tokens_digest, @other_sync_tokens_digest])
+      )
 
       assert_received {:sync_synced, {:types, [Module2], _applied_seq}, nil, _final_seq}
 
@@ -2161,7 +2167,10 @@ defmodule Hologram.Sync.SessionTest do
       page_types(%{@page => [PolicyProject]})
       put_sync_limits(rows_per_frame: 1)
 
-      assert_cut(read_log_id: log_ids([@log_id, @other_log_id]))
+      assert_cut(
+        read_sync_tokens_digest:
+          sync_tokens_digests([@sync_tokens_digest, @other_sync_tokens_digest])
+      )
 
       assert [[%{data: %{"$verdicts": _verdicts}}]] = drain_deltas()
       refute_received {:sync_synced, _scope, _cursor, _final_seq}
@@ -2181,15 +2190,15 @@ defmodule Hologram.Sync.SessionTest do
       create("second")
 
       start_session!(
-        read_log_id: fn ->
-          send(test_pid, {:read, :log_id})
+        read_sync_tokens_digest: fn ->
+          send(test_pid, {:read, :sync_tokens_digest})
 
-          @log_id
+          @sync_tokens_digest
         end
       )
 
       assert [_first, _second] = await_fill()
-      assert drain_reads() == [:log_id]
+      assert drain_reads() == [:sync_tokens_digest]
     end
 
     test "reads the database's id after a type's rows" do
@@ -2202,10 +2211,10 @@ defmodule Hologram.Sync.SessionTest do
 
           {[], nil}
         end,
-        read_log_id: fn ->
-          send(test_pid, {:read, :log_id})
+        read_sync_tokens_digest: fn ->
+          send(test_pid, {:read, :sync_tokens_digest})
 
-          @log_id
+          @sync_tokens_digest
         end
       )
 
@@ -2214,7 +2223,7 @@ defmodule Hologram.Sync.SessionTest do
       reads = drain_reads()
 
       assert Enum.chunk_every(reads, 2) ==
-               List.duplicate([:rows, :log_id], length(QueryCache.synced_types()))
+               List.duplicate([:rows, :sync_tokens_digest], length(QueryCache.synced_types()))
     end
 
     test "reads the database's id after the rows of a type that has some" do
@@ -2233,15 +2242,15 @@ defmodule Hologram.Sync.SessionTest do
 
           read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
         end,
-        read_log_id: fn ->
-          send(test_pid, {:read, :log_id})
+        read_sync_tokens_digest: fn ->
+          send(test_pid, {:read, :sync_tokens_digest})
 
-          @log_id
+          @sync_tokens_digest
         end
       )
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
-      assert drain_reads() == [:rows, :log_id]
+      assert drain_reads() == [:rows, :sync_tokens_digest]
     end
 
     test "sends a first arrival of no types nothing" do
@@ -2278,7 +2287,12 @@ defmodule Hologram.Sync.SessionTest do
           logged(:update, Module2, first.id, %{"c" => "first"}, 301),
           logged(:update, Module2, second.id, %{"c" => "second"}, 302)
         ],
-        read_log_id: log_ids([@log_id, @log_id, @other_log_id])
+        read_sync_tokens_digest:
+          sync_tokens_digests([
+            @sync_tokens_digest,
+            @sync_tokens_digest,
+            @other_sync_tokens_digest
+          ])
       )
 
       ids = for deltas <- drain_deltas(), %{op: :put_entity, id: id} <- deltas, do: id
@@ -2288,20 +2302,20 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     # A hot standby refuses the read, and a restore has the table gone for a while.
-    test "sends nothing when the database's id can't be read" do
+    test "sends nothing when the digest of the sync tokens can't be read" do
       page_types(%{})
       create("first")
 
-      assert_cut(read_log_id: fn -> raise %Postgrex.Error{message: "no id"} end)
+      assert_cut(read_sync_tokens_digest: fn -> raise %Postgrex.Error{message: "no digest"} end)
 
       refute_told()
     end
 
-    test "sends nothing when the database has no id" do
+    test "sends nothing when there's no digest of the sync tokens" do
       page_types(%{})
       create("first")
 
-      assert_cut(read_log_id: fn -> nil end)
+      assert_cut(read_sync_tokens_digest: fn -> nil end)
 
       refute_told()
     end
@@ -2317,12 +2331,12 @@ defmodule Hologram.Sync.SessionTest do
       DB.create!(PolicyModule1.new())
 
       test_pid = self()
-      log_id = start_supervised!({Agent, fn -> @log_id end})
+      sync_tokens_digest = start_supervised!({Agent, fn -> @sync_tokens_digest end})
 
       session =
         start_session!(
           actor_user_id: user.id,
-          read_log_id: fn -> Agent.get(log_id, & &1) end,
+          read_sync_tokens_digest: fn -> Agent.get(sync_tokens_digest, & &1) end,
           wake_dispatcher: fn -> send(test_pid, :woken) end
         )
 
@@ -2345,7 +2359,7 @@ defmodule Hologram.Sync.SessionTest do
 
       assert PolicyModule1 in part.whole_types
 
-      Agent.update(log_id, fn _log_id -> @other_log_id end)
+      Agent.update(sync_tokens_digest, fn _sync_tokens_digest -> @other_sync_tokens_digest end)
       ref = Process.monitor(session)
       send(session, {:live, part})
 
@@ -2368,18 +2382,18 @@ defmodule Hologram.Sync.SessionTest do
       Auth.grant_role(user, :viewer, PolicyModule1)
 
       grant = type_grant(user)
-      log_id = start_supervised!({Agent, fn -> @log_id end})
+      sync_tokens_digest = start_supervised!({Agent, fn -> @sync_tokens_digest end})
 
       # The held ids of each type are read before the chunk, and the type's rows after its check.
       assert_cut(
         actor_user_id: user.id,
         gap: [logged(:create, RoleGrant, grant["id"], grant, 301)],
         read_fill: fn entity_type, actor_user_id, replica_id, synced_types ->
-          Agent.update(log_id, fn _log_id -> @other_log_id end)
+          Agent.update(sync_tokens_digest, fn _sync_tokens_digest -> @other_sync_tokens_digest end)
 
           read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
         end,
-        read_log_id: fn -> Agent.get(log_id, & &1) end
+        read_sync_tokens_digest: fn -> Agent.get(sync_tokens_digest, & &1) end
       )
 
       refute_told()
@@ -2411,7 +2425,7 @@ defmodule Hologram.Sync.SessionTest do
         "user_id" => other.id
       }
 
-      log_id = start_supervised!({Agent, fn -> @log_id end})
+      sync_tokens_digest = start_supervised!({Agent, fn -> @sync_tokens_digest end})
       reads = :counters.new(1, [])
 
       # Read with the held ids first, then for the list.
@@ -2420,7 +2434,10 @@ defmodule Hologram.Sync.SessionTest do
           :counters.add(reads, 1, 1)
 
           if :counters.get(reads, 1) == 2,
-            do: Agent.update(log_id, fn _log_id -> @other_log_id end)
+            do:
+              Agent.update(sync_tokens_digest, fn _sync_tokens_digest ->
+                @other_sync_tokens_digest
+              end)
         end
 
         PackedIds.pack([])
@@ -2430,7 +2447,7 @@ defmodule Hologram.Sync.SessionTest do
         actor_user_id: user.id,
         gap: [logged(:create, RoleGrant, hidden_grant.id, data, 301)],
         read_ids: read_ids,
-        read_log_id: fn -> Agent.get(log_id, & &1) end
+        read_sync_tokens_digest: fn -> Agent.get(sync_tokens_digest, & &1) end
       )
 
       assert :counters.get(reads, 1) == 2
@@ -2441,7 +2458,7 @@ defmodule Hologram.Sync.SessionTest do
       page_types(%{})
       Process.register(self(), Dispatcher)
 
-      start_session!(read_log_id: fn -> @other_log_id end)
+      start_session!(read_sync_tokens_digest: fn -> @other_sync_tokens_digest end)
 
       assert_receive :wake, 1_000
     end
@@ -2461,14 +2478,14 @@ defmodule Hologram.Sync.SessionTest do
           client: self(),
           outbox: [raw: true],
           page: @page,
-          policy_hash: @policy_hash,
+          policy_digest: @policy_digest,
           read_applied_seq: fn _replica_id -> 0 end,
-          read_edge: fn -> {at_seq(0), @log_id} end,
+          read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
           read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
           read_final: fn -> 0 end,
-          read_log_id: fn -> @other_log_id end,
+          read_sync_tokens_digest: fn -> @other_sync_tokens_digest end,
           rebuild_seq: 0,
-          types_hash: @types_hash
+          types_digest: @types_digest
         )
 
       assert_receive {:EXIT, ^session, {:shutdown, :log_changed}}, 1_000
@@ -2480,13 +2497,13 @@ defmodule Hologram.Sync.SessionTest do
 
       test_pid = self()
 
-      read_log_id = fn ->
+      read_sync_tokens_digest = fn ->
         hold_until_watched(test_pid).()
 
-        @other_log_id
+        @other_sync_tokens_digest
       end
 
-      session = start_session!(read_log_id: read_log_id)
+      session = start_session!(read_sync_tokens_digest: read_sync_tokens_digest)
       ref = Process.monitor(session)
       send(session, :watched)
 
@@ -2575,12 +2592,12 @@ defmodule Hologram.Sync.SessionTest do
            client: stream,
            outbox: [max_unwritten: 1],
            page: @page,
-           policy_hash: @policy_hash,
-           read_edge: fn -> {at_seq(0), @log_id} end,
+           policy_digest: @policy_digest,
+           read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
            read_fill: fn Module3, _actor_user_id, _replica_id, _synced_types -> {rows, nil} end,
-           read_log_id: fn -> @log_id end,
+           read_sync_tokens_digest: fn -> @sync_tokens_digest end,
            rebuild_seq: 0,
-           types_hash: @types_hash}
+           types_digest: @types_digest}
         )
 
       send(stream, {:session, session})
@@ -3753,11 +3770,11 @@ defmodule Hologram.Sync.SessionTest do
           client: self(),
           outbox: [raw: true],
           page: @page,
-          policy_hash: @policy_hash,
-          read_edge: fn -> {at_seq(0), @log_id} end,
+          policy_digest: @policy_digest,
+          read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
           read_fill: read_fill,
           rebuild_seq: 0,
-          types_hash: @types_hash
+          types_digest: @types_digest
         )
 
       assert_receive {:EXIT, ^session, {:shutdown, :model_held}}, 1_000
@@ -3816,17 +3833,17 @@ defmodule Hologram.Sync.SessionTest do
       instance = Instance.new("my_db")
       gate = start_supervised!({Gate, name: instance.gate, limit: 0}, id: :instance_gate)
       read_edge = start_supervised!({ReadEdge, name: instance.read_edge})
-      :ok = ReadEdge.put(read_edge, {at_seq(0), @log_id})
+      :ok = ReadEdge.put(read_edge, {at_seq(0), @sync_tokens_digest})
       Instance.put_current(instance)
 
       {:ok, session} =
         Session.start_link(
           client: self(),
           page: @page,
-          policy_hash: @policy_hash,
+          policy_digest: @policy_digest,
           read_gap: fn -> {:ok, []} end,
           rebuild_seq: 0,
-          types_hash: @types_hash
+          types_digest: @types_digest
         )
 
       wait_until(fn -> MapSet.size(:sys.get_state(gate).waiting) == 1 end)
@@ -3843,8 +3860,8 @@ defmodule Hologram.Sync.SessionTest do
         Session.start_link(
           client: self(),
           page: @page,
-          policy_hash: @policy_hash,
-          types_hash: @types_hash
+          policy_digest: @policy_digest,
+          types_digest: @types_digest
         )
       end
     end
@@ -4429,7 +4446,7 @@ defmodule Hologram.Sync.SessionTest do
       :sys.get_state(session)
       refute_received {:read_query, _read_term}
 
-      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      Agent.update(edge, fn _edge -> {at_seq(0), @sync_tokens_digest} end)
       await_fill()
 
       state = :sys.get_state(session)
@@ -4495,7 +4512,7 @@ defmodule Hologram.Sync.SessionTest do
       :sys.get_state(session)
       refute_received {:sync_requests_run, _session, _size}
 
-      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      Agent.update(edge, fn _edge -> {at_seq(0), @sync_tokens_digest} end)
 
       size = size(ops_1) + size(ops_2)
       assert_receive {:sync_requests_run, ^session, ^size}
@@ -4552,7 +4569,7 @@ defmodule Hologram.Sync.SessionTest do
       # Both are taken before the fill can end.
       assert length(:sys.get_state(session).client_ops) == 1
 
-      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      Agent.update(edge, fn _edge -> {at_seq(0), @sync_tokens_digest} end)
       await_fill()
 
       assert Map.keys(:sys.get_state(session).queries) == [key(named("b"))]
@@ -4580,7 +4597,7 @@ defmodule Hologram.Sync.SessionTest do
       # Both are taken before the fill can end.
       assert length(:sys.get_state(session).client_ops) == 2
 
-      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      Agent.update(edge, fn _edge -> {at_seq(0), @sync_tokens_digest} end)
       await_fill()
 
       assert Map.keys(:sys.get_state(session).queries) == [key(named("b"))]
@@ -5063,7 +5080,7 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [{:hold, %{LazyModule => [{row.id, presented_seq(row)}]}}], 2)
       :sys.get_state(session)
 
-      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      Agent.update(edge, fn _edge -> {at_seq(0), @sync_tokens_digest} end)
 
       id = row.id
       assert_receive {:sync_query, first}, 1_000
@@ -5174,7 +5191,7 @@ defmodule Hologram.Sync.SessionTest do
       {:ok, lens} =
         Lens.build(Model.empty(), [%{op: :rename_entity, from: MyApp.OldLazy, to: LazyModule}])
 
-      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_hash: Model.hash()}
+      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_digest: Model.digest()}
       session = start_lazy_session!(lens: resolved)
 
       {held, deltas} =
@@ -5196,15 +5213,15 @@ defmodule Hologram.Sync.SessionTest do
       :ok
     end
 
-    # A session filled from the log the node's edge is in, whose database holds another as soon as it
-    # read what it's asked for.
+    # A session filled under the digest of the sync tokens the node's edge is under, whose database
+    # has another as soon as it read what it's asked for.
     defp assert_request_cut(ops) do
       test_pid = self()
-      log = start_supervised!({Agent, fn -> {:filling, @log_id} end})
+      log = start_supervised!({Agent, fn -> {:filling, @sync_tokens_digest} end})
 
       replace_log = fn ->
         Agent.update(log, fn
-          {:asked, _log_id} -> {:asked, @other_log_id}
+          {:asked, _sync_tokens_digest} -> {:asked, @other_sync_tokens_digest}
           filling -> filling
         end)
       end
@@ -5218,7 +5235,7 @@ defmodule Hologram.Sync.SessionTest do
             replace_log.()
             rows
           end,
-          read_log_id: fn -> Agent.get(log, &elem(&1, 1)) end,
+          read_sync_tokens_digest: fn -> Agent.get(log, &elem(&1, 1)) end,
           read_query: fn read_term, actor_user_id, replica_id ->
             result = Subscription.read_now(read_term, actor_user_id, replica_id)
             replace_log.()
@@ -5229,7 +5246,7 @@ defmodule Hologram.Sync.SessionTest do
 
       flush_messages()
 
-      Agent.update(log, fn {:filling, log_id} -> {:asked, log_id} end)
+      Agent.update(log, fn {:filling, sync_tokens_digest} -> {:asked, sync_tokens_digest} end)
       ref = Process.monitor(session)
       ask(session, ops)
 
@@ -5471,7 +5488,7 @@ defmodule Hologram.Sync.SessionTest do
 
       resolved = Lens.resolve(lens, [Module2, Module39, Module40, PolicyModule1, RoleGrant])
 
-      %{resolved | model_hash: Model.hash()}
+      %{resolved | model_digest: Model.digest()}
     end
 
     defp create_member(kind) do
@@ -5549,7 +5566,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {:ok, lens} = Lens.build(model, ops)
 
-      %{Lens.resolve(lens, [Module2, Module39]) | model_hash: Model.hash()}
+      %{Lens.resolve(lens, [Module2, Module39]) | model_digest: Model.digest()}
     end
 
     test "fills and patches with what the migrations say for the members they deleted" do
@@ -5572,25 +5589,26 @@ defmodule Hologram.Sync.SessionTest do
     # deploy names the model it was filled under, so the rows it holds, sent before the migrations
     # ran, are all sent again.
     defp fill_returning(lens) do
-      before_deploy = Cursor.types_hash([Module2], [], true, "the hash before the deploy")
-      types_hash = Cursor.types_hash([Module2], [], true, Model.hash())
+      before_deploy = Cursor.types_digest([Module2], [], true, "the digest before the deploy")
+      types_digest = Cursor.types_digest([Module2], [], true, Model.digest())
       place = at_seq(100)
-      cursor = Cursor.encode(place, @log_id, @policy_hash, before_deploy, 0)
+      cursor = Cursor.encode(place, @sync_tokens_digest, @policy_digest, before_deploy, 0)
 
-      assert Catchup.check(cursor, @policy_hash, types_hash, 0) == {:full_resync, :synced_types}
+      assert Catchup.check(cursor, @policy_digest, types_digest, 0) ==
+               {:full_resync, :synced_types}
 
       returning =
         start_session!(
           lens: lens,
-          read_gap: fn -> Catchup.gap(cursor, nil, @policy_hash, types_hash, 0) end,
+          read_gap: fn -> Catchup.gap(cursor, nil, @policy_digest, types_digest, 0) end,
           synced_types: [Module2],
-          types_hash: types_hash
+          types_digest: types_digest
         )
 
       assert_receive {:sync_refill, ^returning, :synced_types}, 1_000
       send(returning, :sync_stop)
 
-      start_session!(lens: lens, synced_types: [Module2], types_hash: types_hash)
+      start_session!(lens: lens, synced_types: [Module2], types_digest: types_digest)
 
       await_fill()
     end
@@ -5622,7 +5640,7 @@ defmodule Hologram.Sync.SessionTest do
       }
 
       {:ok, built} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
-      lens = %{Lens.resolve(built, [Module2]) | model_hash: Model.hash()}
+      lens = %{Lens.resolve(built, [Module2]) | model_digest: Model.digest()}
       task = create("filled")
 
       assert [%{data: %{c: "filled"}, id: id, op: :put_entity}] = fill_returning(lens)
@@ -5635,7 +5653,7 @@ defmodule Hologram.Sync.SessionTest do
       op = %{op: :modify_attribute, changes: changes, entity: Module2, line: 3, name: :b}
       {:ok, lens} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
 
-      %{Lens.resolve(lens, [Module2]) | model_hash: Model.hash()}
+      %{Lens.resolve(lens, [Module2]) | model_digest: Model.digest()}
     end
 
     test "fills and patches with the values of a retyped attribute cast back" do
@@ -5784,7 +5802,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(lens: lens, synced_types: [Module2])
       await_fill()
 
-      :sys.replace_state(session, fn state -> put_in(state.lens.model_hash, "0ld") end)
+      :sys.replace_state(session, fn state -> put_in(state.lens.model_digest, "0ld") end)
       ref = Process.monitor(session)
 
       task = create("first")
@@ -5825,7 +5843,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(lens: tab_lens(), synced_types: [Module2])
       await_fill()
 
-      :sys.replace_state(session, fn state -> put_in(state.lens.model_hash, "0ld") end)
+      :sys.replace_state(session, fn state -> put_in(state.lens.model_digest, "0ld") end)
       ref = Process.monitor(session)
 
       DB.update!(Module2, task.id, c: "after")
@@ -5872,7 +5890,7 @@ defmodule Hologram.Sync.SessionTest do
       }
 
       {:ok, built} = Lens.build(Model.empty(), [op])
-      lens = %{Lens.resolve(built, [Module39, RoleGrant]) | model_hash: Model.hash()}
+      lens = %{Lens.resolve(built, [Module39, RoleGrant]) | model_digest: Model.digest()}
 
       start_session!(lens: lens, synced_types: [Module39])
       await_fill()
@@ -6063,10 +6081,11 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, part})
 
       assert_receive {:sync_deltas, _cursor,
-                      [%{data: %{hashes: hashes, salt: salt}, op: :keep_hashed}], nil, _final_seq}
+                      [%{data: %{digests: digests, salt: salt}, op: :keep_hashed}], nil,
+                      _final_seq}
 
-      assert Frame.drop_hash(salt, viewer) in hashes
-      refute Frame.drop_hash(salt, editor) in hashes
+      assert Frame.drop_digest(salt, viewer) in digests
+      refute Frame.drop_digest(salt, editor) in digests
     end
 
     test "fills a set without the members it is kept from" do
@@ -6204,8 +6223,8 @@ defmodule Hologram.Sync.SessionTest do
              ] = fill_frames_with_markers()
 
       assert [
-               %{data: %{hashes: [], salt: salt}, op: :keep_hashed, type: reused_label},
-               %{data: %{hashes: [], salt: salt}, op: :keep_hashed, type: "MyApp.Comment"}
+               %{data: %{digests: [], salt: salt}, op: :keep_hashed, type: reused_label},
+               %{data: %{digests: [], salt: salt}, op: :keep_hashed, type: "MyApp.Comment"}
              ] = keeps
 
       assert reused_label == Codec.encode_enum_value(Module40)
@@ -6223,8 +6242,8 @@ defmodule Hologram.Sync.SessionTest do
              ] = fill_frames_with_markers()
 
       assert [
-               %{data: %{hashes: []}, op: :keep_hashed, type: reused_label},
-               %{data: %{hashes: []}, op: :keep_hashed, type: "MyApp.Comment"}
+               %{data: %{digests: []}, op: :keep_hashed, type: reused_label},
+               %{data: %{digests: []}, op: :keep_hashed, type: "MyApp.Comment"}
              ] = keeps
 
       assert reused_label == Codec.encode_enum_value(Module40)
@@ -6243,8 +6262,8 @@ defmodule Hologram.Sync.SessionTest do
       keeps = chunk_payload(await_chunk("keep_hashed"))["deltas"]["keep_hashed"]
 
       assert %{
-               "MyApp.Comment" => [%{"hashes" => [], "salt" => _salt_1}],
-               ^reused_label => [%{"hashes" => [], "salt" => _salt_2}]
+               "MyApp.Comment" => [%{"digests" => [], "salt" => _salt_1}],
+               ^reused_label => [%{"digests" => [], "salt" => _salt_2}]
              } = keeps
 
       assert chunk_payload(await_chunk(~s("scope":"types")))["types"] == [
@@ -6341,7 +6360,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {:ok, lens} = Lens.build(model, Enum.reverse(deletes, later_ops))
 
-      %{Lens.resolve(lens, types) | model_hash: Model.hash()}
+      %{Lens.resolve(lens, types) | model_digest: Model.digest()}
     end
 
     # A client whose trips had a :tag, turned since into the to-many :tags.
@@ -6366,7 +6385,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {:ok, lens} = Lens.build(model, [widen, rename])
 
-      %{Lens.resolve(lens, types) | model_hash: Model.hash()}
+      %{Lens.resolve(lens, types) | model_digest: Model.digest()}
     end
 
     defp remove_tag(trip, tag) do
@@ -6849,7 +6868,9 @@ defmodule Hologram.Sync.SessionTest do
 
       session =
         start_reading_session!([city_member(), {:label, :string, [], swap}],
-          read_log_id: fn -> if LogSwap.swapped?(), do: @other_log_id, else: @log_id end
+          read_sync_tokens_digest: fn ->
+            if LogSwap.swapped?(), do: @other_sync_tokens_digest, else: @sync_tokens_digest
+          end
         )
 
       await_fill()
@@ -6867,7 +6888,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_reading_session!([city_member()])
       await_fill()
 
-      :sys.replace_state(session, fn state -> put_in(state.lens.model_hash, "0ld") end)
+      :sys.replace_state(session, fn state -> put_in(state.lens.model_digest, "0ld") end)
       ref = Process.monitor(session)
 
       route([update_related(trip, name: "renamed")])
@@ -6882,7 +6903,7 @@ defmodule Hologram.Sync.SessionTest do
       rename = %{from: RelatedItem, line: 4, op: :rename_entity, to: MyApp.Gone}
       %{types: %{RelatedTrip => entry}} = lens = reading_lens([item_count_member()], [rename])
 
-      %{lens | model_hash: "0ld", types: %{RelatedTag => %{entry | old: RelatedTag}}}
+      %{lens | model_digest: "0ld", types: %{RelatedTag => %{entry | old: RelatedTag}}}
     end
 
     test "fills nothing through a lens of a model no longer running" do
@@ -6903,15 +6924,15 @@ defmodule Hologram.Sync.SessionTest do
           lens: gone_lens(),
           outbox: [raw: true],
           page: @page,
-          policy_hash: @policy_hash,
+          policy_digest: @policy_digest,
           read_applied_seq: fn _replica_id -> nil end,
-          read_edge: fn -> {at_seq(0), @log_id} end,
+          read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
           read_fill: read_fill,
           read_final: fn -> 0 end,
-          read_log_id: fn -> @log_id end,
+          read_sync_tokens_digest: fn -> @sync_tokens_digest end,
           rebuild_seq: 0,
           synced_types: [RelatedTrip],
-          types_hash: @types_hash
+          types_digest: @types_digest
         )
 
       assert_receive {:EXIT, ^session, {:shutdown, :model_held}}, 1_000
@@ -6955,7 +6976,7 @@ defmodule Hologram.Sync.SessionTest do
 
       # The module doesn't exist, as after a live reload that took the entity type away.
       rename = %{from: RelatedItem, line: 4, op: :rename_entity, to: MyApp.Gone}
-      lens = %{reading_lens([item_count_member()], [rename]) | model_hash: "0ld"}
+      lens = %{reading_lens([item_count_member()], [rename]) | model_digest: "0ld"}
 
       test_pid = self()
 
@@ -7092,7 +7113,7 @@ defmodule Hologram.Sync.SessionTest do
       lens =
         update_in(built.types[LazyOrder], &%{&1 | given: given, relationships: new_members})
 
-      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
 
       session_opts
       |> Keyword.merge(lens: resolved, synced_types: [LazyOrder])
@@ -7139,7 +7160,7 @@ defmodule Hologram.Sync.SessionTest do
           %{op: :create_entity, entity: LazyOrder}
         ])
 
-      lens = %{Lens.resolve(built, [LazyOrder]) | model_hash: Model.hash()}
+      lens = %{Lens.resolve(built, [LazyOrder]) | model_digest: Model.digest()}
       label = Codec.encode_enum_value(LazyOrder)
       key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
 
@@ -7652,7 +7673,7 @@ defmodule Hologram.Sync.SessionTest do
 
       start = fn ops ->
         {:ok, lens} = Lens.build(model, ops)
-        resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
+        resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
 
         start_lazy_session!(lens: resolved, read_query: spied_read(), synced_types: [LazyOrder])
       end
@@ -7679,7 +7700,7 @@ defmodule Hologram.Sync.SessionTest do
 
       model = %{Model.empty() | entities: %{LazyOrder => entry}}
       {:ok, lens} = Lens.build(model, ops)
-      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
 
       start_lazy_session!([lens: resolved, synced_types: [LazyOrder]] ++ opts)
     end
@@ -7829,7 +7850,8 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, 209}
       assert_receive {:sync_synced, :all, cursor, 209}
 
-      assert {:ok, {200, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
+      assert {:ok, {200, _tx, _at}, _sync_tokens_digest, _policy_digest, _types_digest,
+              _rebuild_seq} =
                Cursor.decode(cursor)
 
       assert_told_from_edge(200, 209)
@@ -8658,26 +8680,26 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     # Holds the session at its next read of the database's id once armed.
-    defp hold_at_log_id(armed) do
+    defp hold_at_sync_tokens_digest(armed) do
       test_pid = self()
 
       fn ->
         if :atomics.exchange(armed, 1, 0) == 1 do
-          send(test_pid, {:at_log_id, self()})
+          send(test_pid, {:at_sync_tokens_digest, self()})
 
           receive do
             :go_on -> :ok
           end
         end
 
-        @log_id
+        @sync_tokens_digest
       end
     end
 
     # The label goes on as the database's id is read, so verdicts worked out after it would say the
     # project can't be archived.
-    defp lock_at_log_id(project, locked) do
-      assert_receive {:at_log_id, reader}, 1_000
+    defp lock_at_sync_tokens_digest(project, locked) do
+      assert_receive {:at_sync_tokens_digest, reader}, 1_000
 
       :ok = EntityOperations.add_relationship(PolicyProject, project.id, :labels, locked.id)
 
@@ -8697,10 +8719,10 @@ defmodule Hologram.Sync.SessionTest do
 
           read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
         end,
-        read_log_id: hold_at_log_id(projects_read)
+        read_sync_tokens_digest: hold_at_sync_tokens_digest(projects_read)
       )
 
-      lock_at_log_id(project, locked)
+      lock_at_sync_tokens_digest(project, locked)
 
       deltas = await_fill()
 
@@ -8715,13 +8737,13 @@ defmodule Hologram.Sync.SessionTest do
       page_types(%{})
       reread = :atomics.new(1, [])
 
-      session = start_session!(read_log_id: hold_at_log_id(reread))
+      session = start_session!(read_sync_tokens_digest: hold_at_sync_tokens_digest(reread))
       await_fill()
 
       :atomics.put(reread, 1, 1)
       send(session, {:live, whole_type_part()})
 
-      lock_at_log_id(project, locked)
+      lock_at_sync_tokens_digest(project, locked)
 
       # The frame says only how far the numbers are final.
       assert_receive {:sync_deltas, _cursor, [], nil, _final_seq}, 1_000
@@ -8733,7 +8755,7 @@ defmodule Hologram.Sync.SessionTest do
       page_types(%{})
       reread = :atomics.new(1, [])
 
-      session = start_session!(read_log_id: hold_at_log_id(reread))
+      session = start_session!(read_sync_tokens_digest: hold_at_sync_tokens_digest(reread))
       await_fill()
 
       arrived =
@@ -8744,7 +8766,7 @@ defmodule Hologram.Sync.SessionTest do
       :atomics.put(reread, 1, 1)
       send(session, {:live, whole_type_part()})
 
-      lock_at_log_id(arrived, locked)
+      lock_at_sync_tokens_digest(arrived, locked)
 
       assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :put_entity}], _seq,
                       _final_seq},
@@ -9523,7 +9545,7 @@ defmodule Hologram.Sync.SessionTest do
   # it can stand where the test needs it among the effects the test makes up.
   defp overtake(row, log_seq, batch_seq) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_hash", "authority", "mutation_ref")
+    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_digest", "authority", "mutation_ref")
     VALUES ($1, 'update', $2, $3, 'h', 'framework', $4)
     """
 

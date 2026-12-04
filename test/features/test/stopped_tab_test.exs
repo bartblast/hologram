@@ -13,7 +13,7 @@ defmodule HologramFeatureTests.StoppedTabTest do
   # until the server refuses one for the model and holds them from then on, and leaves for its next
   # page by loading it afresh - and never reloads on its own.
   #
-  # The tab is made stale by hand: its model hash changed, which is what a bundle from before a
+  # The tab is made stale by hand: its model digest changed, which is what a bundle from before a
   # deploy that changed the model looks like. The server then stops it when its stream connects
   # again, or when a write reaches the server first. The local database keeps the name the page
   # opened it under, so a reload here finds the held writes and sends them; after a real deploy the
@@ -32,7 +32,7 @@ defmodule HologramFeatureTests.StoppedTabTest do
   # the notice as the person reads it.
   defp notice, do: css("#hologram-reload-notice", text: @notice_text)
 
-  defp make_stale(session, field \\ "modelHash", value \\ "'not-this-build'") do
+  defp make_stale(session, field \\ "modelDigest", value \\ "'not-this-build'") do
     execute_script(session, "globalThis.Hologram.sync.#{field} = #{value};")
   end
 

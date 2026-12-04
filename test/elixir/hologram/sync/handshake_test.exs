@@ -17,13 +17,13 @@ defmodule Hologram.Sync.HandshakeTest do
 
   # The rules this build enforces, stood in the cache so a test can name them: hashing the suite's
   # whole model reads derived field definitions no test of the handshake puts.
-  @policy_hash "0123456789abcdef0123456789abcdef"
+  @policy_digest "0123456789abcdef0123456789abcdef"
 
   setup do
     on_exit(&Policy.reset_model_facts_cache/0)
     on_exit(&Lens.reset_cache/0)
 
-    :persistent_term.put({Policy, :hash}, @policy_hash)
+    :persistent_term.put({Policy, :digest}, @policy_digest)
 
     setup_query_cache(QueryCacheStub, false)
 
@@ -70,22 +70,22 @@ defmodule Hologram.Sync.HandshakeTest do
 
     # Folding to the running model, as a consistent release's files do.
     history = %{
-      Lens.history(%{@old_version => "0ld", @current_version => Model.hash()}, migrations)
-      | model_hash: Model.hash()
+      Lens.history(%{@old_version => "0ld", @current_version => Model.digest()}, migrations)
+      | model_digest: Model.digest()
     }
 
-    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
   end
 
   defp old_greeting(overrides \\ %{}) do
-    greeting(Map.merge(%{model_hash: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
+    greeting(Map.merge(%{model_digest: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
   end
 
   defp greeting(overrides \\ %{}) do
     Map.merge(
       %{
         cursor: nil,
-        model_hash: Model.hash(),
+        model_digest: Model.digest(),
         page: MyApp.BoardPage,
         protocol_version: Frame.protocol_version()
       },
@@ -96,17 +96,17 @@ defmodule Hologram.Sync.HandshakeTest do
   describe "check/1" do
     test "serves a client speaking this build's protocol and model" do
       assert check(greeting()) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     test "takes the page the client names at face value" do
       assert check(greeting(%{page: MyApp.SomeOtherPage})) ==
-               {:sync, MyApp.SomeOtherPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+               {:sync, MyApp.SomeOtherPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     test "passes a returning client's place through without reading it" do
       assert check(greeting(%{cursor: "g8uxAAAAZQ"})) ==
-               {:sync, MyApp.BoardPage, "g8uxAAAAZQ", @policy_hash, false,
+               {:sync, MyApp.BoardPage, "g8uxAAAAZQ", @policy_digest, false,
                 %{lens: nil, types: nil}}
     end
 
@@ -114,7 +114,7 @@ defmodule Hologram.Sync.HandshakeTest do
     # here would put the same decision in two places and let them disagree.
     test "passes a place it cannot make sense of through just the same" do
       assert check(greeting(%{cursor: "not a cursor"})) ==
-               {:sync, MyApp.BoardPage, "not a cursor", @policy_hash, false,
+               {:sync, MyApp.BoardPage, "not a cursor", @policy_digest, false,
                 %{lens: nil, types: nil}}
     end
 
@@ -122,41 +122,41 @@ defmodule Hologram.Sync.HandshakeTest do
       first_visit = Map.delete(greeting(), :cursor)
 
       assert check(first_visit) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     # A deploy that changed only policies leaves the model as it was, so the client is served - and
     # told the rules it is behind on beside its rows.
     test "serves a client built with other rules, saying its rules are behind" do
-      assert check(greeting(%{policy_hash: "fedcba9876543210fedcba9876543210"})) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, true, %{lens: nil, types: nil}}
+      assert check(greeting(%{policy_digest: "fedcba9876543210fedcba9876543210"})) ==
+               {:sync, MyApp.BoardPage, nil, @policy_digest, true, %{lens: nil, types: nil}}
     end
 
     test "serves a client built with this build's rules as current" do
-      assert check(greeting(%{policy_hash: @policy_hash})) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+      assert check(greeting(%{policy_digest: @policy_digest})) ==
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     # Every bundle names the rules it answers by, so a greeting naming none is a test client's.
     test "serves a client naming no rules as current" do
-      assert check(greeting(%{policy_hash: nil})) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+      assert check(greeting(%{policy_digest: nil})) ==
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     test "serves a client whose bundle syncs lazily the types this build does" do
       syncing_lazily([Module3])
 
       assert check(greeting(%{lazy_types: [inspect(Module3)]})) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     test "serves a client whose bundle syncs no type lazily, as this build does" do
       assert check(greeting(%{lazy_types: []})) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
-    # The sync mode stays out of the model hash, so a deploy changing only a type's mode leaves the
-    # client's model current.
+    # The sync mode stays out of the model digest, so a deploy changing only a type's mode leaves
+    # the client's model current.
     test "reloads a client whose bundle syncs lazily a type this build syncs whole" do
       assert check(greeting(%{lazy_types: [inspect(Module3)]})) == {:reload, :sync_mode}
     end
@@ -169,7 +169,7 @@ defmodule Hologram.Sync.HandshakeTest do
       greeting = greeting(%{lazy_types: [], synced_types: [inspect(Module2)]})
 
       assert check(greeting) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     test "reloads a client whose bundle syncs whole a type it names that this build syncs lazily" do
@@ -191,7 +191,7 @@ defmodule Hologram.Sync.HandshakeTest do
       syncing_lazily([Module3])
 
       assert check(greeting()) ==
-               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     test "reloads a client speaking another protocol version" do
@@ -202,18 +202,19 @@ defmodule Hologram.Sync.HandshakeTest do
     test "reloads a client built against a model the history doesn't know" do
       stand_history()
 
-      assert check(greeting(%{model_hash: "a3f9c2", synced_types: []})) == {:reload, :model_hash}
+      assert check(greeting(%{model_digest: "a3f9c2", synced_types: []})) ==
+               {:reload, :model_digest}
     end
 
     test "serves a client built against an earlier point of the history through a lens" do
       stand_history()
 
-      assert {:sync, MyApp.BoardPage, nil, @policy_hash, false,
-              %{lens: lens, model_hash: model_hash, types: [Module2]}} =
+      assert {:sync, MyApp.BoardPage, nil, @policy_digest, false,
+              %{lens: lens, model_digest: model_digest, types: [Module2]}} =
                check(old_greeting(%{cursor: nil}))
 
       # The model the lens translates from, which the start checks again.
-      assert model_hash == Model.hash()
+      assert model_digest == Model.digest()
 
       assert Lens.old_type(lens, Module2) == MyApp.OldTask
       assert Lens.old_attribute(lens, Module2, :c) == :title
@@ -224,27 +225,27 @@ defmodule Hologram.Sync.HandshakeTest do
     test "never says an old client's rules are behind" do
       stand_history()
 
-      assert {:sync, _page, _cursor, _policy_hash, false, _serving} =
-               check(old_greeting(%{policy_hash: "fedcba9876543210fedcba9876543210"}))
+      assert {:sync, _page, _cursor, _policy_digest, false, _serving} =
+               check(old_greeting(%{policy_digest: "fedcba9876543210fedcba9876543210"}))
     end
 
     test "passes an old client's place through" do
       stand_history()
 
-      assert {:sync, _page, "g8uxAAAAZQ", _policy_hash, _stale_rules?, _serving} =
+      assert {:sync, _page, "g8uxAAAAZQ", _policy_digest, _stale_rules?, _serving} =
                check(old_greeting(%{cursor: "g8uxAAAAZQ"}))
     end
 
     test "reloads an old client whose greeting says nothing of the types its bundle syncs" do
       stand_history()
 
-      assert check(Map.delete(old_greeting(), :synced_types)) == {:reload, :model_hash}
+      assert check(Map.delete(old_greeting(), :synced_types)) == {:reload, :model_digest}
     end
 
     test "serves an old client whose bundle syncs no type nothing" do
       stand_history()
 
-      assert {:sync, _page, _cursor, _policy_hash, false, %{types: []}} =
+      assert {:sync, _page, _cursor, _policy_digest, false, %{types: []}} =
                check(old_greeting(%{synced_types: []}))
     end
 
@@ -253,14 +254,14 @@ defmodule Hologram.Sync.HandshakeTest do
       stand_history()
 
       assert check(old_greeting(%{synced_types: ["MyApp.OldTask", "MyApp.Gone"]})) ==
-               {:reload, :model_hash}
+               {:reload, :model_digest}
     end
 
     test "serves an old client whose bundle syncs lazily, under its old name, the type this build does" do
       stand_history()
       syncing_lazily([Module2])
 
-      assert {:sync, _page, _cursor, _policy_hash, false, %{types: [Module2]}} =
+      assert {:sync, _page, _cursor, _policy_digest, false, %{types: [Module2]}} =
                check(old_greeting(%{lazy_types: ["MyApp.OldTask"]}))
     end
 
@@ -283,14 +284,14 @@ defmodule Hologram.Sync.HandshakeTest do
       stand_history()
       syncing_lazily([Module3])
 
-      assert {:sync, _page, _cursor, _policy_hash, false, %{types: [Module2]}} =
+      assert {:sync, _page, _cursor, _policy_digest, false, %{types: [Module2]}} =
                check(old_greeting(%{lazy_types: []}))
     end
 
     test "reloads an old client across a change renaming can't give back" do
       stand_history([%{op: :delete_attribute, entity: MyApp.OldTask, name: :title}])
 
-      assert check(old_greeting()) == {:reload, :model_hash}
+      assert check(old_greeting()) == {:reload, :model_digest}
     end
 
     # A tab whose MyApp.OldTask was renamed to Module2, and whose MyApp.Comment and MyApp.Note were
@@ -313,7 +314,7 @@ defmodule Hologram.Sync.HandshakeTest do
     test "serves an old client naming a deleted type the others, and names the type in its lens" do
       stand_deletes()
 
-      assert {:sync, _page, _cursor, _policy_hash, false,
+      assert {:sync, _page, _cursor, _policy_digest, false,
               %{lens: %Lens{deleted_types: [MyApp.Comment]}, types: [Module2]}} =
                check(old_greeting(%{synced_types: ["MyApp.Comment", "MyApp.OldTask"]}))
     end
@@ -321,7 +322,7 @@ defmodule Hologram.Sync.HandshakeTest do
     test "serves an old client naming only a deleted type nothing" do
       stand_deletes()
 
-      assert {:sync, _page, _cursor, _policy_hash, false,
+      assert {:sync, _page, _cursor, _policy_digest, false,
               %{lens: %Lens{deleted_types: [MyApp.Comment]}, types: []}} =
                check(old_greeting(%{synced_types: ["MyApp.Comment"]}))
     end
@@ -338,7 +339,7 @@ defmodule Hologram.Sync.HandshakeTest do
       greeting =
         old_greeting(%{synced_types: ["MyApp.OldTask", Codec.encode_enum_value(Module2)]})
 
-      assert {:sync, _page, _cursor, _policy_hash, false,
+      assert {:sync, _page, _cursor, _policy_digest, false,
               %{lens: %Lens{deleted_types: [Module2]} = lens, types: [Module2]}} = check(greeting)
 
       assert Lens.old_type(lens, Module2) == MyApp.OldTask
@@ -350,7 +351,7 @@ defmodule Hologram.Sync.HandshakeTest do
 
       synced_types = ["MyApp.Comment", "MyApp.OldTask"]
 
-      assert {:sync, _page, _cursor, _policy_hash, false,
+      assert {:sync, _page, _cursor, _policy_digest, false,
               %{lens: %Lens{deleted_types: [MyApp.Comment]}, types: [Module2]}} =
                check(old_greeting(%{lazy_types: synced_types, synced_types: synced_types}))
 
@@ -367,13 +368,13 @@ defmodule Hologram.Sync.HandshakeTest do
         [%{op: :create_entity, entity: MyApp.Comment}]
       )
 
-      assert check(old_greeting()) == {:reload, :model_hash}
+      assert check(old_greeting()) == {:reload, :model_digest}
     end
 
     # The protocol decides how the rest of the greeting is even spelled, so a version this build
     # does not speak is answered before anything else in it is believed.
     test "reloads on the protocol version before looking at the model" do
-      disagreeing = greeting(%{model_hash: "a3f9c2", protocol_version: 99})
+      disagreeing = greeting(%{model_digest: "a3f9c2", protocol_version: 99})
 
       assert check(disagreeing) == {:reload, :protocol_version}
     end
@@ -382,7 +383,8 @@ defmodule Hologram.Sync.HandshakeTest do
       assert check(%{}) == :no_sync
     end
 
-    # Neither the model nor its hash can be read under a hold, so the answer waits for the release.
+    # Neither the model nor its digest can be read under a hold, so the answer waits for the
+    # release.
     test "holds off a client arriving while the data model is held" do
       on_exit(&Model.release/0)
 
@@ -402,7 +404,7 @@ defmodule Hologram.Sync.HandshakeTest do
     # gate exists to prevent actually happened.
     test "serves a client of a build that has a data model" do
       refute Hologram.Reflection.list_entities() == []
-      assert {:sync, _page, _cursor, _policy_hash, _stale_rules?, _serving} = check(greeting())
+      assert {:sync, _page, _cursor, _policy_digest, _stale_rules?, _serving} = check(greeting())
     end
   end
 end

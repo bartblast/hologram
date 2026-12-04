@@ -746,7 +746,7 @@ export default class Tabs {
     // the rows, and a returning tab's own first frame names none (see SyncStream.markServedBy).
     for (const message of Tabs.#held) {
       if (message.kind === "state") {
-        SyncStream.noteServedModel(message.servedModelHash);
+        SyncStream.noteServedModel(message.servedModelDigest);
       }
     }
 
@@ -908,10 +908,11 @@ export default class Tabs {
 
   // What this tab knows that a tab joining cannot read out of the store: the identity in use, the
   // place the stream has reached, the last write of the stored rows this tab's rows take in (see
-  // Durability.writeId), how far the numbers are final and the log they come from, what the server
-  // has declared complete, the rules the stream syncs under, for a tab whose bundle answers by
-  // others, why the server stopped serving the group, if it did, which types this bundle declares
-  // lazy, and which tab leads, for the others to tell what they show (see LazyQueries).
+  // Durability.writeId), how far the numbers are final and the digest of the sync tokens they were
+  // taken under, what the server has declared complete, the rules the stream syncs under, for a tab
+  // whose bundle answers by others, why the server stopped serving the group, if it did, which
+  // types this bundle declares lazy, and which tab leads, for the others to tell what they show
+  // (see LazyQueries).
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -942,11 +943,11 @@ export default class Tabs {
         kind: "state",
         lazy: {served: LazyQueries.isServed(), tab: Tabs.#tab},
         lazyTypes: LocalDatabase.lazyTypes(),
-        logId: LocalDatabase.logId(),
         replica: Replica.current(),
         rules: SyncStream.rulesForGroup(),
-        servedModelHash: SyncStream.servedModelHash,
+        servedModelDigest: SyncStream.servedModelDigest,
         stopReason: SyncStream.stopReason,
+        syncTokensDigest: LocalDatabase.syncTokensDigest(),
         synced: completeness.all ? ["all"] : [],
         writeId: Durability.writeId,
       },
@@ -1127,7 +1128,7 @@ export default class Tabs {
     // What model the server runs: the group syncs one, so a tab joining it goes to its next
     // page afresh whenever the tab that answered would. Ahead of any read of the store, since it
     // says nothing about the rows and a navigation during the read has to know it.
-    SyncStream.noteServedModel(message.servedModelHash);
+    SyncStream.noteServedModel(message.servedModelDigest);
 
     if (Tabs.#isOfOtherLazyTypes(message)) {
       if (!Tabs.leader) {
@@ -1167,26 +1168,28 @@ export default class Tabs {
 
     // How far the numbers are final comes with the place, since it is a claim about the same rows -
     // taken by a tab at that place already too, as a marker naming no place can have moved the
-    // point there since this tab last heard one. The log it belongs to is entered first: a tab that
-    // held no place has just taken the state's, so the places match whatever log its numbers come
-    // from. Moving the point files numbers into the rows the page shows, and entering another log
-    // takes theirs away, so the page renders.
+    // point there since this tab last heard one. The digest of the sync tokens it was taken under
+    // is adopted first: a tab that held no place has just taken the state's, so the places match
+    // whatever digest its numbers were taken under. Moving the point files numbers into the rows
+    // the page shows, and adopting another digest takes theirs away, so the page renders.
     //
-    // A state naming no log enters none, so its point isn't known to be in the log held here. It's
-    // taken only where no log is held either.
+    // A state naming no digest has none adopted, so its point isn't known to be taken under the one
+    // held here. It's taken only where no digest is held either.
     if (message.cursor !== null && message.cursor === SyncStream.syncCursor) {
       const finalSeq = LocalDatabase.finalSeq();
-      const logId = LocalDatabase.logId();
+      const syncTokensDigest = LocalDatabase.syncTokensDigest();
 
-      LocalDatabase.enterLog(message.logId);
+      LocalDatabase.adoptSyncTokensDigest(message.syncTokensDigest);
 
-      if ((message.logId ?? null) === LocalDatabase.logId()) {
+      if (
+        (message.syncTokensDigest ?? null) === LocalDatabase.syncTokensDigest()
+      ) {
         LocalDatabase.raiseFinal(message.finalSeq);
       }
 
       if (
         LocalDatabase.finalSeq() !== finalSeq ||
-        LocalDatabase.logId() !== logId
+        LocalDatabase.syncTokensDigest() !== syncTokensDigest
       ) {
         SyncStream.scheduleRender();
       }
@@ -1217,7 +1220,7 @@ export default class Tabs {
     // bundle answers by others takes those - a page served by a node still on the old build, say.
     if (
       message.rules &&
-      message.rules.policy_hash !== globalThis.Hologram.sync?.policyHash
+      message.rules.policy_digest !== globalThis.Hologram.sync?.policyDigest
     ) {
       SyncStream.receiveFrame("sync_rules", message.rules);
     }
@@ -1334,9 +1337,9 @@ export default class Tabs {
         Tabs.#takeRules(message);
       } else {
         if (base.records !== null) {
-          // Ahead of anything else, since it forgets the numbers the page showed when they come
-          // from another log than the store's.
-          LocalDatabase.enterLog(base.logId);
+          // Ahead of anything else, since it forgets the numbers the page showed when they were
+          // taken under another digest of the sync tokens than the store's.
+          LocalDatabase.adoptSyncTokensDigest(base.syncTokensDigest);
 
           // The numbers the page showed outlive the rows they sit beside, which go now.
           const shown = LocalDatabase.shownNumbers();

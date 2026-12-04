@@ -1,11 +1,11 @@
 defmodule Hologram.Migration.History do
   @moduledoc false
 
-  # Where a model hash sits in the migration history, and what the history holds at that point: the
-  # model a bundle built there read, and the ops every migration file after it applied. Read from
-  # the migration table and the release's migration files, and kept for the running model, so the
-  # lens serving an old tab (see `Hologram.Sync.Lens`) and the translation of an old tab's writes
-  # place a hash the same way.
+  # Where a model digest sits in the migration history, and what the history holds at that point:
+  # the model a bundle built there read, and the ops every migration file after it applied. Read
+  # from the migration table and the release's migration files, and kept for the running model, so
+  # the lens serving an old tab (see `Hologram.Sync.Lens`) and the translation of an old tab's
+  # writes place a digest the same way.
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
@@ -17,7 +17,7 @@ defmodule Hologram.Migration.History do
   @type t :: %{
           applied: %{String.t() => DateTime.t()},
           migrations: list(%{atom => any}),
-          model_hash: String.t(),
+          model_digest: String.t(),
           positions: %{String.t() => list(String.t())},
           recorded: %{String.t() => String.t()}
         }
@@ -36,18 +36,18 @@ defmodule Hologram.Migration.History do
   @lock_ms 100
 
   @doc """
-  Returns the history built from every version the migration table records with its model hash,
+  Returns the history built from every version the migration table records with its model digest,
   the release's migrations as `Hologram.Migration.Loader.list!/0` gives them, and when each
   recorded version was applied.
 
-  Each version stands for the hash the table records for it, and for the hash this Hologram works
-  out for the model its file leaves: a deploy of a Hologram whose model term differs from the one
-  that applied a file builds bundles under a hash the table never recorded. Only the running
+  Each version stands for the digest the table records for it, and for the digest this Hologram
+  works out for the model its file leaves: a deploy of a Hologram whose model term differs from the
+  one that applied a file builds bundles under a digest the table never recorded. Only the running
   Hologram's is worked out, so a bundle of a release in between whose Hologram spelled the term
-  another way still can't be placed. A hash can stand for several versions - a rename and back, or
+  another way still can't be placed. A digest can stand for several versions - a rename and back, or
   two attributes swapping names - each listed, the latest first.
 
-  The history also holds the hash of the model all the files fold to, which is the running model's
+  The history also holds the digest of the model all the files fold to, which is the running model's
   when the release is consistent.
   """
   @spec build(
@@ -60,28 +60,28 @@ defmodule Hologram.Migration.History do
       Enum.reduce(migrations, {Model.empty(), []}, fn migration, {model, acc} ->
         folded = Model.fold(model, migration.ops)
 
-        {folded, [{migration.version, Model.hash(folded)} | acc]}
+        {folded, [{migration.version, Model.digest(folded)} | acc]}
       end)
 
     positions =
       recorded
       |> Enum.concat(computed)
-      |> Enum.group_by(fn {_version, model_hash} -> model_hash end, fn {version, _hash} ->
+      |> Enum.group_by(fn {_version, model_digest} -> model_digest end, fn {version, _digest} ->
         version
       end)
-      |> Map.new(fn {model_hash, versions} ->
+      |> Map.new(fn {model_digest, versions} ->
         latest_first =
           versions
           |> Enum.uniq()
           |> Enum.sort(:desc)
 
-        {model_hash, latest_first}
+        {model_digest, latest_first}
       end)
 
     %{
       applied: applied,
       migrations: migrations,
-      model_hash: Model.hash(model),
+      model_digest: Model.digest(model),
       positions: positions,
       recorded: recorded
     }
@@ -89,7 +89,7 @@ defmodule Hologram.Migration.History do
 
   @doc """
   Returns the history of the running model, or `:error` when the release's files fold to another
-  model, or hold a draft no fold takes. The current model's hash is given by the caller, so an
+  model, or hold a draft no fold takes. The current model's digest is given by the caller, so an
   answer it works out with it is checked against the same model.
 
   Once a history leading to the running model is read, it is kept for that model. It is read by one
@@ -97,13 +97,13 @@ defmodule Hologram.Migration.History do
   elsewhere is not kept, nor is a read the database fails, which raises.
   """
   @spec read(String.t()) :: {:ok, t} | :error
-  def read(current_hash) do
+  def read(current_digest) do
     # A history whose files fold to another model than the running one - a dev node between a
-    # model edit and the migration generated for it - places a hash at a point it may not hold, so
-    # it places none. Not kept: the files can change while the model hash stays.
-    cached({__MODULE__, :history, current_hash}, current_hash, fn ->
+    # model edit and the migration generated for it - places a digest at a point it may not hold,
+    # so it places none. Not kept: the files can change while the model digest stays.
+    cached({__MODULE__, :history, current_digest}, current_digest, fn ->
       case read_history() do
-        {:ok, %{model_hash: ^current_hash} = history} -> {:keep, {:ok, history}}
+        {:ok, %{model_digest: ^current_digest} = history} -> {:keep, {:ok, history}}
         {:ok, _other_model} -> {:pass, :error}
         :error -> {:pass, :error}
       end
@@ -111,11 +111,11 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
-  Returns the versions the given hash stands for in the history, the latest first, or `:error`
+  Returns the versions the given digest stands for in the history, the latest first, or `:error`
   when it names no point of it.
   """
   @spec positions(t, String.t()) :: {:ok, list(String.t())} | :error
-  def positions(history, model_hash), do: Map.fetch(history.positions, model_hash)
+  def positions(history, model_digest), do: Map.fetch(history.positions, model_digest)
 
   @doc """
   Returns the model a bundle built at the given version read, and the migrations after it, or
@@ -124,13 +124,13 @@ defmodule Hologram.Migration.History do
   A recorded point the release has no migration for can't be placed, and neither can one before a
   recorded version the release lacks, since the ops after it are what is read from it. Nor can one
   whose files aren't the ones the database had applied by then - one since removed, or one applied
-  out of order, like an older file merged late - unless they still fold to the hash the point
+  out of order, like an older file merged late - unless they still fold to the digest the point
   recorded.
   """
   @spec model_at(String.t(), t) :: {:ok, %{atom => any}, list(%{atom => any})} | :error
   def model_at(version, history) do
     versions = MapSet.new(history.migrations, & &1.version)
-    later_recorded = for {recorded, _hash} <- history.recorded, recorded > version, do: recorded
+    later_recorded = for {recorded, _digest} <- history.recorded, recorded > version, do: recorded
 
     if MapSet.member?(versions, version) and
          Enum.all?(later_recorded, &MapSet.member?(versions, &1)) do
@@ -148,34 +148,34 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
-  Returns the steps from the point of the migration history the given hash names to the running
+  Returns the steps from the point of the migration history the given digest names to the running
   model: each op of every migration file after that point, in order, with the model before and
-  after it. `:current` when the hash is the running model's, `:unknown` when it names no point the
-  history can place.
+  after it. `:current` when the digest is the running model's, `:unknown` when it names no point
+  the history can place.
 
-  A hash standing for several points is read from the latest, which has the fewest steps to take.
+  A digest standing for several points is read from the latest, which has the fewest steps to take.
   That holds as long as a bundle built at any of them means the same by each name, so when a name
-  stood for something else at an earlier one, as with two attributes swapping names since, the hash
-  is unknown: a batch says only its hash, and its values would land under each other's names. What
-  was deleted and added again in between under its name isn't told apart, as nothing else has the
-  name. A swap that ends at the running model isn't caught, since its hash is the running model's
-  and a current tab has it too. When one of the points can't be placed, the hash is unknown, as it
-  is to the lens.
+  stood for something else at an earlier one, as with two attributes swapping names since, the
+  digest is unknown: a batch says only its digest, and its values would land under each other's
+  names. What was deleted and added again in between under its name isn't told apart, as nothing
+  else has the name. A swap that ends at the running model isn't caught, since its digest is the
+  running model's and a current tab has it too. When one of the points can't be placed, the digest
+  is unknown, as it is to the lens.
 
   The model at each point and the ops after it are worked out once and kept for the running model;
   the steps are folded from them on each call, so the models of a long chain aren't kept one per
   op.
   """
   @spec steps_since(String.t()) :: :current | :unknown | {:ok, list(step)}
-  def steps_since(model_hash) do
-    current_hash = Model.hash()
+  def steps_since(model_digest) do
+    current_digest = Model.digest()
 
-    if model_hash == current_hash do
+    if model_digest == current_digest do
       :current
     else
-      case read(current_hash) do
+      case read(current_digest) do
         {:ok, history} ->
-          since(model_hash, history, &cached_point(current_hash, &1, history))
+          since(model_digest, history, &cached_point(current_digest, &1, history))
 
         :error ->
           :unknown
@@ -184,35 +184,35 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
-  Returns what `steps_since/1` answers for the given hash, given the history (see `build/3`), whose
-  model hash stands for the running model's.
+  Returns what `steps_since/1` answers for the given digest, given the history (see `build/3`),
+  whose model digest stands for the running model's.
   """
   @spec steps_since(String.t(), t) :: :current | :unknown | {:ok, list(step)}
-  def steps_since(model_hash, %{model_hash: model_hash}), do: :current
+  def steps_since(model_digest, %{model_digest: model_digest}), do: :current
 
-  def steps_since(model_hash, history) do
-    since(model_hash, history, &point(&1, history))
+  def steps_since(model_digest, history) do
+    since(model_digest, history, &point(&1, history))
   end
 
   @doc """
-  Returns the steps from an empty model to the point of the migration history the given hash names, the
-  latest it stands for, as `steps_since/1` gives the later ones. Returns no steps for a hash that names no
+  Returns the steps from an empty model to the point of the migration history the given digest names, the
+  latest it stands for, as `steps_since/1` gives the later ones. Returns no steps for a digest that names no
   point the history can place.
   """
   @spec steps_before(String.t()) :: list(step)
-  def steps_before(model_hash) do
-    case read(Model.hash()) do
-      {:ok, history} -> steps_before(model_hash, history)
+  def steps_before(model_digest) do
+    case read(Model.digest()) do
+      {:ok, history} -> steps_before(model_digest, history)
       :error -> []
     end
   end
 
   @doc """
-  Returns what `steps_before/1` answers for the given hash, given the history (see `build/3`).
+  Returns what `steps_before/1` answers for the given digest, given the history (see `build/3`).
   """
   @spec steps_before(String.t(), t) :: list(step)
-  def steps_before(model_hash, history) do
-    with {:ok, [latest | _earlier]} <- positions(history, model_hash),
+  def steps_before(model_digest, history) do
+    with {:ok, [latest | _earlier]} <- positions(history, model_digest),
          {:ok, _model, _later} <- model_at(latest, history) do
       {steps, _model} =
         history.migrations
@@ -229,12 +229,12 @@ defmodule Hologram.Migration.History do
   @doc """
   Returns the answer kept under the given key, working it out with the given function when nothing
   is kept: `{:keep, answer}` keeps it for good, `{:pass, answer}` shares it for a moment. The key's
-  third element is the current model's hash, which a kept answer is kept for.
+  third element is the current model's digest, which a kept answer is kept for.
 
   Worked out by one process at a time: the others look again every few milliseconds, so a wave of
   old tabs reconnecting after a deploy works it out once and finds the answer as soon as it is
   kept. Kept only while the model is the one it was worked out for: a live reload compiling between
-  the two reads would otherwise keep an answer of one model under another's hash.
+  the two reads would otherwise keep an answer of one model under another's digest.
 
   An answer not kept for good - and a raise, a read the database failed - is shared for a moment
   with every caller, waiting or arriving, so a wave doesn't work it out again one process after
@@ -244,9 +244,9 @@ defmodule Hologram.Migration.History do
   since every ask is a call to the node's lock server.
   """
   @spec cached(tuple, String.t(), (-> {:keep, any} | {:pass, any})) :: any
-  def cached(key, current_hash, compute) do
+  def cached(key, current_digest, compute) do
     case fresh(key) do
-      nil -> compute_or_wait(key, current_hash, compute)
+      nil -> compute_or_wait(key, current_digest, compute)
       {:recent, outcome} -> replay(outcome)
       answer -> answer
     end
@@ -265,8 +265,8 @@ defmodule Hologram.Migration.History do
     :ok
   end
 
-  defp since(model_hash, history, point_at) do
-    with {:ok, versions} <- positions(history, model_hash),
+  defp since(model_digest, history, point_at) do
+    with {:ok, versions} <- positions(history, model_digest),
          {:ok, model, chunks} <- point_at.(versions) do
       {steps, _model} = Enum.flat_map_reduce(chunks, model, &chunk_steps/2)
 
@@ -287,10 +287,10 @@ defmodule Hologram.Migration.History do
     {Enum.map(steps, &Tuple.insert_at(&1, tuple_size(&1), chunk_model)), chunk_model}
   end
 
-  # Kept under every version the hash stands for: another hash can share the latest one and differ
-  # in the earlier ones, which the answer depends on.
-  defp cached_point(current_hash, versions, history) do
-    cached({__MODULE__, :point, current_hash, versions}, current_hash, fn ->
+  # Kept under every version the digest stands for: another digest can share the latest one and
+  # differ in the earlier ones, which the answer depends on.
+  defp cached_point(current_digest, versions, history) do
+    cached({__MODULE__, :point, current_digest, versions}, current_digest, fn ->
       {:keep, point(versions, history)}
     end)
   end
@@ -372,36 +372,36 @@ defmodule Hologram.Migration.History do
     :persistent_term.put(key, {:recent, until, outcome})
   end
 
-  defp compute_or_wait(key, current_hash, compute) do
+  defp compute_or_wait(key, current_digest, compute) do
     lock = {key, self()}
 
     if :global.set_lock(lock, [node()], 0) do
       try do
-        compute_once(key, current_hash, compute)
+        compute_once(key, current_digest, compute)
       after
         :global.del_lock(lock, [node()])
       end
     else
-      wait(key, current_hash, compute, div(@lock_ms, @wait_ms))
+      wait(key, current_digest, compute, div(@lock_ms, @wait_ms))
     end
   end
 
   # A holder that dies keeps nothing, so a waiter asks for the lock again now and then.
-  defp wait(key, current_hash, compute, 0), do: cached(key, current_hash, compute)
+  defp wait(key, current_digest, compute, 0), do: cached(key, current_digest, compute)
 
-  defp wait(key, current_hash, compute, looks_left) do
+  defp wait(key, current_digest, compute, looks_left) do
     Process.sleep(@wait_ms)
 
     case fresh(key) do
-      nil -> wait(key, current_hash, compute, looks_left - 1)
+      nil -> wait(key, current_digest, compute, looks_left - 1)
       {:recent, outcome} -> replay(outcome)
       answer -> answer
     end
   end
 
-  defp compute_once(key, current_hash, compute) do
+  defp compute_once(key, current_digest, compute) do
     case fresh(key) do
-      nil -> kept(compute_outcome(compute), key, current_hash)
+      nil -> kept(compute_outcome(compute), key, current_digest)
       {:recent, outcome} -> replay(outcome)
       answer -> answer
     end
@@ -419,19 +419,19 @@ defmodule Hologram.Migration.History do
   # An answer worked out across a model change is neither kept nor shared: it is of a model that no
   # longer runs, and whoever asked for it checks the model again and starts over (see
   # `Hologram.Realtime.SSE.read_sync_start/6`).
-  defp kept({:value, {:keep, answer}}, key, current_hash) do
-    if Model.hash() == current_hash, do: keep(key, answer)
+  defp kept({:value, {:keep, answer}}, key, current_digest) do
+    if Model.digest() == current_digest, do: keep(key, answer)
 
     answer
   end
 
-  defp kept({:value, {:pass, answer}}, key, _current_hash) do
+  defp kept({:value, {:pass, answer}}, key, _current_digest) do
     share(key, {:value, answer})
 
     answer
   end
 
-  defp kept({:raise, kind, reason, stacktrace} = outcome, key, _current_hash) do
+  defp kept({:raise, kind, reason, stacktrace} = outcome, key, _current_digest) do
     share(key, outcome)
 
     :erlang.raise(kind, reason, stacktrace)
@@ -442,12 +442,12 @@ defmodule Hologram.Migration.History do
   defp keep(key, answer) do
     owner = elem(key, 0)
     kind = elem(key, 1)
-    current_hash = elem(key, 2)
+    current_digest = elem(key, 2)
 
     for {kept_key, _value} <- :persistent_term.get(),
         is_tuple(kept_key) and tuple_size(kept_key) > 2,
         elem(kept_key, 0) == owner and elem(kept_key, 1) == kind,
-        elem(kept_key, 2) != current_hash do
+        elem(kept_key, 2) != current_digest do
       :persistent_term.erase(kept_key)
     end
 
@@ -455,14 +455,14 @@ defmodule Hologram.Migration.History do
   end
 
   # Whether the files up to a point fold to the model a bundle built there read. They do when they
-  # are the files the database had applied by then, whatever hash this Hologram works out for them.
-  # When one was since removed or applied out of order, the point is placed only if they still fold
-  # to the hash it recorded. A bundle built from those files later is then refused too, which is
-  # safe, where placing a bundle that never held them would read it under the wrong names.
+  # are the files the database had applied by then, whatever digest this Hologram works out for
+  # them. When one was since removed or applied out of order, the point is placed only if they still
+  # fold to the digest it recorded. A bundle built from those files later is then refused too, which
+  # is safe, where placing a bundle that never held them would read it under the wrong names.
   defp model_at?(model, version, versions, history) do
-    Enum.all?(history.recorded, fn {recorded, _hash} ->
+    Enum.all?(history.recorded, fn {recorded, _digest} ->
       MapSet.member?(versions, recorded) and in_order?(recorded, version, history.applied)
-    end) or Model.hash(model) == Map.get(history.recorded, version)
+    end) or Model.digest(model) == Map.get(history.recorded, version)
   end
 
   # Files applied in one run share a time, and run in version order.
@@ -487,15 +487,15 @@ defmodule Hologram.Migration.History do
 
   defp read_history do
     statement =
-      ~s(SELECT "version", "model_hash", "applied_at" FROM "#{Mapper.system_schema()}"."migration")
+      ~s(SELECT "version", "model_digest", "applied_at" FROM "#{Mapper.system_schema()}"."migration")
 
     # A read the database fails raises: the stream ends and the browser greets again, where an
     # answer of `:error` would tell it never to expect sync from this page. A read the pool turns
     # away ends it quietly (see `Hologram.Realtime.SSE.check_handshake/1`).
     case Connection.query(statement) do
       {:ok, %Postgrex.Result{rows: rows}} ->
-        recorded = Map.new(rows, fn [version, model_hash, _at] -> {version, model_hash} end)
-        applied = Map.new(rows, fn [version, _model_hash, at] -> {version, at} end)
+        recorded = Map.new(rows, fn [version, model_digest, _at] -> {version, model_digest} end)
+        applied = Map.new(rows, fn [version, _model_digest, at] -> {version, at} end)
 
         {:ok, uncapped(fn -> build(recorded, Loader.list!(), applied) end)}
 
@@ -504,7 +504,7 @@ defmodule Hologram.Migration.History do
     end
   rescue
     # A dev build's files can hold a draft no fold takes (see `Hologram.Entity.Model.fold/3`), and
-    # a hash is then placed nowhere rather than the read taking its caller down.
+    # a digest is then placed nowhere rather than the read taking its caller down.
     Hologram.CompileError -> :error
   end
 end

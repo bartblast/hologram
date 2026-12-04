@@ -23,7 +23,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   alias Hologram.Test.Fixtures.Mutation.Module12, as: Stop
   alias Hologram.Test.Fixtures.Mutation.Module13, as: Visit
 
-  @old_hash "0ld"
+  @old_digest "0ld"
 
   # A minute, as stamps count it.
   @minute 60 * 1_000_000
@@ -77,7 +77,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     ]
 
     history =
-      History.build(%{"20260101000000" => @old_hash, "20260201000000" => Model.hash()}, [
+      History.build(%{"20260101000000" => @old_digest, "20260201000000" => Model.digest()}, [
         %{ops: added, version: "20260101000000"},
         %{ops: moved, version: "20260201000000"}
       ])
@@ -86,8 +86,8 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     Lens.reset_cache()
     on_exit(&Lens.reset_cache/0)
 
-    key = {History, :history, Model.hash()}
-    :persistent_term.put(key, {:ok, %{history | model_hash: Model.hash()}})
+    key = {History, :history, Model.digest()}
+    :persistent_term.put(key, {:ok, %{history | model_digest: Model.digest()}})
   end
 
   defp on_own_session(scratch_opts, fun) do
@@ -118,7 +118,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     batch = %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
-      "model_hash" => @old_hash,
+      "model_digest" => @old_digest,
       "replica_id" => Entity.generate_id(),
       "seq" => 1,
       "writes" => writes

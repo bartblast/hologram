@@ -46,17 +46,17 @@ defmodule Hologram.Sync.Lens do
   # `deleted_types` are the entity types the tab has that a file has deleted since, sorted, under the
   # tab's own names. The current model can use one of the names again for another type.
   #
-  # `model_hash` is the hash of the running model the lens translates from, set by `for_hash/1`
+  # `model_digest` is the digest of the running model the lens translates from, set by `for_digest/1`
   # for the stream starting a session with it, and the session before everything it sends, to check
   # that model still runs.
   #
   # `reordered` names the enum attributes whose values a file has put in another order since, under
   # the names the model has at each step of the walk. It stands apart from `types`, since an order
-  # translates no name: points sharing a hash share the order too, so it has no say in whether they
-  # agree (see `for_hash/3`).
+  # translates no name: points sharing a digest share the order too, so it has no say in whether they
+  # agree (see `for_digest/3`).
   defstruct deleted_types: [],
             global_roles: %{},
-            model_hash: nil,
+            model_digest: nil,
             reordered: %{},
             resolved: nil,
             types: %{}
@@ -70,7 +70,7 @@ defmodule Hologram.Sync.Lens do
   @type t :: %__MODULE__{
           deleted_types: list(module),
           global_roles: %{module => old(module)},
-          model_hash: String.t() | nil,
+          model_digest: String.t() | nil,
           reordered: %{module => MapSet.t(atom)},
           resolved: resolved | nil,
           types: %{module => type_entry}
@@ -229,32 +229,32 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Returns the lens a tab built against the data model of the given hash is served through,
+  Returns the lens a tab built against the data model of the given digest is served through,
   resolved for the current model's entity types, or `:error` when it can't be served through one:
-  the hash names no point of the release's migration history, the release's files no longer say
+  the digest names no point of the release's migration history, the release's files no longer say
   what that point held, or a change since it can't be given back (see `build/2`).
 
-  A hash standing for several points is served from the latest when they all agree (see
-  `for_hash/3`). Once a history leading to the running model is read, it is kept for that model,
+  A digest standing for several points is served from the latest when they all agree (see
+  `for_digest/3`). Once a history leading to the running model is read, it is kept for that model,
   and each point's lens is built once and kept under a key of its own, so a lens a session holds is
   never replaced under it. Each is worked out by one process at a time, so a wave of old tabs
-  reconnecting after a deploy reads the table and builds a point's lens once, and a hash naming no
-  point then costs one map lookup. A history leading elsewhere is not kept, nor is a read the
+  reconnecting after a deploy reads the table and builds a point's lens once, and a digest naming
+  no point then costs one map lookup. A history leading elsewhere is not kept, nor is a read the
   database fails, which raises.
   """
-  @spec for_hash(String.t()) :: {:ok, t} | :error
-  def for_hash(model_hash) do
-    current_hash = Model.hash()
+  @spec for_digest(String.t()) :: {:ok, t} | :error
+  def for_digest(model_digest) do
+    current_digest = Model.digest()
     entity_types = Model.entity_types()
 
-    with {:ok, history} <- History.read(current_hash),
-         {:ok, versions} <- History.positions(history, model_hash) do
-      agreed(versions, &cached_lens(current_hash, &1, history, entity_types))
+    with {:ok, history} <- History.read(current_digest),
+         {:ok, versions} <- History.positions(history, model_digest) do
+      agreed(versions, &cached_lens(current_digest, &1, history, entity_types))
     end
   end
 
   @doc """
-  Returns the history `for_hash/3` reads (see `Hologram.Migration.History.build/3`).
+  Returns the history `for_digest/3` reads (see `Hologram.Migration.History.build/3`).
   """
   @spec history(
           %{String.t() => String.t()},
@@ -264,31 +264,31 @@ defmodule Hologram.Sync.Lens do
   defdelegate history(recorded, migrations, applied \\ %{}), to: History, as: :build
 
   @doc """
-  Returns what `for_hash/1` answers for the given hash, given the history (see `history/3`) and the
-  current model's entity types.
+  Returns what `for_digest/1` answers for the given digest, given the history (see `history/3`) and
+  the current model's entity types.
 
   A recorded point the release has no migration for can't be served from, and neither can one
   before a recorded version the release lacks, since its ops are what the lens is built from. Nor
   can one whose files aren't the ones the database had applied by then - one since removed, or one
-  applied out of order, like an older file merged late - unless they still fold to the hash the
+  applied out of order, like an older file merged late - unless they still fold to the digest the
   point recorded.
 
-  A hash standing for several points is served only when every one of them is servable and gives
-  the same translation, from the latest. A tab says only its hash, and the points can mean
+  A digest standing for several points is served only when every one of them is servable and gives
+  the same translation, from the latest. A tab says only its digest, and the points can mean
   different things by the same names: two attributes swapped through a temporary name leave a
-  model of the same hash whose values sit under each other's names. A rename and back translates
-  as nothing did. A tab greeting with the running model's own hash is never asked about here, and
-  is served as current even when an earlier point shares that hash.
+  model of the same digest whose values sit under each other's names. A rename and back translates
+  as nothing did. A tab greeting with the running model's own digest is never asked about here,
+  and is served as current even when an earlier point shares that digest.
   """
-  @spec for_hash(String.t(), history, list(module)) :: {:ok, t} | :error
-  def for_hash(model_hash, history, entity_types) do
-    with {:ok, versions} <- History.positions(history, model_hash) do
+  @spec for_digest(String.t(), history, list(module)) :: {:ok, t} | :error
+  def for_digest(model_digest, history, entity_types) do
+    with {:ok, versions} <- History.positions(history, model_digest) do
       agreed(versions, &lens_at(&1, history, entity_types))
     end
   end
 
   @doc """
-  Drops what `for_hash/1` keeps, the history it read included, for tests that change the
+  Drops what `for_digest/1` keeps, the history it read included, for tests that change the
   migration table.
   """
   @spec reset_cache() :: :ok
@@ -1271,10 +1271,10 @@ defmodule Hologram.Sync.Lens do
 
   # Each point's lens, or that it can't be served, under a key of its own: one per version, and
   # never written again for the same current model.
-  defp cached_lens(current_hash, version, history, entity_types) do
-    History.cached({__MODULE__, :lens, current_hash, version}, current_hash, fn ->
+  defp cached_lens(current_digest, version, history, entity_types) do
+    History.cached({__MODULE__, :lens, current_digest, version}, current_digest, fn ->
       case lens_at(version, history, entity_types) do
-        {:ok, lens} -> {:keep, {:ok, %{lens | model_hash: current_hash}}}
+        {:ok, lens} -> {:keep, {:ok, %{lens | model_digest: current_digest}}}
         :error -> {:keep, :error}
       end
     end)
@@ -1289,8 +1289,8 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # The lens of the latest of the points a hash stands for, when every one of them gives the same
-  # translation (see `for_hash/3`).
+  # The lens of the latest of the points a digest stands for, when every one of them gives the same
+  # translation (see `for_digest/3`).
   # Built latest first, stopping at the first point that disagrees, or can't be served from.
   defp agreed([latest], lens_at), do: lens_at.(latest)
 

@@ -221,7 +221,7 @@ describe("Hologram", () => {
     });
 
     it("resolves at once when the constants are set already", async () => {
-      const sync = {modelHash: "my_model_hash"};
+      const sync = {modelDigest: "my_model_digest"};
       globalThis.Hologram.sync = sync;
 
       await Hologram.defineDataModel();
@@ -249,13 +249,13 @@ describe("Hologram", () => {
     it("defines the data model from a bundle that ran before, once the document has loaded", async () => {
       stubReadyState("complete");
       globalThis.Hologram.pendingDataModel = () => {
-        globalThis.Hologram.sync = {modelHash: "my_model_hash"};
+        globalThis.Hologram.sync = {modelDigest: "my_model_digest"};
       };
 
       await Hologram.defineDataModel();
 
       assert.deepStrictEqual(globalThis.Hologram.sync, {
-        modelHash: "my_model_hash",
+        modelDigest: "my_model_digest",
       });
     });
 
@@ -6058,10 +6058,10 @@ describe("Hologram", () => {
             ...payloadFor("pointed-1"),
             actorUserId: "u1",
             identityPeriod: IdentityTracker.period,
-            syncLogId: "log-1",
             syncPoint: "9007199254740993",
             syncRebuildSeq: 3,
             syncRows: {},
+            syncTokensDigest: "digest-1",
           });
 
           frames.splice(0).forEach((frame) => frame());
@@ -6079,9 +6079,9 @@ describe("Hologram", () => {
 
           sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
             pageDigest: "pointed-1",
-            syncLogId: "log-1",
             syncPoint: "9007199254740993",
             syncRebuildSeq: 3,
+            syncTokensDigest: "digest-1",
           });
         });
 
@@ -7620,10 +7620,10 @@ describe("Hologram", () => {
           syncCountTypes: {},
           syncCounts: {},
           syncLazyKeys,
-          syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRebuildSeq: 3,
           syncRows,
+          syncTokensDigest: "digest-1",
         });
 
         document.body.appendChild(block);
@@ -7698,10 +7698,10 @@ describe("Hologram", () => {
           syncCountTypes: {},
           syncCounts: {},
           syncLazyKeys,
-          syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRebuildSeq: 3,
           syncRows,
+          syncTokensDigest: "digest-1",
         });
       });
 
@@ -12095,10 +12095,10 @@ describe("Hologram", () => {
         subReceiptDrops: serialized(Type.list()),
         syncCountTypes: {},
         syncCounts: {},
-        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRebuildSeq: 3,
         syncRows: {},
+        syncTokensDigest: "digest-1",
       });
 
       document.body.appendChild(block);
@@ -12127,9 +12127,9 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithMatch(ingestMountData, {
           pageModule,
-          syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRebuildSeq: 3,
+          syncTokensDigest: "digest-1",
         });
       } finally {
         Hologram.isMounting = false;
@@ -13399,10 +13399,10 @@ describe("Hologram", () => {
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
-        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRebuildSeq: 3,
         syncRows: syncRows,
+        syncTokensDigest: "digest-1",
       });
 
       document.body.appendChild(block);
@@ -13448,7 +13448,7 @@ describe("Hologram", () => {
 
     // The mount after a restore reads no mount data, and a new document's database holds neither
     // who the document was rendered for, the rows its render read, nor the point it read them at
-    // and the log that point is of.
+    // and the digest of the sync tokens it was read under.
     it("hands the data layer the document's own actor, rows and point", () => {
       Hologram.restoreDocumentSnapshot(pageSnapshot);
 
@@ -13459,10 +13459,10 @@ describe("Hologram", () => {
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
-        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRebuildSeq: 3,
         syncRows: syncRows,
+        syncTokensDigest: "digest-1",
       });
     });
 

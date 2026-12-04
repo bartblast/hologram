@@ -42,7 +42,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
   alias Hologram.Test.Fixtures.Policy.Module61, as: Board
 
-  @old_hash "0ld"
+  @old_digest "0ld"
 
   # The names a type renamed since had at the batch's point.
   @old_gone Hologram.Test.Fixtures.Entity.OldGone
@@ -71,7 +71,7 @@ defmodule Hologram.Mutation.OldModelTest do
   # deletes is served no lens, so the deletes are stood only where asked for (see
   # `stand_deletes/0`).
   defp stand_history(
-         recorded \\ %{@old_version => @old_hash, @current_version => Model.hash()},
+         recorded \\ %{@old_version => @old_digest, @current_version => Model.digest()},
          deletes \\ {[], []}
        ) do
     {added, deleted} = deletes
@@ -124,9 +124,9 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     # Folding to the running model, as a consistent release's files do.
-    history = %{History.build(recorded, migrations) | model_hash: Model.hash()}
+    history = %{History.build(recorded, migrations) | model_digest: Model.digest()}
 
-    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
   end
 
   # The batch's point has a task and a ticket `memo` and a type since deleted, and the file after it
@@ -135,7 +135,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :add_attribute, entity: Task, name: :memo, type: :string, opts: []},
          %{op: :add_attribute, entity: @old_ticket, name: :memo, type: :string, opts: []},
@@ -166,7 +166,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
-      "model_hash" => Keyword.get(opts, :model_hash, @old_hash),
+      "model_digest" => Keyword.get(opts, :model_digest, @old_digest),
       "seq" => 1,
       "writes" => writes
     }
@@ -351,7 +351,7 @@ defmodule Hologram.Mutation.OldModelTest do
     statuses = [:queued, :running, :done, :failed, :cancelled]
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: @old_export},
          %{op: :add_attribute, entity: @old_export, name: :ended_at, type: :datetime, opts: []},
@@ -546,7 +546,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[%{op: :add_attribute, entity: @old_note, name: :memo, type: :string, opts: []}],
        [%{op: :delete_attribute, entity: Note, name: :memo}]}
     )
@@ -569,7 +569,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :add_attribute, entity: Task, name: :score, type: :integer, opts: []},
          %{op: :add_relationship, entity: Task, name: :watchers, type: [Label], opts: []}
@@ -646,7 +646,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[%{op: :add_relationship, entity: Task, name: :watchers, type: [Label], opts: []}],
        [%{op: :delete_relationship, entity: Task, name: :watchers}]}
     )
@@ -833,7 +833,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :modify_attribute, entity: Task, name: :tally, changes: [type: :string]},
          %{
@@ -897,7 +897,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Channel},
          %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
@@ -952,7 +952,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
          %{op: :add_attribute, entity: @old_note, name: :c, type: :string, opts: [optional: true]}
@@ -1001,7 +1001,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[%{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []}],
        [
          %{
@@ -1042,7 +1042,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Channel},
          %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
@@ -1091,7 +1091,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Channel},
          %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
@@ -1249,7 +1249,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Channel},
          %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
@@ -1411,7 +1411,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Channel},
          %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
@@ -1554,7 +1554,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[%{op: :add_attribute, entity: Task, name: :size, type: :integer, opts: [optional: true]}],
        [
          %{
@@ -1670,7 +1670,7 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Module14},
          %{op: :add_attribute, entity: Module14, name: :email, type: :string, opts: []},
@@ -1882,7 +1882,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Topic},
          %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
@@ -2147,7 +2147,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Topic},
          %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
@@ -2250,7 +2250,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Topic},
          %{op: :add_attribute, entity: Topic, name: :code, type: :string, opts: [optional: true]},
@@ -2299,7 +2299,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Module1},
          %{op: :create_entity, entity: Channel},
@@ -2395,7 +2395,7 @@ defmodule Hologram.Mutation.OldModelTest do
       Lens.reset_cache()
 
       stand_history(
-        %{@old_version => @old_hash, @current_version => Model.hash()},
+        %{@old_version => @old_digest, @current_version => Model.digest()},
         {[
            %{op: :create_entity, entity: Module1},
            %{op: :create_entity, entity: Channel},
@@ -2409,7 +2409,7 @@ defmodule Hologram.Mutation.OldModelTest do
          ]}
       )
 
-      {:ok, steps} = History.steps_since(@old_hash)
+      {:ok, steps} = History.steps_since(@old_digest)
 
       assert {:ok, %{"writes" => []}, %{left_out: %{"0" => %{"primary_id" => nil}}}} =
                [old_note_update(note, %{"primary_id" => nil})]
@@ -2474,7 +2474,7 @@ defmodule Hologram.Mutation.OldModelTest do
       [before: before_ops, after: after_ops] = beside_to_many(op)
 
       stand_history(
-        %{@old_version => @old_hash, @current_version => Model.hash()},
+        %{@old_version => @old_digest, @current_version => Model.digest()},
         {[
            %{op: :create_entity, entity: Channel},
            %{op: :create_entity, entity: Tour},
@@ -2595,7 +2595,7 @@ defmodule Hologram.Mutation.OldModelTest do
   # The given writes of the given acting user rewritten along the stood history, with what is left
   # out of them.
   defp translated(writes, actor_id \\ nil) do
-    {:ok, steps} = History.steps_since(@old_hash)
+    {:ok, steps} = History.steps_since(@old_digest)
 
     with {:ok, %{"writes" => writes}, info} <-
            writes
@@ -2838,7 +2838,7 @@ defmodule Hologram.Mutation.OldModelTest do
     backfill = %Value{term: {:coalesce, [name: [:parent, :kind], value: :y]}}
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{
            op: :add_relationship,
@@ -2875,7 +2875,7 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :add_attribute, entity: @old_note, name: :a, type: :integer, opts: []},
          %{op: :add_attribute, entity: @old_note, name: :c, type: :integer, opts: []},
@@ -2898,7 +2898,7 @@ defmodule Hologram.Mutation.OldModelTest do
        ]}
     )
 
-    {:ok, steps} = History.steps_since(@old_hash)
+    {:ok, steps} = History.steps_since(@old_digest)
 
     assert {:ok, %{"writes" => [created]}, _info} =
              [old_note_create(data)]
@@ -2939,7 +2939,7 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :modify_relationship, entity: Task, name: :tags, changes: [type: Label]},
          %{op: :add_attribute, entity: Label, name: :blocked, type: :boolean, opts: []}
@@ -2971,7 +2971,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :modify_relationship, entity: Task, name: :tags, changes: [type: Label]},
          %{op: :add_attribute, entity: Label, name: :blocked, type: :boolean, opts: []}
@@ -3004,7 +3004,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "stamp" => stamp_above(task)
     }
 
-    {:ok, steps} = History.steps_since(@old_hash)
+    {:ok, steps} = History.steps_since(@old_digest)
 
     assert {:ok, %{"writes" => [%{"op" => "add_relationship"}]}, _info} =
              [write]
@@ -3020,7 +3020,7 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[%{op: :modify_relationship, entity: Task, name: :tags, changes: [type: Label]}],
        [
          %{
@@ -3057,7 +3057,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Module21},
          %{op: :add_attribute, entity: Module21, name: :label, type: :string, opts: []}
@@ -3094,7 +3094,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Module21},
          %{op: :add_attribute, entity: Module21, name: :label, type: :string, opts: []},
@@ -3185,7 +3185,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[%{op: :modify_relationship, entity: Task, name: :tags, changes: [type: Label]}],
        [%{op: :modify_relationship, entity: Task, name: :labels, changes: [type: [Label]]}]}
     )
@@ -3511,7 +3511,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Place},
          %{op: :create_entity, entity: Tour},
@@ -3598,7 +3598,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Room},
          %{op: :add_relationship, entity: Room, name: :owner, type: Module14, opts: []},
@@ -3733,7 +3733,7 @@ defmodule Hologram.Mutation.OldModelTest do
     raw =
       envelope([update_write(task, %{"phase" => "x"})],
         replica_id: replica_id,
-        model_hash: "other"
+        model_digest: "other"
       )
 
     assert run(raw, server()) == rejected(nil, :stale_build)
@@ -3837,7 +3837,7 @@ defmodule Hologram.Mutation.OldModelTest do
       end
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Board},
          %{op: :add_attribute, entity: Board, name: :first, type: :string, opts: []},
@@ -3955,7 +3955,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # The history no longer places the batch's model.
     Lens.reset_cache()
-    stand_history(%{@current_version => Model.hash()})
+    stand_history(%{@current_version => Model.digest()})
 
     assert run(batch, server()) == first
     assert EntityOperations.get(Task, task.id).phase == "moved on"
@@ -4003,7 +4003,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     current = %{
       batch
-      | "model_hash" => Model.hash(),
+      | "model_digest" => Model.digest(),
         "writes" => [
           %{write | "data" => %{"phase" => "review"}, "based_on" => %{"phase" => seen}}
         ]
@@ -4037,14 +4037,14 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     # Answered by a node running the model the batch was built against: the grant is held already.
-    batch = envelope([write], model_hash: Model.hash())
+    batch = envelope([write], model_digest: Model.digest())
 
     assert {:ok, %{"kept" => %{"0" => %{"id" => ^id}}}} = run(batch, server(member.id))
 
     Auth.revoke_role(user, :member, resource)
 
     assert {:ok, %{"kept" => %{"0" => %{"$withheld" => true}}}} =
-             run(%{batch | "model_hash" => @old_hash}, server(member.id))
+             run(%{batch | "model_digest" => @old_digest}, server(member.id))
   end
 
   test "answers a grant made again since for a resent old revocation its own model recorded" do
@@ -4072,7 +4072,7 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     # Answered by a node running the model the batch was built against.
-    batch = envelope([write], model_hash: Model.hash())
+    batch = envelope([write], model_digest: Model.digest())
 
     assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
     assert kept == %{}
@@ -4083,7 +4083,7 @@ defmodule Hologram.Mutation.OldModelTest do
     # The resend as the old tab spells it: under the labels its model had and the id they derive.
     resend = %{
       batch
-      | "model_hash" => @old_hash,
+      | "model_digest" => @old_digest,
         "writes" => [old_grant("delete", user.id, resource, :associate)]
     }
 
@@ -4138,7 +4138,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # A history that no longer places the batch's model, so only the record can answer the same.
     Lens.reset_cache()
-    stand_history(%{@current_version => Model.hash()})
+    stand_history(%{@current_version => Model.digest()})
 
     assert run(raw, server(user.id)) ==
              rejected(1, {:untranslatable, ~s(write 1: "phase" is not a valid string)})
@@ -4207,7 +4207,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {added, moved ++ Keyword.get(opts, :after, [])}
     )
   end
@@ -4378,7 +4378,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {added, ops}
     )
   end
@@ -4539,7 +4539,7 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     # Answered by a node running the model the batch was built against.
-    batch = envelope(writes.(revocation, "place_id"), model_hash: Model.hash())
+    batch = envelope(writes.(revocation, "place_id"), model_digest: Model.digest())
 
     assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
     assert kept == %{}
@@ -4551,7 +4551,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     resend = %{
       batch
-      | "model_hash" => @old_hash,
+      | "model_digest" => @old_digest,
         "writes" => writes.(old_revocation, "spot_id")
     }
 
@@ -4586,7 +4586,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # Answered by a node running the model the batch was built against.
     writes = [update_write(task, %{"phase" => "review"}), revocation]
-    native = envelope(writes, model_hash: Model.hash())
+    native = envelope(writes, model_digest: Model.digest())
 
     assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(native, server(member.id))
     assert kept == %{}
@@ -4595,7 +4595,7 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_widen()
 
     update = update_write(task, %{"stage" => "review", "tags_id" => label.id})
-    resend = %{native | "model_hash" => @old_hash, "writes" => [update, revocation]}
+    resend = %{native | "model_digest" => @old_digest, "writes" => [update, revocation]}
 
     assert {:ok, %{"kept" => %{"1" => %{"id" => ^id}} = resent}} = run(resend, server(member.id))
     assert map_size(resent) == 1
@@ -4708,7 +4708,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[add_old_status([:approved, :rejected])],
        [
          %{
@@ -4738,7 +4738,10 @@ defmodule Hologram.Mutation.OldModelTest do
         }
       end
 
-    stand_history(%{@old_version => @old_hash, @current_version => Model.hash()}, {added, ops})
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {added, ops}
+    )
   end
 
   defp add_note_text(name, term) do
@@ -4785,7 +4788,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
   # What the rewriting of the given writes of the given acting user takes for sent back unchanged.
   defp unchanged(writes, actor_id \\ nil) do
-    {:ok, steps} = History.steps_since(@old_hash)
+    {:ok, steps} = History.steps_since(@old_digest)
 
     {:ok, _translated, info} =
       writes
@@ -4830,7 +4833,7 @@ defmodule Hologram.Mutation.OldModelTest do
     change = &Map.merge(%{op: &1, entity: Task, attribute: :status}, &2)
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[add_old_status([:pending, :approved])],
        [
          change.(:rename_enum_value, %{from: :pending, to: :stale}),
@@ -4852,11 +4855,11 @@ defmodule Hologram.Mutation.OldModelTest do
       Lens.reset_cache()
 
       stand_history(
-        %{@old_version => @old_hash, @current_version => Model.hash()},
+        %{@old_version => @old_digest, @current_version => Model.digest()},
         {[add_old_status([:pending, :approved, :rejected]) | added], ops}
       )
 
-      {:ok, lens} = Lens.for_hash(@old_hash)
+      {:ok, lens} = Lens.for_digest(@old_digest)
 
       lens
       |> Lens.computed_fields(Task)
@@ -5034,7 +5037,7 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Module14},
          text.(:login, optional: true),
@@ -5081,7 +5084,7 @@ defmodule Hologram.Mutation.OldModelTest do
     retype = &change.(:modify_attribute, name: &1, changes: [type: &2])
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :add_attribute, entity: @old_note, name: :first, opts: [], type: :string},
          %{op: :add_attribute, entity: @old_note, name: :size, opts: [], type: :string},
@@ -5111,7 +5114,7 @@ defmodule Hologram.Mutation.OldModelTest do
        ]}
     )
 
-    {:ok, steps} = History.steps_since(@old_hash)
+    {:ok, steps} = History.steps_since(@old_digest)
 
     note = create_note(%{title: "stored"})
 
@@ -5135,7 +5138,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[%{op: :modify_attribute, entity: Task, name: :tally, changes: [type: :string]}],
        [
          %{
@@ -5237,7 +5240,7 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
          %{op: :create_entity, entity: Channel},
          add.(Channel, :size, :integer),
@@ -5449,7 +5452,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     stand_history(
-      %{@old_version => @old_hash, @current_version => Model.hash()},
+      %{@old_version => @old_digest, @current_version => Model.digest()},
       {base ++ added, ops}
     )
   end
@@ -6579,7 +6582,7 @@ defmodule Hologram.Mutation.OldModelTest do
       visit_update(visit, %{"stop_id" => id}, stamp: later + 1)
     ]
 
-    assert run(envelope(writes, model_hash: Model.hash()), server()) == confirmed(%{})
+    assert run(envelope(writes, model_digest: Model.digest()), server()) == confirmed(%{})
 
     stop = stored_stop(%{id: id})
 
@@ -6630,7 +6633,7 @@ defmodule Hologram.Mutation.OldModelTest do
     statement = """
     UPDATE "hologram_system"."mutation"
     SET "result" = jsonb_set(
-      jsonb_set("result", '{$translation,model_hash}', '"earlier"'),
+      jsonb_set("result", '{$translation,model_digest}', '"earlier"'),
       '{kept}',
       coalesce($2::jsonb, "result"->'kept')
     )

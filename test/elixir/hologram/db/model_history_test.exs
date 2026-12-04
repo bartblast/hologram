@@ -14,12 +14,12 @@ defmodule Hologram.DB.ModelHistoryTest do
   # The suite's own model is recorded when its database is built, so the tests record others.
   defp model, do: Model.from_modules([Module13, Module14, Module2], [RoleModule1])
 
-  defp rows(hash) do
+  defp rows(digest) do
     statement = """
-    SELECT "hologram_version", "recorded_at" FROM "hologram_system"."model" WHERE "hash" = $1
+    SELECT "hologram_version", "recorded_at" FROM "hologram_system"."model" WHERE "digest" = $1
     """
 
-    {:ok, %{rows: rows}} = Connection.query(statement, [hash])
+    {:ok, %{rows: rows}} = Connection.query(statement, [digest])
 
     rows
   end
@@ -37,7 +37,7 @@ defmodule Hologram.DB.ModelHistoryTest do
                %{
                  applied_at: ~U[2026-08-13 09:30:00.000000Z],
                  hologram_version: "0.5.0",
-                 model_hash: Model.hash(Model.empty()),
+                 model_digest: Model.digest(Model.empty()),
                  ops: ops,
                  source: nil,
                  version: "20260813091522"
@@ -45,7 +45,7 @@ defmodule Hologram.DB.ModelHistoryTest do
                %{
                  applied_at: ~U[2026-08-13 14:30:00.000000Z],
                  hologram_version: "0.6.0",
-                 model_hash: Model.hash(model()),
+                 model_digest: Model.digest(model()),
                  ops: [],
                  source: "later",
                  version: "20260813142237"
@@ -104,13 +104,13 @@ defmodule Hologram.DB.ModelHistoryTest do
     test "returns the recorded model with the Hologram version that shaped it" do
       record_model(model(), "0.5.0")
 
-      model_hash = Model.hash(model())
+      model_digest = Model.digest(model())
 
       assert {:ok, %{hologram_version: "0.5.0", model: read_model} = fetched} =
-               fetch_model(model_hash)
+               fetch_model(model_digest)
 
       assert fetched == %{hologram_version: "0.5.0", model: model()}
-      assert Model.hash(read_model) == model_hash
+      assert Model.digest(read_model) == model_digest
     end
 
     test "returns a model naming modules that don't exist" do
@@ -128,15 +128,15 @@ defmodule Hologram.DB.ModelHistoryTest do
 
       record_model(missing_model, "0.5.0")
 
-      assert {:ok, %{model: ^missing_model}} = fetch_model(Model.hash(missing_model))
+      assert {:ok, %{model: ^missing_model}} = fetch_model(Model.digest(missing_model))
     end
 
-    test "returns :error for a hash no model is recorded under" do
+    test "returns :error for a digest no model is recorded under" do
       assert fetch_model("unknown") == :error
     end
 
     test "returns the suite's own model, which building its database recorded" do
-      assert fetch_model(Model.hash()) ==
+      assert fetch_model(Model.digest()) ==
                {:ok,
                 %{
                   hologram_version: to_string(Application.spec(:hologram, :vsn)),
@@ -146,47 +146,47 @@ defmodule Hologram.DB.ModelHistoryTest do
   end
 
   describe "record_model/2" do
-    test "records the model under its hash" do
+    test "records the model under its digest" do
       assert record_model(model(), "0.5.0") == :ok
 
-      assert {:ok, %{model: read_model}} = fetch_model(Model.hash(model()))
+      assert {:ok, %{model: read_model}} = fetch_model(Model.digest(model()))
       assert read_model == model()
     end
   end
 
   describe "record_model/3" do
-    test "records the model under the given hash, with the time" do
-      model_hash = Model.hash(model())
+    test "records the model under the given digest, with the time" do
+      model_digest = Model.digest(model())
 
-      assert record_model(model_hash, model(), "0.5.0") == :ok
+      assert record_model(model_digest, model(), "0.5.0") == :ok
 
-      assert [["0.5.0", %DateTime{}]] = rows(model_hash)
+      assert [["0.5.0", %DateTime{}]] = rows(model_digest)
     end
 
-    test "leaves a recorded hash as it is" do
-      model_hash = Model.hash(model())
+    test "leaves a recorded digest as it is" do
+      model_digest = Model.digest(model())
 
-      record_model(model_hash, model(), "0.5.0")
-      recorded = rows(model_hash)
+      record_model(model_digest, model(), "0.5.0")
+      recorded = rows(model_digest)
 
-      assert record_model(model_hash, model(), "0.6.0") == :ok
+      assert record_model(model_digest, model(), "0.6.0") == :ok
 
-      assert rows(model_hash) == recorded
-      assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(model_hash)
+      assert rows(model_digest) == recorded
+      assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(model_digest)
     end
 
     test "rolls back with the caller's transaction" do
-      model_hash = Model.hash(model())
+      model_digest = Model.digest(model())
 
       assert {:error, :undo} =
                Connection.transaction(fn ->
-                 record_model(model_hash, model(), "0.5.0")
-                 assert {:ok, _fetched} = fetch_model(model_hash)
+                 record_model(model_digest, model(), "0.5.0")
+                 assert {:ok, _fetched} = fetch_model(model_digest)
 
                  Connection.rollback(:undo)
                end)
 
-      assert fetch_model(model_hash) == :error
+      assert fetch_model(model_digest) == :error
     end
   end
 end

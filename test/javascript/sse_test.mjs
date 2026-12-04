@@ -598,8 +598,8 @@ describe("Sse", () => {
     it("closes the stream and opens a new one carrying the current identity", async () => {
       setDataLayer();
       globalThis.Hologram.sync = {
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -1477,8 +1477,8 @@ describe("Sse", () => {
     // carries its realtime traffic and nothing else.
     it("greets with nothing and listens for no sync kind without a data layer", async () => {
       globalThis.Hologram.sync = {
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1504,8 +1504,8 @@ describe("Sse", () => {
     it("opens the EventSource with the sync greeting when the bundle carries one", async () => {
       setDataLayer();
       globalThis.Hologram.sync = {
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1518,7 +1518,7 @@ describe("Sse", () => {
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_hash=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_hash=0123456789abcdef",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef",
       );
     });
 
@@ -1527,8 +1527,8 @@ describe("Sse", () => {
     it("marks every held row when it greets with no place", async () => {
       setDataLayer();
       globalThis.Hologram.sync = {
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1548,8 +1548,8 @@ describe("Sse", () => {
     it("leaves the rows alone when it greets with a place", async () => {
       setDataLayer();
       globalThis.Hologram.sync = {
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1571,8 +1571,8 @@ describe("Sse", () => {
     it("leaves the rows alone for a tab greeting with no sync at all", async () => {
       setDataLayer();
       globalThis.Hologram.sync = {
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1599,8 +1599,8 @@ describe("Sse", () => {
       setDataLayer();
       globalThis.Hologram.sync = {
         model: {},
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       sinon
@@ -1618,7 +1618,7 @@ describe("Sse", () => {
 
       sinon.assert.calledWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_hash=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_hash=0123456789abcdef&cursor=Nzc4LjA",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef&cursor=Nzc4LjA",
       );
     });
 
@@ -2177,8 +2177,8 @@ describe("Sse", () => {
     it("sends the pending batches again when the stream comes back", async () => {
       // A build that ships the data layer carries its sync constants.
       globalThis.Hologram.sync = {
-        modelHash: "a3f9c2",
-        policyHash: "0123456789abcdef",
+        modelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
       setDataLayer();

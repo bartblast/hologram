@@ -24,7 +24,7 @@ defmodule Hologram.Migration.HistoryTest do
   }
 
   # Four files: the first creates Module39 with `points`, the second renames it to `score`, the
-  # third renames it back, so the first and the third record one hash, and the fourth adds `note`.
+  # third renames it back, so the first and the third record one digest, and the fourth adds `note`.
   defp history do
     migrations = [
       %{ops: @create, version: "20260101000000"},
@@ -47,13 +47,13 @@ defmodule Hologram.Migration.HistoryTest do
   defp fold(files), do: Enum.reduce(files, Model.empty(), &Model.fold(&2, &1))
 
   describe "steps_since/2" do
-    test "answers the running model's hash as current" do
+    test "answers the running model's digest as current" do
       history = history()
 
-      assert steps_since(history.model_hash, history) == :current
+      assert steps_since(history.model_digest, history) == :current
     end
 
-    test "answers a hash naming no point as unknown" do
+    test "answers a digest naming no point as unknown" do
       assert steps_since("made-up", history()) == :unknown
     end
 
@@ -109,14 +109,14 @@ defmodule Hologram.Migration.HistoryTest do
                 ]}
     end
 
-    test "reads a hash recorded at several points from the latest" do
+    test "reads a digest recorded at several points from the latest" do
       renamed_back = fold([@create, [@to_score], [@to_points]])
       noted = fold([@create, [@to_score], [@to_points], [@add_note]])
 
       assert steps_since("h1", history()) == {:ok, [{@add_note, renamed_back, noted, noted}]}
     end
 
-    test "answers a hash as unknown when a name stood for another member at an earlier point" do
+    test "answers a digest as unknown when a name stood for another member at an earlier point" do
       create = [
         %{op: :create_entity, entity: Module39},
         %{op: :add_attribute, entity: Module39, name: :left, type: :integer, opts: []},
@@ -142,7 +142,7 @@ defmodule Hologram.Migration.HistoryTest do
       assert steps_since("h1", build(recorded, migrations)) == :unknown
     end
 
-    test "reads a hash recorded at several points from the latest when a name changes after it" do
+    test "reads a digest recorded at several points from the latest when a name changes after it" do
       rename_back = [
         %{op: :rename_attribute, entity: Module39, from: :points, to: :score},
         %{op: :rename_attribute, entity: Module39, from: :score, to: :points}
@@ -172,7 +172,7 @@ defmodule Hologram.Migration.HistoryTest do
     end
 
     # The earlier point's file was removed from the release, so the history can't compare it.
-    test "answers a hash as unknown when an earlier point of it can't be placed" do
+    test "answers a digest as unknown when an earlier point of it can't be placed" do
       history = %{
         history()
         | positions: %{"h1" => ["20260103000000", "20251231000000"]}
@@ -182,7 +182,7 @@ defmodule Hologram.Migration.HistoryTest do
     end
 
     # The latest point's file was removed from the release, so the history can't say what it held.
-    test "answers a hash as unknown when its latest point can't be placed" do
+    test "answers a digest as unknown when its latest point can't be placed" do
       history = history()
 
       assert steps_since("h1", %{history | migrations: List.delete_at(history.migrations, 2)}) ==
@@ -191,7 +191,7 @@ defmodule Hologram.Migration.HistoryTest do
   end
 
   describe "steps_before/2" do
-    test "returns each op up to the latest point of the hash with the models around it" do
+    test "returns each op up to the latest point of the digest with the models around it" do
       [create, add] = @create
       created = fold([[create]])
       added = fold([@create])
@@ -211,7 +211,7 @@ defmodule Hologram.Migration.HistoryTest do
                Enum.concat(steps, [{@to_points, renamed, renamed_back, renamed_back}])
     end
 
-    test "returns no steps for a hash naming no point, or one that can't be placed" do
+    test "returns no steps for a digest naming no point, or one that can't be placed" do
       history = history()
 
       assert steps_before("made-up", history) == []

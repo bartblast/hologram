@@ -117,7 +117,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
     old_model = Enum.reduce([tags, tag], model, &Model.fold_op(&2, &1))
     {:ok, lens} = Lens.build(old_model, [widen, rename])
 
-    %{Lens.resolve(lens, @entity_types) | model_hash: Model.hash()}
+    %{Lens.resolve(lens, @entity_types) | model_digest: Model.digest()}
   end
 
   defp create_tagged(tag_opens, values \\ %{}) do
@@ -408,7 +408,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
   end
 
   # The lens of a tab of an older model of the running app.
-  defp current(lens), do: %{lens | model_hash: Model.hash()}
+  defp current(lens), do: %{lens | model_digest: Model.digest()}
 
   defp servable_ids(lens, rows, user_id) do
     lens
@@ -504,7 +504,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
     test "leaves out the rows with values read from related ones through a lens of another model" do
       place = create(Module2, %{city: "Rome"})
       trip = create(Module1, %{place_id: place.id})
-      lens = %{lens([{:city, :string, @city}]) | model_hash: "0ld"}
+      lens = %{lens([{:city, :string, @city}]) | model_digest: "0ld"}
 
       assert servable_ids(lens, [trip, place], nil) == [place.id]
     end
@@ -536,7 +536,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       {parent, hidden_trip, trip} = create_parent()
 
       # A load would leave all of them out.
-      lens = %{lens([{:tag_count, :integer, @tag_count}]) | model_hash: "0ld"}
+      lens = %{lens([{:tag_count, :integer, @tag_count}]) | model_digest: "0ld"}
 
       assert [%{children: [^hidden_trip, ^trip]}] = servable_members(lens, [parent], nil)
     end

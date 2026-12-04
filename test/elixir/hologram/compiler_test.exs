@@ -194,7 +194,7 @@ defmodule Hologram.CompilerTest do
     "clock.mjs",
     "data_layer.mjs",
     "deltas.mjs",
-    "drop_hash.mjs",
+    "drop_digest.mjs",
     "durability.mjs",
     "elixir/hologram/auth.mjs",
     "elixir/hologram/db.mjs",
@@ -219,9 +219,9 @@ defmodule Hologram.CompilerTest do
   @empty_sync_constants %{
     entity_types: MapSet.new(),
     lazy_types: [],
-    model_hash: "my_model_hash",
+    model_digest: "my_model_digest",
     page_types: %{},
-    policy_hash: nil,
+    policy_digest: nil,
     role_modules: [],
     synced_types: [],
     user_entity: nil
@@ -237,7 +237,7 @@ defmodule Hologram.CompilerTest do
     }
 
     [_statement, model] =
-      Regex.run(~r/model: (\{.*\}), modelHash/, build_sync_constants_js(sync_constants))
+      Regex.run(~r/model: (\{.*\}), modelDigest/, build_sync_constants_js(sync_constants))
 
     Jason.decode!(model)
   end
@@ -1886,36 +1886,36 @@ defmodule Hologram.CompilerTest do
       assert sync_constants.role_modules == [RoleModule1, RoleModule2]
     end
 
-    test "records no model hash when the module info PLT records no entity type" do
+    test "records no model digest when the module info PLT records no entity type" do
       assert build_sync_constants(%{}, PLT.start()) == %{
                entity_types: MapSet.new(),
                lazy_types: [],
-               model_hash: nil,
+               model_digest: nil,
                page_types: %{},
-               policy_hash: nil,
+               policy_digest: nil,
                role_modules: [],
                synced_types: [],
                user_entity: nil
              }
     end
 
-    # Whatever the pages reach: the hash is of the project's whole data model, the one the running
+    # Whatever the pages reach: the digest is of the project's whole data model, the one the running
     # app answers a client's greeting by.
-    test "records the hash of the data model the module info PLT records", %{
+    test "records the digest of the data model the module info PLT records", %{
       sync_constants: sync_constants
     } do
       expected =
         Reflection.list_entities()
         |> Model.from_modules(Reflection.list_roles())
-        |> Model.hash()
+        |> Model.digest()
 
-      assert sync_constants.model_hash == expected
+      assert sync_constants.model_digest == expected
     end
 
-    # Whatever the pages reach, like the model hash: the running app compares it with the rules of
+    # Whatever the pages reach, like the model digest: the running app compares it with the rules of
     # every entity type it enforces.
-    test "records the hash of every entity type's rules", %{sync_constants: sync_constants} do
-      assert sync_constants.policy_hash == Policy.hash(Reflection.list_entities())
+    test "records the digest of every entity type's rules", %{sync_constants: sync_constants} do
+      assert sync_constants.policy_digest == Policy.digest(Reflection.list_entities())
     end
 
     # No page's client code mentions Entity1, so only the queries can put it here.
@@ -2728,16 +2728,16 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_sync_constants_js/1" do
-    test "renders the policy hash the sync constants carry" do
-      sync_constants = %{@empty_sync_constants | policy_hash: "my_policy_hash"}
+    test "renders the policy digest the sync constants carry" do
+      sync_constants = %{@empty_sync_constants | policy_digest: "my_policy_digest"}
 
       assert build_sync_constants_js(sync_constants) ==
-               ~s/globalThis.Hologram.sync = {expandedRoles: {}, lazyTypes: [], model: {}, modelHash: "my_model_hash", policyHash: "my_policy_hash", protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+               ~s/globalThis.Hologram.sync = {expandedRoles: {}, lazyTypes: [], model: {}, modelDigest: "my_model_digest", policyDigest: "my_policy_digest", protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
     end
 
-    test "renders the model hash the sync constants carry" do
+    test "renders the model digest the sync constants carry" do
       assert build_sync_constants_js(@empty_sync_constants) ==
-               ~s/globalThis.Hologram.sync = {expandedRoles: {}, lazyTypes: [], model: {}, modelHash: "my_model_hash", policyHash: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+               ~s/globalThis.Hologram.sync = {expandedRoles: {}, lazyTypes: [], model: {}, modelDigest: "my_model_digest", policyDigest: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
     end
 
     # Spelled as the model's keys are, which is how a query term names its entity type.
@@ -2774,7 +2774,7 @@ defmodule Hologram.CompilerTest do
       sync_constants = %{@empty_sync_constants | role_modules: [RoleModule1, RoleModule2]}
 
       assert build_sync_constants_js(sync_constants) ==
-               ~s/globalThis.Hologram.sync = {expandedRoles: {"Hologram.Test.Fixtures.Role.Module1":["Hologram.Test.Fixtures.Role.Module1","Hologram.Test.Fixtures.Role.Module2"],"Hologram.Test.Fixtures.Role.Module2":["Hologram.Test.Fixtures.Role.Module2"]}, lazyTypes: [], model: {}, modelHash: "my_model_hash", policyHash: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+               ~s/globalThis.Hologram.sync = {expandedRoles: {"Hologram.Test.Fixtures.Role.Module1":["Hologram.Test.Fixtures.Role.Module1","Hologram.Test.Fixtures.Role.Module2"],"Hologram.Test.Fixtures.Role.Module2":["Hologram.Test.Fixtures.Role.Module2"]}, lazyTypes: [], model: {}, modelDigest: "my_model_digest", policyDigest: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
     end
 
     defmodule BigFloatLiteral do
@@ -3021,8 +3021,8 @@ defmodule Hologram.CompilerTest do
     end
 
     # A build declaring no entity type says null, so no client of it asks to sync.
-    test "renders null when the sync constants carry no model hash" do
-      sync_constants = %{@empty_sync_constants | model_hash: nil}
+    test "renders null when the sync constants carry no model digest" do
+      sync_constants = %{@empty_sync_constants | model_digest: nil}
 
       assert build_sync_constants_js(sync_constants) == "globalThis.Hologram.sync = null;"
     end

@@ -62,7 +62,7 @@ export default class Client {
     if (identity) {
       entries.push(
         [Type.atom("identity_tag"), Type.bitstring(identity.identityTag)],
-        [Type.atom("model_hash"), Type.bitstring(identity.modelHash)],
+        [Type.atom("model_digest"), Type.bitstring(identity.modelDigest)],
       );
     }
 

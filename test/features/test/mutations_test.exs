@@ -48,13 +48,14 @@ defmodule HologramFeatureTests.MutationsTest do
     end)
   end
 
-  # The answer to a batch that landed whole, naming the log its numbers come from.
+  # The answer to a batch that landed whole, naming the digest of the sync tokens its numbers
+  # were taken under.
   defp confirmed_answer do
     %{
       "status" => "confirmed",
       "dropped" => %{},
       "kept" => %{},
-      "log_id" => Oplog.log_id()
+      "sync_tokens_digest" => Oplog.sync_tokens_digest()
     }
   end
 
@@ -226,7 +227,7 @@ defmodule HologramFeatureTests.MutationsTest do
     as_user(session_user(), fn -> Job.create!(job_type, values) end)
   end
 
-  # The batch is built and sent IN THE BROWSER, from the identity and the model hash the runtime
+  # The batch is built and sent IN THE BROWSER, from the identity and the model digest the runtime
   # already holds - so what this exercises is the endpoint a client will really reach, headers
   # included, rather than a request assembled in the test process.
   #
@@ -252,7 +253,7 @@ defmodule HologramFeatureTests.MutationsTest do
       replica_id: #{replica_id_js},
       replica_token: #{replica_token_js},
       seq: #{seq},
-      model_hash: globalThis.Hologram.sync.modelHash,
+      model_digest: globalThis.Hologram.sync.modelDigest,
       writes: #{Jason.encode!(writes)}
     };
 
@@ -370,7 +371,7 @@ defmodule HologramFeatureTests.MutationsTest do
     session = log_in(session)
 
     script = """
-    globalThis.Hologram.sync.modelHash = "not-this-build";
+    globalThis.Hologram.sync.modelDigest = "not-this-build";
     """
 
     execute_script(session, script)
@@ -384,7 +385,7 @@ defmodule HologramFeatureTests.MutationsTest do
     assert response["reason"] == Serializer.serialize!(:stale_build)
 
     assert DB.read(Note) == []
-    assert Model.hash() != "not-this-build"
+    assert Model.digest() != "not-this-build"
   end
 
   feature "keeps a batch the acting user's policies deny, with its writes and the reason", %{

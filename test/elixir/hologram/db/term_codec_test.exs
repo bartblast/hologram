@@ -306,7 +306,7 @@ defmodule Hologram.DB.TermCodecTest do
       assert same?(round_trip_through_jsonb(term), term)
     end
 
-    test "a data model keeps its hash" do
+    test "a data model keeps its digest" do
       defmodule InlineModelFixture do
         use Hologram.Entity
 
@@ -320,12 +320,12 @@ defmodule Hologram.DB.TermCodecTest do
       entity_types = [Module1, Module13, Module14, Module2, Module52, InlineModelFixture]
       model = Model.from_modules(entity_types, [RoleModule1])
 
-      model_hash = Model.hash(model)
+      model_digest = Model.digest(model)
 
       read_model = round_trip_through_jsonb(model)
 
       assert read_model == model
-      assert Model.hash(read_model) == model_hash
+      assert Model.digest(read_model) == model_digest
     end
   end
 

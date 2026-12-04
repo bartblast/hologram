@@ -33,8 +33,8 @@ defmodule Hologram.LiveReloadTest do
   @static_dir "/app/priv/static"
   @file_path Path.join([@fixtures_dir, "live_reload", "module_1.ex"])
 
-  @cursor_hash "0123456789abcdef0123456789abcdef"
-  @moved_cursor_hash "fedcba9876543210fedcba9876543210"
+  @cursor_digest "0123456789abcdef0123456789abcdef"
+  @moved_cursor_digest "fedcba9876543210fedcba9876543210"
 
   # Scheduling slack on top of the debounce delay. The timer cannot fire early,
   # but a loaded runner can deliver late - costs nothing on a healthy run, since
@@ -1011,8 +1011,8 @@ defmodule Hologram.LiveReloadTest do
       setup_query_cache(QueryCacheStub, false)
       setup_sync_page_types(SyncPageTypesStub)
 
-      # A model with an entity type, and its cursor hash stood in, since the suite's model is only
-      # hashed with the derived fields a compile resolves. A pass compares the hash once it
+      # A model with an entity type, and its cursor digest stood in, since the suite's model is only
+      # hashed with the derived fields a compile resolves. A pass compares the digest once it
       # releases the model.
       on_exit(fn ->
         Model.reset_caches()
@@ -1020,7 +1020,7 @@ defmodule Hologram.LiveReloadTest do
       end)
 
       Model.put_facts([Entity1], [], nil)
-      :persistent_term.put({Policy, :cursor_hash}, @cursor_hash)
+      :persistent_term.put({Policy, :cursor_digest}, @cursor_digest)
 
       wait_for_process_cleanup(SubscriptionRegistry)
       start_supervised!(SubscriptionRegistry)
@@ -1493,9 +1493,9 @@ defmodule Hologram.LiveReloadTest do
       assert_receive {:reload, :all}
     end
 
-    test "a pass that built no bundle reloads every tab when the cursor hash moved", %{pid: pid} do
+    test "a pass that built no bundle reloads every tab when the cursor digest moved", %{pid: pid} do
       expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
-        :persistent_term.put({Policy, :cursor_hash}, @moved_cursor_hash)
+        :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
         :ok
       end)
 
@@ -1503,20 +1503,20 @@ defmodule Hologram.LiveReloadTest do
 
       assert_receive {:reload, :all}, @debounce_delay + @timer_slack
       assert_receive :compiled
-      assert :sys.get_state(pid).cursor_hash == @moved_cursor_hash
+      assert :sys.get_state(pid).cursor_digest == @moved_cursor_digest
     end
 
-    test "reads the cursor hash as it starts", %{pid: pid} do
-      assert :sys.get_state(pid).cursor_hash == @cursor_hash
+    test "reads the cursor digest as it starts", %{pid: pid} do
+      assert :sys.get_state(pid).cursor_digest == @cursor_digest
     end
 
     # A request through Phoenix's code reloader can compile the saved rules before the save's event
     # arrives.
-    test "a pass reloads every tab when the cursor hash moved before the save's event", %{
+    test "a pass reloads every tab when the cursor digest moved before the save's event", %{
       pid: pid
     } do
       :sys.get_state(pid)
-      :persistent_term.put({Policy, :cursor_hash}, @moved_cursor_hash)
+      :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
 
       expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> :ok end)
 
@@ -1524,25 +1524,25 @@ defmodule Hologram.LiveReloadTest do
 
       assert_receive {:reload, :all}, @debounce_delay + @timer_slack
       assert_receive :compiled
-      assert :sys.get_state(pid).cursor_hash == @moved_cursor_hash
+      assert :sys.get_state(pid).cursor_digest == @moved_cursor_digest
     end
 
-    test "a pass that built no bundle reloads nothing when the cursor hash stayed", %{pid: pid} do
+    test "a pass that built no bundle reloads nothing when the cursor digest stayed", %{pid: pid} do
       expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> :ok end)
 
       send(pid, {:file_event, self(), {@file_path, [:modified]}})
 
       assert_receive :compiled, @debounce_delay + @timer_slack
       refute_received {:reload, _pages}
-      assert :sys.get_state(pid).cursor_hash == @cursor_hash
+      assert :sys.get_state(pid).cursor_digest == @cursor_digest
     end
 
-    test "the first batch reloads every tab when the cursor hash moved, later batches their pages",
+    test "the first batch reloads every tab when the cursor digest moved, later batches their pages",
          %{pid: pid} do
       expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
         bundles_built = Keyword.fetch!(opts, :bundles_built)
 
-        :persistent_term.put({Policy, :cursor_hash}, @moved_cursor_hash)
+        :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
         bundles_built.([Page1])
         bundles_built.([Page2])
 
@@ -1557,20 +1557,20 @@ defmodule Hologram.LiveReloadTest do
       refute_received {:reload, _pages}
     end
 
-    test "a pass reloads nothing when the cursor hash can't be read", %{pid: pid} do
-      # A model the hash can't be computed over: the module is no entity type.
+    test "a pass reloads nothing when the cursor digest can't be read", %{pid: pid} do
+      # A model the digest can't be computed over: the module is no entity type.
       expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
         Model.put_facts([String], [], nil)
-        :persistent_term.erase({Policy, :cursor_hash})
+        :persistent_term.erase({Policy, :cursor_digest})
         :ok
       end)
 
-      :sys.replace_state(pid, &%{&1 | cursor_hash: @cursor_hash})
+      :sys.replace_state(pid, &%{&1 | cursor_digest: @cursor_digest})
       send(pid, {:debounced_reload, @file_path})
 
       assert_receive :compiled
       refute_received {:reload, _pages}
-      assert :sys.get_state(pid).cursor_hash == @cursor_hash
+      assert :sys.get_state(pid).cursor_digest == @cursor_digest
     end
 
     test "reloads the chunk registry with every batch", %{pid: pid} do

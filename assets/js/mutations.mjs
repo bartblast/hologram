@@ -21,12 +21,12 @@ export default class Mutations {
   // belongs to, which is what stops a stranger who learns an id from spending its sequence
   // numbers.
   //
-  // A batch an earlier bundle queued goes out under the model hash and the pair it was queued under,
-  // which the caller hands in.
+  // A batch an earlier bundle queued goes out under the model digest and the pair it was queued
+  // under, which the caller hands in.
   static buildPayload(
     batch,
     {
-      modelHash = globalThis.Hologram.sync.modelHash,
+      modelDigest = globalThis.Hologram.sync.modelDigest,
       replica = Replica.current(),
     } = {},
   ) {
@@ -34,7 +34,7 @@ export default class Mutations {
       actor_user_id: batch.actorUserId,
       batch_id: batch.id,
       instance_id: App.instanceId,
-      model_hash: modelHash,
+      model_digest: modelDigest,
       replica_id: replica.id,
       replica_token: replica.token,
       seq: batch.seq,
@@ -54,8 +54,9 @@ export default class Mutations {
   // Answers what became of a batch sent to the server, in one of three shapes:
   //
   //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
-  //                                          kept the ones standing in their place, with the log
-  //                                          their numbers come from as log_id, when it is known
+  //                                          kept the ones standing in their place, with the
+  //                                          digest of the sync tokens their numbers were taken
+  //                                          under as sync_tokens_digest, when it is known
   //   {status: "rejected", write, reason}  - refused; reason is a serialized term
   //   {status: "failed", httpStatus}       - no verdict at all, so the batch is still pending
   //
@@ -84,7 +85,8 @@ export default class Mutations {
   // no-verdict answer, which the loop already keeps pending and tries again. A big body gets longer,
   // since it can't be told from a dead connection while it uploads.
   //
-  // The origin is {modelHash, replica}, each half defaulting to the one in use (see buildPayload).
+  // The origin is {modelDigest, replica}, each half defaulting to the one in use (see
+  // buildPayload).
   static async send(batch, origin) {
     const body = $.encodePayload(batch, origin);
     const controller = new AbortController();

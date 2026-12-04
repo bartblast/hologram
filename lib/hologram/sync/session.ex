@@ -103,21 +103,23 @@ defmodule Hologram.Sync.Session do
   types fill in, never what it may see of them.
 
   `:read_edge` reads how far the node's dispatcher has read the log (see `Hologram.Sync.ReadEdge`),
-  the place of an entry at the final limit beside the id of the log it is in, or nil before its
-  first round. Read once the session has joined the node's sessions and before the fill or the gap,
-  its place is the one the first frames claim: every save with an entry at or below it ended before
-  the session read anything, so a first arrival's fill holds it, and a returning client's gap
-  covers it. Its log id (see `Hologram.DB.Oplog.log_id/0`) is stamped on every frame, and on every
-  place one hands over: the dispatcher stops every session when the server may have lost commits,
-  and a session that finds another id first stops itself, so a session lives within one id. A
-  session waits to join until there is one. It defaults to reading the node's read edge.
+  the place of an entry at the final limit beside the digest of the sync tokens it was taken under,
+  or nil before its first round. Read once the session has joined the node's sessions and before the
+  fill or the gap, its place is the one the first frames claim: every save with an entry at or below
+  it ended before the session read anything, so a first arrival's fill holds it, and a returning
+  client's gap covers it. Its digest (see `Hologram.DB.Oplog.sync_tokens_digest/0`) is stamped on
+  every frame, and on every place one hands over: the dispatcher stops every session when the server
+  may have lost commits, and a session that finds another digest first stops itself, so a session
+  lives within one digest. A session waits to join until there is one. It defaults to reading the
+  node's read edge.
 
-  `:read_log_id` reads the id of the log the database holds now, defaulting to
-  `Hologram.DB.Oplog.log_id/0`. The edge's is the one the dispatcher last found, which lags a log
-  replaced under it, so what the session reads is sent only once the database's id, read after it,
-  is still the edge's. Otherwise the session sends none of it and ends with
+  `:read_sync_tokens_digest` reads the digest of the sync tokens the database holds now, defaulting
+  to `Hologram.DB.Oplog.sync_tokens_digest/0`. The edge's is the one the dispatcher last found,
+  which lags a log replaced under it, so what the session reads is sent only once the database's
+  digest, read after it, is still the edge's. Otherwise the session sends none of it and ends with
   `{:shutdown, :log_changed}`. A live batch is read for every session at once, right after the
-  dispatcher's own check of the id, so only what the session reads for it beside is checked here.
+  dispatcher's own check of the digest, so only what the session reads for it beside is checked
+  here.
 
   `:wake_dispatcher` is called when a session ends so, for the node to find the change before its
   next poll. It defaults to waking the node's dispatcher.
@@ -128,23 +130,23 @@ defmodule Hologram.Sync.Session do
   round never tells, reads it here, and claims it as final once what it reads after holds it. It
   defaults to reading the node's published limit.
 
-  `:policy_hash` names the rules this session judges rows by, as a cursor names them (see
-  `Hologram.Policy.cursor_hash/0`), taken once where the session is started and stamped on every
+  `:policy_digest` names the rules this session judges rows by, as a cursor names them (see
+  `Hologram.Policy.cursor_digest/0`), taken once where the session is started and stamped on every
   place a frame hands over: a place is a claim about what the client holds, and what it holds is
   what these rules let it see. Taken once rather than read per frame, because the rules can change
   under a running session - a live reload does that - and a place stamped with the new rules would
   vouch for rows the old ones decided.
 
-  `:types_hash` is the hash of the entity types sync sends, those of them it sends lazily, whether
-  the browser checks permissions and the model the rows are read under (see
-  `Hologram.Sync.Cursor.types_hash/4`), taken where the session is started and stamped on every
-  place beside the policy hash, for the same reason: a client filled with other types holds none of
-  a type added since, and one filled under another model holds rows a migration may have changed
+  `:types_digest` is the digest of the entity types sync sends, those of them it sends lazily,
+  whether the browser checks permissions and the model the rows are read under (see
+  `Hologram.Sync.Cursor.types_digest/4`), taken where the session is started and stamped on every
+  place beside the policy digest, for the same reason: a client filled with other types holds none
+  of a type added since, and one filled under another model holds rows a migration may have changed
   since.
 
   `:rebuild_seq` is the number of the last rebuild of its local database the client has done (see
   `Hologram.Sync.Rebuild.seq/0`), 0 for none, taken where the session is started and stamped on
-  every place beside the types hash.
+  every place beside the types digest.
 
   `:replica_id` is the browser's own copy of the data, when the client presented one this stream
   could vouch for - it is what tells this session's frames which of the effects they carry are
@@ -261,7 +263,7 @@ defmodule Hologram.Sync.Session do
       cut: nil,
       # The salt a returning client's catch-up hashes the rows it may hold and lost by (see
       # `tell_part/3`), one per session, so every frame of the catch-up and the batches after it
-      # hash alike, and the client works the hashes of what it holds out once.
+      # hash alike, and the client works the digests of what it holds out once.
       drop_salt: if(resuming, do: Frame.drop_salt()),
       edge_wait_ms: @first_edge_wait_ms,
       # How far the numbers the client's rows carry are final, as the frames told it: the client
@@ -278,14 +280,13 @@ defmodule Hologram.Sync.Session do
       # The user entity type, when the client is sent it lazily (see `admit_user_row/1`).
       lazy_user_type: lazy_user_type(synced_types),
       lens: lens,
-      log_id: nil,
       outbox: Outbox.new(client, Keyword.get(opts, :outbox, [])),
       page: Keyword.fetch!(opts, :page),
       page_types: MapSet.new(),
       # A returning client's frames claim no place until a chunk of its gap is told: until then it
       # is where it came back from. A first arrival's is the edge read before its fill.
       place: nil,
-      policy_hash: Keyword.fetch!(opts, :policy_hash),
+      policy_digest: Keyword.fetch!(opts, :policy_digest),
       pot: Pot.new(),
       # The lazy queries the client is subscribed to, by key.
       queries: %{},
@@ -296,23 +297,25 @@ defmodule Hologram.Sync.Session do
       read_held_rows: Keyword.get(opts, :read_held_rows, &Fill.read_held_rows/5),
       read_ids: Keyword.get(opts, :read_ids, &Fill.read_ids/2),
       read_limits: Keyword.get(opts, :read_limits, []),
-      read_log_id: Keyword.get(opts, :read_log_id, &Oplog.log_id/0),
       read_applied_seq: Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       read_query: Keyword.get(opts, :read_query, &Subscription.read(&1, &2, &3, lens)),
+      read_sync_tokens_digest:
+        Keyword.get(opts, :read_sync_tokens_digest, &Oplog.sync_tokens_digest/0),
       rebuild_seq: Keyword.fetch!(opts, :rebuild_seq),
       replica_id: Keyword.get(opts, :replica_id),
       # The numbers of the client's requests that others it made were taken in place of, the highest
       # ones first, up to a limit (see `Hologram.Sync.Request.replaced/1`).
       replaced_requests: [],
       resuming: resuming,
+      sync_tokens_digest: nil,
       synced_types: synced_types,
       # What the client's requests to this session carry, so one made to the session before it, which
       # knew other things of the client, is dropped.
       token: token(),
       told_verdicts: %{},
       trust_edge: nil,
-      types_hash: Keyword.fetch!(opts, :types_hash),
+      types_digest: Keyword.fetch!(opts, :types_digest),
       unsent: nil,
       wake_dispatcher: Keyword.get(opts, :wake_dispatcher, &wake_node_dispatcher/0)
     }
@@ -360,9 +363,14 @@ defmodule Hologram.Sync.Session do
       nil ->
         {:stop, {:shutdown, :edge_gone}, state}
 
-      {edge, log_id} ->
+      {edge, sync_tokens_digest} ->
         joined_final = state.read_final.()
-        state = put_log_id(%{state | page_types: page_types(state.page)}, log_id)
+
+        state =
+          put_sync_tokens_digest(
+            %{state | page_types: page_types(state.page)},
+            sync_tokens_digest
+          )
 
         filled = Pool.run(fn -> fill(read_applied_seq(state), edge, joined_final) end)
 
@@ -444,7 +452,7 @@ defmodule Hologram.Sync.Session do
 
   # The final limit moved in a round with nothing to read, so the numbers up to it are final, and
   # the client is told so in a frame of its own (see `Hologram.Sync.Live.route/4`). Telling it reads
-  # the model's hash, which a hold refuses, as for a part.
+  # the model's digest, which a hold refuses, as for a part.
   def handle_info({:final, final_seq}, state) do
     state
     |> tell_final(final_seq)
@@ -774,9 +782,9 @@ defmodule Hologram.Sync.Session do
       nil ->
         cut(state, {:shutdown, :edge_gone})
 
-      {edge, log_id} ->
+      {edge, sync_tokens_digest} ->
         state
-        |> put_log_id(log_id)
+        |> put_sync_tokens_digest(sync_tokens_digest)
         |> catch_up_to(edge, state.read_final.())
     end
   rescue
@@ -789,7 +797,7 @@ defmodule Hologram.Sync.Session do
   defp ensure_lens_running!(%{lens: nil}), do: :ok
 
   defp ensure_lens_running!(%{lens: lens}) do
-    if lens.model_hash != Model.hash(), do: raise(Hologram.StaleModelError)
+    if lens.model_digest != Model.digest(), do: raise(Hologram.StaleModelError)
 
     :ok
   end
@@ -801,7 +809,7 @@ defmodule Hologram.Sync.Session do
   defp related_reads(lens) do
     paths = Lens.related_paths(lens)
 
-    if paths != %{}, do: {lens.model_hash, paths}
+    if paths != %{}, do: {lens.model_digest, paths}
   end
 
   defp related_paths(nil), do: %{}
@@ -1678,17 +1686,17 @@ defmodule Hologram.Sync.Session do
     send(state.outbox.client, {:sync_requests_run, self(), size})
   end
 
-  # Whether what the session just read came from the log its frames name. Read after the rows and
-  # outside their snapshot: an id never comes back, so one that is still the session's was the log's
-  # when the rows were read, and when the edge and the limit published were. A log replaced since is
-  # not for the session to tell about: it sends nothing it read, and ends for its client to come
-  # back through the doors, where the dispatcher, woken for it, has it wait for the new log's edge.
-  # Until the dispatcher finds the change, its client waits between tries as long as after any
-  # stream lost.
+  # Whether what the session just read was read under the digest of the sync tokens its frames name.
+  # Read after the rows and outside their snapshot: a digest never comes back, so one that is still
+  # the session's was the database's when the rows were read, and when the edge and the limit
+  # published were. A log replaced since is not for the session to tell about: it sends nothing it
+  # read, and ends for its client to come back through the doors, where the dispatcher, woken for
+  # it, has it wait for the new log's edge. Until the dispatcher finds the change, its client waits
+  # between tries as long as after any stream lost.
   defp check_log(%{cut: cut} = state) when cut != nil, do: state
 
-  defp check_log(%{log_id: log_id} = state) do
-    if read_log_id(state) == log_id do
+  defp check_log(%{sync_tokens_digest: sync_tokens_digest} = state) do
+    if read_sync_tokens_digest(state) == sync_tokens_digest do
       state
     else
       state.wake_dispatcher.()
@@ -1697,10 +1705,10 @@ defmodule Hologram.Sync.Session do
     end
   end
 
-  # A hot standby can't read the unlogged table the id is worked out from, and a restore has the
+  # A hot standby can't read the unlogged table one of the sync tokens is in, and a restore has the
   # system tables dropped for a while. Neither vouches for what was read.
-  defp read_log_id(state) do
-    state.read_log_id.()
+  defp read_sync_tokens_digest(state) do
+    state.read_sync_tokens_digest.()
   rescue
     Postgrex.Error -> nil
   end
@@ -1741,8 +1749,8 @@ defmodule Hologram.Sync.Session do
   # lens of the model before, the part's rows would reach the client under the wrong names - so
   # the session ends as under a hold, and the client comes back through the doors to a lens of the
   # model now running.
-  defp tell_client(%{lens: %Lens{model_hash: model_hash}} = state, message, translate) do
-    if model_hash == Model.hash(),
+  defp tell_client(%{lens: %Lens{model_digest: model_digest}} = state, message, translate) do
+    if model_digest == Model.digest(),
       do: put_message(state, message, translate),
       else: cut(state, {:shutdown, :model_held})
   end
@@ -1770,9 +1778,9 @@ defmodule Hologram.Sync.Session do
       {true, {_seq, _tx, _at} = place} ->
         Cursor.encode(
           place,
-          state.log_id,
-          state.policy_hash,
-          state.types_hash,
+          state.sync_tokens_digest,
+          state.policy_digest,
+          state.types_digest,
           state.rebuild_seq
         )
 
@@ -1811,9 +1819,14 @@ defmodule Hologram.Sync.Session do
 
   defp higher_seq(left, right), do: max(left, right)
 
-  # The log a session lives within, named by the places it hands over and by every frame.
-  defp put_log_id(state, log_id) do
-    %{state | log_id: log_id, outbox: %{state.outbox | log_id: log_id}}
+  # The digest of the sync tokens a session lives within, named by the places it hands over and by
+  # every frame.
+  defp put_sync_tokens_digest(state, sync_tokens_digest) do
+    %{
+      state
+      | outbox: %{state.outbox | sync_tokens_digest: sync_tokens_digest},
+        sync_tokens_digest: sync_tokens_digest
+    }
   end
 
   # What a frame told of the server's verdicts, kept so a later batch tells only what moved.
@@ -2265,7 +2278,7 @@ defmodule Hologram.Sync.Session do
   defp send_rows(state, news, verdicts, claim, created),
     do: send_frames(state, news, verdicts, claim, created)
 
-  # Split by the frame size as the rows handed over are, so no frame carries more hashes than it
+  # Split by the frame size as the rows handed over are, so no frame carries more digests than it
   # would rows.
   defp send_hidden(state, hidden) do
     hidden
@@ -2316,7 +2329,7 @@ defmodule Hologram.Sync.Session do
   defp put_given(deltas, _rows, given, _state) when given == %{}, do: deltas
 
   defp put_given(deltas, rows, given, %{lens: lens}) do
-    if lens.model_hash == Model.hash() do
+    if lens.model_digest == Model.digest() do
       given_rows =
         for %entity_type{id: id} <- rows,
             row_given = given[entity_type][id],
@@ -2521,7 +2534,8 @@ defmodule Hologram.Sync.Session do
       |> read_ids(RoleGrant)
       |> PackedIds.unpack()
 
-    # A list read from another log would have the client drop every grant of this one.
+    # A list read under another digest of the sync tokens would have the client drop every grant it
+    # holds under this one.
     case check_log(state) do
       %{cut: nil} = checked -> keep_listed_grants(checked, ids, salt)
       cut -> cut

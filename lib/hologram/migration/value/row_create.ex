@@ -50,21 +50,21 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   @doc """
   Writes the log entries of the rows the file's creates made, given the rendered file's
-  `:created_rows`, the mapping of the model the file leaves and that model's hash, and returns :ok.
-  Each row made gets a `create` and each source row linked an `update` with its new reference, under
-  the serial it took. They hold what the rows hold now, under the names the file leaves. A link
-  the file widened to a to-many gets an `add_relationship` instead. So does each pair a row made
-  holds in a to-many, whatever op gave it. A row, a link or a to-many the file dropped again gets
-  none. Drops what run!/2 kept for this.
+  `:created_rows`, the mapping of the model the file leaves and that model's digest, and returns
+  :ok. Each row made gets a `create` and each source row linked an `update` with its new reference,
+  under the serial it took. They hold what the rows hold now, under the names the file leaves. A
+  link the file widened to a to-many gets an `add_relationship` instead. So does each pair a row
+  made holds in a to-many, whatever op gave it. A row, a link or a to-many the file dropped again
+  gets none. Drops what run!/2 kept for this.
   """
   @spec log!(list(map), %{module => map}, String.t()) :: :ok
-  def log!([], _mapping, _model_hash), do: :ok
+  def log!([], _mapping, _model_digest), do: :ok
 
-  def log!(created_rows, mapping, model_hash) do
+  def log!(created_rows, mapping, model_digest) do
     if logged?() do
       reads = Enum.flat_map(created_rows, &log_reads(&1, created_rows, mapping))
 
-      Enum.each(reads, &log_pages!(&1, model_hash, nil))
+      Enum.each(reads, &log_pages!(&1, model_digest, nil))
 
       {:ok, _result} = Connection.query("DROP TABLE #{@logged}")
     end
@@ -294,18 +294,18 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   # sobelow_skip ["SQL.Query"]
-  defp log_pages!(read, model_hash, after_id) do
+  defp log_pages!(read, model_digest, after_id) do
     {:ok, %{rows: rows}} =
       Connection.query(read.sql, [read.number, after_id, @page_size])
 
     rows
     |> Enum.map(&log_effect(&1, read))
-    |> Oplog.append_encoded(model_hash)
+    |> Oplog.append_encoded(model_digest)
 
     if length(rows) == @page_size do
       [last_id | _rest] = List.last(rows)
 
-      log_pages!(read, model_hash, last_id)
+      log_pages!(read, model_digest, last_id)
     end
 
     :ok

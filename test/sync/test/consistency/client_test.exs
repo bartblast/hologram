@@ -246,7 +246,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     Client.connect(client)
     assert Checks.await_converged(client, member.id, 5_000) == :ok
 
-    {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
+    {:ok, {seq, _tx, _at}, _sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} =
       client
       |> Client.cursor()
       |> Cursor.decode()
@@ -373,7 +373,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Client.failures(client) == []
   end
 
-  # Once the membership is gone, the replay names the card only by its hash.
+  # Once the membership is gone, the replay names the card only by its digest.
   test "a client cut inside a batch drops a pair naming a row a membership had reached", %{
     users: [_member, _viewer, _wide_viewer, outsider]
   } do
@@ -780,7 +780,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     Client.connect(client)
     assert Checks.await_converged(client, user.id, 5_000) == :ok
 
-    {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
+    {:ok, {seq, _tx, _at}, _sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} =
       client
       |> Client.cursor()
       |> Cursor.decode()

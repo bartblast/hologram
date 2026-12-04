@@ -464,12 +464,12 @@ defmodule HologramFeatureTests.SyncTest do
     # The server rebuilds what a returning client holds from what its user may read now, which
     # the document no longer is - so it can't say the client holds it, and names it by hash: a
     # client holding it drops it, and one that never had it learns nothing of it.
-    assert [%{"hashes" => hashes, "salt" => salt}] =
+    assert [%{"digests" => digests, "salt" => salt}] =
              gap_data
              |> Jason.decode!()
              |> get_in(["deltas", "unsync_hashed", "HologramFeatureTests.Entities.Document"])
 
-    assert Frame.drop_hash(salt, document.id) in hashes
+    assert Frame.drop_digest(salt, document.id) in digests
     refute Enum.any?(gap_frames, &(&1 =~ document.id))
   end
 
@@ -585,11 +585,11 @@ defmodule HologramFeatureTests.SyncTest do
     assert data =~ ~s["put_entity":]
   end
 
-  # A deploy that changes only policies moves no row and leaves the model hash as it was, so the
+  # A deploy that changes only policies moves no row and leaves the model digest as it was, so the
   # client's place is the one thing that can say its rows were judged by other rules. The lever is
-  # the hash the server names its rules by in a place: standing another one in the cache
-  # `Policy.cursor_hash/0` answers from is what a node running a build with other rules answers by,
-  # provoked without building one.
+  # the digest the server names its rules by in a place: standing another one in the cache
+  # `Policy.cursor_digest/0` answers from is what a node running a build with other rules answers
+  # by, provoked without building one.
   feature "tells a client returning under other rules to start over", %{session: _session} do
     %{public: true, title: "held_under_the_old_rules"}
     |> Document.new()
@@ -610,13 +610,13 @@ defmodule HologramFeatureTests.SyncTest do
     :ok = SyncClient.close(departing_client)
 
     on_exit(&Policy.reset_model_facts_cache/0)
-    :persistent_term.put({Policy, :cursor_hash}, "fedcba9876543210fedcba9876543210")
-    assert Policy.cursor_hash() == "fedcba9876543210fedcba9876543210"
+    :persistent_term.put({Policy, :cursor_digest}, "fedcba9876543210fedcba9876543210")
+    assert Policy.cursor_digest() == "fedcba9876543210fedcba9876543210"
 
     returning_client = connect(cursor: cursor)
 
     {resync, resyncing_client} = SyncClient.await_frame(returning_client, "sync_resync")
-    assert resync["data"] =~ ~s["reason":"policy_hash"]
+    assert resync["data"] =~ ~s["reason":"policy_digest"]
 
     # Everything again, the row the client was filled with among it - which a resumed client is
     # never sent again.

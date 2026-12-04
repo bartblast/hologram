@@ -348,6 +348,20 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     port
   end
 
+  # The values the digest of the sync tokens is taken over, without the database's oid.
+  defp sync_tokens_without_oid do
+    statement = """
+    SELECT
+      (SELECT "value"::text FROM "hologram_system"."sync_token_renewed_on_write_loss"),
+      (SELECT "value"::text FROM "hologram_system"."sync_token_renewed_on_dump_restore"),
+      pg_catalog.pg_relation_filenode('"hologram_system"."oplog"'::pg_catalog.regclass)
+    """
+
+    [sync_tokens] = Gateway.query!(statement).rows
+
+    sync_tokens
+  end
+
   describe "connection_opts/2" do
     test "names the database, and waits for a slow server" do
       database_opts = Config.resolve!([database: "my_db", port: 6543], :test)
@@ -377,14 +391,15 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       }
     end
 
-    test "creates a marked copy with a log of its own, held by the connection it returns", %{
-      base: base,
-      database_opts: database_opts,
-      maintenance_pid: maintenance_pid,
-      scratch: scratch,
-      scratch_opts: scratch_opts,
-      template: template
-    } do
+    test "creates a marked copy with sync tokens of its own, held by the connection it returns",
+         %{
+           base: base,
+           database_opts: database_opts,
+           maintenance_pid: maintenance_pid,
+           scratch: scratch,
+           scratch_opts: scratch_opts,
+           template: template
+         } do
       slots = Enum.map([1, 2], &slot_database_name(base, "0123abcd", &1))
 
       hold_pids =
@@ -399,11 +414,23 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
         assert session_count(scratch, slot) == 1
       end
 
-      log_ids =
-        Enum.map([template | slots], &in_database(scratch_opts, &1, fn -> Oplog.log_id() end))
+      sync_tokens_digests =
+        Enum.map(
+          [template | slots],
+          &in_database(scratch_opts, &1, fn -> Oplog.sync_tokens_digest() end)
+        )
 
-      assert Enum.all?(log_ids)
-      assert Enum.uniq(log_ids) == log_ids
+      assert Enum.all?(sync_tokens_digests)
+      assert Enum.uniq(sync_tokens_digests) == sync_tokens_digests
+
+      # The copies take over every value but the oid, so it alone tells the digests apart.
+      sync_tokens =
+        Enum.map([template | slots], fn database ->
+          in_database(scratch_opts, database, &sync_tokens_without_oid/0)
+        end)
+
+      assert [shared_sync_tokens] = Enum.uniq(sync_tokens)
+      assert Enum.all?(shared_sync_tokens)
 
       registries =
         Enum.map([template | slots], fn database ->
@@ -414,21 +441,71 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       refute Enum.empty?(registry)
     end
 
+    test "creates a copy that keeps its digest of the sync tokens when it's renamed", %{
+      base: base,
+      database_opts: database_opts,
+      maintenance_pid: maintenance_pid,
+      scratch: scratch,
+      scratch_opts: scratch_opts,
+      template: template
+    } do
+      slot = slot_database_name(base, "0123abcd", 1)
+      renamed_slot = slot_database_name(base, "0123abcd", 2)
+
+      drop_database_on_exit(scratch_opts, slot)
+      drop_database_on_exit(scratch_opts, renamed_slot)
+
+      hold_pid = create_slot!(maintenance_pid, database_opts, slot, template)
+      sync_tokens_digest = in_database(scratch_opts, slot, &Oplog.sync_tokens_digest/0)
+
+      # Unmarked, so no other run's sweep drops it once nothing is connected to it.
+      Postgrex.query!(
+        scratch,
+        "COMMENT ON DATABASE #{Mapper.quote_identifier(slot)} IS NULL",
+        []
+      )
+
+      # A database anyone is connected to can't be renamed.
+      Connection.stop(hold_pid)
+      wait_until(fn -> session_count(scratch, slot) == 0 end, 5_000)
+
+      Postgrex.query!(
+        scratch,
+        "ALTER DATABASE #{Mapper.quote_identifier(slot)} " <>
+          "RENAME TO #{Mapper.quote_identifier(renamed_slot)}",
+        []
+      )
+
+      assert in_database(scratch_opts, renamed_slot, &Oplog.sync_tokens_digest/0) ==
+               sync_tokens_digest
+    end
+
     test "drops the copy when it can't be finished", %{
       base: base,
       database_opts: database_opts,
       maintenance_pid: maintenance_pid,
       scratch: scratch,
-      scratch_opts: scratch_opts
+      scratch_opts: scratch_opts,
+      template: template
     } do
       slot = slot_database_name(base, "0123abcd", 1)
       drop_database_on_exit(scratch_opts, slot)
 
-      # A template without the view the copy refreshes.
-      assert_raise Postgrex.Error, ~r/hologram_system/, fn ->
-        create_slot!(maintenance_pid, database_opts, slot, "template0")
-      end
+      # The maintenance connection is open already, and the copy's own doesn't get through.
+      {:ok, listen_socket} = :gen_tcp.listen(0, [:binary, active: false])
+      {:ok, port} = :inet.port(listen_socket)
+      spawn_link(fn -> close_connections(listen_socket) end)
 
+      unreachable_opts = Keyword.put(database_opts, :port, port)
+
+      log =
+        capture_log(fn ->
+          assert_raise DBConnection.ConnectionError, fn ->
+            create_slot!(maintenance_pid, unreachable_opts, slot, template)
+          end
+        end)
+
+      assert log =~ "failed to connect to Postgres"
       refute database_exists?(scratch, slot)
     end
   end
@@ -607,19 +684,19 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       assert in_database(scratch_opts, slot, &row_counts/0) == initial_counts
     end
 
-    test "gives the database a log of its own again", %{
+    test "gives the database sync tokens of its own again", %{
       hold_pid: hold_pid,
       scratch_opts: scratch_opts,
       slot: slot
     } do
-      log_id = in_database(scratch_opts, slot, &Oplog.log_id/0)
+      sync_tokens_digest = in_database(scratch_opts, slot, &Oplog.sync_tokens_digest/0)
 
       empty_slot!(hold_pid)
 
-      new_log_id = in_database(scratch_opts, slot, &Oplog.log_id/0)
+      new_sync_tokens_digest = in_database(scratch_opts, slot, &Oplog.sync_tokens_digest/0)
 
-      assert new_log_id
-      assert new_log_id != log_id
+      assert new_sync_tokens_digest
+      assert new_sync_tokens_digest != sync_tokens_digest
     end
 
     test "leaves the schema and its record alone", %{

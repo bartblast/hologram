@@ -11,7 +11,7 @@ defmodule Hologram.Mutation.Body do
   # tiers - always update both together.
   @max_batch_size 8_000_000
 
-  # Room for the rest of the envelope (the ids, the token and the model hash, a few KB).
+  # Room for the rest of the envelope (the ids, the token and the model digest, a few KB).
   @max_body_size @max_batch_size + 64_000
 
   # How much more than the limit is read and thrown away, so that the client gets the refusal rather

@@ -1,7 +1,7 @@
 "use strict";
 
 import Clock from "./clock.mjs";
-import DropHash from "./drop_hash.mjs";
+import DropDigest from "./drop_digest.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
@@ -18,35 +18,36 @@ import Model from "./model.mjs";
 // one means putting its attributes in its type's table and its target ids in the relationship
 // facts, with nothing left nested.
 export default class Deltas {
-  // The hashes of the ids of each type the client holds a row of or finds in a set, under the salt
+  // The digests of the ids of each type the client holds a row of or finds in a set, under the salt
   // of the catch-up telling them, each id hashed once per catch-up rather than once per frame -
   // every frame of one catch-up hashes under one salt. A row filed since the last hashed drop of
   // its type - one a page carried, or one the client's own write filed when its answer came - is
   // hashed when the next one arrives. Kept until the next catch-up's salt replaces them or `reset`
-  // forgets them: a hash per such id of the types a catch-up dropped any of by hash, less the ones
-  // a hashed drop took.
-  static #hashes = {byType: new Map(), salt: null};
+  // forgets them: a digest per such id of the types a catch-up dropped any of by hash, less the
+  // ones a hashed drop took.
+  static #digests = {byType: new Map(), salt: null};
 
-  // Forgets the hashes worked out for the last catch-up.
+  // Forgets the digests worked out for the last catch-up.
   static reset() {
-    Deltas.#hashes = {byType: new Map(), salt: null};
+    Deltas.#digests = {byType: new Map(), salt: null};
   }
 
   // `insertOnly` is how rows a page carried are applied, which changes three things and nothing
   // else: a row already held is left alone, one that is filed is remembered as unconfirmed until
   // the stream delivers it, and its numbers past the final point are kept beside the row as shown
   // rather than in it (see LocalDatabase.carryNumbers). The numbers its render hid are held back
-  // like a stream row's. A row held already takes none of them. `logId` beside it is the log the
-  // page named, which says which of its numbers count here. The user row a follow files goes in the
-  // same way, under the log its message named.
+  // like a stream row's. A row held already takes none of them. `syncTokensDigest` beside it is the
+  // digest of the sync tokens the page named, which says which of its numbers count here. The user
+  // row a follow files goes in the same way, under the digest its message named.
   //
   // Left alone because what a page carries can be OLDER than what the client holds - a page
   // rendered at one moment lands after the stream delivered a later change to the same row - and
   // overwriting would put back a value nothing will correct, since the server sees nothing new to
-  // send. It loses nothing: every change to a row the client already has arrives on the stream,
-  // in order. That holds for a row filed after the store was read. One filed before it is settled
-  // by the store read, which keeps the stored copy unless the tab leads from the store and the
-  // store, in the same log, isn't past the page's render (see LocalDatabase.restore).
+  // send. It loses nothing: every change to a row the client already has arrives on the stream, in
+  // order. That holds for a row filed after the store was read. One filed before it is settled by
+  // the store read, which keeps the stored copy unless the tab leads from the store and the store,
+  // under the same digest of the sync tokens, isn't past the page's render (see
+  // LocalDatabase.restore).
   //
   // Answers the rows this frame WROTE, each keyed "<type> <id>" - what a pending write of this
   // client's is matched against to learn that the base now holds its effect.
@@ -155,17 +156,17 @@ export default class Deltas {
   static #dropHashed(type, items) {
     const dropped = new Set();
 
-    for (const {hashes, salt} of items) {
+    for (const {digests, salt} of items) {
       const hashed = Deltas.#hashedIds(type, salt);
 
-      for (const hash of hashes) {
-        const id = hashed.byHash.get(hash);
+      for (const digest of digests) {
+        const id = hashed.byDigest.get(digest);
 
-        // Forgotten once dropped, so a hash told again finds nothing and walks no pairs. Filed
+        // Forgotten once dropped, so a digest told again finds nothing and walks no pairs. Filed
         // again, the id is hashed again.
         if (id !== undefined) {
           dropped.add(id);
-          hashed.byHash.delete(hash);
+          hashed.byDigest.delete(digest);
           hashed.ids.delete(id);
         }
       }
@@ -178,16 +179,16 @@ export default class Deltas {
   // reaching every row of the type: the rows the grant hid can't be named, the rows still readable
   // can. So every held row of the type whose id hashes to none of them goes, as a hashed drop takes
   // a row, and so does every pair naming an id off the list that the client holds no row of. Hashed
-  // here rather than looked up in the catch-up's hashes, which can miss rows filed since they were
+  // here rather than looked up in the catch-up's digests, which can miss rows filed since they were
   // worked out - and every one of those has to be judged against the list.
   static #keepHashed(type, items) {
     const dropped = new Set();
 
-    for (const {hashes, salt} of items) {
-      const kept = new Set(hashes);
+    for (const {digests, salt} of items) {
+      const kept = new Set(digests);
 
       for (const id of LocalDatabase.heldOrNamedIds(type)) {
-        if (!kept.has(DropHash.hash(salt, id))) {
+        if (!kept.has(DropDigest.digest(salt, id))) {
           dropped.add(id);
         }
       }
@@ -225,15 +226,15 @@ export default class Deltas {
   }
 
   static #hashedIds(type, salt) {
-    if (Deltas.#hashes.salt !== salt) {
-      Deltas.#hashes = {byType: new Map(), salt};
+    if (Deltas.#digests.salt !== salt) {
+      Deltas.#digests = {byType: new Map(), salt};
     }
 
-    let hashed = Deltas.#hashes.byType.get(type);
+    let hashed = Deltas.#digests.byType.get(type);
 
     if (hashed === undefined) {
-      hashed = {byHash: new Map(), ids: new Set(), readAt: null};
-      Deltas.#hashes.byType.set(type, hashed);
+      hashed = {byDigest: new Map(), ids: new Set(), readAt: null};
+      Deltas.#digests.byType.set(type, hashed);
     }
 
     // Reading every id walks every pair the client holds, and a big drop arrives over many frames
@@ -249,7 +250,7 @@ export default class Deltas {
 
     for (const id of LocalDatabase.heldOrNamedIds(type)) {
       if (!hashed.ids.has(id)) {
-        hashed.byHash.set(DropHash.hash(salt, id), id);
+        hashed.byDigest.set(DropDigest.digest(salt, id), id);
         hashed.ids.add(id);
       }
     }
@@ -304,7 +305,10 @@ export default class Deltas {
         return null;
       }
 
-      Deltas.#fileRow(type, LocalDatabase.carryNumbers(type, row, opts.logId));
+      Deltas.#fileRow(
+        type,
+        LocalDatabase.carryNumbers(type, row, opts.syncTokensDigest),
+      );
       LocalDatabase.markCarried(type, row.id);
 
       return row.id;

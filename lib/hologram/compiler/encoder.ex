@@ -582,7 +582,7 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.ReferenceType{value: value}, context) do
-    binary = :erlang.term_to_binary(value)
+    binary = :erlang.term_to_binary(value, minor_version: 2)
     {node_name, creation, id_words} = parse_reference_binary(binary)
 
     node_js = encode_as_string(node_name, true)
@@ -828,37 +828,25 @@ defmodule Hologram.Compiler.Encoder do
   # - 131: VERSION_NUMBER (Erlang External Term Format version tag)
   # - 90: NEWER_REFERENCE_EXT tag
   # - len: number of ID words (16-bit big-endian)
-  # - atom tag (119 or 100): node name encoding format
-  #   - 119: SMALL_ATOM_UTF8_EXT (1-byte length, UTF-8 encoded)
-  #   - 100: ATOM_EXT (2-byte length, Latin-1 encoded)
-  # - atom_len: length of node name
+  # - 119: SMALL_ATOM_UTF8_EXT tag
+  # - atom_len: length of node name in bytes (8-bit)
   # - atom_bytes: node name bytes
   # - creation: creation number (32-bit big-endian)
   # - rest: ID words (each 32-bit big-endian)
   #
-  # Note: Modern BEAM always produces NEWER_REFERENCE_EXT (tag 90) when serializing references.
-  # Even if a reference was originally encoded with an older format (e.g., NEW_REFERENCE_EXT tag 114),
-  # the BEAM automatically normalizes it to NEWER_REFERENCE_EXT when re-serializing.
-  # Therefore, we only need to handle this format.
+  # Note: The BEAM always writes a reference as NEWER_REFERENCE_EXT, even one it read from an older
+  # format (e.g., NEW_REFERENCE_EXT tag 114). The callers pin minor_version: 2, which writes a node
+  # name of up to 255 bytes as SMALL_ATOM_UTF8_EXT. Therefore, we only need to handle this format.
   @doc """
   Splits the external term format of a reference into its node name, creation number and ID
   words, the parts the client builds a reference from.
   """
   @spec parse_reference_binary(binary) :: {String.t(), non_neg_integer, [non_neg_integer]}
   def parse_reference_binary(binary) do
-    case binary do
-      # NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT (tag 119)
-      <<131, 90, len::16, 119, atom_len::8, atom_bytes::binary-size(atom_len), creation::32,
-        rest::binary>> ->
-        id_words = parse_id_words(rest, len)
-        {atom_bytes, creation, id_words}
+    <<131, 90, len::16, 119, atom_len::8, atom_bytes::binary-size(atom_len), creation::32,
+      rest::binary>> = binary
 
-      # NEWER_REFERENCE_EXT with ATOM_EXT (tag 100)
-      <<131, 90, len::16, 100, atom_len::16, atom_bytes::binary-size(atom_len), creation::32,
-        rest::binary>> ->
-        id_words = parse_id_words(rest, len)
-        {atom_bytes, creation, id_words}
-    end
+    {atom_bytes, creation, parse_id_words(rest, len)}
   end
 
   # See info about the internal structure of PIDs: https://stackoverflow.com/a/262179/13040586

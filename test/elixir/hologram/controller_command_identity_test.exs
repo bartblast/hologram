@@ -22,7 +22,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
   use_module_stub :query_cache
 
-  @log_id "0123456789abcdef0123456789abcdef"
+  @sync_tokens_digest "0123456789abcdef0123456789abcdef"
 
   @unmasked_csrf_token CSRFProtection.generate_unmasked_token()
   @masked_csrf_token CSRFProtection.get_masked_token(@unmasked_csrf_token)
@@ -131,7 +131,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{
@@ -158,7 +158,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, session, %{
         identity_tag: tag_of(session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{
@@ -171,18 +171,19 @@ defmodule Hologram.ControllerCommandIdentityTest do
     refute conn.resp_body =~ "command_identity_11@example.com"
   end
 
-  test "names the log the numbers of the user's row belong to" do
+  test "names the digest of the sync tokens the numbers of the user's row were taken under" do
     user = create_user("command_identity_13@example.com")
 
     conn =
-      FinalSeq.with_pinned(4_216, @log_id, fn ->
+      FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
         execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
           identity_tag: tag_of(@anonymous_session),
-          model_hash: Model.hash()
+          model_digest: Model.digest()
         })
       end)
 
-    assert %{"logId" => @log_id, "userRow" => _user_row} = reply(conn)["identity"]
+    assert %{"syncTokensDigest" => @sync_tokens_digest, "userRow" => _user_row} =
+             reply(conn)["identity"]
   end
 
   test "keeps the server-only fields out of the user's row" do
@@ -191,7 +192,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{"userRow" => %{"put_entity" => %{"Hologram.Test.Fixtures.Entity.Module14" => [row]}}} =
@@ -208,7 +209,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_out, %{}, session, %{
         identity_tag: tag_of(session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -225,7 +226,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_changing_nothing, %{}, session, %{
         identity_tag: tag_of(session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     reply = reply(conn)
@@ -239,7 +240,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_changing_nothing, %{}, session_of(user.id), %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{"identityTag" => identity_tag, "userRow" => _user_row} =
@@ -255,7 +256,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     reply = reply(conn)
@@ -270,13 +271,13 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: "a3f9c2"
+        model_digest: "a3f9c2"
       })
 
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
-    refute Map.has_key?(identity, "logId")
+    refute Map.has_key?(identity, "syncTokensDigest")
     refute Map.has_key?(identity, "userRow")
   end
 
@@ -291,7 +292,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
-    refute Map.has_key?(identity, "logId")
+    refute Map.has_key?(identity, "syncTokensDigest")
     refute Map.has_key?(identity, "userRow")
   end
 
@@ -301,7 +302,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user_id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -315,7 +316,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: 7}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -329,7 +330,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: "legacy-7"}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -342,7 +343,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   # With no query cache, the read of a user's row raises.
   test "replies without the user's row when reading it fails" do
     user = create_user("command_identity_9@example.com")
-    model_hash = Model.hash()
+    model_digest = Model.digest()
 
     :persistent_term.erase(QueryCacheStub.persistent_term_key())
 
@@ -351,7 +352,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
             identity_tag: tag_of(@anonymous_session),
-            model_hash: model_hash
+            model_digest: model_digest
           })
 
         send(self(), {:conn, conn})
@@ -362,7 +363,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
-    refute Map.has_key?(identity, "logId")
+    refute Map.has_key?(identity, "syncTokensDigest")
     refute Map.has_key?(identity, "userRow")
 
     assert log =~ "reading the session user's row failed"
@@ -372,7 +373,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     on_exit(&Model.release/0)
 
     user = create_user("command_identity_10@example.com")
-    model_hash = Model.hash()
+    model_digest = Model.digest()
 
     Model.hold()
 
@@ -381,7 +382,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
             identity_tag: tag_of(@anonymous_session),
-            model_hash: model_hash
+            model_digest: model_digest
           })
 
         send(self(), {:conn, conn})
@@ -392,7 +393,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
-    refute Map.has_key?(identity, "logId")
+    refute Map.has_key?(identity, "syncTokensDigest")
     refute Map.has_key?(identity, "userRow")
 
     refute log =~ "reading the session user's row failed"

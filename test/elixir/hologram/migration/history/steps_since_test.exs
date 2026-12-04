@@ -28,19 +28,19 @@ defmodule Hologram.Migration.History.StepsSinceTest do
     ]
 
     # Stood in the cache as folding to the running model, as a consistent release's files do.
-    recorded = %{"20260101000000" => "h1", "20260102000000" => Model.hash()}
-    history = %{History.build(recorded, migrations) | model_hash: Model.hash()}
-    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+    recorded = %{"20260101000000" => "h1", "20260102000000" => Model.digest()}
+    history = %{History.build(recorded, migrations) | model_digest: Model.digest()}
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
 
     at_point = Model.fold(Model.empty(), @create)
 
     assert {:ok, [{@rename, ^at_point, _renamed, _chunk_model}]} = History.steps_since("h1")
 
     assert {:ok, ^at_point, [[@rename]]} =
-             :persistent_term.get({History, :point, Model.hash(), ["20260101000000"]})
+             :persistent_term.get({History, :point, Model.digest(), ["20260101000000"]})
   end
 
-  test "keeps apart two hashes sharing their latest point" do
+  test "keeps apart two digests sharing their latest point" do
     create = [
       %{op: :create_entity, entity: Module39},
       %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []},
@@ -59,27 +59,27 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
     history = %{
       History.build(%{}, migrations)
-      | model_hash: Model.hash(),
+      | model_digest: Model.digest(),
         positions: %{
           "h1" => ["20260102000000"],
           "h2" => ["20260102000000", "20260101000000"]
         }
     }
 
-    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
 
     assert {:ok, [{@rename, _pre_model, _post_model, _chunk_model}]} = History.steps_since("h1")
     assert History.steps_since("h2") == :unknown
   end
 
-  test "answers the running model's hash as current, without reading the history" do
-    assert History.steps_since(Model.hash()) == :current
-    assert :persistent_term.get({History, :history, Model.hash()}, nil) == nil
+  test "answers the running model's digest as current, without reading the history" do
+    assert History.steps_since(Model.digest()) == :current
+    assert :persistent_term.get({History, :history, Model.digest()}, nil) == nil
   end
 
   # The suite's release holds no migration, so its files fold to an empty model, not the suite's,
-  # and no hash can be placed along them.
-  test "answers a recorded hash as unknown while the release's files fold to another model" do
+  # and no digest can be placed along them.
+  test "answers a recorded digest as unknown while the release's files fold to another model" do
     model = Model.fold(Model.empty(), @create)
 
     Migrator.record_applied(
@@ -89,9 +89,9 @@ defmodule Hologram.Migration.History.StepsSinceTest do
       model
     )
 
-    model_hash = Model.hash(model)
+    model_digest = Model.digest(model)
 
-    assert History.read(Model.hash()) == :error
-    assert History.steps_since(model_hash) == :unknown
+    assert History.read(Model.digest()) == :error
+    assert History.steps_since(model_digest) == :unknown
   end
 end
