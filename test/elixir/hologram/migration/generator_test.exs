@@ -1753,12 +1753,13 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
 
-      assert File.read!(path) =~ """
-                 #   keep optional: true on :title in the entity type  - no op, the nils stay
-                 # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
-                 # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
-                 resolve! :fill, attributes: [:rating, :title]
-             """
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   #   keep optional: true on :title in the entity type  - no op, the nils stay
+                   # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
+                   # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+                   resolve! :fill, attributes: [:rating, :title]
+               """)
     end
 
     test "writes what old tabs miss in the question about an enum's values" do
@@ -1779,12 +1780,36 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
 
-      assert File.read!(path) =~ """
-                 #   add_enum_value :attr, :value, opts      - before:/after: place it in the order
-                 # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
-                 # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
-                 # Looks likely: rename_enum_value :status, :done, :completed
-             """
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   #   add_enum_value :attr, :value, opts      - before:/after: place it in the order
+                   # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
+                   # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+                   # Looks likely: rename_enum_value :status, :done, :completed
+               """)
+    end
+
+    test "writes where an older value goes when the enum keeps none of its values" do
+      opts = opts!("old_tabs_enum_replaced")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :status, :enum, values: [:draft, :ready]
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:live, :gone]]}]}})
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~
+               "give add_enum_value old_clients_get: :older_value before the migration is " <>
+                 "applied, and write it above the delete_enum_value of that value."
     end
 
     @tag :database

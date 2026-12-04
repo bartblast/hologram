@@ -1020,11 +1020,20 @@ defmodule Hologram.Migration.Generator do
     members = Enum.map([replayed, current_model], &member(&1, op, op.attribute))
 
     if Enum.all?(members, &sent?/1) do
+      [old_values, new_values] =
+        Enum.map(members, fn {_name, _type, opts} -> Keyword.get(opts, :values, []) end)
+
+      # The option takes a value the enum still has where the add is written.
+      place =
+        if Enum.any?(old_values, &(&1 in new_values)),
+          do: "",
+          else: ", and write it above the delete_enum_value of that value"
+
       [
         "#{@old_tabs} don't know the values added to #{inspect(op.attribute)}, so rows holding " <>
           "one are missing there.",
         "To show those rows with an older value, give add_enum_value " <>
-          "old_clients_get: :older_value #{@before_apply}."
+          "old_clients_get: :older_value #{@before_apply}#{place}."
       ]
     else
       []
