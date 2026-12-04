@@ -697,11 +697,12 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "is false for what's read of related rows, which a row may have none of", %{none: none} do
-      for link <- [{:to_one, :place}, {:to_many, :tags}] do
-        reads = %{place: {:related, link, MyApp.Place, %{status: none}}}
+      place = %{place: {:related, {:to_one, :place}, MyApp.Place, %{status: none}}}
+      tags = %{tags: {:related, {:to_many, :tags}, MyApp.Tag, %{status: none}}}
+      most_common = {:most_common, {:relationship, [:tags]}, :status, :string, nil}
 
-        refute never_gives?({:term, {:name, [:place, :status], :string}, reads, %{}})
-      end
+      refute never_gives?({:term, {:name, [:place, :status], :string}, place, %{}})
+      refute never_gives?({:term, most_common, tags, %{}})
     end
 
     test "is false for a to-one turned into a to-many, as a row may have one link" do
