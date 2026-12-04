@@ -6475,7 +6475,10 @@ defmodule Hologram.Sync.SessionTest do
       start_reading_session!([city_member()])
       await_fill()
 
-      route([update_related(place, city: "Bern")])
+      effect = update_related(place, city: "Bern")
+      seq = Oplog.last_serial() + 1
+
+      route([effect], seq)
 
       {cursors, ids} =
         1..2
@@ -6488,8 +6491,7 @@ defmodule Hologram.Sync.SessionTest do
         end)
         |> Enum.unzip()
 
-      assert [nil, last_cursor] = cursors
-      assert last_cursor != nil
+      assert cursors == [nil, cursor_at(seq)]
       assert Enum.sort(ids) == Enum.sort([trip.id, other_trip.id])
     end
 
