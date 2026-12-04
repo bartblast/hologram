@@ -3276,6 +3276,18 @@ defmodule Hologram.Sync.LensTest do
       assert servable_members(lens, row, &servable?(lens, &1)) == %Module40{players: [guest]}
     end
 
+    test "a set keeps the rows the given function is true for" do
+      lens = lens!([])
+
+      player_1 = %Module39{id: @id_1, kind: :guest}
+      player_2 = %Module39{id: @id_2, kind: :guest}
+      row = %Module40{players: [player_1, player_2]}
+
+      assert Enum.all?(row.players, &servable?(lens, &1))
+      assert servable_members(lens, row, &(&1 == player_2)) == %Module40{players: [player_2]}
+      assert servable_members(lens, row, fn _player -> false end) == %Module40{players: []}
+    end
+
     test "a set new since is left empty" do
       lens =
         lens!([
