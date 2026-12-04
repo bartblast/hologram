@@ -1200,7 +1200,7 @@ defmodule Hologram.Test.DatabasesTest do
 
       Postgrex.query!(
         connection,
-        ~s(DROP MATERIALIZED VIEW "hologram_system"."database_copy"),
+        ~s(DROP MATERIALIZED VIEW "hologram_system"."sync_token_renewed_on_dump_restore"),
         []
       )
 

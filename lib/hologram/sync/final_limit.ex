@@ -44,12 +44,12 @@ defmodule Hologram.Sync.FinalLimit do
   @type t :: %{
           candidates: list({non_neg_integer, MapSet.t(String.t())}),
           counted: boolean,
-          incarnation_index_missing: boolean,
           limit: non_neg_integer | nil,
           limit_entry: Oplog.log_entry() | nil,
           losses: non_neg_integer,
           run: String.t() | nil,
-          through: non_neg_integer | nil
+          through: non_neg_integer | nil,
+          token_index_missing: boolean
         }
 
   @doc """
@@ -60,12 +60,12 @@ defmodule Hologram.Sync.FinalLimit do
     %{
       candidates: [],
       counted: false,
-      incarnation_index_missing: false,
       limit: nil,
       limit_entry: nil,
       losses: 0,
       run: nil,
-      through: nil
+      through: nil,
+      token_index_missing: false
     }
   end
 
@@ -84,20 +84,20 @@ defmodule Hologram.Sync.FinalLimit do
 
     case Oplog.serials_in_flight() do
       {_high, _running, nil} ->
-        put_incarnation_back(state)
+        put_token_back(state)
 
       {high, running, run} ->
-        index_present = %{state | incarnation_index_missing: false}
+        index_present = %{state | token_index_missing: false}
 
         advance(index_present, run, high, running, &Oplog.last_entry_through/1, &Oplog.entry_at/1)
     end
   rescue
-    # A schema-only restore, or one that died before its last step, leaves the view naming the copy
-    # of the database empty, and no run can be read until it's filled.
+    # A schema-only restore, or one that died before its last step, leaves the view holding the sync
+    # token renewed on a dump restore empty, and no run can be read until it's filled.
     error in MatchError ->
       case error.term do
         {:error, %Postgrex.Error{postgres: %{code: :object_not_in_prerequisite_state}}} ->
-          :ok = Oplog.populate_database_copy()
+          :ok = Oplog.populate_sync_token_renewed_on_dump_restore()
           %{state | counted: false}
 
         _other ->
@@ -226,10 +226,10 @@ defmodule Hologram.Sync.FinalLimit do
 
   # A restore passes through a missing index on its way, but a crash during one leaves it missing,
   # and the limit can't move until the restore is run again. Warns once per stretch.
-  defp put_incarnation_back(state) do
+  defp put_token_back(state) do
     state = %{state | counted: false}
 
-    case {Oplog.ensure_database_incarnation(), state.incarnation_index_missing} do
+    case {Oplog.ensure_sync_token_renewed_on_write_loss(), state.token_index_missing} do
       {:ok, _index_missing} ->
         state
 
@@ -238,12 +238,12 @@ defmodule Hologram.Sync.FinalLimit do
 
       {:no_index, false} ->
         Logger.warning(
-          ~s(Hologram: table "database_incarnation" has no unique index, so sync can't confirm ) <>
-            "new changes. A database restore adds it when it finishes. If none is running, run the " <>
-            "restore again."
+          ~s(Hologram: table "sync_token_renewed_on_write_loss" has no unique index, so ) <>
+            "sync can't confirm new changes. A database restore adds it when it finishes. If none is " <>
+            "running, run the restore again."
         )
 
-        %{state | incarnation_index_missing: true}
+        %{state | token_index_missing: true}
     end
   end
 

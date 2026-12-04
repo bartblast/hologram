@@ -523,16 +523,16 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["database"],
-               ["database_incarnation"],
                ["migration"],
                ["model"],
                ["mutation"],
                ["oplog"],
-               ["schema_object"]
+               ["schema_object"],
+               ["sync_token_renewed_on_write_loss"]
              ]
     end
 
-    test "gives the incarnation's table its id as the only column" do
+    test "gives the table of the sync token renewed on write loss its value as the only column" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -543,14 +543,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       FROM pg_catalog.pg_attribute a
       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'hologram_system' AND c.relname = 'database_incarnation' AND a.attnum > 0
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'sync_token_renewed_on_write_loss' AND a.attnum > 0
       ORDER BY a.attname
       """
 
-      assert {:ok, %{rows: [["id", "uuid", true]]}} = Connection.query(statement)
+      assert {:ok, %{rows: [["value", "uuid", true]]}} = Connection.query(statement)
     end
 
-    test "keeps the incarnation's table at one row" do
+    test "keeps the table of the sync token renewed on write loss at one row" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -558,11 +558,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert {:error, %Postgrex.Error{postgres: postgres}} =
                Connection.query(
-                 ~s|INSERT INTO "hologram_system"."database_incarnation" DEFAULT VALUES|
+                 ~s|INSERT INTO "hologram_system"."sync_token_renewed_on_write_loss" DEFAULT VALUES|
                )
 
       assert postgres.code == :unique_violation
-      assert postgres.constraint == "database_incarnation_$uidx"
+      assert postgres.constraint == "sync_token_renewed_on_write_loss_$uidx"
     end
 
     test "keeps the marker table at one row" do
@@ -578,20 +578,22 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert postgres.constraint == "database_$uidx"
     end
 
-    test "names this copy of the database in a view a restore fills again" do
+    test "keeps the sync token renewed on a dump restore in a view a restore fills again" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
       assert create_system_tables() == :ok
 
       statement = """
-      SELECT c.relispopulated
-      FROM pg_catalog.pg_class c
+      SELECT c.relispopulated, a.attname, format_type(a.atttypid, a.atttypmod)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'hologram_system' AND c.relname = 'database_copy' AND c.relkind = 'm'
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'sync_token_renewed_on_dump_restore'
+        AND c.relkind = 'm' AND a.attnum > 0
       """
 
-      assert {:ok, %{rows: [[true]]}} = Connection.query(statement)
+      assert {:ok, %{rows: [[true, "value", "uuid"]]}} = Connection.query(statement)
     end
 
     # The serials start over, so a cursor from the dropped database would read as a place in the new

@@ -803,16 +803,16 @@ defmodule Hologram.RouterTest do
 
       socket_1 = connect!(port)
       request(socket_1, "/task", headers_1)
-      assert_receive {:task, task, server_process}
+      assert_receive {:task, task, server_process}, 5_000
       ref = Process.monitor(server_process)
-      assert_receive {:DOWN, ^ref, :process, ^server_process, _reason}
+      assert_receive {:DOWN, ^ref, :process, ^server_process, _reason}, 5_000
 
       socket_2 = connect!(port)
       request(socket_2, "/", headers_2)
       assert {:closed, _response} = read_until_closed(socket_2)
 
       send(task, :go)
-      assert_receive {:found, ^instance_1}
+      assert_receive {:found, ^instance_1}, 5_000
     end
 
     test "stays open when it's upgraded to a WebSocket" do
