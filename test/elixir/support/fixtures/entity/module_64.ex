@@ -19,7 +19,11 @@ defmodule Hologram.Test.Fixtures.Entity.Module64 do
     )
   end
 
+  derived :skipped, [Module33], fn channel -> skip(channel.messages, 2) end
+
   allow :read
 
   def recent(messages, limit), do: take(messages, ^limit)
+
+  def skip(messages, limit), do: take(messages, ^limit)
 end

@@ -61,6 +61,10 @@ defmodule Hologram.Entity.DerivedExpression do
   # The two-argument functions use Hologram.DB reserves for query words.
   @reserved_names [:average, :inverse, :most_common, :sum]
 
+  # What the refusal of a call to a function named like a query stage goes on with. It's also how a
+  # refusal that says so already is told, so one nested in another such call says it once.
+  @query_word_hint_start " here, so wrap the whole body in query(...) for the query word "
+
   @search_operators [:contains, :starts_with]
 
   # The meta key marking a call the lowering read as a query stage, so qualify_stages/1 can tell it
@@ -91,18 +95,22 @@ defmodule Hologram.Entity.DerivedExpression do
   `Derived.if_value/3`, and a condition - the whole body, or the condition of `if` - becomes
   `Derived.condition/2` over its comparisons in the filter data form.
 
-  A local call named like a query stage is that stage, marked for `qualify_stages/1`, and any other
-  is a query builder, which the module imports or defines.
+  A local call named like a query stage is that stage, marked for `qualify_stages/1`, unless the
+  module defines a function of that name and arity or imports one from a module other than
+  Hologram.Query. Then it calls that function, at any depth, but inside `query(...)` it's still the
+  stage. Any other local call is a query builder, which the module imports or defines.
 
   Raises Hologram.CompileError, located at the offending node, on anything else: a local binding, a
   call into Elixir's or Erlang's own modules, an imported one included, a local call to a function
-  the module neither defines nor imports, a function of Hologram.Query that is no stage a derived
-  body calls, a query builder where a value goes, a query starting from an entity type, a condition
-  anywhere but the body and `if`, a comparison of something that is no field, a comparison of a
-  field with itself (naming what it always answers), `query(...)` around only a part of the body, or
-  beside a `query/1` the module defines or imports, a pipe into `query` without parentheses when it
-  does neither, a pinned field where its plain name reads it, `user_id()` in a query, a pinned name
-  or path on the right side of a query's comparison or search whose first name is a row a quantifier
+  the module neither defines nor imports, that it both defines and imports, or that an import below
+  the declaration brings in, a call the module's function named like a query stage can't take (naming
+  where that function comes from), a function of Hologram.Query that is no stage a derived body
+  calls, a query builder where a value goes, a query starting from an entity type, a condition
+  anywhere but the body and `if`, a comparison of something that is no field, a comparison of a field
+  with itself (naming what it always answers), `query(...)` around only a part of the body, or beside
+  a `query/1` the module defines or imports, a pipe into `query` without parentheses when it does
+  neither, a pinned field where its plain name reads it, `user_id()` in a query, a pinned name or
+  path on the right side of a query's comparison or search whose first name is a row a quantifier
   binds or no argument (naming the spelling that reads the field), and a name no argument binds,
   located at the head.
   """
@@ -523,13 +531,20 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp elixir_position({stage, meta, [source | rest] = args} = ast, where, state)
        when is_atom(stage) and is_list(args) do
-    if {stage, length(args)} in @stages do
-      use_stage_import(stage, meta, length(args), state)
+    arity = length(args)
 
-      {stage, Keyword.put(meta, @stage_key, true),
-       [elixir_position(source, :query, state) | Enum.map(rest, &query_position(&1, state))]}
-    else
-      local_call(ast, where, state)
+    cond do
+      {stage, arity} not in @stages ->
+        local_call(ast, where, state)
+
+      taken_by = not state.marked? && stage_taken_by(ast, state) ->
+        taken_stage_call(ast, taken_by, where, state)
+
+      true ->
+        use_stage_import(stage, meta, arity, state)
+
+        {stage, Keyword.put(meta, @stage_key, true),
+         [elixir_position(source, :query, state) | Enum.map(rest, &query_position(&1, state))]}
     end
   end
 
@@ -598,16 +613,58 @@ defmodule Hologram.Entity.DerivedExpression do
     marker
   end
 
+  @spec import_below_error!(Macro.t(), map) :: no_return
+  defp import_below_error!({name, _meta, args} = ast, state) do
+    compile_error!(
+      "#{state.field} calls #{name}/#{length(args)}, which an import changes between the field and the end of the module - put the import at the top of the module",
+      ast,
+      state
+    )
+  end
+
+  # Whether an import written below the declaration brings in the function the given local call names.
+  # The body is read by the imports at the declaration, so the call would silently mean something else
+  # than the same call at the end of the module.
+  defp import_below?({name, meta, args}, state) do
+    arity = length(args)
+
+    importing_modules(state.end_env, name, meta, arity) --
+      importing_modules(state.env, name, meta, arity) != []
+  end
+
   # Resolved through expand_import/5 rather than looked up, since the call is written out as a
   # remote one: the expansion is what tells the compiler the import is used, so it doesn't warn
-  # that it is unused.
+  # that it is unused. A stage name gets here only when it's a function's, so the import of the stage
+  # is left out, or the two would be ambiguous.
   defp imported_module(name, meta, arity, state) do
-    case Macro.Env.expand_import(state.env, meta, name, arity, allow_locals: false) do
+    env = if {name, arity} in @stages, do: without_query_import(state.env), else: state.env
+
+    case Macro.Env.expand_import(env, meta, name, arity, allow_locals: false) do
       {:function, module, _name} -> module
       {:macro, module, _expander} -> module
       {:error, {:ambiguous, modules}} -> ambiguous_module(name, arity, meta, modules, state)
       {:error, _reason} -> nil
     end
+  end
+
+  # The modules the given env imports the function from, Hologram.Query left out, whose import of a
+  # query word changes nothing. The call's own meta counts too, since code from a macro's quote
+  # carries the imports in force there.
+  defp importing_modules(env, name, meta, arity) do
+    expansion =
+      env
+      |> without_query_import()
+      |> Macro.Env.expand_import(meta, name, arity, allow_locals: false)
+
+    modules =
+      case expansion do
+        {:function, module, _name} -> [module]
+        {:macro, module, _expander} -> [module]
+        {:error, {:ambiguous, modules}} -> modules
+        {:error, _reason} -> []
+      end
+
+    List.delete(modules, Hologram.Query)
   end
 
   # The node's line, or the declaration's for a node that carries none - a literal list or tuple.
@@ -621,17 +678,23 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp literal?(ast), do: is_atom(ast) or is_number(ast) or is_binary(ast)
 
-  # A local call that is no query stage calls a function the module imports or its own. An import
-  # from another module of the project is a query builder like any call into it, one from Elixir or
-  # Erlang computes in Elixir, and a stage the module imports from Hologram.Query but a derived body
-  # can't call stays refused. A call to the module's own function is a query builder too, and one to
-  # a function the module neither defines nor imports is Elixir the body can't compute.
+  # A local call that isn't read as a query stage calls a function the module imports or its own. An
+  # import from another module of the project is a query builder like any call into it, one from
+  # Elixir or Erlang computes in Elixir, and a stage the module imports from Hologram.Query but a
+  # derived body can't call stays refused. A call to the module's own function is a query builder
+  # too, and one to a function the module neither defines nor imports is Elixir the body can't compute.
   defp local_call({name, meta, args} = ast, where, state) do
     arity = length(args)
 
+    if name in @special_forms or sigil?(name) or Macro.operator?(name, arity) do
+      vocabulary_error!(described_use(ast), ast, state)
+    end
+
+    validate_unambiguous!(ast, state)
+
     cond do
-      name in @special_forms or sigil?(name) or Macro.operator?(name, arity) ->
-        vocabulary_error!(described_use(ast), ast, state)
+      import_below?(ast, state) ->
+        import_below_error!(ast, state)
 
       module = imported_module(name, meta, arity, state) ->
         expand_reserved(module, ast, state)
@@ -995,6 +1058,73 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp stage_call?(_ast), do: false
 
+  # What function a call named like a query stage goes to outside query(...), where a function wins
+  # over the word: the module's own, or one it imports. Nil when the call is the stage, which it also
+  # is in code from a quote that imports it from Hologram.Query, since Elixir takes a quote's import
+  # over the module's functions.
+  defp stage_taken_by({name, meta, args} = ast, state) do
+    arity = length(args)
+
+    validate_unambiguous!(ast, state)
+
+    if import_below?(ast, state), do: import_below_error!(ast, state)
+
+    modules = importing_modules(state.env, name, meta, arity)
+
+    cond do
+      modules != [] -> {:import, modules}
+      List.keyfind(meta[:imports] || [], arity, 0) == {arity, Hologram.Query} -> nil
+      state.defines?.({name, arity}) -> :definition
+      true -> nil
+    end
+  end
+
+  # A call to a function named like a query stage. What can't be read as one is most likely written
+  # for the stage, so the refusal says what the name stands for and how to write the stage. The source
+  # is read before that, since what is refused in it says nothing about this call, and a placeholder
+  # stands for it in the call, so nested calls are read once.
+  defp taken_stage_call({name, meta, [source | rest]}, taken_by, where, state) do
+    lowered_source = elixir_position(source, :query, state)
+
+    {function, call_meta, [nil | lowered_rest]} =
+      taken_stage_call_without_source({name, meta, [nil | rest]}, taken_by, where, state)
+
+    {function, call_meta, [lowered_source | lowered_rest]}
+  end
+
+  defp taken_stage_call_without_source({name, _meta, args} = ast, taken_by, where, state) do
+    local_call(ast, where, state)
+  rescue
+    error in Hologram.CompileError ->
+      if String.contains?(error.message, @query_word_hint_start) do
+        reraise error, __STACKTRACE__
+      end
+
+      taken =
+        case taken_by do
+          :definition -> "the module's own function"
+          {:import, modules} -> "imported from #{Enum.map_join(modules, " and ", &inspect/1)}"
+        end
+
+      # The marker can't stand beside a query/1 of the module, so following the hint needs that too.
+      query_remedy =
+        case query_taken_by([], state) do
+          nil ->
+            ""
+
+          :definition ->
+            ", and rename the module's own query/1, which can't stand beside it"
+
+          {:import, module} ->
+            ", and rename query/1 imported from #{inspect(module)}, which can't stand beside it, or leave it out of the import"
+        end
+
+      message =
+        "#{error.message} - #{name}/#{length(args)} is #{taken}#{@query_word_hint_start}#{name}#{query_remedy}"
+
+      reraise %{error | message: message}, __STACKTRACE__
+  end
+
   # A pinned name a quantifier binds is that row, whose fields read without a pin, and one no
   # argument binds is either a field of the row the head forgot or the queried row's field.
   @spec pinned_field_error!(Macro.t(), Macro.t(), atom, list(atom), map) :: no_return
@@ -1077,10 +1207,17 @@ defmodule Hologram.Entity.DerivedExpression do
 
   # The definition function calls the stage through its module, which doesn't count as a use of the
   # module's own import of it, so the import is resolved here, or the compiler warns it is unused.
+  # Another import of the name, which query(...) wins over, isn't used, so it's left out.
   defp use_stage_import(stage, meta, arity, state) do
-    if match?([{_kind, Hologram.Query}], Macro.Env.lookup_import(state.env, {stage, arity})) do
-      Macro.Env.expand_import(state.env, meta, stage, arity, allow_locals: false)
-    end
+    query_import? = &match?({Hologram.Query, _functions}, &1)
+
+    env = %{
+      state.env
+      | functions: Enum.filter(state.env.functions, query_import?),
+        macros: Enum.filter(state.env.macros, query_import?)
+    }
+
+    Macro.Env.expand_import(env, meta, stage, arity, allow_locals: false)
 
     :ok
   end
@@ -1131,6 +1268,29 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
+  # A name the module both defines and imports, at the field or below it, is refused, as Elixir
+  # refuses to call one: picking either would silently compute the field with a function that may not
+  # be the one meant. A call from a quote that imports the name has only that meaning.
+  defp validate_unambiguous!({name, meta, args} = ast, state) do
+    arity = length(args)
+
+    modules =
+      [state.env, state.end_env]
+      |> Enum.flat_map(&importing_modules(&1, name, meta, arity))
+      |> Enum.uniq()
+
+    if modules != [] and not List.keymember?(meta[:imports] || [], arity, 0) and
+         state.defines?.({name, arity}) do
+      compile_error!(
+        "#{state.field} calls #{name}/#{arity}, which the module both defines and imports from #{Enum.map_join(modules, " and ", &inspect/1)} - rename the function or leave it out of the import",
+        ast,
+        state
+      )
+    end
+
+    :ok
+  end
+
   @spec vocabulary_error!(String.t(), Macro.t(), map) :: no_return
   defp vocabulary_error!(what, ast, state) do
     # A word in the refused code itself is named before one elsewhere in the body, which function/6
@@ -1138,5 +1298,13 @@ defmodule Hologram.Entity.DerivedExpression do
     hint = Words.backfill_only_hint(ast)
 
     compile_error!("#{state.field} #{what} - #{@vocabulary_reason}#{hint}", ast, state)
+  end
+
+  defp without_query_import(env) do
+    %{
+      env
+      | functions: List.keydelete(env.functions, Hologram.Query, 0),
+        macros: List.keydelete(env.macros, Hologram.Query, 0)
+    }
   end
 end

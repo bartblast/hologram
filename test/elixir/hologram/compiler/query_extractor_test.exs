@@ -276,6 +276,23 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert read_modules == [Entity64]
     end
 
+    test "follows a query builder of the entity type's own named like a query stage", %{
+      ir_plt: ir_plt
+    } do
+      {definition, read_modules} = derived_definition(Entity64, :skipped, ir_plt)
+
+      assert definition ==
+               {:query,
+                %Query{
+                  entity: Entity33,
+                  sort: [position: :asc, id: :asc],
+                  source: {Entity64, [:channel, :messages]},
+                  take: 2
+                }}
+
+      assert read_modules == [Entity64]
+    end
+
     test "raises on a query builder of the entity type's own returning a value", %{
       ir_plt: ir_plt
     } do

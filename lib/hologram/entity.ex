@@ -1252,8 +1252,9 @@ defmodule Hologram.Entity do
   end
 
   # The function each derived field's definition is built by, one clause per field, emitted once
-  # every field is declared. The query stages are macros called through their module, so each clause
-  # requires it.
+  # every field is declared. The query stages are macros called through their module, which the import
+  # of nothing requires. It also takes the module's own import of the stages out of the clause, where
+  # it would conflict with a function of the module named like one.
   defp derived_reflection(module) do
     clauses =
       module
@@ -1261,7 +1262,7 @@ defmodule Hologram.Entity do
       |> Enum.map(fn {name, _args, body} ->
         quote do
           def __derived_definition__(unquote(name)) do
-            require Hologram.Query
+            import Hologram.Query, only: [], warn: false
 
             Derived.lower(unquote(DerivedExpression.qualify_stages(body)))
           end

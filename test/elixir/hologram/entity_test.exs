@@ -27,6 +27,7 @@ defmodule Hologram.EntityTest do
   alias Hologram.Test.Fixtures.Entity.Module35
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module5
+  alias Hologram.Test.Fixtures.Entity.Module64
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Policy.Module11, as: PolicyModule11
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
@@ -77,6 +78,10 @@ defmodule Hologram.EntityTest do
 
     test "returns the derived fields calling a query builder, sorted by name" do
       assert Module35.__derived_builder_calls__() == [:latest, :recent]
+    end
+
+    test "returns the derived fields calling a query builder named like a query stage" do
+      assert Module64.__derived_builder_calls__() == [:latest, :skipped]
     end
   end
 
@@ -561,6 +566,37 @@ defmodule Hologram.EntityTest do
         end)
 
       assert diagnostics == []
+    end
+
+    test "counts an import named like a query stage a derived field's body calls as used" do
+      for {import_code, body} <- [
+            {"import Hologram.Test.Fixtures.Entity.Derived.Module3, only: [take: 2]",
+             "take(channel.messages, 2)"},
+            {"import Hologram.Query, only: [take: 2]", "take(channel.messages, 2)"},
+            {"import Hologram.Query, only: [take: 2]", "query(take(channel.messages, 2))"}
+          ] do
+        {_result, diagnostics} =
+          Code.with_diagnostics(fn ->
+            Code.eval_string("""
+            defmodule Hologram.EntityTest.InlineEntityFixture217 do
+              use Hologram.Entity
+
+              #{import_code}
+
+              alias Hologram.Test.Fixtures.Entity.Module32
+              alias Hologram.Test.Fixtures.Entity.Module33
+
+              relationship :channel, Module32, optional: true
+
+              derived :first_messages, [Module33], fn channel -> #{body} end
+
+              allow :read
+            end
+            """)
+          end)
+
+        assert Enum.reject(diagnostics, &(&1.message =~ "redefining module")) == []
+      end
     end
 
     test "counts an alias only a derived field's body names as used" do

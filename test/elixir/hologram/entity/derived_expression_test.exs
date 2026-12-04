@@ -4,10 +4,32 @@ defmodule Hologram.Entity.DerivedExpressionTest do
   import Hologram.Entity.DerivedExpression
 
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module53
+  alias Hologram.Test.Fixtures.Entity.Derived.Module3
+
+  @stages [count: 1, filter: 2, include: 2, one: 1, skip: 2, sort: 2, take: 2]
 
   @field "derived field :unread_count in MyApp.Channel"
 
   @vocabulary_reason "a derived field is query vocabulary, evaluated by the database - Elixir over a row is a plain def in the module, called where the row is used"
+
+  # Returns the module the code defines. A test defines it anew for each of its cases, and the warning
+  # of that is dropped.
+  defp define_module(code) do
+    {{{:module, module, _binary, _result}, _binding}, _diagnostics} =
+      Code.with_diagnostics(fn -> Code.eval_string(code) end)
+
+    module
+  end
+
+  # The code of the definition function the given lowered body ends up in, on one line.
+  defp emitted(lowered_body) do
+    lowered_body
+    |> qualify_stages()
+    |> Macro.to_string()
+    |> String.replace(~r/\(\s+/, "(")
+    |> String.replace(~r/\s+\)/, ")")
+    |> String.replace(~r/\s+/, " ")
+  end
 
   defp env do
     %{
@@ -19,12 +41,20 @@ defmodule Hologram.Entity.DerivedExpressionTest do
   end
 
   # The module defines every function its body calls but query/1, which can't stand beside
-  # query(...), unless told otherwise.
+  # query(...), those named like a query stage, which would win over it, and those it imports, which
+  # it can't define too, unless told otherwise.
   defp lower(code, opts \\ []) do
     definition = Code.string_to_quoted!(code, line: 12)
     env = Keyword.get(opts, :env, env())
     end_env = Keyword.get(opts, :end_env, env)
-    defines? = Keyword.get(opts, :defines?, &(&1 != {:query, 1}))
+
+    defines? =
+      Keyword.get(opts, :defines?, fn function ->
+        function not in [{:query, 1} | @stages] and
+          Macro.Env.lookup_import(env, function) == [] and
+          Macro.Env.lookup_import(end_env, function) == []
+      end)
+
     attribute_values = Keyword.get(opts, :attribute_values, %{})
 
     function(:unread_count, definition, env, end_env, defines?, attribute_values)
@@ -1126,6 +1156,438 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
       assert Macro.to_string(body) ==
                "Derived.condition(MyApp.Channel, kind: {:not_in, [:a]})"
+    end
+
+    test "calls the module's own function named like a query stage, at any depth" do
+      messages = "Derived.field(MyApp.Channel, [:messages])"
+
+      for {body, expected_body} <- [
+            {"count(messages)", "count(#{messages})"},
+            {"messages |> count()", "count(#{messages})"},
+            {"messages |> count", "count(#{messages})"},
+            {"messages |> count() |> take(3)", "take(count(#{messages}), 3)"},
+            {"recent(count(messages))", "recent(count(#{messages}))"},
+            {"MyApp.Queries.recent(count(messages))", "MyApp.Queries.recent(count(#{messages}))"}
+          ] do
+        {_names, lowered_body, builder_call?} =
+          lower("fn messages -> #{body} end",
+            defines?: &(&1 in [count: 1, recent: 1])
+          )
+
+        assert builder_call?
+
+        # The module's own function is called as written, the stage through Hologram.Query.
+        assert emitted(lowered_body) ==
+                 String.replace(expected_body, "take(", "Hologram.Query.take(")
+      end
+    end
+
+    test "reads a function of another arity than the query stage of its name as no clash" do
+      {_names, _body, builder_call?} =
+        lower("fn messages -> count(messages) end", defines?: &(&1 == {:count, 2}))
+
+      refute builder_call?
+    end
+
+    test "reads a query stage inside query(...) whatever the module defines or imports" do
+      env = %{env() | functions: [{Enum, [count: 1]}, {Module3, [take: 2]}]}
+
+      for opts <- [[defines?: &(&1 in [count: 1, take: 2])], [env: env], [end_env: env]],
+          body <- ["messages |> take(3) |> count()", "count(take(messages, 3))"] do
+        {_names, lowered_body, builder_call?} =
+          lower("fn messages -> query(#{body}) end", opts)
+
+        refute builder_call?
+
+        assert emitted(lowered_body) ==
+                 "Hologram.Query.count(Hologram.Query.take(Derived.field(MyApp.Channel, [:messages]), 3))"
+      end
+    end
+
+    test "calls a function named like a query stage the module imports from another module of the project" do
+      query_import = {Hologram.Query, [count: 1, take: 2]}
+      project_import = {Module3, [take: 2]}
+
+      for env <- [
+            %{env() | functions: [project_import]},
+            %{env() | functions: [project_import], macros: [query_import]}
+          ] do
+        {_names, lowered_body, builder_call?} =
+          lower("fn messages -> messages |> take(3) |> count() end", env: env)
+
+        assert builder_call?
+
+        assert emitted(lowered_body) ==
+                 "Hologram.Query.count(#{inspect(Module3)}.take(Derived.field(MyApp.Channel, [:messages]), 3))"
+      end
+    end
+
+    test "reads a query stage the module imports from Hologram.Query, above the field or below it" do
+      importing_env = %{env() | macros: [{Hologram.Query, [count: 1]}]}
+
+      for opts <- [[env: importing_env], [end_env: importing_env]] do
+        {_names, _body, builder_call?} = lower("fn messages -> count(messages) end", opts)
+
+        refute builder_call?
+      end
+    end
+
+    test "builds a definition through the module's own function named like a query stage" do
+      for use_code <- ["", "use Hologram.DB", "import Hologram.Query, only: [take: 2]"],
+          {above, below} <- [
+            {"def skip(messages, limit), do: Hologram.Query.take(messages, ^limit)", ""},
+            {"", "def skip(messages, limit), do: Hologram.Query.take(messages, ^limit)"},
+            {"def skip(messages, limit, _opts \\\\ []), do: Hologram.Query.take(messages, ^limit)",
+             ""},
+            {"defp skip(messages, limit), do: Hologram.Query.take(messages, ^limit)", ""},
+            {"", "defp skip(messages, limit), do: Hologram.Query.take(messages, ^limit)"}
+          ] do
+        module =
+          define_module("""
+          defmodule Hologram.Entity.DerivedExpressionTest.InlineEntityFixture218 do
+            use Hologram.Entity
+            #{use_code}
+            require Hologram.Query
+            relationship :channel, Hologram.Test.Fixtures.Entity.Module32, optional: true
+            #{above}
+            derived :first, [Hologram.Test.Fixtures.Entity.Module33], fn channel -> skip(channel.messages, 2) end
+            derived :rest, [Hologram.Test.Fixtures.Entity.Module33], fn channel -> query(skip(channel.messages, 2)) end
+            #{below}
+          end
+          """)
+
+        assert module.__derived_builder_calls__() == [:first]
+        assert {:query, %{skip: nil, take: 2}} = module.__derived_definition__(:first)
+        assert {:query, %{skip: 2, take: nil}} = module.__derived_definition__(:rest)
+      end
+    end
+
+    test "builds a definition through an imported function named like a query stage" do
+      for use_code <- ["", "use Hologram.DB"] do
+        module =
+          define_module("""
+          defmodule Hologram.Entity.DerivedExpressionTest.InlineEntityFixture219 do
+            use Hologram.Entity
+            #{use_code}
+            import Hologram.Test.Fixtures.Entity.Derived.Module3
+            relationship :channel, Hologram.Test.Fixtures.Entity.Module32, optional: true
+            derived :first, [Hologram.Test.Fixtures.Entity.Module33], fn channel -> take(channel.messages, 2) end
+            derived :marked, [Hologram.Test.Fixtures.Entity.Module33], fn channel -> query(take(channel.messages, 2)) end
+          end
+          """)
+
+        assert module.__derived_builder_calls__() == [:first]
+        assert {:query, %{skip: 2, take: nil}} = module.__derived_definition__(:first)
+        assert {:query, %{skip: nil, take: 2}} = module.__derived_definition__(:marked)
+      end
+    end
+
+    test "reads a query stage written by a macro whose module imports it from Hologram.Query" do
+      Code.eval_string("""
+      defmodule Hologram.Entity.DerivedExpressionTest.QuotedStageMacro do
+        import Hologram.Query, only: [count: 1]
+
+        defmacro message_count_field do
+          quote do: derived(:message_count, :integer, fn channel -> count(channel.messages) end)
+        end
+      end
+      """)
+
+      module =
+        define_module("""
+        defmodule Hologram.Entity.DerivedExpressionTest.InlineEntityFixture220 do
+          use Hologram.Entity
+          import Hologram.Entity.DerivedExpressionTest.QuotedStageMacro
+          relationship :channel, Hologram.Test.Fixtures.Entity.Module32, optional: true
+          message_count_field()
+          def count(messages), do: messages
+        end
+        """)
+
+      assert module.__derived_builder_calls__() == []
+
+      assert {:query, %{cardinality: :count}} = module.__derived_definition__(:message_count)
+    end
+
+    test "calls a function named like a query stage written by a macro whose module imports it" do
+      Code.eval_string("""
+      defmodule Hologram.Entity.DerivedExpressionTest.QuotedBuilderMacro do
+        import Hologram.Test.Fixtures.Entity.Derived.Module3, only: [take: 2]
+
+        defmacro first_messages_field do
+          quote do
+            derived(:first, [Hologram.Test.Fixtures.Entity.Module33], fn channel ->
+              take(channel.messages, 2)
+            end)
+          end
+        end
+      end
+      """)
+
+      module =
+        define_module("""
+        defmodule Hologram.Entity.DerivedExpressionTest.InlineEntityFixture222 do
+          use Hologram.Entity
+          import Hologram.Entity.DerivedExpressionTest.QuotedBuilderMacro
+          relationship :channel, Hologram.Test.Fixtures.Entity.Module32, optional: true
+          first_messages_field()
+          def take(messages, _limit), do: messages
+        end
+        """)
+
+      assert module.__derived_builder_calls__() == [:first]
+      assert {:query, %{skip: 2, take: nil}} = module.__derived_definition__(:first)
+    end
+
+    test "raises on an imported function of Elixir's own named like a query stage" do
+      env = %{env() | functions: [{Enum, [count: 1]}]}
+
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls count/1 - #{@vocabulary_reason} - count/1 is imported from Enum here, so wrap the whole body in query(...) for the query word count"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> count(messages) end", env: env)
+      end
+    end
+
+    test "raises on a function named like a query stage two modules are imported for" do
+      env = %{env() | functions: [{Enum, [take: 2]}, {Module3, [take: 2]}]}
+
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls take/2 - #{@vocabulary_reason} - take/2 is imported from Enum and #{inspect(Module3)} here, so wrap the whole body in query(...) for the query word take"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> take(messages, 2) end",
+          env: env,
+          defines?: fn _function -> false end
+        )
+      end
+    end
+
+    test "raises on a query condition given to the module's function named like a query stage" do
+      condition_reason =
+        "holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if"
+
+      for {opts, taken} <- [
+            {[defines?: &(&1 == {:filter, 2})], "the module's own function"},
+            {[env: %{env() | functions: [{Module3, [filter: 2]}]}],
+             "imported from #{inspect(Module3)}"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} #{condition_reason} - filter/2 is #{taken} here, so wrap the whole body in query(...) for the query word filter"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages -> messages |> filter(position > 1) |> count() end", opts)
+        end
+      end
+    end
+
+    test "raises on a function named like a query stage where a value goes" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls count/1 where a value goes - a call to a query builder builds a query, so it stands where a query goes - count/1 is the module's own function here, so wrap the whole body in query(...) for the query word count"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn score, messages -> if score > 1, do: count(messages), else: 0 end",
+          defines?: &(&1 == {:count, 1})
+        )
+      end
+    end
+
+    test "raises on what the source of a function named like a query stage holds as it is" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls String.upcase/1 - #{@vocabulary_reason}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn name -> name |> String.upcase() |> take(1) |> count() end",
+          defines?: &(&1 in [count: 1, take: 2])
+        )
+      end
+    end
+
+    test "names the function a query stage's name stands for once in nested calls" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> messages |> filter(position > 1) |> take(2) |> count() end",
+          defines?: &(&1 in [count: 1, filter: 2, take: 2])
+        )
+      end
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> take(messages, filter(messages, position > 1)) end",
+          defines?: &(&1 in [filter: 2, take: 2])
+        )
+      end
+    end
+
+    test "offers no query word when an import below the field changes a call in the source" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls latest/2, which an import changes between the field and the end of the module - put the import at the top of the module"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> count(latest(messages, 2)) end",
+          defines?: &(&1 == {:count, 1}),
+          end_env: %{env() | functions: [{Module3, [latest: 2]}]}
+        )
+      end
+    end
+
+    test "names the function a query stage's name stands for beside another mistake in its arguments" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} holds the condition author_id == ^user where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> filter(messages, author_id == ^user) end",
+          defines?: &(&1 == {:filter, 2})
+        )
+      end
+    end
+
+    test "offers no query word when an import below the field changes a query stage in the source" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls count/1, which an import changes between the field and the end of the module - put the import at the top of the module"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> take(count(messages), 2) end",
+          defines?: &(&1 == {:take, 2}),
+          end_env: %{env() | functions: [{Module3, [count: 1]}]}
+        )
+      end
+    end
+
+    test "names the module's query/1 when offering the query word" do
+      own_remedy = "rename the module's own query/1, which can't stand beside it"
+
+      import_remedy =
+        "rename query/1 imported from #{inspect(Module3)}, which can't stand beside it, or leave it out of the import"
+
+      importing_env = %{env() | functions: [{Module3, [query: 1]}]}
+
+      for {opts, remedy} <- [
+            {[defines?: &(&1 in [filter: 2, query: 1])], own_remedy},
+            {[defines?: &(&1 == {:filter, 2}), env: importing_env], import_remedy},
+            {[defines?: &(&1 == {:filter, 2}), end_env: importing_env], import_remedy}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter, and #{remedy}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages -> filter(messages, position > 1) end", opts)
+        end
+      end
+    end
+
+    test "reads nested calls to functions named like a query stage in linear time" do
+      calls = String.duplicate(" |> take(1)", 200)
+
+      {_names, _body, builder_call?} =
+        lower("fn messages -> messages#{calls} end", defines?: &(&1 == {:take, 2}))
+
+      assert builder_call?
+    end
+
+    test "raises on a function the module both defines and imports" do
+      for {function, body} <- [
+            {{:count, 1}, "count(messages)"},
+            {{:take, 2}, "messages |> take(2) |> count()"},
+            {{:recent, 1}, "recent(messages)"},
+            {{:recent, 1}, "count(recent(messages))"},
+            {{:recent, 1}, "query(recent(messages))"},
+            {{:query, 1}, "messages |> query"}
+          ],
+          env_key <- [:env, :end_env] do
+        {name, arity} = function
+        importing_env = %{env() | functions: [{Module3, [function]}]}
+
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} calls #{name}/#{arity}, which the module both defines and imports from #{inspect(Module3)} - rename the function or leave it out of the import"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages -> #{body} end", [
+            {env_key, importing_env},
+            {:defines?, &(&1 == function)}
+          ])
+        end
+      end
+    end
+
+    test "raises on a function a module defines beside an import of it" do
+      for name <- ["take", "latest"],
+          definition <- ["def", "defp"] do
+        code = """
+        defmodule Hologram.Entity.DerivedExpressionTest.InlineEntityFixture223 do
+          use Hologram.Entity
+          import Hologram.Test.Fixtures.Entity.Derived.Module3
+          relationship :channel, Hologram.Test.Fixtures.Entity.Module32, optional: true
+          derived :first, [Hologram.Test.Fixtures.Entity.Module33], fn channel -> #{name}(channel.messages, 2) end
+          #{definition} #{name}(messages, _limit), do: messages
+        end
+        """
+
+        expected_msg =
+          "nofile:5: derived field :first in Hologram.Entity.DerivedExpressionTest.InlineEntityFixture223 calls #{name}/2, which the module both defines and imports from #{inspect(Module3)} - rename the function or leave it out of the import"
+
+        assert_error Hologram.CompileError, expected_msg, fn -> Code.eval_string(code) end
+      end
+    end
+
+    test "reads a function the module both defines and imports as the query stage inside query(...)" do
+      {_names, _body, builder_call?} =
+        lower("fn messages -> query(take(messages, 2)) end",
+          defines?: &(&1 == {:take, 2}),
+          env: %{env() | functions: [{Module3, [take: 2]}]}
+        )
+
+      refute builder_call?
+    end
+
+    test "raises on a local call an import below the field brings in" do
+      for {function, body} <- [
+            {{:count, 1}, "count(messages)"},
+            {{:take, 2}, "messages |> take(2) |> count()"},
+            {{:recent, 1}, "recent(messages)"},
+            {{:recent, 1}, "query(recent(messages))"},
+            {{:recent, 1}, "if score > recent(messages), do: 1"},
+            {{:query, 1}, "messages |> query"}
+          ] do
+        {name, arity} = function
+        end_env = %{env() | functions: [{Module3, [function]}]}
+
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} calls #{name}/#{arity}, which an import changes between the field and the end of the module - put the import at the top of the module"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages, score -> #{body} end", end_env: end_env)
+        end
+      end
+    end
+
+    test "raises on an import written below the field that brings in a call of its body" do
+      for {name, only} <- [{"take", "take: 2"}, {"latest", "latest: 2"}] do
+        code = """
+        defmodule Hologram.Entity.DerivedExpressionTest.InlineEntityFixture221 do
+          use Hologram.Entity
+          relationship :channel, Hologram.Test.Fixtures.Entity.Module32, optional: true
+          derived :first, [Hologram.Test.Fixtures.Entity.Module33], fn channel -> #{name}(channel.messages, 2) end
+          import Hologram.Test.Fixtures.Entity.Derived.Module3, only: [#{only}]
+        end
+        """
+
+        expected_msg =
+          "nofile:4: derived field :first in Hologram.Entity.DerivedExpressionTest.InlineEntityFixture221 calls #{name}/2, which an import changes between the field and the end of the module - put the import at the top of the module"
+
+        assert_error Hologram.CompileError, expected_msg, fn -> Code.eval_string(code) end
+      end
+    end
+
+    test "accepts an import the module repeats below the field" do
+      importing_env = %{env() | functions: [{Module3, [take: 2]}]}
+
+      {_names, _body, builder_call?} =
+        lower("fn messages -> take(messages, 2) end", env: importing_env, end_env: importing_env)
+
+      assert builder_call?
     end
   end
 
