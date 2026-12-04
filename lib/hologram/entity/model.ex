@@ -859,9 +859,11 @@ defmodule Hologram.Entity.Model do
   end
 
   # Values are normalized before the neutral ones are dropped, so a value whose normal form is
-  # neutral (an extends with no targets) leaves the term like an absent option.
+  # neutral (an extends with no targets) leaves the term like an absent option. Of an option given
+  # twice the first value counts, as it does for Keyword.get/2.
   defp normalize_opts(opts) do
     opts
+    |> Enum.uniq_by(fn {key, _value} -> key end)
     |> Enum.map(fn {key, value} -> {key, normalize_value(key, value)} end)
     |> Enum.reject(fn {key, value} ->
       key in @read_opts or key in @transition_opts or is_nil(value) or

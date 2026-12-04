@@ -978,6 +978,42 @@ defmodule Hologram.Entity.ModelTest do
                task_model(%{roles: [{:owner, [extends: [:editor], granted_to: :creator]}]})
     end
 
+    test "keeps the first value of an option given twice" do
+      ops = [
+        %{
+          op: :create_role,
+          role: MyApp.Roles.Owner,
+          opts: [extends: MyApp.Roles.Staff, extends: MyApp.Roles.Admin],
+          line: 3
+        },
+        %{op: :create_role, role: MyApp.Roles.Support, opts: [], line: 4},
+        %{
+          op: :update_role,
+          role: MyApp.Roles.Support,
+          changes: [extends: MyApp.Roles.Staff, extends: MyApp.Roles.Admin],
+          line: 5
+        },
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 6},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :title,
+          type: :string,
+          opts: [default: "b", default: "a"],
+          line: 7
+        }
+      ]
+
+      model = fold(empty(), ops)
+
+      assert model.roles == [
+               {MyApp.Roles.Owner, [extends: [MyApp.Roles.Staff]]},
+               {MyApp.Roles.Support, [extends: [MyApp.Roles.Staff]]}
+             ]
+
+      assert model.entity_types[MyApp.Task].attributes == [{:title, :string, [default: "b"]}]
+    end
+
     test "folds the extends of an entity type's role to a sorted list however the op spells it" do
       model = task_model(%{roles: [{:editor, []}, {:viewer, []}]})
 
