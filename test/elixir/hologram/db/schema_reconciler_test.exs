@@ -75,6 +75,18 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     """)
   end
 
+  # Inserts a batch with the given columns, spelled as SQL, beside the ones every batch has.
+  defp insert_write_batch_row(columns) do
+    names = Enum.map_join(columns, fn {name, _value} -> ~s(, "#{name}") end)
+    values = Enum.map_join(columns, fn {_name, value} -> ", #{value}" end)
+
+    Connection.query("""
+    INSERT INTO "hologram_system"."write_batch"
+      ("id", "processed_at", "replica_id", "seq", "data_model_digest"#{names})
+    VALUES (gen_random_uuid(), now(), gen_random_uuid(), 1, '\\x00'#{values})
+    """)
+  end
+
   defp insert_module2_row(b_value, c_value) do
     statement = """
     INSERT INTO "hologram_data"."test_fixtures_entity_module2"
@@ -510,7 +522,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   end
 
   describe "create_system_tables/0" do
-    test "creates the marker, registry, migration, data model, mutation, and oplog tables" do
+    test "creates the marker, registry, migration, data model, oplog, and write batch tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -533,10 +545,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["data_model"],
                ["database"],
                ["migration"],
-               ["mutation"],
                ["oplog"],
                ["reconciled_schema_object"],
-               ["sync_token_renewed_on_write_loss"]
+               ["sync_token_renewed_on_write_loss"],
+               ["write_batch"]
              ]
     end
 
@@ -1052,62 +1064,219 @@ defmodule Hologram.DB.SchemaReconcilerTest do
              ]
     end
 
-    test "gives the mutation table the columns dedup and a refused batch need" do
+    test "gives the write_batch table its columns in order" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
       assert create_system_tables() == :ok
 
       statement = """
-      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
-      FROM pg_catalog.pg_attribute a
-      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'hologram_system' AND c.relname = 'mutation' AND a.attnum > 0
-      ORDER BY a.attname
+      SELECT attname, format_type(atttypid, atttypmod), attnotnull
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."write_batch"'::regclass AND attnum > 0
+      ORDER BY attnum
       """
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      # The envelope is filled for a refused batch only: a landed batch's rows are in the oplog
-      # under mutation_ref, keyed by the same pair, and a refused batch's rows are nowhere else.
       assert rows == [
+               ["id", "uuid", true],
+               ["processed_at", "timestamp with time zone", true],
                ["actor_id", "uuid", false],
-               ["answered_at", "timestamp with time zone", true],
-               ["batch_id", "uuid", true],
-               ["data_model_digest", "text", true],
-               ["envelope", "jsonb", false],
-               ["replica_id", "text", true],
-               ["result", "jsonb", false],
-               ["seq", "bigint", true]
+               ["replica_id", "uuid", true],
+               ["seq", "bigint", true],
+               ["data_model_digest", "bytea", true],
+               ["status", ~s(hologram_system."write_batch_status_$enum"), false],
+               ["translation", "jsonb", false],
+               ["untranslated_values", "jsonb", false],
+               ["overridden_values", "jsonb", false],
+               ["replacement_values", "jsonb", false],
+               ["rejection_write_index", "integer", false],
+               ["rejection_reason", "text", false],
+               ["rejected_writes", "jsonb", false]
              ]
     end
 
-    test "keys the mutation table by the replica and its sequence number, and by the batch id" do
+    test "gives the status of a write batch its values in order" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
       assert create_system_tables() == :ok
 
       statement = """
-      SELECT c.relname, am.amname, a.attname
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_catalog.pg_am am ON am.oid = c.relam
-      JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-      WHERE n.nspname = 'hologram_system' AND c.relkind = 'i' AND c.relname LIKE 'mutation%'
-      ORDER BY c.relname, a.attnum
+      SELECT e.enumlabel
+      FROM pg_catalog.pg_enum e
+      JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'hologram_system' AND t.typname = 'write_batch_status_$enum'
+      ORDER BY e.enumsortorder
+      """
+
+      assert {:ok, %{rows: [["confirmed"], ["rejected"]]}} = Connection.query(statement)
+    end
+
+    # The keys ARE the dedup: the second arrival of a batch cannot insert its own row, so it
+    # blocks on the first and then answers from what the first recorded.
+    test "keys the write_batch table by id and keeps the replica and its number unique" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      # Without the NOT NULL constraints, which PostgreSQL 18 lists here too.
+      statement = """
+      SELECT conname, contype::text, pg_get_constraintdef(oid)
+      FROM pg_catalog.pg_constraint
+      WHERE conrelid = '"hologram_system"."write_batch"'::regclass AND contype IN ('p', 'u', 'c')
+      ORDER BY conname
       """
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      # The keys ARE the dedup: the second arrival of a batch cannot insert its own row, so it
-      # blocks on the first and then answers from what the first recorded.
+      assert [
+               ["write_batch_$pk", "p", "PRIMARY KEY (id)"],
+               ["write_batch_replica_id_seq_$uidx", "u", "UNIQUE (replica_id, seq)"],
+               ["write_batch_status_$check", "c", _definition]
+             ] = rows
+    end
+
+    test "says in the database what each column of the write_batch table is" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT attname, pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."write_batch"'::regclass AND attnum > 0
+      ORDER BY attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
       assert rows == [
-               ["mutation_batch_id_key", "btree", "batch_id"],
-               ["mutation_pkey", "btree", "replica_id"],
-               ["mutation_pkey", "btree", "seq"]
+               [
+                 "id",
+                 "The batch's ID, the same when another replica sends the batch again."
+               ],
+               [
+                 "processed_at",
+                 "When the server processed the batch, by the app server's clock."
+               ],
+               [
+                 "actor_id",
+                 "The user who sent the batch. Empty for a visitor, and for a user whose ID isn't an entity ID."
+               ],
+               [
+                 "replica_id",
+                 "The replica that sent the batch, which is one browser's copy of the data."
+               ],
+               [
+                 "seq",
+                 "The batch's number among its replica's batches, which is the order the replica sends them in."
+               ],
+               [
+                 "data_model_digest",
+                 "The data model the batch was made under, which can be older than the server's."
+               ],
+               [
+                 "status",
+                 "confirmed or rejected. Empty only inside the transaction that applies the batch."
+               ],
+               [
+                 "translation",
+                 "How a batch from an older data model was rewritten for the current one."
+               ],
+               [
+                 "untranslated_values",
+                 "Values of a batch from an older data model that weren't saved, because the current data model has no place for them."
+               ],
+               [
+                 "overridden_values",
+                 "Values that weren't saved because the database kept what it had. For a delete that lost to a newer edit, the entity's fields, with empty values unless it's a role grant."
+               ],
+               [
+                 "replacement_values",
+                 "What the browser puts in place of its own values."
+               ],
+               [
+                 "rejection_write_index",
+                 "The position of the write the batch was rejected for. Empty when the reason is about the whole batch."
+               ],
+               [
+                 "rejection_reason",
+                 "Why the batch was rejected."
+               ],
+               [
+                 "rejected_writes",
+                 "The writes of a rejected batch as they arrived, without the rest of the message."
+               ]
              ]
+    end
+
+    test "takes a write batch claimed, confirmed or rejected" do
+      confirmed_columns = [
+        {"translation", "'{}'"},
+        {"untranslated_values", "'{}'"},
+        {"overridden_values", "'{}'"},
+        {"replacement_values", "'{}'"}
+      ]
+
+      rejected_columns = [{"status", "'rejected'"}, {"rejection_reason", "'a'"}]
+
+      for columns <- [
+            [],
+            [{"status", "'confirmed'"}],
+            [{"status", "'confirmed'"} | confirmed_columns],
+            # Without its writes, as one whose writes were cleared since.
+            rejected_columns,
+            rejected_columns ++ [{"rejection_write_index", "0"}, {"rejected_writes", "'[]'"}]
+          ] do
+        assert {:ok, %{num_rows: 1}} = insert_write_batch_row(columns)
+      end
+    end
+
+    test "refuses a rejected write batch with no reason" do
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               insert_write_batch_row([{"status", "'rejected'"}])
+
+      assert postgres.code == :check_violation
+      assert postgres.constraint == "write_batch_status_$check"
+    end
+
+    test "refuses a rejected write batch with a column of a confirmed one" do
+      for name <- [
+            "translation",
+            "untranslated_values",
+            "overridden_values",
+            "replacement_values"
+          ] do
+        assert {:error, %Postgrex.Error{postgres: postgres}} =
+                 insert_write_batch_row([
+                   {"status", "'rejected'"},
+                   {"rejection_reason", "'a'"},
+                   {name, "'{}'"}
+                 ])
+
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "write_batch_status_$check"
+      end
+    end
+
+    test "refuses a confirmed or a claimed write batch with a column of a rejected one" do
+      for status <- ["'confirmed'", "NULL"],
+          column <- [
+            {"rejection_write_index", "0"},
+            {"rejection_reason", "'a'"},
+            {"rejected_writes", "'[]'"}
+          ] do
+        assert {:error, %Postgrex.Error{postgres: postgres}} =
+                 insert_write_batch_row([{"status", status}, column])
+
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "write_batch_status_$check"
+      end
     end
 
     # That two DIFFERENT transactions take different ids is not reachable here - the sandbox

@@ -273,14 +273,22 @@ defmodule HologramFeatureTests.MutationsTest do
   # record is a shared table, and each of these features asks only about its own page's batches.
   defp record_rows(replica_id) do
     statement = """
-    SELECT "actor_id", "result", "envelope" FROM "hologram_system"."mutation"
+    SELECT "actor_id", "status", "rejection_write_index", "rejection_reason", "rejected_writes"
+    FROM "hologram_system"."write_batch"
     WHERE "replica_id" = $1 ORDER BY "seq"
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-    Enum.map(rows, fn [actor_id, result, envelope] ->
-      %{actor_id: Codec.decode(actor_id, :id), envelope: envelope, result: result}
+    Enum.map(rows, fn [actor_id, status, write_index, reason, writes] ->
+      %{
+        actor_id: Codec.decode(actor_id, :id),
+        rejected_writes: writes,
+        rejection_reason: reason,
+        rejection_write_index: write_index,
+        status: status
+      }
     end)
   end
 
@@ -371,7 +379,7 @@ defmodule HologramFeatureTests.MutationsTest do
     session = log_in(session)
 
     script = """
-    globalThis.Hologram.sync.dataModelDigest = "not-this-build";
+    globalThis.Hologram.sync.dataModelDigest = "0123456789abcdef0123456789abcdef";
     """
 
     execute_script(session, script)
@@ -385,7 +393,7 @@ defmodule HologramFeatureTests.MutationsTest do
     assert response["reason"] == Serializer.serialize!(:stale_build)
 
     assert DB.read(Note) == []
-    assert Model.digest() != "not-this-build"
+    assert Model.digest() != "0123456789abcdef0123456789abcdef"
   end
 
   feature "keeps a batch the acting user's policies deny, with its writes and the reason", %{
@@ -411,11 +419,11 @@ defmodule HologramFeatureTests.MutationsTest do
     assert row.actor_id == session_user().id
 
     # What the browser was told is what the table holds.
-    assert row.result == response
+    assert row.status == response["status"]
+    assert row.rejection_write_index == response["write"]
+    assert row.rejection_reason == response["reason"]
 
-    assert row.envelope["replica_id"] == replica_id
-    assert row.envelope["seq"] == 1
-    assert row.envelope["writes"] == writes
+    assert row.rejected_writes == writes
 
     assert DB.read(Note) == []
   end
@@ -483,7 +491,7 @@ defmodule HologramFeatureTests.MutationsTest do
   feature "refuses a batch sent under another replica's identity", %{session: session} do
     session = log_in(session)
 
-    victim_id = Entity.generate_id()
+    victim_id = UUID.uuid4()
 
     # Minted from the test process with the framework's own key, bound to a session this browser
     # does not have - what a stranger would hold after learning an id and forging the rest.

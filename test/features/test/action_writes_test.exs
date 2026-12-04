@@ -5,6 +5,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
   import Hologram.DB.EntityOperations, only: [update: 3, update: 4]
 
   alias Hologram.DB
+  alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias HologramFeatureTests.ActionWritesPage
@@ -23,14 +24,14 @@ defmodule HologramFeatureTests.ActionWritesTest do
     script_result(session, "return globalThis.Hologram.replicaId;")
   end
 
-  defp record_envelope(replica_id, seq) do
-    {:ok, %Postgrex.Result{rows: [[envelope]]}} =
+  defp rejected_writes(replica_id, seq) do
+    {:ok, %Postgrex.Result{rows: [[writes]]}} =
       Connection.query(
-        ~s|SELECT "envelope" FROM "hologram_system"."mutation" WHERE "replica_id" = $1 AND "seq" = $2|,
-        [replica_id, seq]
+        ~s|SELECT "rejected_writes" FROM "hologram_system"."write_batch" WHERE "replica_id" = $1 AND "seq" = $2|,
+        [Codec.encode(replica_id, :uuid), seq]
       )
 
-    envelope
+    writes
   end
 
   defp await_stored_title_rewritten(session) do
@@ -193,8 +194,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     replica_id = script_result(session, "return globalThis.Hologram.durability.replicaId();")
 
-    assert %{"writes" => [%{"data" => %{"title" => "corrupt\uFFFDme"}}]} =
-             record_envelope(replica_id, seq)
+    assert [%{"data" => %{"title" => "corrupt\uFFFDme"}}] = rejected_writes(replica_id, seq)
   end
 
   feature "ships the writes of one action as a single batch", %{session: session} do
