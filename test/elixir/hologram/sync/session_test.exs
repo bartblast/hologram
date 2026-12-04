@@ -7517,6 +7517,7 @@ defmodule Hologram.Sync.SessionTest do
         end)
 
       assert log =~ "refused a lazy query of the derived field :count of #{inspect(Orders)}"
+      assert log =~ "took too much memory"
     end
 
     test "refuses a query past the number it keeps open" do
