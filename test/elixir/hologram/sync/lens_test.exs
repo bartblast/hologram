@@ -1021,20 +1021,20 @@ defmodule Hologram.Sync.LensTest do
           %{op: :create_entity, entity: Module30}
         ])
 
-      hashes = %{hashes: ["0123456789abcdef"], salt: "s"}
+      digests = %{digests: ["0123456789abcdef"], salt: "s"}
 
       deltas = [
         %{id: @id_1, op: :unsync_entity, type: label(Module34)},
-        %{data: hashes, op: :unsync_hashed, type: label(Module34)},
-        %{data: hashes, op: :keep_hashed, type: label(Module34)},
+        %{data: digests, op: :unsync_hashed, type: label(Module34)},
+        %{data: digests, op: :keep_hashed, type: label(Module34)},
         %{id: @id_1, op: :unsync_entity, type: label(Module30)},
-        %{data: hashes, op: :keep_hashed, type: label(Module30)}
+        %{data: digests, op: :keep_hashed, type: label(Module30)}
       ]
 
       assert deltas(lens, deltas) == [
                %{id: @id_1, op: :unsync_entity, type: "MyApp.Member"},
-               %{data: hashes, op: :unsync_hashed, type: "MyApp.Member"},
-               %{data: hashes, op: :keep_hashed, type: "MyApp.Member"}
+               %{data: digests, op: :unsync_hashed, type: "MyApp.Member"},
+               %{data: digests, op: :keep_hashed, type: "MyApp.Member"}
              ]
     end
 
@@ -1104,7 +1104,7 @@ defmodule Hologram.Sync.LensTest do
       lens = resolved!([%{op: :add_role, entity: Module39, name: :guide, opts: []}])
 
       keep = %{
-        data: %{hashes: ["0123456789abcdef"], salt: "s"},
+        data: %{digests: ["0123456789abcdef"], salt: "s"},
         op: :keep_hashed,
         type: label(RoleGrant)
       }

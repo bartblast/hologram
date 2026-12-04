@@ -5,7 +5,7 @@ import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 import Batch from "../../assets/js/batch.mjs";
 import Clock from "../../assets/js/clock.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
-import DropHash from "../../assets/js/drop_hash.mjs";
+import DropDigest from "../../assets/js/drop_digest.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
@@ -710,7 +710,7 @@ describe("Deltas", () => {
 
     const hashedDrop = (type, ids, salt = SALT) => ({
       unsync_hashed: {
-        [type]: [{hashes: ids.map((id) => DropHash.hash(salt, id)), salt}],
+        [type]: [{digests: ids.map((id) => DropDigest.digest(salt, id)), salt}],
       },
     });
 
@@ -733,14 +733,14 @@ describe("Deltas", () => {
       assert.isNotNull(LocalDatabase.getRow(TASK, "t2"));
     });
 
-    it("drops nothing for a hash no held row has", () => {
+    it("drops nothing for a digest no held row has", () => {
       Deltas.apply(hashedDrop(TASK, ["t9"]));
 
       assert.isNotNull(LocalDatabase.getRow(TASK, "t1"));
       assert.isNotNull(LocalDatabase.getRow(TASK, "t2"));
     });
 
-    it("drops nothing for a hash under another salt", () => {
+    it("drops nothing for a digest under another salt", () => {
       const deltas = hashedDrop(TASK, ["t1"], "other");
       deltas.unsync_hashed[TASK][0].salt = SALT;
 
@@ -801,7 +801,7 @@ describe("Deltas", () => {
       );
     });
 
-    // Every frame of one catch-up hashes under its salt, so the hashes are worked out once.
+    // Every frame of one catch-up hashes under its salt, so the digests are worked out once.
     it("drops a row a later frame of the same catch-up names", () => {
       Deltas.apply(hashedDrop(TASK, ["t9"]));
       Deltas.apply(hashedDrop(TASK, ["t2"]));
@@ -811,7 +811,7 @@ describe("Deltas", () => {
 
     // A row the client's own write filed when its answer came, which nothing the stream sent
     // filed.
-    it("drops a row filed after the catch-up's hashes of its type were worked out", () => {
+    it("drops a row filed after the catch-up's digests of its type were worked out", () => {
       Deltas.apply(hashedDrop(TASK, ["t9"]));
 
       LocalDatabase.putRow(TASK, {done: false, id: "t3", title: "Ship copy"});
@@ -821,7 +821,7 @@ describe("Deltas", () => {
       assert.isNull(LocalDatabase.getRow(TASK, "t3"));
     });
 
-    it("drops a row a page carried after the catch-up's hashes of its type were worked out", () => {
+    it("drops a row a page carried after the catch-up's digests of its type were worked out", () => {
       Deltas.apply(hashedDrop(TASK, ["t9"]));
 
       Deltas.apply(
@@ -885,7 +885,7 @@ describe("Deltas", () => {
         ]);
       });
 
-      it("takes a pair filed after the catch-up's hashes of its type were worked out", () => {
+      it("takes a pair filed after the catch-up's digests of its type were worked out", () => {
         Deltas.apply(hashedDrop(TASK, ["t9"]));
 
         LocalDatabase.addFact(PROJECT, "tasks", "p1", "t4");
@@ -898,7 +898,7 @@ describe("Deltas", () => {
         );
       });
 
-      it("leaves the pair for a hash naming another id", () => {
+      it("leaves the pair for a digest naming another id", () => {
         Deltas.apply(hashedDrop(TASK, ["t9"]));
 
         assert.isTrue(
@@ -971,7 +971,7 @@ describe("Deltas", () => {
       });
     });
 
-    it("walks no pairs for a hash of a row it already dropped", () => {
+    it("walks no pairs for a digest of a row it already dropped", () => {
       Deltas.apply(hashedDrop(TASK, ["t1"]));
 
       const deleteFactsNaming = sinon.spy(LocalDatabase, "deleteFactsNaming");
@@ -1032,7 +1032,7 @@ describe("Deltas", () => {
     const keepList = (type, ids) => ({
       keep_hashed: {
         [type]: [
-          {hashes: ids.map((id) => DropHash.hash(SALT, id)), salt: SALT},
+          {digests: ids.map((id) => DropDigest.digest(SALT, id)), salt: SALT},
         ],
       },
     });
@@ -1071,11 +1071,11 @@ describe("Deltas", () => {
       );
     });
 
-    // The catch-up's hashes of the type were worked out before the row was filed.
-    it("judges a row filed after the catch-up's hashes of its type were worked out", () => {
+    // The catch-up's digests of the type were worked out before the row was filed.
+    it("judges a row filed after the catch-up's digests of its type were worked out", () => {
       Deltas.apply({
         unsync_hashed: {
-          [TASK]: [{hashes: [DropHash.hash(SALT, "t9")], salt: SALT}],
+          [TASK]: [{digests: [DropDigest.digest(SALT, "t9")], salt: SALT}],
         },
       });
 

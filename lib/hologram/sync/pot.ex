@@ -141,7 +141,7 @@ defmodule Hologram.Sync.Pot do
 
   Given `hidden_salt:`, the rows the batch may have moved out of the user's reach (the part's
   `moved`) that the user may not read and the session doesn't take the client to hold are told too,
-  as `hidden`, by their hashes under that salt (see `Hologram.Sync.Frame.unsync_hashed/3`): for a
+  as `hidden`, by their digests under that salt (see `Hologram.Sync.Frame.unsync_hashed/3`): for a
   session whose held ids were read rather than told, where a row the client holds can be missing
   from them. They stay out of the dropped: a removal of a pair naming one would name it by id.
   Without a salt, `hidden` is empty.

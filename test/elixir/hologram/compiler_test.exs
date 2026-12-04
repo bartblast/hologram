@@ -194,7 +194,7 @@ defmodule Hologram.CompilerTest do
     "clock.mjs",
     "data_layer.mjs",
     "deltas.mjs",
-    "drop_hash.mjs",
+    "drop_digest.mjs",
     "durability.mjs",
     "elixir/hologram/auth.mjs",
     "elixir/hologram/db.mjs",

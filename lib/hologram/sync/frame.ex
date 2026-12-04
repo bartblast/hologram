@@ -72,21 +72,21 @@ defmodule Hologram.Sync.Frame do
   end
 
   @doc """
-  Returns the hash a client is told to drop a row by (see `unsync_hashed/3`): the first 64 bits of
+  Returns the digest a client is told to drop a row by (see `unsync_hashed/3`): the first 64 bits of
   the SHA-256 of the given salt followed by the row's id, as 16 lowercase hex digits. The browser
-  works the same hash out over the ids it holds (`assets/js/drop_hash.mjs`).
+  works the same digest out over the ids it holds (`assets/js/drop_digest.mjs`).
 
   It has to keep the id from being read back, which holds for an id with random bits in it - not
   for one worked out from what it names, like a grant's, which is never dropped by hash, only kept
   by it (see `keep_hashed/3`). An id `Hologram.Entity.generate_id/0` makes holds the bits of a UUIDv7: a
   creation time to the millisecond and 74 random bits. Finding ids that hash to a given one means trying the random
   bits one guess at a time - there is no shortcut back through SHA-256 - and even a search that
-  could finish would leave a thousand ids per hash for every millisecond the row may have been
+  could finish would leave a thousand ids per digest for every millisecond the row may have been
   created in, 74 bits against 64, with nothing to tell the dropped one apart. Telling one apart
   takes knowing it already.
   """
-  @spec drop_hash(String.t(), String.t()) :: String.t()
-  def drop_hash(salt, id) do
+  @spec drop_digest(String.t(), String.t()) :: String.t()
+  def drop_digest(salt, id) do
     <<prefix::binary-size(8), _rest::binary>> = :crypto.hash(:sha256, salt <> id)
 
     Base.encode16(prefix, case: :lower)
@@ -94,7 +94,7 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Returns a fresh salt for hashing the ids of the rows a client is told to drop: 16 random bytes,
-  url-safe base64 without padding. One per catch-up, so the same row is told under another hash
+  url-safe base64 without padding. One per catch-up, so the same row is told under another digest
   each time, and two clients' drops can't be laid side by side.
   """
   @spec drop_salt() :: String.t()
@@ -458,7 +458,7 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Returns the delta telling a client to keep only the given rows of the given entity type, each
-  named by its hash under the given salt (see `drop_hash/2`), and to drop every other row of the
+  named by its digest under the given salt (see `drop_digest/2`), and to drop every other row of the
   type it holds, along with every pair naming a row of the type off the list.
 
   For a returning client whose user lost a grant reaching every row of a type: the rows the grant
@@ -472,7 +472,7 @@ defmodule Hologram.Sync.Frame do
   @spec keep_hashed(module, String.t(), list(String.t())) :: map
   def keep_hashed(entity_type, salt, ids) do
     %{
-      data: %{hashes: Enum.map(ids, &drop_hash(salt, &1)), salt: salt},
+      data: %{digests: Enum.map(ids, &drop_digest(salt, &1)), salt: salt},
       op: :keep_hashed,
       type: Codec.encode_enum_value(entity_type)
     }
@@ -480,18 +480,18 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Returns the delta telling a client to drop whichever of the given rows of the given entity type
-  it holds, and the pairs naming them, each named by its hash under the given salt rather than by
-  its id (see `drop_hash/2`).
+  it holds, and the pairs naming them, each named by its digest under the given salt rather than by
+  its id (see `drop_digest/2`).
 
   For rows a client may hold that the session can't say it does: their user lost them before the
   session read what a returning client holds. Telling a client the ids of rows it never had would
-  tell it rows exist that it may not read, while a hash names a row only to a client that already
+  tell it rows exist that it may not read, while a digest names a row only to a client that already
   has its id, in the row or in a pair a cut stream left naming it.
   """
   @spec unsync_hashed(module, String.t(), list(String.t())) :: map
   def unsync_hashed(entity_type, salt, ids) do
     %{
-      data: %{hashes: Enum.map(ids, &drop_hash(salt, &1)), salt: salt},
+      data: %{digests: Enum.map(ids, &drop_digest(salt, &1)), salt: salt},
       op: :unsync_hashed,
       type: Codec.encode_enum_value(entity_type)
     }

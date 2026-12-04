@@ -1146,14 +1146,14 @@ defmodule Hologram.Sync.SessionTest do
       end
     end
 
-    # The rows the frames told by hash, per type, each checked against the hashes of the given
+    # The rows the frames told by hash, per type, each checked against the digests of the given
     # candidates.
     defp hashed(frames, candidates) do
       for {deltas, _seq} <- frames,
-          %{data: %{hashes: hashes, salt: salt}, op: :unsync_hashed, type: type} <- deltas,
-          hash <- hashes,
+          %{data: %{digests: digests, salt: salt}, op: :unsync_hashed, type: type} <- deltas,
+          digest <- digests,
           id <- candidates,
-          Frame.drop_hash(salt, id) == hash,
+          Frame.drop_digest(salt, id) == digest,
           do: {type, id}
     end
 
@@ -1505,7 +1505,7 @@ defmodule Hologram.Sync.SessionTest do
 
       keep = Enum.find(keeps, &(&1.type == "Hologram.Test.Fixtures.Policy.Module1"))
 
-      assert keep.data.hashes == [Frame.drop_hash(keep.data.salt, readable.id)]
+      assert keep.data.digests == [Frame.drop_digest(keep.data.salt, readable.id)]
 
       for {deltas, seq} <- frames, Enum.any?(deltas, &(&1.op == :keep_hashed)) do
         assert seq == nil
@@ -1577,7 +1577,7 @@ defmodule Hologram.Sync.SessionTest do
                  &(&1.op == :keep_hashed and &1.type == "Hologram.Auth.RoleGrant")
                )
 
-      assert keep.data.hashes == [Frame.drop_hash(keep.data.salt, own_grant.id)]
+      assert keep.data.digests == [Frame.drop_digest(keep.data.salt, own_grant.id)]
     end
 
     # The second read of what the user may read of grants stands for one made after the held ids
@@ -1659,7 +1659,7 @@ defmodule Hologram.Sync.SessionTest do
                  &(&1.op == :keep_hashed and &1.type == "Hologram.Auth.RoleGrant")
                )
 
-      assert keep.data.hashes == [Frame.drop_hash(keep.data.salt, made_meanwhile)]
+      assert keep.data.digests == [Frame.drop_digest(keep.data.salt, made_meanwhile)]
       assert Frame.unsync_entity(made_meanwhile, RoleGrant) in deltas
     end
 
@@ -5698,10 +5698,11 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, part})
 
       assert_receive {:sync_deltas, _cursor,
-                      [%{data: %{hashes: hashes, salt: salt}, op: :keep_hashed}], nil, _final_seq}
+                      [%{data: %{digests: digests, salt: salt}, op: :keep_hashed}], nil,
+                      _final_seq}
 
-      assert Frame.drop_hash(salt, viewer) in hashes
-      refute Frame.drop_hash(salt, editor) in hashes
+      assert Frame.drop_digest(salt, viewer) in digests
+      refute Frame.drop_digest(salt, editor) in digests
     end
 
     test "fills a set without the members it is kept from" do

@@ -260,7 +260,7 @@ defmodule Hologram.Sync.Session do
       cut: nil,
       # The salt a returning client's catch-up hashes the rows it may hold and lost by (see
       # `tell_part/3`), one per session, so every frame of the catch-up and the batches after it
-      # hash alike, and the client works the hashes of what it holds out once.
+      # hash alike, and the client works the digests of what it holds out once.
       drop_salt: if(resuming, do: Frame.drop_salt()),
       edge_wait_ms: @first_edge_wait_ms,
       # How far the numbers the client's rows carry are final, as the frames told it: the client
@@ -2124,7 +2124,7 @@ defmodule Hologram.Sync.Session do
   defp send_rows(state, news, verdicts, claim, created),
     do: send_frames(state, news, verdicts, claim, created)
 
-  # Split by the frame size as the rows handed over are, so no frame carries more hashes than it
+  # Split by the frame size as the rows handed over are, so no frame carries more digests than it
   # would rows.
   defp send_hidden(state, hidden) do
     hidden

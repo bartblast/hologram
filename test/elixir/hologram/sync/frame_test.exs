@@ -90,7 +90,7 @@ defmodule Hologram.Sync.FrameTest do
              }
     end
 
-    test "names the rows a client may hold that no longer reach it by their hashes" do
+    test "names the rows a client may hold that no longer reach it by their digests" do
       id = Entity.generate_id()
 
       assert deltas(news(%{hidden: [{Module2, "q3Vx", [id]}]}), nil) == [
@@ -305,28 +305,29 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  # The same vectors test/javascript/drop_hash_test.mjs checks the browser's hash against.
-  describe "drop_hash/2" do
+  # The same vectors test/javascript/drop_digest_test.mjs checks the browser's digest against.
+  describe "drop_digest/2" do
     test "hashes a salt and an id the way the browser does" do
-      assert drop_hash("salt", "02y1zRviSAYGVwSyzxs4q7") == "cb73f507346fd15a"
+      assert drop_digest("salt", "02y1zRviSAYGVwSyzxs4q7") == "cb73f507346fd15a"
     end
 
     test "hashes nothing at all as SHA-256 does" do
-      assert drop_hash("", "") == "e3b0c44298fc1c14"
+      assert drop_digest("", "") == "e3b0c44298fc1c14"
     end
 
     test "hashes a short message as SHA-256 does" do
-      assert drop_hash("a", "b") == "fb8e20fc2e4c3f24"
+      assert drop_digest("a", "b") == "fb8e20fc2e4c3f24"
     end
 
     test "hashes a message longer than one block" do
-      assert drop_hash(String.duplicate("x", 40), String.duplicate("y", 40)) == "5f23e845240fffa4"
+      assert drop_digest(String.duplicate("x", 40), String.duplicate("y", 40)) ==
+               "5f23e845240fffa4"
     end
 
     test "hashes the same id differently under another salt" do
       id = Entity.generate_id()
 
-      refute drop_hash("salt", id) == drop_hash("other", id)
+      refute drop_digest("salt", id) == drop_digest("other", id)
     end
   end
 
@@ -371,7 +372,7 @@ defmodule Hologram.Sync.FrameTest do
       Jason.decode!(json)["deltas"]
     end
 
-    test "carries a hashed drop as its salt and hashes, under its type" do
+    test "carries a hashed drop as its salt and digests, under its type" do
       id = Entity.generate_id()
 
       envelope =
@@ -380,13 +381,13 @@ defmodule Hologram.Sync.FrameTest do
       assert decoded_deltas(envelope) == %{
                "unsync_hashed" => %{
                  "Hologram.Test.Fixtures.Entity.Module2" => [
-                   %{"hashes" => [drop_hash("q3Vx", id)], "salt" => "q3Vx"}
+                   %{"digests" => [drop_digest("q3Vx", id)], "salt" => "q3Vx"}
                  ]
                }
              }
     end
 
-    test "carries a keep list as its salt and hashes, under its type" do
+    test "carries a keep list as its salt and digests, under its type" do
       id = Entity.generate_id()
 
       envelope =
@@ -395,7 +396,7 @@ defmodule Hologram.Sync.FrameTest do
       assert decoded_deltas(envelope) == %{
                "keep_hashed" => %{
                  "Hologram.Test.Fixtures.Entity.Module2" => [
-                   %{"hashes" => [drop_hash("q3Vx", id)], "salt" => "q3Vx"}
+                   %{"digests" => [drop_digest("q3Vx", id)], "salt" => "q3Vx"}
                  ]
                }
              }
@@ -1025,11 +1026,11 @@ defmodule Hologram.Sync.FrameTest do
   end
 
   describe "keep_hashed/3" do
-    test "names the given rows of the given type to keep by their hashes under the given salt" do
+    test "names the given rows of the given type to keep by their digests under the given salt" do
       id = Entity.generate_id()
 
       assert keep_hashed(Module2, "q3Vx", [id]) == %{
-               data: %{hashes: [drop_hash("q3Vx", id)], salt: "q3Vx"},
+               data: %{digests: [drop_digest("q3Vx", id)], salt: "q3Vx"},
                op: :keep_hashed,
                type: "Hologram.Test.Fixtures.Entity.Module2"
              }
@@ -1037,12 +1038,12 @@ defmodule Hologram.Sync.FrameTest do
   end
 
   describe "unsync_hashed/3" do
-    test "names the given rows of the given type by their hashes under the given salt" do
+    test "names the given rows of the given type by their digests under the given salt" do
       [first, second] = [Entity.generate_id(), Entity.generate_id()]
 
       assert unsync_hashed(Module2, "q3Vx", [first, second]) == %{
                data: %{
-                 hashes: [drop_hash("q3Vx", first), drop_hash("q3Vx", second)],
+                 digests: [drop_digest("q3Vx", first), drop_digest("q3Vx", second)],
                  salt: "q3Vx"
                },
                op: :unsync_hashed,
