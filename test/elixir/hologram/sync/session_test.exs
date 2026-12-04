@@ -4891,7 +4891,10 @@ defmodule Hologram.Sync.SessionTest do
 
     # The session's answer to the given rows presented, and what it sent after it.
     defp present(session, rows_by_type) do
+      # An earlier request's answer comes before the message that it ran, which must be flushed too.
+      :sys.get_state(session)
       flush_messages()
+
       ask(session, [{:hold, rows_by_type}])
       assert_receive {:sync_requests_run, ^session, _size}, 1_000
 
