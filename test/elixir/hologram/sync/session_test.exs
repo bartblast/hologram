@@ -6824,7 +6824,7 @@ defmodule Hologram.Sync.SessionTest do
       route([update_related(place, city: "Bern")])
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
-      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _claim, _final_seq}
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
     end
 
     # What the values are read from can be gone.
