@@ -17,7 +17,7 @@ defmodule Hologram.Sync.Handshake do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.Policy
-  alias Hologram.StaleModelError
+  alias Hologram.StaleDataModelError
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
 
@@ -106,7 +106,7 @@ defmodule Hologram.Sync.Handshake do
       true -> sync_model(greeting, page, data_model_digest, Model.digest())
     end
   rescue
-    StaleModelError -> :held
+    StaleDataModelError -> :held
   end
 
   defp stale_rules?(nil, _policy_digest), do: false

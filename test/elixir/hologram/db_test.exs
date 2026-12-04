@@ -47,7 +47,7 @@ defmodule Hologram.DBTest do
 
   @rendering_sql_msg "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
 
-  @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+  @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
   defp assert_user_delete_refused(user, fun) do
     assert_error MisuseError, Validator.user_delete_message(Module14), fn -> fun.() end
@@ -397,7 +397,7 @@ defmodule Hologram.DBTest do
 
       Model.hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> mapping() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> mapping() end
     end
   end
 

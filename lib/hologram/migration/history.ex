@@ -413,7 +413,7 @@ defmodule Hologram.Migration.History do
   defp compute_outcome(compute) do
     {:value, compute.()}
   rescue
-    error in Hologram.StaleModelError -> reraise error, __STACKTRACE__
+    error in Hologram.StaleDataModelError -> reraise error, __STACKTRACE__
   catch
     kind, reason -> {:raise, kind, reason, __STACKTRACE__}
   end

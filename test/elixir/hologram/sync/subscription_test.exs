@@ -53,7 +53,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     derived :latest, LazyModule, fn -> one(sort(LazyModule, name)) end
     derived :eager, [Module2], fn -> Module2 end
     derived :exits, [LazyModule], fn -> exit(:boom) end
-    derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
+    derived :held, [LazyModule], fn -> raise(Hologram.StaleDataModelError, message: "held") end
 
     derived :inspected, [LazyModule], fn nickname ->
       filter(LazyModule, name == ^inspect(nickname))
@@ -106,7 +106,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     derived :held_when_sent, [Order], fn status ->
-      if status == :sent, do: raise(Hologram.StaleModelError, message: "held"), else: Order
+      if status == :sent, do: raise(Hologram.StaleDataModelError, message: "held"), else: Order
     end
 
     derived :like, [Order], fn order -> filter(Order, title == ^order.title) end
@@ -517,7 +517,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "raises while the model is held" do
-      assert_error Hologram.StaleModelError, "held", fn ->
+      assert_error Hologram.StaleDataModelError, "held", fn ->
         rebuild(all_key(), @module, "held", [], @opts)
       end
     end
@@ -712,7 +712,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     test "raises while the model is held, whichever reading finds out" do
       ops = [%{op: :rename_attribute, entity: Order, from: :sent, to: :title}]
 
-      assert_error Hologram.StaleModelError, "held", fn ->
+      assert_error Hologram.StaleDataModelError, "held", fn ->
         rebuild_old(key(with_title("a")), "held_when_sent", [:sent], ops)
       end
     end

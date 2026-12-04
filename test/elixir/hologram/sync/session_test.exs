@@ -3790,7 +3790,7 @@ defmodule Hologram.Sync.SessionTest do
       Process.flag(:trap_exit, true)
 
       read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types ->
-        raise Hologram.StaleModelError
+        raise Hologram.StaleDataModelError
       end
 
       {:ok, session} =
@@ -3813,7 +3813,7 @@ defmodule Hologram.Sync.SessionTest do
 
       read_fill = fn entity_type, actor_user_id, replica_id, synced_types ->
         if Process.get(:filled) do
-          raise Hologram.StaleModelError
+          raise Hologram.StaleDataModelError
         end
 
         read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
@@ -3987,7 +3987,7 @@ defmodule Hologram.Sync.SessionTest do
       derived :count, :integer, fn -> count(LazyModule) end
       derived :endless, [LazyModule], fn nickname -> sleep_for_good(nickname) end
       derived :greedy, [LazyModule], fn nickname -> take_memory(nickname) end
-      derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
+      derived :held, [LazyModule], fn -> raise(Hologram.StaleDataModelError, message: "held") end
       derived :latest, LazyModule, fn -> one(sort(LazyModule, name: :desc)) end
       derived :listings, [Listing], fn -> Listing end
       derived :named, [LazyModule], fn nickname -> filter(LazyModule, name == ^nickname) end
@@ -4876,7 +4876,7 @@ defmodule Hologram.Sync.SessionTest do
 
     test "ends when a query's read finds the model held" do
       read_query = fn _read_term, _actor_user_id, _replica_id ->
-        raise Hologram.StaleModelError, message: "held"
+        raise Hologram.StaleDataModelError, message: "held"
       end
 
       session = start_lazy_session!(read_query: read_query)
@@ -9299,7 +9299,7 @@ defmodule Hologram.Sync.SessionTest do
 
       read_query = fn _read_term, _actor_user_id, _replica_id ->
         if Agent.get_and_update(reads, &{&1, &1 + 1}) > 0 do
-          raise Hologram.StaleModelError, message: "held"
+          raise Hologram.StaleDataModelError, message: "held"
         end
 
         {:ok, [], nil}

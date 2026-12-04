@@ -123,7 +123,7 @@ defmodule Hologram.Entity.Model do
 
   @doc """
   Returns :ok when the calling process may read the data model, and raises
-  `Hologram.StaleModelError` when it may not: the model is under a hold (see `hold/0`) and the
+  `Hologram.StaleDataModelError` when it may not: the model is under a hold (see `hold/0`) and the
   process is neither the compile running in this VM nor a task that compile started (see
   `compiling/1`).
 
@@ -133,7 +133,7 @@ defmodule Hologram.Entity.Model do
   @spec ensure_released!() :: :ok
   def ensure_released! do
     if held?() do
-      raise Hologram.StaleModelError
+      raise Hologram.StaleDataModelError
     end
 
     :ok

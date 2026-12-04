@@ -365,7 +365,7 @@ defmodule Hologram.Job.Worker do
   defp guard(fun, logging \\ :logged) do
     {:ok, fun.()}
   rescue
-    Hologram.StaleModelError ->
+    Hologram.StaleDataModelError ->
       :stop
 
     error in DBConnection.ConnectionError ->
@@ -430,7 +430,7 @@ defmodule Hologram.Job.Worker do
   defp run(run, job_type, id) do
     run.(job_type, id)
   rescue
-    Hologram.StaleModelError -> :held
+    Hologram.StaleDataModelError -> :held
   end
 
   defp running_count(state, job_type) do

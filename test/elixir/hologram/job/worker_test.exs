@@ -568,7 +568,7 @@ defmodule Hologram.Job.WorkerTest do
       run = fn job_type, id ->
         send(test_pid, {:ran, job_type, id})
 
-        if Agent.get_and_update(held, &{&1, false}), do: raise(Hologram.StaleModelError)
+        if Agent.get_and_update(held, &{&1, false}), do: raise(Hologram.StaleDataModelError)
 
         take_off(queues, job_type, id)
         :done
@@ -596,7 +596,9 @@ defmodule Hologram.Job.WorkerTest do
       queued = fn job_type, _skip_ids, _count ->
         send(test_pid, {:asked, job_type})
 
-        if Agent.get_and_update(held, &{&1, false}), do: raise(Hologram.StaleModelError), else: []
+        if Agent.get_and_update(held, &{&1, false}),
+          do: raise(Hologram.StaleDataModelError),
+          else: []
       end
 
       worker = start_worker!(queued: queued)
