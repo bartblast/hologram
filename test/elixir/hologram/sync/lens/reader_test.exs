@@ -84,7 +84,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
     Lens.resolve(%{lens | types: types}, [Member, Note, Player, Team])
   end
 
-  # What the query answers with, and the number of statements it took.
+  # What the query answers with, and how many times it ran a term.
   defp read_counted(query, given_by_type \\ %{Player => %{category: @category}}) do
     counter = :counters.new(1, [])
 
@@ -102,7 +102,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
   end
 
   defp read_query(query) do
-    {result, _statement_count} = read_counted(query)
+    {result, _run_count} = read_counted(query)
 
     result
   end
@@ -209,7 +209,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
       assert scores(read_query(page)) == [7, 1]
     end
 
-    test "drops the hidden rows of a set read whole, in one statement" do
+    test "drops the hidden rows of a set read whole, in one run" do
       create_players([:guest, :staff, :guest])
 
       assert {players, 1} = read_counted(sorted_players())
@@ -232,7 +232,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
       assert read_counted(take(Player, 0)) == {[], 1}
     end
 
-    test "reads a type with no such rows in one statement" do
+    test "reads a type with no such rows in one run" do
       create_players([:guest, :staff, :guest])
 
       page = take(sorted_players(), 2)
@@ -273,7 +273,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
       assert read_query(count(skipped)) == 2
     end
 
-    test "counts a type with no such rows in one statement" do
+    test "counts a type with no such rows in one run" do
       create_players([:guest, :staff])
 
       assert read_counted(count(Player), %{Member => %{number: @number}}) == {2, 1}
@@ -281,7 +281,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
   end
 
   describe "read/4 - included sets" do
-    test "drops the hidden rows of a set included whole, in one statement" do
+    test "drops the hidden rows of a set included whole, in one run" do
       create_team("a", create_players([:staff, :guest, :staff, :guest]))
 
       assert {[%Team{players: players}], 1} = read_counted(include(Team, players))
