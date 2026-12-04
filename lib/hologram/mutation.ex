@@ -1297,7 +1297,7 @@ defmodule Hologram.Mutation do
   # The safety net behind the validators. A data exception (SQLSTATE class 22) almost always means
   # a value the database can't store, and answering 500 would have the browser retry the batch
   # forever, with every later write from that device waiting behind it. Refused, it rolls back and
-  # the queue moves on, and a signed-in user's batch is kept. A trigger or a delete can raise one
+  # the queue moves on, and a signed-in user's writes are kept. A trigger or a delete can raise one
   # too, and that write is refused the same way.
   #
   # 22P02 is left out: on a write it means an enum label the Postgres type doesn't have, so the

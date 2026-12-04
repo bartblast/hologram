@@ -677,7 +677,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Task, task.id).phase == "review"
   end
 
-  test "refuses an old write of a deleted type and keeps the batch as it arrived" do
+  test "refuses an old write of a deleted type and keeps its writes as they arrived" do
     stand_deletes()
 
     user = create_user("old-gone@example.com")
