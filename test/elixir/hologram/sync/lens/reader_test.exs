@@ -290,19 +290,23 @@ defmodule Hologram.Sync.Lens.ReaderTest do
     end
 
     test "drops the hidden rows of a set included under a to-one" do
-      team = create_team("a", create_players([:staff, :guest, :staff, :guest]))
+      %{id: team_id} = create_team("a", create_players([:staff, :guest, :staff, :guest]))
 
-      for team_id <- [team.id, nil] do
+      for team_id <- [team_id, nil] do
         %{public: true, team_id: team_id}
         |> Note.new()
         |> DB.create!()
       end
 
-      notes = read_query(include(Note, team.players))
+      teams =
+        Note
+        |> include(team.players)
+        |> read_query()
+        |> Map.new(&{&1.team_id, &1.team})
 
-      assert [%Team{players: players}] = for(%{team: %Team{} = team} <- notes, do: team)
+      assert map_size(teams) == 2
+      assert %{^team_id => %Team{players: players}, nil => nil} = teams
       assert [2, 4] = scores(Enum.sort_by(players, & &1.score))
-      assert Enum.any?(notes, &(&1.team == nil))
     end
 
     test "leaves a hidden row of a to-one include to the caller" do
