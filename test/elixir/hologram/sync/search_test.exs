@@ -1288,8 +1288,7 @@ defmodule Hologram.Sync.SearchTest do
 
       assert trips(@city, PlaceMember, fn -> create!(PlaceMember, values) end) == ids([trip])
 
-      member = create!(PlaceMember, values)
-
+      assert [member] = DB.read(PlaceMember)
       assert trips(@city, PlaceMember, fn -> DB.delete!(member) end) == ids([trip])
     end
 
