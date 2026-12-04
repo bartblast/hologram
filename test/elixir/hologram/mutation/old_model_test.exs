@@ -4558,6 +4558,49 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, %{"kept" => %{"1" => %{"id" => ^id}}}} = run(resend, server(member.id))
   end
 
+  test "answers a grant made again since for a resent old batch with another write that becomes two" do
+    member = create_user("split-revoke-member@example.com")
+    user = create_user("split-revoke-user@example.com")
+    resource = DB.create!(Shared.new())
+    task = create_task()
+    label = DB.create!(Label.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+    grant = EntityOperations.get(RoleGrant, id)
+
+    revocation = %{
+      "op" => "delete",
+      "type" => inspect(RoleGrant),
+      "id" => id,
+      "data" => %{
+        "entity_id" => resource.id,
+        "entity_type" => inspect(Shared),
+        "role" => "member",
+        "user_id" => user.id
+      },
+      "stamp" => stamp_above(grant)
+    }
+
+    # Answered by a node running the model the batch was built against.
+    writes = [update_write(task, %{"phase" => "review"}), revocation]
+    native = envelope(writes, model_hash: Model.hash())
+
+    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(native, server(member.id))
+    assert kept == %{}
+
+    Auth.grant_role(user, :member, resource)
+    stand_widen()
+
+    update = update_write(task, %{"stage" => "review", "tags_id" => label.id})
+    resend = %{native | "model_hash" => @old_hash, "writes" => [update, revocation]}
+
+    assert {:ok, %{"kept" => %{"1" => %{"id" => ^id}} = resent}} = run(resend, server(member.id))
+    assert map_size(resent) == 1
+  end
+
   # The ops moving a trip's `street` to a required `place`, and those after them.
   defp require_trip_place(after_ops) do
     place_change = fn changes ->
