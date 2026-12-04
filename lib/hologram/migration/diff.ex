@@ -685,6 +685,9 @@ defmodule Hologram.Migration.Diff do
     }
   end
 
+  # Whether a filter can name the link's field, which it can't for a link named with ? or !.
+  defp filterable?(link), do: readable?(link) and not String.ends_with?("#{link}", ["?", "!"])
+
   defp framework_names(entity_type) do
     if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
   end
@@ -787,14 +790,10 @@ defmodule Hologram.Migration.Diff do
   defp moved_value(_op, move, {name, _type, _opts}, replayed, current) do
     {:create, pairs} = move.value
 
-    link =
-      Enum.find_value(pairs, fn {link, field} ->
-        if field == :id and made_only?(link, move.target, replayed, current), do: link
-      end)
-
-    # The filter names the link's field, which can't be written for a link named with ? or !.
-    if link != nil and readable?(link) and not String.ends_with?("#{link}", ["?", "!"]),
-      do: {:most_common, move.target, link, name}
+    Enum.find_value(pairs, fn {link, field} ->
+      if field == :id and filterable?(link) and made_only?(link, move.target, replayed, current),
+        do: {:most_common, move.target, link, name}
+    end)
   end
 
   # What old_clients_get can be on the delete, or [] when it isn't for it. Old tabs reload when the

@@ -1565,6 +1565,12 @@ defmodule Hologram.Migration.DiffTest do
 
         assert values.(unnamable, %{}) == [city: [:value, nil], code: [:value]]
       end
+
+      # Another link of the target can be named in one.
+      links = [{:a?, MyApp.Trip, []}, {:trip, MyApp.Trip, []}]
+      both_linked = Map.put(address, :relationships, links)
+
+      assert values.(both_linked, %{}) == values.(back_linked, %{})
     end
 
     test "reads a moved attribute for old tabs in the question about one that could be a rename" do
