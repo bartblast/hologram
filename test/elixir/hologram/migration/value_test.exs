@@ -12,7 +12,7 @@ defmodule Hologram.Migration.ValueTest do
     """
 
     [op] =
-      "20260813091522"
+      "20260813091522000"
       |> compile_migration(body)
       |> then(& &1.__hologram_migration__().ops)
 
@@ -41,7 +41,7 @@ defmodule Hologram.Migration.ValueTest do
     """
 
     [op] =
-      "20260813091522"
+      "20260813091522000"
       |> compile_migration(body)
       |> then(& &1.__hologram_migration__().ops)
 
@@ -706,7 +706,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "accepts a function of the migration module" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
@@ -714,7 +714,7 @@ defmodule Hologram.Migration.ValueTest do
 
       assert Value.validate_ops!(
                [function_op(module)],
-               "app/migrations/20260813091522.ex",
+               "app/migrations/20260813091522000.ex",
                module,
                generated(module)
              ) == :ok
@@ -722,7 +722,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a function the module doesn't export at that arity" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn a, b -> a <> b end
         end
@@ -731,7 +731,7 @@ defmodule Hologram.Migration.ValueTest do
       assert_raise Hologram.CompileError, ~r/wasn't written as a backfill expression/, fn ->
         Value.validate_ops!(
           [function_op(module)],
-          "app/migrations/20260813091522.ex",
+          "app/migrations/20260813091522000.ex",
           module,
           generated(module, [:a, :b])
         )
@@ -740,7 +740,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a function of the migration module the backfill didn't generate" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
@@ -752,7 +752,7 @@ defmodule Hologram.Migration.ValueTest do
       assert_raise Hologram.CompileError, ~r/wasn't written as a backfill expression/, fn ->
         Value.validate_ops!(
           [%{op | opts: [backfill: value]}],
-          "app/migrations/20260813091522.ex",
+          "app/migrations/20260813091522000.ex",
           module,
           generated(module)
         )
@@ -761,7 +761,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a listed function the module doesn't export at that arity" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
@@ -773,7 +773,7 @@ defmodule Hologram.Migration.ValueTest do
       assert_raise Hologram.CompileError, ~r/wasn't written as a backfill expression/, fn ->
         Value.validate_ops!(
           [%{op | opts: [backfill: value]}],
-          "app/migrations/20260813091522.ex",
+          "app/migrations/20260813091522000.ex",
           module,
           generated(module, [:a, :b])
         )
@@ -782,7 +782,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a function of the migration module taking no arguments" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         def __backfill_0__, do: "x"
 
         update_entity_type MyApp.Trip do
@@ -796,7 +796,7 @@ defmodule Hologram.Migration.ValueTest do
       assert_raise Hologram.CompileError, ~r/wasn't written as a backfill expression/, fn ->
         Value.validate_ops!(
           [op],
-          "app/migrations/20260813091522.ex",
+          "app/migrations/20260813091522000.ex",
           module,
           generated(module, [])
         )
@@ -810,13 +810,13 @@ defmodule Hologram.Migration.ValueTest do
       end
       """
 
-      other = compile_migration("20260813091522", body)
-      owner = compile_migration("20260813091523", body)
+      other = compile_migration("20260813091522000", body)
+      owner = compile_migration("20260813091523000", body)
 
       assert_raise Hologram.CompileError, ~r/wasn't written as a backfill expression/, fn ->
         Value.validate_ops!(
           [function_op(other)],
-          "app/migrations/20260813091523.ex",
+          "app/migrations/20260813091523000.ex",
           owner,
           generated(owner)
         )
@@ -824,7 +824,7 @@ defmodule Hologram.Migration.ValueTest do
 
       assert Value.validate_ops!(
                [function_op(owner)],
-               "app/migrations/20260813091523.ex",
+               "app/migrations/20260813091523000.ex",
                owner,
                generated(owner)
              ) == :ok
@@ -832,7 +832,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a function term whose arguments differ from the value's" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         def __backfill_0__(id), do: id
 
         update_entity_type MyApp.Trip do
@@ -846,7 +846,7 @@ defmodule Hologram.Migration.ValueTest do
       assert_raise Hologram.CompileError, ~r/wasn't written as a backfill expression/, fn ->
         Value.validate_ops!(
           [%{op | opts: [backfill: value]}],
-          "app/migrations/20260813091522.ex",
+          "app/migrations/20260813091522000.ex",
           module,
           generated(module, [:id])
         )
@@ -855,13 +855,13 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a function nested inside another word" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
         """)
 
-      path = "app/migrations/20260813091522.ex"
+      path = "app/migrations/20260813091522000.ex"
       root = function_op(module)
       term = root.opts[:backfill].term
 
@@ -888,7 +888,7 @@ defmodule Hologram.Migration.ValueTest do
         %{op: :delete_attribute, name: :a, line: 6}
       ]
 
-      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
     test "refuses a term lowering can't produce, in an op's options" do
@@ -897,7 +897,7 @@ defmodule Hologram.Migration.ValueTest do
 
       error =
         assert_raise Hologram.CompileError, fn ->
-          Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+          Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
         end
 
       assert error.line == 3
@@ -909,7 +909,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [%{op: :update_attribute, changes: [backfill: value], line: 3}]
 
       assert_raise Hologram.CompileError, fn ->
-        Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+        Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
       end
     end
 
@@ -918,7 +918,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [%{op: :add_relationship, opts: %{optional: true, backfill: value}, line: 3}]
 
       assert_raise Hologram.CompileError, fn ->
-        Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+        Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
       end
     end
 
@@ -927,14 +927,14 @@ defmodule Hologram.Migration.ValueTest do
       ops = [%{op: :add_attribute, opts: [backfill: "ok", backfill: value], line: 3}]
 
       assert_raise Hologram.CompileError, fn ->
-        Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+        Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
       end
     end
 
     test "passes over options that are an improper list" do
       ops = [%{op: :add_attribute, opts: [{:optional, true} | :tail], line: 3}]
 
-      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
     for {label, term} <- [
@@ -961,7 +961,7 @@ defmodule Hologram.Migration.ValueTest do
         ]
 
         assert_raise Hologram.CompileError, fn ->
-          Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+          Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
         end
       end
     end
@@ -970,7 +970,7 @@ defmodule Hologram.Migration.ValueTest do
       value = %Value{term: {:create, [street: {:name, [:street]}, trip_id: {:name, [:id]}]}}
       ops = [%{op: :add_relationship, opts: [backfill: value], line: 3}]
 
-      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
     for {label, value} <- [
@@ -993,7 +993,7 @@ defmodule Hologram.Migration.ValueTest do
         ops = [%{op: :add_relationship, opts: [backfill: unquote(Macro.escape(value))], line: 3}]
 
         assert_raise Hologram.CompileError, fn ->
-          Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+          Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
         end
       end
     end
@@ -1008,7 +1008,7 @@ defmodule Hologram.Migration.ValueTest do
 
       error =
         assert_raise Hologram.CompileError, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
 
       assert error.message =~ "wasn't written as a backfill expression"
@@ -1023,7 +1023,7 @@ defmodule Hologram.Migration.ValueTest do
         %{op: :delete_entity_type, entity_type: MyApp.Trip, opts: [old_clients_get: []], line: 5}
       ]
 
-      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
     for {label, term} <- [
@@ -1046,7 +1046,7 @@ defmodule Hologram.Migration.ValueTest do
 
         error =
           assert_raise Hologram.CompileError, fn ->
-            Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+            Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
           end
 
         assert error.line == 3
@@ -1071,7 +1071,7 @@ defmodule Hologram.Migration.ValueTest do
       ]
 
       assert_raise Hologram.CompileError, ~r/of the MyApp.Journey this file creates/, fn ->
-        Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+        Value.validate_ops!(ops, "app/migrations/20260813091522000.ex")
       end
     end
 
@@ -1088,7 +1088,7 @@ defmodule Hologram.Migration.ValueTest do
         }
       ]
 
-      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
   end
 
@@ -1181,7 +1181,7 @@ defmodule Hologram.Migration.ValueTest do
       """
 
       [op] =
-        "20260813091522"
+        "20260813091522000"
         |> compile_migration(body)
         |> then(& &1.__hologram_migration__().ops)
 
@@ -1203,7 +1203,7 @@ defmodule Hologram.Migration.ValueTest do
       """
 
       [op] =
-        "20260813091522"
+        "20260813091522000"
         |> compile_migration(body)
         |> then(& &1.__hologram_migration__().ops)
 
@@ -1217,7 +1217,7 @@ defmodule Hologram.Migration.ValueTest do
       end
       """
 
-      module = compile_migration("20260813091522", body)
+      module = compile_migration("20260813091522000", body)
       [op] = module.__hologram_migration__().ops
 
       assert Atom.to_string(op.opts[:backfill]) == "#{module}.Tier"
@@ -1445,7 +1445,7 @@ defmodule Hologram.Migration.ValueTest do
 
       error =
         assert_raise Hologram.CompileError, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
 
       error.message
@@ -1571,7 +1571,7 @@ defmodule Hologram.Migration.ValueTest do
       end
       """
 
-      module = compile_migration("20260813091522", body)
+      module = compile_migration("20260813091522000", body)
       [op] = module.__hologram_migration__().ops
 
       assert %Value{term: {:function, ^module, :__backfill_0__, [:street]}} = op.opts[:backfill]
@@ -1585,7 +1585,7 @@ defmodule Hologram.Migration.ValueTest do
     defp compiled_refusal(body) do
       error =
         assert_raise Hologram.CompileError, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
 
       error.message
@@ -1642,7 +1642,7 @@ defmodule Hologram.Migration.ValueTest do
       @fallback "b"
       """
 
-      [op] = compile_migration("20260813091522", body).__hologram_migration__().ops
+      [op] = compile_migration("20260813091522000", body).__hologram_migration__().ops
 
       assert %Value{term: {:coalesce, [{:name, [:title]}, {:value, "a"}]}} = op.opts[:backfill]
     end
@@ -1673,7 +1673,7 @@ defmodule Hologram.Migration.ValueTest do
       end
       """
 
-      [op] = compile_migration("20260813091522", body).__hologram_migration__().ops
+      [op] = compile_migration("20260813091522000", body).__hologram_migration__().ops
 
       assert %Value{term: {:count, {:referencing, MyApp.Stop, :trip}}} = op.opts[:backfill]
     end
@@ -1712,7 +1712,7 @@ defmodule Hologram.Migration.ValueTest do
     test "accepts a function inside a pin binding an argument's name" do
       module =
         compile_migration(
-          "20260813091522",
+          "20260813091522000",
           op_with(
             ~s|fn title -> coalesce(title, ^Enum.map_join(["F"], fn title -> title end)) end|,
             ""
@@ -1736,7 +1736,7 @@ defmodule Hologram.Migration.ValueTest do
       body =
         ~S|fn title -> coalesce(title, ^to_string(match?({title, _} when is_binary(title), {"a", 1}))) end|
 
-      module = compile_migration("20260813091522", op_with(body, ""))
+      module = compile_migration("20260813091522000", op_with(body, ""))
 
       assert [
                %{
@@ -1752,7 +1752,7 @@ defmodule Hologram.Migration.ValueTest do
       body =
         ~S|fn title -> coalesce(title, ^(for <<title, _rest <- "ab">>, into: "", do: <<title>>)) end|
 
-      module = compile_migration("20260813091522", op_with(body, ""))
+      module = compile_migration("20260813091522000", op_with(body, ""))
 
       assert [%{opts: [backfill: %Value{term: {:coalesce, [{:name, [:title]}, {:value, "a"}]}}]}] =
                module.__hologram_migration__().ops
@@ -1762,7 +1762,7 @@ defmodule Hologram.Migration.ValueTest do
       body =
         ~S|fn title -> coalesce(title, ^to_string(Kernel.match?({title, _} when is_binary(title), {"a", 1}))) end|
 
-      module = compile_migration("20260813091522", op_with(body, ""))
+      module = compile_migration("20260813091522000", op_with(body, ""))
 
       assert [
                %{
@@ -1777,7 +1777,7 @@ defmodule Hologram.Migration.ValueTest do
     test "accepts a capture inside a pin named like an argument" do
       body = ~S|fn title -> coalesce(title, ^Enum.map_join(["F"], &title/1)) end|
 
-      module = compile_migration("20260813091522", op_with(body, "def title(x), do: x"))
+      module = compile_migration("20260813091522000", op_with(body, "def title(x), do: x"))
 
       assert [%{opts: [backfill: %Value{term: {:coalesce, [{:name, [:title]}, {:value, "F"}]}}]}] =
                module.__hologram_migration__().ops
@@ -1793,7 +1793,7 @@ defmodule Hologram.Migration.ValueTest do
     test "accepts a pin piping into a function named like an argument" do
       body = ~S[fn title -> coalesce(title, ^("F" |> title)) end]
 
-      module = compile_migration("20260813091522", op_with(body, "def title(x), do: x"))
+      module = compile_migration("20260813091522000", op_with(body, "def title(x), do: x"))
 
       assert [%{opts: [backfill: %Value{term: {:coalesce, [_title, {:value, "F"}]}}]}] =
                module.__hologram_migration__().ops
@@ -1866,7 +1866,7 @@ defmodule Hologram.Migration.ValueTest do
           ] do
         body = "fn title -> coalesce(title, ^inspect(#{quoted})) end"
 
-        module = compile_migration("20260813091522", op_with(body, attributes))
+        module = compile_migration("20260813091522000", op_with(body, attributes))
 
         assert [%{opts: [backfill: %Value{term: {:coalesce, [_title, {:value, value}]}}]}] =
                  module.__hologram_migration__().ops
@@ -1879,7 +1879,7 @@ defmodule Hologram.Migration.ValueTest do
       for call <- ["destructure", "Kernel.destructure"] do
         body = ~s|fn title -> coalesce(title, ^(#{call}([title], ["a"]); title)) end|
 
-        module = compile_migration("20260813091522", op_with(body, ""))
+        module = compile_migration("20260813091522000", op_with(body, ""))
 
         assert [
                  %{
@@ -1922,7 +1922,7 @@ defmodule Hologram.Migration.ValueTest do
       end
       """
 
-      [op] = compile_migration("20260813091522", body).__hologram_migration__().ops
+      [op] = compile_migration("20260813091522000", body).__hologram_migration__().ops
 
       assert %Value{term: {:coalesce, [{:name, [:title]}, {:value, "Untitled"}]}} =
                op.opts[:backfill]
@@ -1979,7 +1979,7 @@ defmodule Hologram.Migration.ValueTest do
     test "accepts a body reading one argument twice" do
       module =
         compile_migration(
-          "20260813091522",
+          "20260813091522000",
           op_with("fn title -> coalesce(title, title) end", "")
         )
 
@@ -2255,7 +2255,7 @@ defmodule Hologram.Migration.ValueTest do
     test "treats a word the file imports as Elixir" do
       module =
         compile_migration(
-          "20260813091522",
+          "20260813091522000",
           op_with("fn title -> count(title) end", "import Enum, only: [count: 1]")
         )
 
@@ -2306,7 +2306,7 @@ defmodule Hologram.Migration.ValueTest do
       defp coalesce(left, right), do: left || right
       """
 
-      module = compile_migration("20260813091522", body)
+      module = compile_migration("20260813091522000", body)
 
       assert module.__backfill_0__(nil) == "a"
       assert module.__backfill_0__("x") == "x"
@@ -2321,7 +2321,7 @@ defmodule Hologram.Migration.ValueTest do
       def coalesce(left, right), do: left || right
       """
 
-      [op] = compile_migration("20260813091522", body).__hologram_migration__().ops
+      [op] = compile_migration("20260813091522000", body).__hologram_migration__().ops
 
       assert %Value{term: {:coalesce, [{:name, [:title]}, {:value, "x"}]}} = op.opts[:backfill]
     end
@@ -2345,7 +2345,7 @@ defmodule Hologram.Migration.ValueTest do
   end
 
   describe "read_fn/2 and choose_fn!/2, an Elixir body" do
-    defp compiled(body), do: compile_migration("20260813091522", body)
+    defp compiled(body), do: compile_migration("20260813091522000", body)
 
     defp elixir_op(expression, extra \\ "") do
       module =

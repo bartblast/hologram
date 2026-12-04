@@ -283,7 +283,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
         %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
         %{op: :add_role, entity_type: MyApp.Task, name: :editor, opts: [], line: 5},
@@ -530,7 +530,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch: scratch
     } do
       add_slug =
-        migration("20260813091523", [
+        migration("20260813091523000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -574,7 +574,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch_opts: scratch_opts
     } do
       add_slug =
-        migration("20260813091523", [
+        migration("20260813091523000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -586,7 +586,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         ])
 
       make_unique =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -667,8 +667,8 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     @invalid_slug_msg ~s{found 1 duplicate key in "my_app_task" over ("slug") - the unique index over it is not built yet, and a type change on the table rebuilds it - update the rows}
 
     @drop_unique_slug %{
-      version: "20260813091525",
-      path: "app/migrations/20260813091525.ex",
+      version: "20260813091525000",
+      path: "app/migrations/20260813091525000.ex",
       ops: [
         %{
           op: :update_attribute,
@@ -681,8 +681,8 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     }
 
     @update_amount_type %{
-      version: "20260813091525",
-      path: "app/migrations/20260813091525.ex",
+      version: "20260813091525000",
+      path: "app/migrations/20260813091525000.ex",
       ops: [
         %{
           op: :update_attribute,
@@ -699,8 +699,8 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     @created_slug_msg ~s{the backfill of column "task_id" on table "my_app_user" creates rows in "my_app_task" that would make 1 key repeat over ("slug") - fix the data or the backfill, or drop the unique declaration before the op}
 
     @swap_unique %{
-      version: "20260813091527",
-      path: "app/migrations/20260813091527.ex",
+      version: "20260813091527000",
+      path: "app/migrations/20260813091527000.ex",
       ops: [
         %{
           op: :update_attribute,
@@ -723,7 +723,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       # A unique column added to a table that predates the file, so its index builds
       # concurrently, after the file commits.
       add_slug =
-        migration("20260813091523", [
+        migration("20260813091523000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -793,7 +793,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch: scratch
     } do
       rename =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}
         ])
 
@@ -816,7 +816,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch: scratch
     } do
       drop =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -845,7 +845,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch: scratch
     } do
       drop =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -878,7 +878,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     test "boots on the first try when a pending file drops a missing index whose key repeats",
          %{chain: chain, model: model, scratch: scratch} do
       drop =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -907,7 +907,9 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "whose key repeats",
          %{chain: chain, model: model, scratch: scratch} do
       delete =
-        migration("20260813091524", [%{op: :delete_entity_type, entity_type: MyApp.Task, line: 3}])
+        migration("20260813091524000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
 
       post_model = Model.fold(model, delete.ops)
 
@@ -927,7 +929,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "boots once the key no longer repeats",
          %{chain: chain, model: model, scratch: scratch} do
       rename =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}
         ])
 
@@ -949,7 +951,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
         # A rename leaves the rows as they are, so the pending file applied, and the failed
         # build it renamed holds the new name.
-        assert "20260813091524" in applied_versions()
+        assert "20260813091524000" in applied_versions()
         assert index_validity(handle_index) == false
 
         assert_error RuntimeError, expected_msg, fn ->
@@ -974,7 +976,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       update =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -995,7 +997,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       delete_value =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :delete_enum_value,
             entity_type: MyApp.Task,
@@ -1016,7 +1018,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch: scratch
     } do
       update =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1035,7 +1037,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(chain, [update]), Model.fold(model, update.ops), @context)
         end
 
-        refute "20260813091524" in applied_versions()
+        refute "20260813091524000" in applied_versions()
       end)
     end
 
@@ -1053,7 +1055,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       fill =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1070,7 +1072,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "checking writes",
          %{chain: chain, model: model, scratch: scratch} do
       add =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -1093,7 +1095,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch: scratch
     } do
       fills =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -1137,7 +1139,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       update =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1147,7 +1149,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           }
         ])
 
-      drop_unique = migration("20260813091526", @drop_unique_slug.ops)
+      drop_unique = migration("20260813091526000", @drop_unique_slug.ops)
       pending = [update, drop_unique]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
@@ -1170,7 +1172,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       scratch: scratch
     } do
       update =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1189,7 +1191,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(chain, [update]), Model.fold(model, update.ops), @context)
         end
 
-        refute "20260813091524" in applied_versions()
+        refute "20260813091524000" in applied_versions()
       end)
     end
 
@@ -1203,7 +1205,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       fill =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1213,7 +1215,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           }
         ])
 
-      drop_unique = migration("20260813091526", @drop_unique_slug.ops)
+      drop_unique = migration("20260813091526000", @drop_unique_slug.ops)
       pending = [fill, drop_unique]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
@@ -1244,7 +1246,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
-      pending = [@update_amount_type, migration("20260813091526", @drop_unique_slug.ops)]
+      pending = [@update_amount_type, migration("20260813091526000", @drop_unique_slug.ops)]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1281,7 +1283,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       pending = [
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :delete_enum_value,
             entity_type: MyApp.Task,
@@ -1290,10 +1292,12 @@ defmodule Hologram.Migration.IndexRecoveryTest do
             line: 3
           }
         ]),
-        migration("20260813091526", [
+        migration("20260813091526000", [
           %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3}
         ]),
-        migration("20260813091527", [%{op: :delete_entity_type, entity_type: MyApp.Job, line: 3}])
+        migration("20260813091527000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Job, line: 3}
+        ])
       ]
 
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
@@ -1316,7 +1320,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "index whose key repeats, past a type change on its column",
          %{chain: chain, model: model, scratch: scratch} do
       update =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1352,7 +1356,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       fill =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1362,7 +1366,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           }
         ])
 
-      pending = [fill, migration("20260813091526", @drop_unique_slug.ops)]
+      pending = [fill, migration("20260813091526000", @drop_unique_slug.ops)]
 
       assert_boots_past_checking_index(scratch, extra_chain, extra_model, pending)
     end
@@ -1371,7 +1375,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "checking writes, past a required attribute added to its table",
          %{chain: chain, model: model, scratch: scratch} do
       add =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -1393,7 +1397,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       swap =
-        migration("20260813091526", [
+        migration("20260813091526000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1432,14 +1436,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         scratch,
         chain,
         model,
-        computed_copy("20260813091524")
+        computed_copy("20260813091524000")
       )
     end
 
     test "boots on the first try when a later pending file drops an invalid index still " <>
            "checking writes, past a computed fill on its table",
          %{chain: chain, model: model, scratch: scratch} do
-      pending = [computed_copy("20260813091524"), @drop_unique_slug]
+      pending = [computed_copy("20260813091524000"), @drop_unique_slug]
 
       assert_boots_past_checking_index(scratch, chain, model, pending)
 
@@ -1465,7 +1469,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       swap =
-        migration("20260813091527", [
+        migration("20260813091527000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1482,7 +1486,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           }
         ])
 
-      pending = [@update_amount_type, computed_copy("20260813091526"), swap]
+      pending = [@update_amount_type, computed_copy("20260813091526000"), swap]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1494,7 +1498,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        refute "20260813091525" in applied_versions()
+        refute "20260813091525000" in applied_versions()
         assert index_validity(@slug_index) == false
       end)
     end
@@ -1507,7 +1511,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       constant_add =
-        migration("20260813091526", [
+        migration("20260813091526000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -1519,7 +1523,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         ])
 
       swap =
-        migration("20260813091527", [
+        migration("20260813091527000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1548,7 +1552,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        refute "20260813091525" in applied_versions()
+        refute "20260813091525000" in applied_versions()
         assert index_validity(@slug_index) == false
       end)
     end
@@ -1563,7 +1567,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         scratch,
         extra_chain,
         extra_model,
-        migration("20260813091526", [
+        migration("20260813091526000", [
           extract(MyApp.User, :task, MyApp.Task, slug: {:value, "made"})
         ])
       )
@@ -1578,14 +1582,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         scratch,
         extra_chain,
         extra_model,
-        migration("20260813091526", copy_of_tasks_ops())
+        migration("20260813091526000", copy_of_tasks_ops())
       )
     end
 
     test "refuses a pending create backfill reading the table of an invalid index still " <>
            "checking writes",
          %{chain: chain, model: model, scratch: scratch} do
-      pending = migration("20260813091524", copy_of_tasks_ops())
+      pending = migration("20260813091524000", copy_of_tasks_ops())
 
       assert_refused_with_checking_index(scratch, chain, model, pending)
     end
@@ -1593,7 +1597,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     test "boots on the first try when a later pending file drops an invalid index still " <>
            "checking writes, past a create backfill reading its table",
          %{chain: chain, model: model, scratch: scratch} do
-      pending = [migration("20260813091524", copy_of_tasks_ops()), @drop_unique_slug]
+      pending = [migration("20260813091524000", copy_of_tasks_ops()), @drop_unique_slug]
 
       assert_boots_past_checking_index(scratch, chain, model, pending)
 
@@ -1608,7 +1612,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {nick_chain, nick_model} = apply_nick(chain, model, scratch)
 
-      pending = [tasks_of_users("20260813091526")]
+      pending = [tasks_of_users("20260813091526000")]
       post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1620,7 +1624,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(nick_chain, pending), post_model, @context)
         end
 
-        refute "20260813091526" in applied_versions()
+        refute "20260813091526000" in applied_versions()
         assert index_validity(@slug_index) == false
         assert count_rows(~s|"my_app_task"|) == 1
 
@@ -1636,8 +1640,8 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {nick_chain, nick_model} = apply_nick(chain, model, scratch)
 
-      drop_unique = migration("20260813091527", @drop_unique_slug.ops)
-      pending = [tasks_of_users("20260813091526"), drop_unique]
+      drop_unique = migration("20260813091527000", @drop_unique_slug.ops)
+      pending = [tasks_of_users("20260813091526000"), drop_unique]
       post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1662,7 +1666,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
       {nick_chain, nick_model} = apply_nick(extra_chain, extra_model, scratch)
 
-      pending = [tasks_of_users("20260813091526"), @swap_unique]
+      pending = [tasks_of_users("20260813091526000"), @swap_unique]
       post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1674,7 +1678,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(nick_chain, pending), post_model, @context)
         end
 
-        refute "20260813091526" in applied_versions()
+        refute "20260813091526000" in applied_versions()
         assert index_validity(@slug_index) == false
       end)
     end
@@ -1685,7 +1689,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {nick_chain, nick_model} = apply_nick(chain, model, scratch)
 
-      pending = [tasks_of_users("20260813091526")]
+      pending = [tasks_of_users("20260813091526000")]
       post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1699,7 +1703,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(nick_chain, pending), post_model, @context)
         end
 
-        assert "20260813091526" in applied_versions()
+        assert "20260813091526000" in applied_versions()
         assert index_validity(@slug_index) == false
         assert count_rows(~s|"my_app_task" WHERE "slug" = 'new'|) == 1
       end)
@@ -1712,7 +1716,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       pending = [
-        migration("20260813091525", [
+        migration("20260813091525000", [
           extract(MyApp.User, :task, MyApp.Task, amount: {:value, "made"})
         ])
       ]
@@ -1730,7 +1734,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        assert "20260813091525" in applied_versions()
+        assert "20260813091525000" in applied_versions()
         assert index_validity(@slug_index) == false
         assert count_rows(~s|"my_app_task" WHERE "amount" = 'made'|) == 2
       end)
@@ -1741,7 +1745,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "index still checking writes",
          %{chain: chain, model: model, scratch: scratch} do
       labels =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{op: :create_entity_type, entity_type: MyApp.Label, line: 3},
           %{
             op: :add_attribute,
@@ -1755,7 +1759,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         ])
 
       tighten =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_relationship,
             entity_type: MyApp.Task,
@@ -1790,7 +1794,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(tighten_chain, tighten_model, @context)
         end
 
-        assert "20260813091525" in applied_versions()
+        assert "20260813091525000" in applied_versions()
         assert count_rows(~s|"my_app_label"|) == 3
       end)
     end
@@ -1801,7 +1805,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
-      pending = [labels_of_amounts("20260813091525")]
+      pending = [labels_of_amounts("20260813091525000")]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1816,7 +1820,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        assert "20260813091525" in applied_versions()
+        assert "20260813091525000" in applied_versions()
         assert count_rows(~s|"my_app_label"|) == 1
         assert count_rows(~s|"my_app_task" WHERE "label_id" IS NULL|) == 2
       end)
@@ -1828,7 +1832,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
-      pending = labels_of_amounts("20260813091525")
+      pending = labels_of_amounts("20260813091525000")
       pending_chain = Enum.concat(extra_chain, [pending])
       post_model = Model.fold(extra_model, pending.ops)
 
@@ -1848,8 +1852,8 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
-      drop_unique = migration("20260813091526", @drop_unique_slug.ops)
-      pending = [labels_of_amounts("20260813091525"), drop_unique]
+      drop_unique = migration("20260813091526000", @drop_unique_slug.ops)
+      pending = [labels_of_amounts("20260813091525000"), drop_unique]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1877,7 +1881,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
-      pending = [labels_of_amounts("20260813091525")]
+      pending = [labels_of_amounts("20260813091525000")]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1891,7 +1895,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        refute "20260813091525" in applied_versions()
+        refute "20260813091525000" in applied_versions()
       end)
     end
 
@@ -1902,7 +1906,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       rename =
-        migration("20260813091526", [
+        migration("20260813091526000", [
           %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}
         ])
 
@@ -1918,7 +1922,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        refute "20260813091525" in applied_versions()
+        refute "20260813091525000" in applied_versions()
         assert index_validity(@slug_index) == false
       end)
     end
@@ -1932,7 +1936,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       update_both =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1950,7 +1954,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         ])
 
       make_unique =
-        migration("20260813091527", [
+        migration("20260813091527000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1960,7 +1964,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           }
         ])
 
-      pending = [update_both, migration("20260813091526", @drop_unique_slug.ops), make_unique]
+      pending = [update_both, migration("20260813091526000", @drop_unique_slug.ops), make_unique]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
       route(scratch, fn ->
@@ -1972,7 +1976,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        refute "20260813091525" in applied_versions()
+        refute "20260813091525000" in applied_versions()
         assert index_validity(@slug_index) == false
       end)
     end
@@ -1984,7 +1988,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "when later pending files drop the index and bring a unique index back",
          %{chain: chain, model: model, scratch: scratch} do
       update =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -1995,7 +1999,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         ])
 
       make_unique =
-        migration("20260813091526", [
+        migration("20260813091526000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -2017,7 +2021,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(chain, pending), post_model, @context)
         end
 
-        refute "20260813091524" in applied_versions()
+        refute "20260813091524000" in applied_versions()
         assert index_validity(@slug_index) == false
       end)
     end
@@ -2028,7 +2032,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "dead, past a type change on its column",
          %{chain: chain, model: model, scratch: scratch} do
       update =
-        migration("20260813091524", [
+        migration("20260813091524000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -2060,7 +2064,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       update =
-        migration("20260813091525", [
+        migration("20260813091525000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -2078,7 +2082,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           }
         ])
 
-      pending = [update, migration("20260813091526", @drop_unique_slug.ops)]
+      pending = [update, migration("20260813091526000", @drop_unique_slug.ops)]
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
       expected_msg =
@@ -2093,7 +2097,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(Enum.concat(extra_chain, pending), post_model, @context)
         end
 
-        refute "20260813091525" in applied_versions()
+        refute "20260813091525000" in applied_versions()
         assert index_validity(@slug_index) == false
       end)
     end
@@ -2107,7 +2111,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
 
       tighten =
-        migration("20260813091526", [
+        migration("20260813091526000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -2117,7 +2121,12 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           }
         ])
 
-      pending = [@update_amount_type, tighten, migration("20260813091527", @drop_unique_slug.ops)]
+      pending = [
+        @update_amount_type,
+        tighten,
+        migration("20260813091527000", @drop_unique_slug.ops)
+      ]
+
       pending_chain = Enum.concat(extra_chain, pending)
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
 
@@ -2133,8 +2142,8 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           run(pending_chain, post_model, @context)
         end
 
-        assert "20260813091525" in applied_versions()
-        refute "20260813091526" in applied_versions()
+        assert "20260813091525000" in applied_versions()
+        refute "20260813091526000" in applied_versions()
         assert index_validity(@slug_index) == :absent
 
         assert_error RuntimeError, expected_msg, fn ->
@@ -2156,7 +2165,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   # Two optional attributes the rows leave NULL, which any type change or enum rebuild takes.
   defp apply_extra_attributes(chain, model, scratch) do
     extra =
-      migration("20260813091524", [
+      migration("20260813091524000", [
         %{
           op: :add_attribute,
           entity_type: MyApp.Task,
@@ -2187,7 +2196,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
   defp apply_nick(chain, model, scratch) do
     nick =
-      migration("20260813091525", [
+      migration("20260813091525000", [
         %{
           op: :add_attribute,
           entity_type: MyApp.User,
@@ -2222,7 +2231,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         run(Enum.concat(chain, pending), post_model, @context)
       end
 
-      refute "20260813091525" in applied_versions()
+      refute "20260813091525000" in applied_versions()
       assert index_validity(@slug_index) == false
     end)
   end

@@ -17,7 +17,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
 
-  @module MyApp.Migrations.V20260813091522
+  @module MyApp.Migrations.V20260813091522000
 
   @timestamp ~U[2026-08-13 09:15:22Z]
 
@@ -43,7 +43,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
     plan
     |> render(module)
-    |> Code.compile_string("app/migrations/20260813091522.ex")
+    |> Code.compile_string("app/migrations/20260813091522000.ex")
 
     module.__hologram_migration__().ops
   end
@@ -104,7 +104,7 @@ defmodule Hologram.Migration.GeneratorTest do
   # The module of the migration written at @timestamp into the given namespace.
   defp written_module(namespace) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    Module.concat(namespace, "V20260813091522")
+    Module.concat(namespace, "V20260813091522000")
   end
 
   describe "generate/4" do
@@ -114,7 +114,7 @@ defmodule Hologram.Migration.GeneratorTest do
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       assert {:ok, path, 0} = generate([], current, @timestamp, opts)
-      assert path == Path.join(opts[:dir], "20260813091522.ex")
+      assert path == Path.join(opts[:dir], "20260813091522000.ex")
 
       expected = """
       create_entity_type MyApp.Task do
@@ -176,7 +176,8 @@ defmodule Hologram.Migration.GeneratorTest do
       end
       """
 
-      migrations = history([{"20260813091521", create_body}, {"20260813091522", rename_body}])
+      migrations =
+        history([{"20260813091521000", create_body}, {"20260813091522000", rename_body}])
 
       current =
         model(%{
@@ -194,10 +195,10 @@ defmodule Hologram.Migration.GeneratorTest do
     test "names the module after the namespace of the newest migration in the directory" do
       opts = opts!("newest_namespace")
       namespace = random_module()
-      newest_path = Path.join(opts[:dir], "20260813091521.ex")
+      newest_path = Path.join(opts[:dir], "20260813091521000.ex")
 
       File.write!(newest_path, """
-      defmodule #{inspect(namespace)}.V20260813091521 do
+      defmodule #{inspect(namespace)}.V20260813091521000 do
         use Hologram.Migration
 
         create_entity_type MyApp.Task
@@ -217,7 +218,7 @@ defmodule Hologram.Migration.GeneratorTest do
       opts = opts!("outside_namespace")
 
       # Compiled as though in another app's app/migrations/ - an umbrella sibling's.
-      migrations = history([{"20260813091521", "create_entity_type MyApp.Task"}])
+      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
 
       assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
@@ -230,7 +231,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Place
 
@@ -321,7 +322,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         migrations =
           history([
-            {"20260813091521",
+            {"20260813091521000",
              """
              create_entity_type MyApp.Place
 
@@ -388,7 +389,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Alpha
            create_entity_type MyApp.Beta
@@ -445,7 +446,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Alpha
            create_entity_type MyApp.Beta
@@ -507,7 +508,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         migrations =
           history([
-            {"20260813091521",
+            {"20260813091521000",
              """
              create_entity_type MyApp.Alpha
              create_entity_type MyApp.Beta
@@ -566,7 +567,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Alpha
            create_entity_type MyApp.Beta
@@ -636,7 +637,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Alpha
            create_entity_type MyApp.Gamma
@@ -709,7 +710,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Zeta
            create_entity_type MyApp.Gamma
@@ -1220,7 +1221,7 @@ defmodule Hologram.Migration.GeneratorTest do
       @tag :database
       test "writes a draft whose answer stands: #{label}" do
         opts = opts!("moves_#{unquote(dir)}")
-        migrations = history([{"20260813091521", Enum.join(unquote(bodies), "\n")}])
+        migrations = history([{"20260813091521000", Enum.join(unquote(bodies), "\n")}])
         current = model(unquote(Macro.escape(current)))
 
         assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
@@ -1275,7 +1276,7 @@ defmodule Hologram.Migration.GeneratorTest do
       @tag :database
       test "writes what old tabs get for moved attributes: #{label}" do
         opts = opts!(unquote(dir))
-        migrations = history([{"20260813091521", unquote(create_trip)}])
+        migrations = history([{"20260813091521000", unquote(create_trip)}])
 
         current =
           model(%{
@@ -1320,7 +1321,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.User
 
@@ -1368,7 +1369,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Task do
              add_attribute :secret, :string, server_only: true
@@ -1516,7 +1517,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         migrations =
           history([
-            {"20260813091521",
+            {"20260813091521000",
              """
              create_entity_type MyApp.Team
              create_entity_type MyApp.User
@@ -1557,7 +1558,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.User
 
@@ -1654,7 +1655,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         migrations =
           history([
-            {"20260813091521",
+            {"20260813091521000",
              """
              create_entity_type MyApp.User
 
@@ -1710,7 +1711,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Account
            create_entity_type MyApp.User
@@ -1739,7 +1740,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Task do
              add_attribute :rating, :integer, optional: true
@@ -1767,7 +1768,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Task do
              add_attribute :status, :enum, values: [:open, :done]
@@ -1794,7 +1795,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Task do
              add_attribute :status, :enum, values: [:draft, :ready]
@@ -1818,7 +1819,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type #{inspect(JobModule1)} do
              add_attribute :error, :string
@@ -1848,7 +1849,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.User do
              add_attribute :name, :string
@@ -1906,7 +1907,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Task do
              add_attribute :name, :string
@@ -1929,7 +1930,7 @@ defmodule Hologram.Migration.GeneratorTest do
       Mix.env(:prod)
 
       opts = opts!("draft_prod_build")
-      migrations = history([{"20260813091521", "create_entity_type MyApp.Task"}])
+      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
@@ -1942,7 +1943,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091521",
+          {"20260813091521000",
            """
            create_entity_type MyApp.Task do
              add_attribute :title, :string
@@ -1994,27 +1995,55 @@ defmodule Hologram.Migration.GeneratorTest do
     end
 
     @tag :database
-    test "bumps the version while a migration holds it" do
-      opts = opts!("bumps_version")
-      migrations = history([{"20260813091522", ""}])
+    test "names the file after the timestamp down to the millisecond" do
+      opts = opts!("names_file")
       current = model(%{MyApp.Task => %{}})
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
-      assert path == Path.join(opts[:dir], "20260813091523.ex")
+      for {timestamp, version} <- [
+            {~U[2026-08-13 09:15:22Z], "20260813091522000"},
+            {~U[2026-08-13 09:15:23.5Z], "20260813091523500"},
+            {~U[2026-08-13 09:15:24.005Z], "20260813091524005"},
+            {~U[2026-08-13 09:15:25.945999Z], "20260813091525945"}
+          ] do
+        assert {:ok, path, 0} = generate([], current, timestamp, opts)
+        assert path == Path.join(opts[:dir], "#{version}.ex")
+      end
     end
 
     @tag :database
-    test "bumps the version while a file holds it" do
+    test "bumps the version by a millisecond while a migration holds it" do
+      opts = opts!("bumps_version")
+      migrations = history([{"20260813091522000", ""}, {"20260813091522001", ""}])
+      current = model(%{MyApp.Task => %{}})
+
+      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+      assert path == Path.join(opts[:dir], "20260813091522002.ex")
+    end
+
+    @tag :database
+    test "bumps the version by a millisecond while a file holds it" do
       opts = opts!("bumps_version_file")
 
       opts[:dir]
-      |> Path.join("20260813091522.ex")
+      |> Path.join("20260813091522000.ex")
       |> File.write!("")
 
       current = model(%{MyApp.Task => %{}})
 
       assert {:ok, path, 0} = generate([], current, @timestamp, opts)
-      assert path == Path.join(opts[:dir], "20260813091523.ex")
+      assert path == Path.join(opts[:dir], "20260813091522001.ex")
+    end
+
+    @tag :database
+    test "bumps the version from the last millisecond into the next second" do
+      opts = opts!("bumps_version_second")
+      migrations = history([{"20261231235959999", ""}])
+      current = model(%{MyApp.Task => %{}})
+
+      assert {:ok, path, 0} =
+               generate(migrations, current, ~U[2026-12-31 23:59:59.999123Z], opts)
+
+      assert path == Path.join(opts[:dir], "20270101000000000.ex")
     end
 
     test "refuses to generate while a draft holds unanswered questions" do
@@ -2022,7 +2051,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       migrations =
         history([
-          {"20260813091522",
+          {"20260813091522000",
            """
            update_entity_type MyApp.Task do
              resolve! :attributes, deleted: [:name], added: [:title]
@@ -2035,7 +2064,7 @@ defmodule Hologram.Migration.GeneratorTest do
       assert {:error, {:unresolved, [{path, op}]}} =
                generate(migrations, current, @timestamp, opts)
 
-      assert path == "app/migrations/20260813091522.ex"
+      assert path == "app/migrations/20260813091522000.ex"
       assert op.kind == :attributes
       assert op.line == 5
       assert File.ls!(opts[:dir]) == []
@@ -2058,7 +2087,9 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       opts = opts!("narrowing")
-      migrations = history([{"20260813091522", create_body}, {"20260813091523", narrow_body}])
+
+      migrations =
+        history([{"20260813091522000", create_body}, {"20260813091523000", narrow_body}])
 
       current =
         model(%{
@@ -2088,7 +2119,7 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       opts = opts!("unverifiable")
-      migrations = history([{"20260813091521", create_body}])
+      migrations = history([{"20260813091521000", create_body}])
 
       current =
         model(%{
@@ -2111,7 +2142,7 @@ defmodule Hologram.Migration.GeneratorTest do
     @tag :database
     test "verifies the written migration at its place in version order" do
       opts = opts!("version_order")
-      migrations = history([{"20270101000000", "create_entity_type MyApp.Task"}])
+      migrations = history([{"20270101000000000", "create_entity_type MyApp.Task"}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
 
       # The written file sorts before the existing one, so its change to MyApp.Task replays
@@ -3760,7 +3791,7 @@ defmodule Hologram.Migration.GeneratorTest do
           }
         })
 
-      Code.compile_string(answered, "app/migrations/20260813091522.ex")
+      Code.compile_string(answered, "app/migrations/20260813091522000.ex")
 
       ops = module.__hologram_migration__().ops
 
@@ -4102,7 +4133,7 @@ defmodule Hologram.Migration.GeneratorTest do
         |> String.replace(inspect(@module), inspect(module))
         |> String.replace(~r/resolve! :roles, deleted: \[MyApp[^\n]*/, global_answer)
         |> String.replace(~r/resolve! :roles, deleted: \[:editor[^\n]*/, entity_answer)
-        |> Code.compile_string("app/migrations/20260813091522.ex")
+        |> Code.compile_string("app/migrations/20260813091522000.ex")
 
         assert Model.fold(replayed, module.__hologram_migration__().ops) == current
       end

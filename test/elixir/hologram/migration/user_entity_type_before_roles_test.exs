@@ -98,7 +98,7 @@ defmodule Hologram.Migration.UserEntityTypeBeforeRolesTest do
 
   describe "run/3" do
     test "boots a history that sets a user entity type before any role", %{scratch: scratch} do
-      user_entity_type = migration("20260813091522", @user_entity_type_ops)
+      user_entity_type = migration("20260813091522000", @user_entity_type_ops)
       model = Model.fold(Model.empty(), user_entity_type.ops)
 
       route(scratch, fn ->
@@ -112,7 +112,7 @@ defmodule Hologram.Migration.UserEntityTypeBeforeRolesTest do
     end
 
     test "boots again on the same history", %{scratch: scratch} do
-      user_entity_type = migration("20260813091522", @user_entity_type_ops)
+      user_entity_type = migration("20260813091522000", @user_entity_type_ops)
       model = Model.fold(Model.empty(), user_entity_type.ops)
 
       route(scratch, fn ->
@@ -123,8 +123,8 @@ defmodule Hologram.Migration.UserEntityTypeBeforeRolesTest do
     end
 
     test "adds the first role onto the type and takes a grant of it", %{scratch: scratch} do
-      user_entity_type = migration("20260813091522", @user_entity_type_ops)
-      first_role = migration("20260813142237", @first_role_ops)
+      user_entity_type = migration("20260813091522000", @user_entity_type_ops)
+      first_role = migration("20260813142237000", @first_role_ops)
       first_model = Model.fold(Model.empty(), user_entity_type.ops)
       full_model = Model.fold(first_model, first_role.ops)
 

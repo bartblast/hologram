@@ -76,7 +76,7 @@ defmodule Hologram.Migration.DriftTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
         %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
         %{
@@ -180,7 +180,7 @@ defmodule Hologram.Migration.DriftTest do
            scratch: scratch
          } do
       drop =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{op: :delete_relationship, entity_type: MyApp.Task, name: :author, line: 3}
         ])
 
@@ -230,7 +230,7 @@ defmodule Hologram.Migration.DriftTest do
            scratch: scratch
          } do
       watchers =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{
             op: :add_relationship,
             entity_type: MyApp.Task,
@@ -317,7 +317,7 @@ defmodule Hologram.Migration.DriftTest do
       scratch: scratch
     } do
       newer =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{op: :create_entity_type, entity_type: MyApp.Project, line: 3},
           %{
             op: :add_relationship,
@@ -375,7 +375,7 @@ defmodule Hologram.Migration.DriftTest do
       scratch: scratch
     } do
       code =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -387,7 +387,7 @@ defmodule Hologram.Migration.DriftTest do
         ])
 
       not_unique =
-        migration("20260815091522", [
+        migration("20260815091522000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -421,7 +421,7 @@ defmodule Hologram.Migration.DriftTest do
       scratch: scratch
     } do
       drop =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{op: :delete_relationship, entity_type: MyApp.Task, name: :author, line: 3}
         ])
 

@@ -122,7 +122,11 @@ defmodule Hologram.Migration.Value.LoaderTest do
     model = Model.fold(Model.empty(), @ops)
 
     :ok =
-      run([%{version: "20260813091522", path: "app/migrations/x.ex", ops: @ops}], model, @context)
+      run(
+        [%{version: "20260813091522000", path: "app/migrations/x.ex", ops: @ops}],
+        model,
+        @context
+      )
 
     Mapper.derive_from_model!(model)
   end

@@ -3822,27 +3822,27 @@ defmodule Hologram.Sync.LensTest do
             %{op: :create_entity_type, entity_type: Module39},
             %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
         %{
           ops: [%{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}],
-          version: "20260102000000"
+          version: "20260102000000000"
         },
         %{
           ops: [%{op: :rename_attribute, entity_type: Module39, from: :score, to: :points}],
-          version: "20260103000000"
+          version: "20260103000000000"
         },
         %{
           ops: [%{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}],
-          version: "20260104000000"
+          version: "20260104000000000"
         }
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1",
-        "20260104000000" => "h2"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1",
+        "20260104000000000" => "h2"
       }
 
       overrides
@@ -3874,7 +3874,7 @@ defmodule Hologram.Sync.LensTest do
             %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []},
             %{op: :add_attribute, entity_type: Module39, name: :score, type: :integer, opts: []}
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
         %{
           ops: [
@@ -3882,7 +3882,7 @@ defmodule Hologram.Sync.LensTest do
             %{op: :rename_attribute, entity_type: Module39, from: :score, to: :points},
             %{op: :rename_attribute, entity_type: Module39, from: :tmp, to: :score}
           ],
-          version: "20260102000000"
+          version: "20260102000000000"
         },
         %{
           ops: [
@@ -3894,14 +3894,14 @@ defmodule Hologram.Sync.LensTest do
               opts: [optional: true]
             }
           ],
-          version: "20260103000000"
+          version: "20260103000000000"
         }
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h1",
-        "20260103000000" => "h3"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h1",
+        "20260103000000000" => "h3"
       }
 
       assert for_digest("h1", history(recorded, migrations), @entity_types) == :error
@@ -3929,16 +3929,16 @@ defmodule Hologram.Sync.LensTest do
               opts: [values: [:draft, :done]]
             }
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
-        %{ops: [reorder], version: "20260102000000"},
-        %{ops: [%{reorder | values: [:draft, :done]}], version: "20260103000000"}
+        %{ops: [reorder], version: "20260102000000000"},
+        %{ops: [%{reorder | values: [:draft, :done]}], version: "20260103000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1"
       }
 
       assert {:ok, lens} = for_digest("h1", history(recorded, migrations), @entity_types)
@@ -3979,18 +3979,18 @@ defmodule Hologram.Sync.LensTest do
       migrations = [
         %{
           ops: [%{op: :create_entity_type, entity_type: Module39}, kind],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
-        %{ops: [add_value], version: "20260102000000"},
-        %{ops: [delete_value], version: "20260103000000"},
-        %{ops: [add_value], version: "20260104000000"}
+        %{ops: [add_value], version: "20260102000000000"},
+        %{ops: [delete_value], version: "20260103000000000"},
+        %{ops: [add_value], version: "20260104000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1",
-        "20260104000000" => "h2"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1",
+        "20260104000000000" => "h2"
       }
 
       assert {:ok, lens} = for_digest("h1", history(recorded, migrations), @entity_types)
@@ -4004,17 +4004,17 @@ defmodule Hologram.Sync.LensTest do
       delete = %{op: :delete_entity_type, entity_type: Module39, opts: [old_clients_get: []]}
 
       migrations = [
-        %{ops: [create], version: "20260101000000"},
-        %{ops: [delete], version: "20260102000000"},
-        %{ops: [create], version: "20260103000000"},
-        %{ops: [delete], version: "20260104000000"}
+        %{ops: [create], version: "20260101000000000"},
+        %{ops: [delete], version: "20260102000000000"},
+        %{ops: [create], version: "20260103000000000"},
+        %{ops: [delete], version: "20260104000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1",
-        "20260104000000" => "h2"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1",
+        "20260104000000000" => "h2"
       }
 
       # Both points have the type deleted after them.
@@ -4025,7 +4025,7 @@ defmodule Hologram.Sync.LensTest do
 
       assert for_digest(
                "h1",
-               history(Map.delete(recorded, "20260104000000"), kept),
+               history(Map.delete(recorded, "20260104000000000"), kept),
                @entity_types
              ) ==
                :error
@@ -4046,11 +4046,11 @@ defmodule Hologram.Sync.LensTest do
               opts: [optional: true]
             }
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
         %{
           ops: [%{op: :delete_attribute, entity_type: Module39, name: :points}],
-          version: "20260102000000"
+          version: "20260102000000000"
         },
         %{
           ops: [
@@ -4062,14 +4062,14 @@ defmodule Hologram.Sync.LensTest do
               opts: [optional: true]
             }
           ],
-          version: "20260103000000"
+          version: "20260103000000000"
         }
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1"
       }
 
       assert for_digest("h1", history(recorded, readding), @entity_types) == :error
@@ -4088,7 +4088,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "serves nothing from a point before a recorded version the release lacks" do
       %{migrations: migrations, recorded: recorded} = history()
-      lacking = history(Map.put(recorded, "20260105000000", "h3"), migrations)
+      lacking = history(Map.put(recorded, "20260105000000000", "h3"), migrations)
 
       assert for_digest("h1", lacking, @entity_types) == :error
     end
@@ -4097,7 +4097,7 @@ defmodule Hologram.Sync.LensTest do
     # isn't what it read.
     test "serves nothing from a point after a recorded version the release lacks" do
       %{migrations: migrations, recorded: recorded} = history()
-      lacking = history(Map.put(recorded, "20260101120000", "h0"), migrations)
+      lacking = history(Map.put(recorded, "20260101120000000", "h0"), migrations)
 
       assert for_digest("h2", lacking, @entity_types) == :error
     end
@@ -4113,8 +4113,8 @@ defmodule Hologram.Sync.LensTest do
         end)
         |> Map.new(fn {version, model} -> {version, Model.digest(model)} end)
 
-      removed = Map.put(recorded, "20251231000000", "h0")
-      first_digest = recorded["20260101000000"]
+      removed = Map.put(recorded, "20251231000000000", "h0")
+      first_digest = recorded["20260101000000000"]
 
       assert {:ok, lens} = for_digest(first_digest, history(removed, migrations), @entity_types)
       assert old_attribute(lens, Module39, :score) == :points
@@ -4128,12 +4128,12 @@ defmodule Hologram.Sync.LensTest do
           %{op: :create_entity_type, entity_type: Module39},
           %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
         ],
-        version: "20260101000000"
+        version: "20260101000000000"
       }
 
       late = %{
         ops: [%{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}],
-        version: "20260102000000"
+        version: "20260102000000000"
       }
 
       added = %{
@@ -4146,7 +4146,7 @@ defmodule Hologram.Sync.LensTest do
             opts: [optional: true]
           }
         ],
-        version: "20260103000000"
+        version: "20260103000000000"
       }
 
       built_at =
@@ -4213,7 +4213,7 @@ defmodule Hologram.Sync.LensTest do
         }
       ]
 
-      deleting = List.replace_at(migrations, 3, %{ops: ops, version: "20260104000000"})
+      deleting = List.replace_at(migrations, 3, %{ops: ops, version: "20260104000000000"})
 
       assert {:ok, lens} = for_digest("h1", history(recorded, deleting), @entity_types)
 
@@ -4231,7 +4231,7 @@ defmodule Hologram.Sync.LensTest do
       deleting =
         List.replace_at(migrations, 3, %{
           ops: [%{op: :delete_attribute, entity_type: Module39, name: :points}],
-          version: "20260104000000"
+          version: "20260104000000000"
         })
 
       assert for_digest("h1", history(recorded, deleting), @entity_types) == :error

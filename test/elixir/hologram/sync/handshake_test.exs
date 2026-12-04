@@ -41,8 +41,8 @@ defmodule Hologram.Sync.HandshakeTest do
     })
   end
 
-  @old_version "20260101000000"
-  @current_version "20260201000000"
+  @old_version "20260101000000000"
+  @current_version "20260201000000000"
 
   # A history as the migration table and the release's migrations give it, stood in the history's
   # cache so the handshake reads it without a database: the tab's point creates MyApp.OldTask with

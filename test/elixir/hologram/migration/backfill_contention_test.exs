@@ -29,7 +29,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         create_entity_type(MyApp.Account),
         %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 2},
         create_entity_type(MyApp.Depot),
@@ -127,7 +127,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
   defp start_file(context, ops) do
     %{create: create, first_model: first_model, scratch: scratch} = context
 
-    file = migration("20260813142237", ops)
+    file = migration("20260813142237000", ops)
     post_model = Model.fold(first_model, ops)
 
     Task.async(fn ->
@@ -202,7 +202,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
 
     test "fills it with an Elixir function", %{scratch: scratch} = context do
       module =
-        compile_migration("20260813091599", """
+        compile_migration("20260813091559000", """
         update_entity_type MyApp.Trip do
           update_attribute :title, optional: false, backfill: fn kind -> kind <> "?" end
         end
@@ -815,7 +815,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
 
         {:ok, held} =
           Connection.transaction(fn ->
-            apply_pending([migration("20260813142237", ops)], first_model, @context)
+            apply_pending([migration("20260813142237000", ops)], first_model, @context)
 
             held_modes(tables)
           end)

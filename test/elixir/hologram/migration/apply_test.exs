@@ -84,7 +84,7 @@ defmodule Hologram.Migration.ApplyTest do
 
   setup do
     chain = [
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
@@ -95,7 +95,7 @@ defmodule Hologram.Migration.ApplyTest do
           line: 4
         }
       ]),
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
           op: :add_attribute,
           entity_type: MyApp.Task,
@@ -139,7 +139,7 @@ defmodule Hologram.Migration.ApplyTest do
                ]
 
         assert Enum.map(applied_migration_rows(), fn {version, _applied_at} -> version end) ==
-                 ["20260813091522", "20260813142237"]
+                 ["20260813091522000", "20260813142237000"]
       end)
     end
 
@@ -189,7 +189,7 @@ defmodule Hologram.Migration.ApplyTest do
       scratch: scratch
     } do
       unique =
-        migration("20260814142237", [
+        migration("20260814142237000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,
@@ -220,7 +220,7 @@ defmodule Hologram.Migration.ApplyTest do
     # value a row holds reads back as the same 128-bit number.
     test "keeps the values of an attribute changed from :uuid to :id", %{scratch: scratch} do
       create =
-        migration("20260813091522", [
+        migration("20260813091522000", [
           %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
@@ -233,7 +233,7 @@ defmodule Hologram.Migration.ApplyTest do
         ])
 
       update =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :update_attribute,
             entity_type: MyApp.Task,

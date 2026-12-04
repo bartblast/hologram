@@ -23,12 +23,12 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
   test "returns the steps after a recorded point and keeps the point for the running model" do
     migrations = [
-      %{ops: @create, version: "20260101000000"},
-      %{ops: [@rename], version: "20260102000000"}
+      %{ops: @create, version: "20260101000000000"},
+      %{ops: [@rename], version: "20260102000000000"}
     ]
 
     # Stood in the cache as folding to the running model, as a consistent release's files do.
-    recorded = %{"20260101000000" => "h1", "20260102000000" => Model.digest()}
+    recorded = %{"20260101000000000" => "h1", "20260102000000000" => Model.digest()}
     history = %{History.build(recorded, migrations) | model_digest: Model.digest()}
     :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
 
@@ -37,7 +37,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
     assert {:ok, [{@rename, ^at_point, _renamed, _chunk_model}]} = History.steps_since("h1")
 
     assert {:ok, ^at_point, [[@rename]]} =
-             :persistent_term.get({History, :point, Model.digest(), ["20260101000000"]})
+             :persistent_term.get({History, :point, Model.digest(), ["20260101000000000"]})
   end
 
   test "keeps apart two digests sharing their latest point" do
@@ -52,17 +52,17 @@ defmodule Hologram.Migration.History.StepsSinceTest do
           do: %{op: :rename_attribute, entity_type: Module39, from: from, to: to}
 
     migrations = [
-      %{ops: create, version: "20260101000000"},
-      %{ops: swap, version: "20260102000000"},
-      %{ops: [@rename], version: "20260103000000"}
+      %{ops: create, version: "20260101000000000"},
+      %{ops: swap, version: "20260102000000000"},
+      %{ops: [@rename], version: "20260103000000000"}
     ]
 
     history = %{
       History.build(%{}, migrations)
       | model_digest: Model.digest(),
         positions: %{
-          "h1" => ["20260102000000"],
-          "h2" => ["20260102000000", "20260101000000"]
+          "h1" => ["20260102000000000"],
+          "h2" => ["20260102000000000", "20260101000000000"]
         }
     }
 
@@ -83,7 +83,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
     model = Model.fold(Model.empty(), @create)
 
     Migrator.record_applied(
-      %{version: "20260101000000", ops: @create},
+      %{version: "20260101000000000", ops: @create},
       DateTime.utc_now(),
       "0.5.0",
       model

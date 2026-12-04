@@ -224,7 +224,7 @@ defmodule Hologram.Migration.GrantStoreTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
         %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
         %{op: :add_role, entity_type: MyApp.Task, name: :editor, opts: [], line: 5},
@@ -254,7 +254,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # No delete_role_grants, and none is demanded: the user entity type follows the rename,
       # so the grants still name the very rows they always named.
       renamed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Account, line: 3}
         ])
 
@@ -290,7 +290,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # "MyApp.Video" sorts after "MyApp.Task", where "MyApp.User" sat - so the value is
       # relabeled in place rather than through a rebuild.
       renamed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Video, line: 3}
         ])
 
@@ -318,7 +318,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # :admin sorts before :editor, where :viewer sorted after it - the same position move
       # the entity rename above makes, reached through the store's other enum.
       renamed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :admin, line: 3}
         ])
 
@@ -344,7 +344,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # MyApp.User declaring :editor too keeps the value in the enum, so the rename moves only
       # the grants whose entity_type is MyApp.Task.
       renamed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :add_role, entity_type: MyApp.User, name: :editor, opts: [], line: 3},
           %{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :reviewer, line: 4}
         ])
@@ -372,12 +372,12 @@ defmodule Hologram.Migration.GrantStoreTest do
       scratch: scratch
     } do
       added =
-        migration("20260813120000", [
+        migration("20260813120000000", [
           %{op: :create_role, role: MyApp.Roles.Moderator, opts: [], line: 3}
         ])
 
       renamed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_role, from: MyApp.Roles.Moderator, to: MyApp.Roles.Maintainer, line: 3}
         ])
 
@@ -408,7 +408,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       scratch: scratch
     } do
       swapped =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :swap, line: 3},
           %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :editor, line: 4},
           %{op: :rename_role, entity_type: MyApp.Task, from: :swap, to: :viewer, line: 5}
@@ -440,7 +440,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # "zebra" sorts after "editor", where "viewer" sat - an in-place relabel, which writes
       # no row, so the re-derivation is the first write to meet the repeat.
       renamed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :zebra, line: 3}
         ])
 
@@ -477,7 +477,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       scratch: scratch
     } do
       renamed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :admin, line: 3}
         ])
 
@@ -503,7 +503,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       scratch: scratch
     } do
       moved =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :delete_role_grants, line: 3},
           %{op: :create_entity_type, entity_type: MyApp.Account, line: 4},
           %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 5}
@@ -528,7 +528,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       scratch: scratch
     } do
       removed =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :delete_role_grants, line: 3},
           %{op: :set_user_entity_type, entity_type: nil, line: 4}
         ])
@@ -552,7 +552,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # The same move as above, without saying delete_role_grants() - the destruction is
       # never inferred, because a reviewer reading the file would not see it.
       unsaid =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :create_entity_type, entity_type: MyApp.Account, line: 3},
           %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 4}
         ])

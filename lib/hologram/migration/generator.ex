@@ -46,7 +46,8 @@ defmodule Hologram.Migration.Generator do
 
   An unresolved draft blocks generation - its questions are answered while the change is
   fresh, never stacked behind newer diffs that might change their meaning. The file is
-  named after the given timestamp, bumped by a second while that version is taken.
+  named after the given UTC timestamp down to the millisecond, bumped by a millisecond while
+  that version is taken.
 
   A resolve!-free file is compiled at once, so one the build would refuse never stays
   behind, and finalization is passing shadow verification - the full chain, the fresh
@@ -995,11 +996,19 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
-  # Two generations within one second on one machine would mint the same version - it
-  # bumps until free, so the collision closes where versions are minted rather than by
-  # widening every file name.
+  # Two generations given the same millisecond on one machine would mint the same version - it
+  # bumps until free, so the collision closes where versions are minted. The milliseconds are
+  # taken from the microseconds, since a timestamp of a lower precision formats fewer digits.
   defp next_version(dir, timestamp, migrations) do
-    version = Calendar.strftime(timestamp, "%Y%m%d%H%M%S")
+    {microseconds, _precision} = timestamp.microsecond
+
+    milliseconds =
+      microseconds
+      |> div(1000)
+      |> Integer.to_string()
+      |> String.pad_leading(3, "0")
+
+    version = Calendar.strftime(timestamp, "%Y%m%d%H%M%S") <> milliseconds
 
     taken? =
       Enum.any?(migrations, &(&1.version == version)) or
@@ -1008,7 +1017,7 @@ defmodule Hologram.Migration.Generator do
         |> File.exists?()
 
     if taken? do
-      next_version(dir, DateTime.add(timestamp, 1, :second), migrations)
+      next_version(dir, DateTime.add(timestamp, 1, :millisecond), migrations)
     else
       version
     end

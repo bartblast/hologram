@@ -5,7 +5,7 @@ defmodule Hologram.Migration do
   A migration is a module that uses `Hologram.Migration`, compiled with the app, with
   statement-style migration ops in its body, one per line:
 
-      defmodule MyApp.Migrations.V20260813091500 do
+      defmodule MyApp.Migrations.V20260813091500945 do
         @moduledoc false
 
         use Hologram.Migration
@@ -16,8 +16,10 @@ defmodule Hologram.Migration do
       end
 
   Its file lives in the app's `app/migrations/` directory and is named after its version,
-  14 UTC timestamp digits like `20260813091500.ex`, and the module name ends in `V` followed
-  by the same digits. The build refuses a migration module that breaks any of these.
+  the UTC time it was made at down to the millisecond, as 17 digits like
+  `20260813091500945.ex`, and the module name ends in `V` followed by the same digits. The
+  build refuses a migration module that breaks any of these, or whose digits aren't a real
+  date and time.
 
   The module's `__hologram_migration__/0` returns the version, the file path, the file's text -
   nil when the build couldn't read it as text a database can hold - and the ops as a plain list
@@ -365,8 +367,9 @@ defmodule Hologram.Migration do
   alias Hologram.Query.Expression
   alias Hologram.Runtime.Serializer
 
-  # A migration module's file name is its version - 14 UTC timestamp digits, nothing else.
-  @file_name_regex ~r/^\d{14}\.ex$/
+  # A migration module's file name is its version - 17 digits of a UTC time, nothing else: the
+  # year, month, day, hour, minute, second and millisecond.
+  @file_name_regex ~r/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{3})\.ex$/
 
   # The arguments of each member op that name a field, by position, and the ops whose first
   # argument is a list of field names.
@@ -1506,6 +1509,18 @@ defmodule Hologram.Migration do
     end
   end
 
+  # Whether the given digits of a file name, split into the parts of a date and time, name one
+  # that exists.
+  defp real_time?(digits) do
+    [year, month, day, hour, minute, second, millisecond] = Enum.map(digits, &String.to_integer/1)
+    microsecond = {millisecond * 1000, 3}
+
+    match?(
+      {:ok, _time},
+      NaiveDateTime.new(year, month, day, hour, minute, second, microsecond)
+    )
+  end
+
   # The function an op is compiled into splices in the code an unquote outside a quote returns, so
   # quoted code in what it returns runs there, and an attribute it reads gets the value the module
   # body assigned last. Where whether the function splices is up to its other unquotes, which
@@ -1730,12 +1745,24 @@ defmodule Hologram.Migration do
   end
 
   defp validate_file_name!(abs_file, file) do
-    if not Regex.match?(@file_name_regex, Path.basename(abs_file)) do
-      raise Hologram.CompileError,
-        message:
-          "invalid migration file name #{file} - a migration file is named after its " <>
-            "version: 14 timestamp digits with the \".ex\" extension, e.g. " <>
-            "\"20260813091500.ex\""
+    file_name = Path.basename(abs_file)
+
+    case Regex.run(@file_name_regex, file_name, capture: :all_but_first) do
+      nil ->
+        raise Hologram.CompileError,
+          message:
+            "invalid migration file name #{file} - a migration file is named after its " <>
+              "version: 17 digits of a UTC time down to the millisecond with the \".ex\" " <>
+              "extension, e.g. \"20260813091500945.ex\""
+
+      digits ->
+        if not real_time?(digits) do
+          raise Hologram.CompileError,
+            message:
+              "invalid migration file name #{file} - #{Path.basename(file_name, ".ex")} isn't " <>
+                "a real date and time, and a migration file is named after the UTC time it " <>
+                "was made at"
+        end
     end
   end
 

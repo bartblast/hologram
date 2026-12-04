@@ -62,7 +62,9 @@ defmodule Hologram.Migration.SystemTablesTest do
   # running Hologram has.
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [%{op: :create_entity_type, entity_type: MyApp.Task, line: 3}])
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+      ])
 
     model = Model.fold(Model.empty(), create.ops)
 

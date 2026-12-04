@@ -51,8 +51,8 @@ defmodule Hologram.Mutation.OldModelTest do
   @old_note Hologram.Test.Fixtures.Entity.OldNote
   @old_shared Hologram.Test.Fixtures.Policy.OldShared
   @old_ticket Hologram.Test.Fixtures.Mutation.OldTicket
-  @old_version "20260101000000"
-  @current_version "20260201000000"
+  @old_version "20260101000000000"
+  @current_version "20260201000000000"
 
   setup do
     Lens.reset_cache()

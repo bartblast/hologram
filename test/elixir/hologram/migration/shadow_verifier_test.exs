@@ -16,7 +16,9 @@ defmodule Hologram.Migration.ShadowVerifierTest do
     %{op: :add_attribute, entity_type: MyApp.Task, name: :title, type: :string, opts: [], line: 4}
   ]
 
-  @migrations [%{version: "20260813091522", path: "app/migrations/20260813091522.ex", ops: @ops}]
+  @migrations [
+    %{version: "20260813091522000", path: "app/migrations/20260813091522000.ex", ops: @ops}
+  ]
 
   # A configured name filling the PostgreSQL identifier limit exactly - concatenating the
   # scratch suffix onto it produces 70 bytes, whose first 63 are the name itself. It carries the
@@ -89,7 +91,7 @@ defmodule Hologram.Migration.ShadowVerifierTest do
       ]
 
       migrations = [
-        %{version: "20260813091522", path: "app/migrations/20260813091522.ex", ops: ops}
+        %{version: "20260813091522000", path: "app/migrations/20260813091522000.ex", ops: ops}
       ]
 
       model = Model.fold(Model.empty(), ops)

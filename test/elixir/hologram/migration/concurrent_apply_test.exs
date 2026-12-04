@@ -84,7 +84,7 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
 
   setup do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
@@ -97,7 +97,7 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
       ])
 
     extend =
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
           op: :add_attribute,
           entity_type: MyApp.Task,
@@ -139,8 +139,8 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
         # One row per version, so no file was applied twice - and one marker, so the
         # virgin database was claimed once even though both nodes found it unclaimed.
         assert applied_migration_rows() == [
-                 {"20260813091522", @context.timestamp},
-                 {"20260813142237", @context.timestamp}
+                 {"20260813091522000", @context.timestamp},
+                 {"20260813142237000", @context.timestamp}
                ]
 
         assert marker_count() == 1

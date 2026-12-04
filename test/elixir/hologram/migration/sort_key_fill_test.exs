@@ -54,7 +54,7 @@ defmodule Hologram.Migration.SortKeyFillTest do
     } do
       route(scratch, fn ->
         create =
-          migration("20260813091522", [
+          migration("20260813091522000", [
             %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
             %{
               op: :add_attribute,
@@ -73,7 +73,7 @@ defmodule Hologram.Migration.SortKeyFillTest do
         insert_tasks("priority", [1, 2])
 
         add_title =
-          migration("20260813142237", [
+          migration("20260813142237000", [
             %{
               op: :add_attribute,
               entity_type: MyApp.Task,
@@ -97,7 +97,7 @@ defmodule Hologram.Migration.SortKeyFillTest do
     } do
       route(scratch, fn ->
         create =
-          migration("20260813091522", [
+          migration("20260813091522000", [
             %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
             %{
               op: :add_attribute,
@@ -118,7 +118,7 @@ defmodule Hologram.Migration.SortKeyFillTest do
         long_title = String.duplicate("Zurich ", 10)
 
         add_title =
-          migration("20260813142237", [
+          migration("20260813142237000", [
             %{
               op: :add_attribute,
               entity_type: MyApp.Task,
@@ -142,7 +142,7 @@ defmodule Hologram.Migration.SortKeyFillTest do
     } do
       route(scratch, fn ->
         create =
-          migration("20260813091522", [
+          migration("20260813091522000", [
             %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
             %{
               op: :add_attribute,
@@ -161,7 +161,7 @@ defmodule Hologram.Migration.SortKeyFillTest do
         insert_tasks("code", [10, 9])
 
         cast_code =
-          migration("20260813142237", [
+          migration("20260813142237000", [
             %{
               op: :update_attribute,
               entity_type: MyApp.Task,

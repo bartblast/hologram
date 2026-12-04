@@ -27,17 +27,17 @@ defmodule Hologram.Migration.HistoryTest do
   # third renames it back, so the first and the third record one digest, and the fourth adds `note`.
   defp history do
     migrations = [
-      %{ops: @create, version: "20260101000000"},
-      %{ops: [@to_score], version: "20260102000000"},
-      %{ops: [@to_points], version: "20260103000000"},
-      %{ops: [@add_note], version: "20260104000000"}
+      %{ops: @create, version: "20260101000000000"},
+      %{ops: [@to_score], version: "20260102000000000"},
+      %{ops: [@to_points], version: "20260103000000000"},
+      %{ops: [@add_note], version: "20260104000000000"}
     ]
 
     recorded = %{
-      "20260101000000" => "h1",
-      "20260102000000" => "h2",
-      "20260103000000" => "h1",
-      "20260104000000" => "h4"
+      "20260101000000000" => "h1",
+      "20260102000000000" => "h2",
+      "20260103000000000" => "h1",
+      "20260104000000000" => "h4"
     }
 
     build(recorded, migrations)
@@ -62,8 +62,8 @@ defmodule Hologram.Migration.HistoryTest do
 
       lacking = %{
         history
-        | positions: Map.put(history.positions, "h5", ["20260105000000"]),
-          recorded: Map.put(history.recorded, "20260105000000", "h5")
+        | positions: Map.put(history.positions, "h5", ["20260105000000000"]),
+          recorded: Map.put(history.recorded, "20260105000000000", "h5")
       }
 
       assert steps_since("h5", lacking) == :unknown
@@ -89,11 +89,11 @@ defmodule Hologram.Migration.HistoryTest do
       ]
 
       migrations = [
-        %{ops: @create, version: "20260101000000"},
-        %{ops: file, version: "20260102000000"}
+        %{ops: @create, version: "20260101000000000"},
+        %{ops: file, version: "20260102000000000"}
       ]
 
-      recorded = %{"20260101000000" => "h1", "20260102000000" => "h2"}
+      recorded = %{"20260101000000000" => "h1", "20260102000000000" => "h2"}
 
       first = fold([@create])
       added = fold([@create, Enum.take(file, 1)])
@@ -128,15 +128,15 @@ defmodule Hologram.Migration.HistoryTest do
             do: %{op: :rename_attribute, entity_type: Module39, from: from, to: to}
 
       migrations = [
-        %{ops: create, version: "20260101000000"},
-        %{ops: swap, version: "20260102000000"},
-        %{ops: [@add_note], version: "20260103000000"}
+        %{ops: create, version: "20260101000000000"},
+        %{ops: swap, version: "20260102000000000"},
+        %{ops: [@add_note], version: "20260103000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h1",
-        "20260103000000" => "h3"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h1",
+        "20260103000000000" => "h3"
       }
 
       assert steps_since("h1", build(recorded, migrations)) == :unknown
@@ -156,15 +156,15 @@ defmodule Hologram.Migration.HistoryTest do
       rename = %{op: :rename_attribute, entity_type: Module39, from: :points, to: :total}
 
       migrations = [
-        %{ops: create, version: "20260101000000"},
-        %{ops: rename_back, version: "20260102000000"},
-        %{ops: [rename], version: "20260103000000"}
+        %{ops: create, version: "20260101000000000"},
+        %{ops: rename_back, version: "20260102000000000"},
+        %{ops: [rename], version: "20260103000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h1",
-        "20260103000000" => "h3"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h1",
+        "20260103000000000" => "h3"
       }
 
       assert {:ok, [{^rename, _pre_model, _post_model, _chunk_model}]} =
@@ -175,7 +175,7 @@ defmodule Hologram.Migration.HistoryTest do
     test "answers a digest as unknown when an earlier point of it can't be placed" do
       history = %{
         history()
-        | positions: %{"h1" => ["20260103000000", "20251231000000"]}
+        | positions: %{"h1" => ["20260103000000000", "20251231000000000"]}
       }
 
       assert steps_since("h1", history) == :unknown

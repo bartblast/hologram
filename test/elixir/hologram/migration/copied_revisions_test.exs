@@ -64,7 +64,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
   setup %{scratch: scratch} do
     create =
-      compile_migration("20260813091522", """
+      compile_migration("20260813091522000", """
       create_entity_type MyApp.User do
         add_attribute :name, :string, optional: true
       end
@@ -107,7 +107,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
   # Runs the given migration over the rows there are, and returns stamps from right before and after it.
   defp deploy(%{create: create}, body) do
-    migration = compile_migration("20260813142237", body)
+    migration = compile_migration("20260813142237000", body)
 
     stamp_before = Clock.stamp()
     migrate([create, migration])

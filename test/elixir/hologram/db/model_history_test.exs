@@ -47,8 +47,8 @@ defmodule Hologram.DB.ModelHistoryTest do
   describe "fetch_migrations/0" do
     test "returns the recorded migrations ordered by version" do
       ops = [%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}]
-      later = %{version: "20260813142237", ops: [], source: "later"}
-      earlier = %{version: "20260813091522", ops: ops}
+      later = %{version: "20260813142237000", ops: [], source: "later"}
+      earlier = %{version: "20260813091522000", ops: ops}
 
       Migrator.record_applied(later, ~U[2026-08-13 14:30:00.000000Z], "0.6.0", model())
       Migrator.record_applied(earlier, ~U[2026-08-13 09:30:00.000000Z], "0.5.0", Model.empty())
@@ -60,7 +60,7 @@ defmodule Hologram.DB.ModelHistoryTest do
                  model_digest: Model.digest(Model.empty()),
                  ops: ops,
                  source: nil,
-                 version: "20260813091522"
+                 version: "20260813091522000"
                },
                %{
                  applied_at: ~U[2026-08-13 14:30:00.000000Z],
@@ -68,14 +68,14 @@ defmodule Hologram.DB.ModelHistoryTest do
                  model_digest: Model.digest(model()),
                  ops: [],
                  source: "later",
-                 version: "20260813142237"
+                 version: "20260813142237000"
                }
              ]
     end
 
     test "returns the ops of a compiled migration as it holds them, with a regex as a tuple" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         rename_entity_type Hologram.Test.ModelHistoryGone.Old, Hologram.Test.ModelHistoryGone.New
         delete_entity_type Hologram.Test.ModelHistoryGone.Archive
 
@@ -139,7 +139,7 @@ defmodule Hologram.DB.ModelHistoryTest do
         %{__struct__: Hologram.Test.ModelHistoryMissing, b: [1.0], a: {:x, "y"}}
       ]
 
-      migration = %{version: "20260813091522", ops: ops}
+      migration = %{version: "20260813091522000", ops: ops}
 
       Migrator.record_applied(migration, DateTime.utc_now(), "0.5.0", Model.empty())
 
@@ -272,7 +272,7 @@ defmodule Hologram.DB.ModelHistoryTest do
   describe "key names in the database" do
     test "a recorded model and a recorded migration keep theirs" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         create_entity_type MyApp.Task
         create_role MyApp.Admin
         delete_role_grants()
@@ -327,7 +327,7 @@ defmodule Hologram.DB.ModelHistoryTest do
       %{"t" => "l", "d" => stored_ops} =
         stored_term(
           ~s'SELECT "ops"::text FROM "hologram_system"."migration" WHERE "version" = $1',
-          ["20260813091522"]
+          ["20260813091522000"]
         )
 
       ops_keys =

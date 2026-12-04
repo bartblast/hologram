@@ -38,7 +38,7 @@ defmodule Hologram.Migration.CheckerTest do
       end
       """
 
-      migrations = history([{"20260813091522", contents}])
+      migrations = history([{"20260813091522000", contents}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       assert check!(migrations, current) == :ok
@@ -51,13 +51,13 @@ defmodule Hologram.Migration.CheckerTest do
       end
       """
 
-      migrations = history([{"20260813091522", contents}])
+      migrations = history([{"20260813091522000", contents}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       expected_msg =
         normalize_newlines("""
         the migration draft is not resolved yet:
-          app/migrations/20260813091522.ex:5 - :attributes
+          app/migrations/20260813091522000.ex:5 - :attributes
         Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
         """)
 
@@ -71,7 +71,7 @@ defmodule Hologram.Migration.CheckerTest do
       end
       """
 
-      migrations = history([{"20260813091522", contents}])
+      migrations = history([{"20260813091522000", contents}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       expected_msg =
@@ -98,7 +98,7 @@ defmodule Hologram.Migration.CheckerTest do
       """
 
       migrations =
-        history([{"20260813091522", create_contents}, {"20260813091523", narrow_contents}])
+        history([{"20260813091522000", create_contents}, {"20260813091523000", narrow_contents}])
 
       current =
         model(%{

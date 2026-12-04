@@ -77,10 +77,13 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     ]
 
     history =
-      History.build(%{"20260101000000" => @old_digest, "20260201000000" => Model.digest()}, [
-        %{ops: added, version: "20260101000000"},
-        %{ops: moved, version: "20260201000000"}
-      ])
+      History.build(
+        %{"20260101000000000" => @old_digest, "20260201000000000" => Model.digest()},
+        [
+          %{ops: added, version: "20260101000000000"},
+          %{ops: moved, version: "20260201000000000"}
+        ]
+      )
 
     # The steps and the lens worked out of a history are kept too.
     Lens.reset_cache()

@@ -42,7 +42,7 @@ defmodule Hologram.Migration.Value.FillCheckTest do
   end
 
   defp prepare do
-    migration = %{version: "20260813091522", path: "app/migrations/1.ex", ops: @ops}
+    migration = %{version: "20260813091522000", path: "app/migrations/1.ex", ops: @ops}
 
     assert run([migration], Model.fold(Model.empty(), @ops), @context) == :ok
   end

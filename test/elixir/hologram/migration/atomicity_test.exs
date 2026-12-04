@@ -86,7 +86,7 @@ defmodule Hologram.Migration.AtomicityTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
@@ -135,7 +135,7 @@ defmodule Hologram.Migration.AtomicityTest do
       route(scratch, fn -> insert_task("first", "30") end)
 
       refused =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :rename_attribute, entity_type: MyApp.Task, from: :amount, to: :total, line: 3},
           %{
             op: :update_attribute,
@@ -181,7 +181,7 @@ defmodule Hologram.Migration.AtomicityTest do
                  "updated_at"
                ]
 
-        assert applied_versions() == MapSet.new(["20260813091522"])
+        assert applied_versions() == MapSet.new(["20260813091522000"])
         assert task_rows() == [["first", "10"], [nil, "20"], ["first", "30"]]
       end)
     end
@@ -192,7 +192,7 @@ defmodule Hologram.Migration.AtomicityTest do
       scratch: scratch
     } do
       refused =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -242,7 +242,7 @@ defmodule Hologram.Migration.AtomicityTest do
                  "updated_at"
                ]
 
-        assert applied_versions() == MapSet.new(["20260813091522"])
+        assert applied_versions() == MapSet.new(["20260813091522000"])
         assert task_rows() == [["first", "10"], [nil, "20"]]
       end)
     end
@@ -253,7 +253,7 @@ defmodule Hologram.Migration.AtomicityTest do
       scratch: scratch
     } do
       refused =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :add_attribute,
             entity_type: MyApp.Task,
@@ -302,7 +302,7 @@ defmodule Hologram.Migration.AtomicityTest do
                  "updated_at"
                ]
 
-        assert applied_versions() == MapSet.new(["20260813091522", "20260813142237"])
+        assert applied_versions() == MapSet.new(["20260813091522000", "20260813142237000"])
         assert task_rows() == [["first", "10"], ["second", "20"]]
       end)
     end

@@ -35,7 +35,7 @@ defmodule Hologram.Migration.ExtractTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.User, line: 2},
         attribute(MyApp.User, :nick, :string, optional: true),
         %{op: :create_entity_type, entity_type: MyApp.Trip, line: 3},
@@ -60,7 +60,7 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   defp apply_file(%{create: create, first_model: first_model}, ops) do
-    file = migration("20260813142237", ops)
+    file = migration("20260813142237000", ops)
 
     run([create, file], Model.fold(first_model, file.ops), @context)
   end
@@ -737,10 +737,10 @@ defmodule Hologram.Migration.ExtractTest do
     test "refuses a key another session takes while the file waits for the target",
          %{create: create, first_model: first_model, scratch: scratch, scratch_opts: scratch_opts} do
       unique =
-        migration("20260813100000", [update_attribute(MyApp.User, :nick, unique: true)])
+        migration("20260813100000000", [update_attribute(MyApp.User, :nick, unique: true)])
 
       tighten =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :update_relationship,
             entity_type: MyApp.Trip,
@@ -803,7 +803,7 @@ defmodule Hologram.Migration.ExtractTest do
     test "refuses a key repeating after another session changes a row the backfill reads",
          %{create: create, first_model: first_model, scratch: scratch, scratch_opts: scratch_opts} do
       teams =
-        migration("20260813100000", [
+        migration("20260813100000000", [
           %{op: :create_entity_type, entity_type: MyApp.Team, line: 2},
           attribute(MyApp.Team, :name, :string, optional: true),
           to_one(MyApp.Trip, :team, MyApp.Team, optional: true),
@@ -811,7 +811,7 @@ defmodule Hologram.Migration.ExtractTest do
         ])
 
       tighten =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :update_relationship,
             entity_type: MyApp.Trip,
@@ -1784,12 +1784,12 @@ defmodule Hologram.Migration.ExtractTest do
 
       second =
         migration(
-          "20260813142237",
+          "20260813142237000",
           create_address([street: []], [extract(street: field(:street))])
         )
 
       third =
-        migration("20260813142238", [
+        migration("20260813142238000", [
           to_one(MyApp.Trip, :billing, MyApp.Address, backfill: create(street: field(:city)))
         ])
 
@@ -1868,7 +1868,7 @@ defmodule Hologram.Migration.ExtractTest do
     defp compiled(%{create: create, first_model: first_model}, bodies) do
       files =
         for {body, index} <- Enum.with_index(bodies) do
-          version = Integer.to_string(20_260_813_142_237 + index)
+          version = Integer.to_string(20_260_813_142_237_000 + index)
 
           migration(version, compile_migration(version, body).__hologram_migration__().ops)
         end
@@ -2239,14 +2239,14 @@ defmodule Hologram.Migration.ExtractTest do
     test "refuses a key repeating one a standing row holds",
          %{create: create, first_model: first_model} = context do
       named =
-        migration("20260813100000", [
+        migration("20260813100000000", [
           attribute(MyApp.User, :name, :string, optional: true, unique: true)
         ])
 
       named_model = Model.fold(first_model, named.ops)
 
       file =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           to_one(MyApp.Trip, :guide, MyApp.User, backfill: create(name: field(:street)))
         ])
 

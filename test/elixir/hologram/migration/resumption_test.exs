@@ -74,7 +74,7 @@ defmodule Hologram.Migration.ResumptionTest do
 
   setup do
     create =
-      migration("20260813091522", [
+      migration("20260813091522000", [
         %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
@@ -87,7 +87,7 @@ defmodule Hologram.Migration.ResumptionTest do
       ])
 
     backfilled =
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
           op: :add_attribute,
           entity_type: MyApp.Task,
@@ -133,8 +133,8 @@ defmodule Hologram.Migration.ResumptionTest do
         # deploy wrote: the resumed run started at the first pending file rather than
         # replaying one already recorded.
         assert applied_migration_rows() == [
-                 {"20260813091522", @context.timestamp},
-                 {"20260813142237", @next_context.timestamp}
+                 {"20260813091522000", @context.timestamp},
+                 {"20260813142237000", @next_context.timestamp}
                ]
       end)
     end
@@ -156,8 +156,8 @@ defmodule Hologram.Migration.ResumptionTest do
         assert task_rows() == [["untouched", 999]]
 
         assert applied_migration_rows() == [
-                 {"20260813091522", @context.timestamp},
-                 {"20260813142237", @context.timestamp}
+                 {"20260813091522000", @context.timestamp},
+                 {"20260813142237000", @context.timestamp}
                ]
       end)
     end

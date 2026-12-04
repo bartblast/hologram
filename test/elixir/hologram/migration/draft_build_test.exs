@@ -33,12 +33,12 @@ defmodule Hologram.Migration.DraftBuildTest do
     expected_msg =
       normalize_newlines("""
       the migration draft is not resolved yet, and a prod build refuses it:
-        app/migrations/20260813091522.ex:4 - :entity_types
+        app/migrations/20260813091522000.ex:4 - :entity_types
       Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
       """)
 
     assert_error Hologram.CompileError, expected_msg, fn ->
-      compile_migration("20260813091522", @draft_body)
+      compile_migration("20260813091522000", @draft_body)
     end
   end
 
@@ -54,19 +54,19 @@ defmodule Hologram.Migration.DraftBuildTest do
     expected_msg =
       normalize_newlines("""
       the migration draft is not resolved yet, and a staging build refuses it:
-        app/migrations/20260813091522.ex:5 - :fill
+        app/migrations/20260813091522000.ex:5 - :fill
       Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
       """)
 
     assert_error Hologram.CompileError, expected_msg, fn ->
-      compile_migration("20260813091522", body)
+      compile_migration("20260813091522000", body)
     end
   end
 
   test "compiles a draft in a dev build" do
     Mix.env(:dev)
 
-    module = compile_migration("20260813091522", @draft_body)
+    module = compile_migration("20260813091522000", @draft_body)
 
     assert [%{op: :resolve!}] = module.__hologram_migration__().ops
   end
@@ -74,7 +74,7 @@ defmodule Hologram.Migration.DraftBuildTest do
   test "compiles a draft in a test build" do
     Mix.env(:test)
 
-    module = compile_migration("20260813091522", @draft_body)
+    module = compile_migration("20260813091522000", @draft_body)
 
     assert [%{op: :resolve!}] = module.__hologram_migration__().ops
   end
@@ -82,7 +82,7 @@ defmodule Hologram.Migration.DraftBuildTest do
   test "compiles a resolved migration in a prod build" do
     Mix.env(:prod)
 
-    module = compile_migration("20260813091522", "create_entity_type MyApp.Task")
+    module = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
 
     assert [%{op: :create_entity_type}] = module.__hologram_migration__().ops
   end
@@ -90,14 +90,14 @@ defmodule Hologram.Migration.DraftBuildTest do
   test "refuses a draft compiled in a dev build in a prod build that reuses its beam" do
     Mix.env(:dev)
 
-    module = compile_migration("20260813091522", @draft_body)
+    module = compile_migration("20260813091522000", @draft_body)
 
     load_app_with_module(:hologram_draft_build_reused_beam_fixture_app, module)
 
     expected_msg =
       normalize_newlines("""
       the migration draft is not resolved yet, and a prod build refuses it:
-        app/migrations/20260813091522.ex:4 - :entity_types
+        app/migrations/20260813091522000.ex:4 - :entity_types
       Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
       """)
 
@@ -109,7 +109,7 @@ defmodule Hologram.Migration.DraftBuildTest do
   test "accepts a draft compiled in a dev build in a dev build that reuses its beam" do
     Mix.env(:dev)
 
-    module = compile_migration("20260813091522", @draft_body)
+    module = compile_migration("20260813091522000", @draft_body)
 
     load_app_with_module(:hologram_draft_build_dev_beam_fixture_app, module)
 

@@ -20,7 +20,7 @@ defmodule Hologram.Migration.CallCheckTest do
       end
       """
 
-      assert compile_migration("20260813091522", body)
+      assert compile_migration("20260813091522000", body)
     end
 
     test "refuses a refused call inside a pin" do
@@ -32,7 +32,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
       error =
         assert_raise Hologram.CompileError, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
 
       assert error.message =~ "System.get_env/1"
@@ -48,7 +48,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
       error =
         assert_raise Hologram.CompileError, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
 
       assert error.message =~ "System.get_env/1"
@@ -64,7 +64,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
       error =
         assert_raise Hologram.CompileError, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
 
       assert error.message =~ "System.schedulers/0"
@@ -104,7 +104,7 @@ defmodule Hologram.Migration.CallCheckTest do
       """
 
       assert [%{op: :add_attribute}] =
-               compile_migration("20260813091522", body).__hologram_migration__().ops
+               compile_migration("20260813091522000", body).__hologram_migration__().ops
     end
 
     test "refuses a call to a module outside the standard libraries, naming its line" do
@@ -118,10 +118,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:8 - calls Hologram.Commons.StringUtils.prepend/2"
+          "  app/migrations/20260813091522000.ex:8 - calls Hologram.Commons.StringUtils.prepend/2"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -132,10 +132,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Hologram.Migration.locals_without_parens/0"
+          "  app/migrations/20260813091522000.ex:4 - calls Hologram.Migration.locals_without_parens/0"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -146,10 +146,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls MyApp.Missing.code/0"
+          "  app/migrations/20260813091522000.ex:4 - calls MyApp.Missing.code/0"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -160,10 +160,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Hologram.Commons.StringUtils.prepend/2"
+          "  app/migrations/20260813091522000.ex:4 - calls Hologram.Commons.StringUtils.prepend/2"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -174,10 +174,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - builds a %Hologram.Server{} struct"
+          "  app/migrations/20260813091522000.ex:4 - builds a %Hologram.Server{} struct"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -188,11 +188,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - uses Hologram.Commons.StringUtils at compile time" <>
+          "  app/migrations/20260813091522000.ex - uses Hologram.Commons.StringUtils at compile time" <>
           @compile_time_hint
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -205,11 +205,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - uses MyApp.Task at compile time, " <>
+          "  app/migrations/20260813091522000.ex - uses MyApp.Task at compile time, " <>
           "which is not compiled yet or cannot be found" <> @compile_time_hint
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -224,11 +224,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - uses MyApp.User at compile time, " <>
+          "  app/migrations/20260813091522000.ex - uses MyApp.User at compile time, " <>
           "which is not compiled yet or cannot be found" <> @compile_time_hint
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -238,7 +238,7 @@ defmodule Hologram.Migration.CallCheckTest do
       """
 
       assert [%{op: :create_entity_type, entity_type: MyApp.Task}] =
-               compile_migration("20260813091522", body).__hologram_migration__().ops
+               compile_migration("20260813091522000", body).__hologram_migration__().ops
     end
 
     test "passes an entity type named through an alias in an op" do
@@ -249,7 +249,7 @@ defmodule Hologram.Migration.CallCheckTest do
       """
 
       assert [%{op: :create_entity_type, entity_type: MyApp.Task}] =
-               compile_migration("20260813091522", body).__hologram_migration__().ops
+               compile_migration("20260813091522000", body).__hologram_migration__().ops
     end
 
     test "passes an attribute naming a module, read by a function" do
@@ -259,7 +259,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def entity, do: @entity
       """
 
-      assert compile_migration("20260813091522", body).entity() == MyApp.Task
+      assert compile_migration("20260813091522000", body).entity() == MyApp.Task
     end
 
     test "passes the standard libraries used in the module body, read by an op" do
@@ -278,7 +278,7 @@ defmodule Hologram.Migration.CallCheckTest do
       """
 
       assert [%{opts: [default: "EXAMPLE.COM"]}, %{opts: [default: ~D[2026-08-13]]}, _slug] =
-               compile_migration("20260813091522", body).__hologram_migration__().ops
+               compile_migration("20260813091522000", body).__hologram_migration__().ops
     end
 
     test "refuses a struct outside the standard libraries built in the module body" do
@@ -292,10 +292,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:7 - builds a %Hologram.Server{} struct"
+          "  app/migrations/20260813091522000.ex:7 - builds a %Hologram.Server{} struct"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -310,11 +310,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - uses Hologram.Commons.StringUtils at compile time" <>
+          "  app/migrations/20260813091522000.ex - uses Hologram.Commons.StringUtils at compile time" <>
           @compile_time_hint
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -346,17 +346,18 @@ defmodule Hologram.Migration.CallCheckTest do
     end
 
     test "refuses a call to another migration" do
-      other = compile_migration("20260813091521", "def code, do: \"a\"")
+      other = compile_migration("20260813091521000", "def code, do: \"a\"")
 
       body = """
       def code, do: #{inspect(other)}.code()
       """
 
       expected_msg =
-        @refusal_head <> "  app/migrations/20260813091522.ex:4 - calls #{inspect(other)}.code/0"
+        @refusal_head <>
+          "  app/migrations/20260813091522000.ex:4 - calls #{inspect(other)}.code/0"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -369,12 +370,12 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Hologram.Server.__struct__/0\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls Hologram.Commons.StringUtils.prepend/2\n" <>
-          "  app/migrations/20260813091522.ex:6 - calls Hologram.Server.__struct__/0"
+          "  app/migrations/20260813091522000.ex:4 - calls Hologram.Server.__struct__/0\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls Hologram.Commons.StringUtils.prepend/2\n" <>
+          "  app/migrations/20260813091522000.ex:6 - calls Hologram.Server.__struct__/0"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -387,10 +388,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:5 - calls Hologram.Commons.StringUtils.prepend/2"
+          "  app/migrations/20260813091522000.ex:5 - calls Hologram.Commons.StringUtils.prepend/2"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -405,11 +406,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:8 - calls Module.concat/1\n" <>
-          "  app/migrations/20260813091522.ex:8 - calls apply/3"
+          "  app/migrations/20260813091522000.ex:8 - calls Module.concat/1\n" <>
+          "  app/migrations/20260813091522000.ex:8 - calls apply/3"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -420,10 +421,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls apply/3"
+          "  app/migrations/20260813091522000.ex:4 - calls apply/3"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -434,10 +435,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls a function of a module known only at runtime"
+          "  app/migrations/20260813091522000.ex:4 - calls a function of a module known only at runtime"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -448,10 +449,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls a function of a module known only at runtime"
+          "  app/migrations/20260813091522000.ex:4 - calls a function of a module known only at runtime"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -463,11 +464,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Function.capture/3\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls apply/3"
+          "  app/migrations/20260813091522000.ex:4 - calls Function.capture/3\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls apply/3"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -479,11 +480,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Code.eval_string/1\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls EEx.eval_string/1"
+          "  app/migrations/20260813091522000.ex:4 - calls Code.eval_string/1\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls EEx.eval_string/1"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -495,11 +496,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Kernel.struct/2\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls :erlang.function_exported/3"
+          "  app/migrations/20260813091522000.ex:4 - calls Kernel.struct/2\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls :erlang.function_exported/3"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -510,10 +511,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls :erlang.binary_to_term/1"
+          "  app/migrations/20260813091522000.ex:4 - calls :erlang.binary_to_term/1"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -535,23 +536,23 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls DateTime.utc_now/0\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls Date.utc_today/0\n" <>
-          "  app/migrations/20260813091522.ex:6 - calls NaiveDateTime.local_now/0\n" <>
-          "  app/migrations/20260813091522.ex:7 - calls Time.utc_now/0\n" <>
-          "  app/migrations/20260813091522.ex:8 - calls System.get_env/1\n" <>
-          "  app/migrations/20260813091522.ex:9 - calls Application.get_env/2\n" <>
-          "  app/migrations/20260813091522.ex:10 - calls Enum.random/1\n" <>
-          "  app/migrations/20260813091522.ex:11 - calls :rand.uniform/0\n" <>
-          "  app/migrations/20260813091522.ex:12 - calls :erlang.make_ref/0\n" <>
-          "  app/migrations/20260813091522.ex:12 - calls :erlang.node/0\n" <>
-          "  app/migrations/20260813091522.ex:12 - calls :erlang.self/0\n" <>
-          "  app/migrations/20260813091522.ex:13 - calls :erlang.unique_integer/0\n" <>
-          "  app/migrations/20260813091522.ex:14 - calls :crypto.strong_rand_bytes/1\n" <>
-          "  app/migrations/20260813091522.ex:15 - calls :erlang.binary_to_existing_atom/1"
+          "  app/migrations/20260813091522000.ex:4 - calls DateTime.utc_now/0\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls Date.utc_today/0\n" <>
+          "  app/migrations/20260813091522000.ex:6 - calls NaiveDateTime.local_now/0\n" <>
+          "  app/migrations/20260813091522000.ex:7 - calls Time.utc_now/0\n" <>
+          "  app/migrations/20260813091522000.ex:8 - calls System.get_env/1\n" <>
+          "  app/migrations/20260813091522000.ex:9 - calls Application.get_env/2\n" <>
+          "  app/migrations/20260813091522000.ex:10 - calls Enum.random/1\n" <>
+          "  app/migrations/20260813091522000.ex:11 - calls :rand.uniform/0\n" <>
+          "  app/migrations/20260813091522000.ex:12 - calls :erlang.make_ref/0\n" <>
+          "  app/migrations/20260813091522000.ex:12 - calls :erlang.node/0\n" <>
+          "  app/migrations/20260813091522000.ex:12 - calls :erlang.self/0\n" <>
+          "  app/migrations/20260813091522000.ex:13 - calls :erlang.unique_integer/0\n" <>
+          "  app/migrations/20260813091522000.ex:14 - calls :crypto.strong_rand_bytes/1\n" <>
+          "  app/migrations/20260813091522000.ex:15 - calls :erlang.binary_to_existing_atom/1"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -564,12 +565,12 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Map.from_struct/1\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls Regex.version/0\n" <>
-          "  app/migrations/20260813091522.ex:6 - calls Exception.format/3"
+          "  app/migrations/20260813091522000.ex:4 - calls Map.from_struct/1\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls Regex.version/0\n" <>
+          "  app/migrations/20260813091522000.ex:6 - calls Exception.format/3"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -584,15 +585,15 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls URI.parse/1\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls URI.new!/1\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls URI.new/1\n" <>
-          "  app/migrations/20260813091522.ex:6 - calls URI.merge/2\n" <>
-          "  app/migrations/20260813091522.ex:7 - calls URI.to_string/1\n" <>
-          "  app/migrations/20260813091522.ex:8 - builds a %URI{} struct"
+          "  app/migrations/20260813091522000.ex:4 - calls URI.parse/1\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls URI.new!/1\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls URI.new/1\n" <>
+          "  app/migrations/20260813091522000.ex:6 - calls URI.merge/2\n" <>
+          "  app/migrations/20260813091522000.ex:7 - calls URI.to_string/1\n" <>
+          "  app/migrations/20260813091522000.ex:8 - builds a %URI{} struct"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -602,10 +603,10 @@ defmodule Hologram.Migration.CallCheckTest do
       """
 
       expected_msg =
-        @refusal_head <> "  app/migrations/20260813091522.ex:4 - receives a message"
+        @refusal_head <> "  app/migrations/20260813091522000.ex:4 - receives a message"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -622,11 +623,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - uses :crypto at compile time, which can read " <>
+          "  app/migrations/20260813091522000.ex - uses :crypto at compile time, which can read " <>
           "the environment, the clock or a random source"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -641,11 +642,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - uses System at compile time, which can read " <>
+          "  app/migrations/20260813091522000.ex - uses System at compile time, which can read " <>
           "the environment, the clock or a random source"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -659,13 +660,13 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls DateTime.from_naive!/2\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls DateTime.new!/2\n" <>
-          "  app/migrations/20260813091522.ex:6 - calls DateTime.shift_zone!/2\n" <>
-          "  app/migrations/20260813091522.ex:7 - calls DateTime.now!/1"
+          "  app/migrations/20260813091522000.ex:4 - calls DateTime.from_naive!/2\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls DateTime.new!/2\n" <>
+          "  app/migrations/20260813091522000.ex:6 - calls DateTime.shift_zone!/2\n" <>
+          "  app/migrations/20260813091522000.ex:7 - calls DateTime.now!/1"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -676,10 +677,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - builds a %MyApp.Thing{} struct"
+          "  app/migrations/20260813091522000.ex:4 - builds a %MyApp.Thing{} struct"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -693,13 +694,13 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Kernel.struct!/2\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls Kernel.macro_exported?/3\n" <>
-          "  app/migrations/20260813091522.ex:6 - calls :erlang.send/2\n" <>
-          "  app/migrations/20260813091522.ex:7 - calls :erlang.spawn/1"
+          "  app/migrations/20260813091522000.ex:4 - calls Kernel.struct!/2\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls Kernel.macro_exported?/3\n" <>
+          "  app/migrations/20260813091522000.ex:6 - calls :erlang.send/2\n" <>
+          "  app/migrations/20260813091522000.ex:7 - calls :erlang.spawn/1"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -711,11 +712,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls Logger.add_translator/1\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls :erlang.exit/2"
+          "  app/migrations/20260813091522000.ex:4 - calls Logger.add_translator/1\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls :erlang.exit/2"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -730,14 +731,14 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - calls :io_lib.fread/2\n" <>
-          "  app/migrations/20260813091522.ex:5 - calls Calendar.get_time_zone_database/0\n" <>
-          "  app/migrations/20260813091522.ex:6 - calls String.Chars.impl_for/1\n" <>
-          "  app/migrations/20260813091522.ex:7 - calls IO.gets/1\n" <>
-          "  app/migrations/20260813091522.ex:8 - calls IO.puts/2"
+          "  app/migrations/20260813091522000.ex:4 - calls :io_lib.fread/2\n" <>
+          "  app/migrations/20260813091522000.ex:5 - calls Calendar.get_time_zone_database/0\n" <>
+          "  app/migrations/20260813091522000.ex:6 - calls String.Chars.impl_for/1\n" <>
+          "  app/migrations/20260813091522000.ex:7 - calls IO.gets/1\n" <>
+          "  app/migrations/20260813091522000.ex:8 - calls IO.puts/2"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -748,12 +749,12 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - compiles through the transform :ms_transform"
+          "  app/migrations/20260813091522000.ex - compiles through the transform :ms_transform"
 
       # Elixir warns that Erlang transforms are deprecated.
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
         assert_error Hologram.CompileError, expected_msg, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
       end)
     end
@@ -765,7 +766,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def new(code), do: %__MODULE__{code: code}
       """
 
-      assert compile_migration("20260813091522", body).new("a").code == "a"
+      assert compile_migration("20260813091522000", body).new("a").code == "a"
     end
 
     test "compiles field access on a value into a strict map read" do
@@ -774,7 +775,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def city(row), do: put_in(row.address.city, "Warsaw").address.city
       """
 
-      module = compile_migration("20260813091522", body)
+      module = compile_migration("20260813091522000", body)
 
       assert module.name(%{name: "a"}) == "a"
       struct = Map.put(~D[2026-01-01], :name, "b")
@@ -873,7 +874,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def via_unquoted_macro(row), do: unquoted_macro(row)
       """
 
-      module = compile_migration("20260813091522", body)
+      module = compile_migration("20260813091522000", body)
 
       assert module.path(%{a: %{b: 1}}) == 1
       assert module.kernel_path(%{a: %{b: 0}}) == 1
@@ -970,7 +971,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def quoted_text, do: piped_text()
       """
 
-      assert compile_migration("20260813091522", body).quoted_text() == "x.y"
+      assert compile_migration("20260813091522000", body).quoted_text() == "x.y"
     end
 
     test "reads a pipe into a quote in a macro's code by the import it was written with" do
@@ -982,7 +983,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def name(row), do: bound(row)
       """
 
-      module = compile_migration("20260813091522", body)
+      module = compile_migration("20260813091522000", body)
 
       code = module.name(%{name: "Alice"})
 
@@ -1000,7 +1001,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def piped_text, do: [do: x.y] |> quote()
       """
 
-      assert compile_migration("20260813091522", body).piped_text() == "[do: x.y]"
+      assert compile_migration("20260813091522000", body).piped_text() == "[do: x.y]"
     end
 
     test "refuses the field access rewrite anywhere but around the code a macro returns" do
@@ -1016,15 +1017,15 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:6 - calls " <>
+          "  app/migrations/20260813091522000.ex:6 - calls " <>
           "Hologram.Migration.FieldAccess.Definitions.__code__/2\n" <>
-          "  app/migrations/20260813091522.ex:8 - calls " <>
+          "  app/migrations/20260813091522000.ex:8 - calls " <>
           "Hologram.Migration.FieldAccess.Definitions.__code__/2\n" <>
-          "  app/migrations/20260813091522.ex:10 - calls " <>
+          "  app/migrations/20260813091522000.ex:10 - calls " <>
           "Hologram.Migration.FieldAccess.Definitions.__code__/2"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -1039,7 +1040,7 @@ defmodule Hologram.Migration.CallCheckTest do
       """
 
       assert [%{opts: [default: "x"]}, %{opts: [default: "y"]}] =
-               compile_migration("20260813091522", body).__hologram_migration__().ops
+               compile_migration("20260813091522000", body).__hologram_migration__().ops
     end
 
     test "compiles field access in an op into a strict map read" do
@@ -1051,7 +1052,7 @@ defmodule Hologram.Migration.CallCheckTest do
       def holder, do: Hologram.Test.Fixtures.Migration.Module1
       """
 
-      assert_raise BadMapError, fn -> compile_migration("20260813091522", body) end
+      assert_raise BadMapError, fn -> compile_migration("20260813091522000", body) end
     end
 
     test "refuses field access the strict map read did not reach" do
@@ -1061,11 +1062,11 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex:4 - reads a field outside the definitions use " <>
+          "  app/migrations/20260813091522000.ex:4 - reads a field outside the definitions use " <>
           "Hologram.Migration imports, where it could call a module's function"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -1078,12 +1079,12 @@ defmodule Hologram.Migration.CallCheckTest do
 
       expected_msg =
         @refusal_head <>
-          "  app/migrations/20260813091522.ex - defines a module besides the migration"
+          "  app/migrations/20260813091522000.ex - defines a module besides the migration"
 
       # Elixir warns that the consolidated protocol ignores the implementation.
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
         assert_error Hologram.CompileError, expected_msg, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
       end)
     end
@@ -1103,7 +1104,7 @@ defmodule Hologram.Migration.CallCheckTest do
       end
       """
 
-      assert compile_migration("20260813091522", body).check(2) == 4
+      assert compile_migration("20260813091522000", body).check(2) == 4
     end
 
     test "passes destructure" do
@@ -1114,7 +1115,7 @@ defmodule Hologram.Migration.CallCheckTest do
       end
       """
 
-      assert compile_migration("20260813091522", body).first_two([1]) == {1, nil}
+      assert compile_migration("20260813091522000", body).first_two([1]) == {1, nil}
     end
 
     test "passes the other value modules and field access" do
@@ -1133,7 +1134,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
       range = Date.range(~D[2026-01-01], ~D[2026-01-02])
 
-      assert compile_migration("20260813091522", body).range?(range)
+      assert compile_migration("20260813091522000", body).range?(range)
     end
 
     test "passes everyday code" do
@@ -1196,7 +1197,7 @@ defmodule Hologram.Migration.CallCheckTest do
       """
 
       assert [%{opts: [default: "ab"]}] =
-               compile_migration("20260813091522", body).__hologram_migration__().ops
+               compile_migration("20260813091522000", body).__hologram_migration__().ops
     end
   end
 end

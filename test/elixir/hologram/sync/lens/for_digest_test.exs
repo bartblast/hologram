@@ -32,7 +32,7 @@ defmodule Hologram.Sync.Lens.ForDigestTest do
     model = Model.fold(Model.empty(), ops)
 
     Migrator.record_applied(
-      %{version: "20260101000000", ops: ops},
+      %{version: "20260101000000000", ops: ops},
       DateTime.utc_now(),
       "0.5.0",
       model

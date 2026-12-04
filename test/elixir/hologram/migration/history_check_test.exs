@@ -7,8 +7,8 @@ defmodule Hologram.Migration.HistoryCheckTest do
   alias Hologram.Runtime.Serializer
 
   @hologram_version "0.6.0"
-  @path "app/migrations/20260813091522.ex"
-  @version "20260813091522"
+  @path "app/migrations/20260813091522000.ex"
+  @version "20260813091522000"
 
   @fn_body """
   update_entity_type MyApp.Task do
@@ -113,39 +113,39 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports nothing for a pending file" do
       applied = migration(@ops_body)
-      pending = migration("delete_entity_type MyApp.Tag", "20260813142237")
+      pending = migration("delete_entity_type MyApp.Tag", "20260813142237000")
 
       assert changed([record(applied)], [applied, pending], @hologram_version) == []
     end
 
     test "reports a recorded migration with no file, older than the newest one" do
-      missing = migration("create_entity_type MyApp.Archive", "20260812080000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
       present = migration(@ops_body)
 
       assert changed([record(missing), record(present)], [present], @hologram_version) ==
-               [{:missing, "20260812080000", nil}]
+               [{:missing, "20260812080000000", nil}]
     end
 
     test "reports nothing for a recorded migration newer than every file" do
       present = migration(@ops_body)
-      newer = migration("delete_entity_type MyApp.Tag", "20260813142237")
+      newer = migration("delete_entity_type MyApp.Tag", "20260813142237000")
 
       assert changed([record(present), record(newer)], [present], @hologram_version) == []
     end
 
     test "reports nothing for a recorded migration with no file, applied after every one with a file" do
-      late = migration("create_entity_type MyApp.Archive", "20260812080000")
+      late = migration("create_entity_type MyApp.Archive", "20260812080000000")
       present = migration(@ops_body)
-      pending = migration("delete_entity_type MyApp.Tag", "20260813142237")
+      pending = migration("delete_entity_type MyApp.Tag", "20260813142237000")
       late_row = %{record(late) | applied_at: ~U[2026-08-13 09:30:00.000001Z]}
 
       assert changed([late_row, record(present)], [present, pending], @hologram_version) == []
     end
 
     test "reports a recorded migration with no file once a later one with a file is applied" do
-      missing = migration("create_entity_type MyApp.Archive", "20260812080000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
       present = migration(@ops_body)
-      later = migration("delete_entity_type MyApp.Tag", "20260813142237")
+      later = migration("delete_entity_type MyApp.Tag", "20260813142237000")
       missing_row = %{record(missing) | applied_at: ~U[2026-08-13 09:30:00.000001Z]}
       later_row = %{record(later) | applied_at: ~U[2026-08-14 09:30:00.000000Z]}
 
@@ -153,11 +153,11 @@ defmodule Hologram.Migration.HistoryCheckTest do
                [missing_row, record(present), later_row],
                [present, later],
                @hologram_version
-             ) == [{:missing, "20260812080000", nil}]
+             ) == [{:missing, "20260812080000000", nil}]
     end
 
     test "reports nothing for a recorded migration with no file when no file is applied" do
-      missing = migration("create_entity_type MyApp.Archive", "20260812080000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
 
       assert changed([record(missing)], [migration(@ops_body)], @hologram_version) == []
     end
@@ -172,8 +172,8 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports every migration that changed, in the order of the recorded ones" do
-      missing = migration("create_entity_type MyApp.Archive", "20260812080000")
-      same = migration("create_entity_type MyApp.Label", "20260812090000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
+      same = migration("create_entity_type MyApp.Label", "20260812090000000")
       recorded = migration(@ops_body)
       edited = migration("create_entity_type MyApp.Task")
 
@@ -181,7 +181,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
                [record(missing), record(same), record(recorded)],
                [same, edited],
                @hologram_version
-             ) == [{:missing, "20260812080000", nil}, {:edited, @version, @path}]
+             ) == [{:missing, "20260812080000000", nil}, {:edited, @version, @path}]
     end
   end
 
