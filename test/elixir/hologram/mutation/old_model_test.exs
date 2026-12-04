@@ -6227,8 +6227,15 @@ defmodule Hologram.Mutation.OldModelTest do
     form = put_in(newer["data"]["city"], nil)
 
     assert run(envelope([form]), server()) == confirmed(%{"0" => %{"city" => nil}})
+
+    made = stored_stop(%{id: stored_visit(visit).stop_id})
+
+    assert made.keeper_id == user.id
+
     assert run(envelope([older]), server()) == confirmed(%{})
-    assert stored_stop(%{id: stored_visit(visit).stop_id}).city == "Moss"
+    assert stored_visit(visit).stop_id == made.id
+    assert %Stop{city: "Moss"} = stop = stored_stop(made)
+    assert stop.keeper_id == user.id
   end
 
   test "saves an older update's moved value in a row made together with another one" do
