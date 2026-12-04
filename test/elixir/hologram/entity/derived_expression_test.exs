@@ -1387,14 +1387,31 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
-    test "takes if with two arguments and no clauses as the module's own function" do
+    test "takes the clauses of if in any order" do
+      {_names, body, _builder_call?} =
+        lower("fn score -> query(if(score > 1, else: 10, do: 20)) end")
+
+      assert Macro.to_string(body) ==
+               "Derived.if_value(Derived.condition(MyApp.Channel, score: {:>, 1}), 20, 10)"
+    end
+
+    test "takes if with two arguments and no do clause as the module's own function" do
       env = %{env() | macros: [{Kernel, [@: 1]}]}
 
-      for body <- ["if(messages, 2)", "messages |> if(2)", "query(if(messages, 2))"] do
+      for {argument, lowered_argument} <- [
+            {"2", 2},
+            {"[1, 2]", [1, 2]},
+            {"[position: :desc]", [position: :desc]}
+          ],
+          body <- [
+            "if(messages, #{argument})",
+            "messages |> if(#{argument})",
+            "query(if(messages, #{argument}))"
+          ] do
         {_names, lowered_body, builder_call?} = lower("fn messages -> #{body} end", env: env)
 
         assert builder_call?
-        assert {:if, _meta, [_messages, 2]} = lowered_body
+        assert {:if, _meta, [_messages, ^lowered_argument]} = lowered_body
       end
     end
 

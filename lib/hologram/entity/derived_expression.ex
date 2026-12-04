@@ -495,6 +495,11 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp described_use(ast), do: "holds #{Macro.to_string(ast)}"
 
+  defp do_clause?(clauses) when is_list(clauses),
+    do: Enum.any?(clauses, &match?({:do, _then}, &1))
+
+  defp do_clause?(_clauses), do: false
+
   @spec drop_pin_error!(Macro.t(), map) :: no_return
   defp drop_pin_error!({:^, _meta, [expr]} = pin, state) do
     spelled = Macro.to_string(expr)
@@ -577,28 +582,9 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
-  defp elixir_position({:if, _meta, [condition, clauses]} = ast, _where, state)
+  defp elixir_position({:if, _meta, [_condition, clauses]} = ast, where, state)
        when is_list(clauses) do
-    if not condition?(condition) do
-      compile_error!(
-        "#{state.field} branches on #{Macro.to_string(condition)} - the condition of if compares fields with ==, !=, <, <=, >, >=, in and not in, joined by and and or",
-        ast,
-        state
-      )
-    end
-
-    if not Keyword.keyword?(clauses) or Keyword.keys(clauses) -- [:do, :else] != [] or
-         not Keyword.has_key?(clauses, :do) do
-      vocabulary_error!("uses if with #{Macro.to_string(clauses)}", ast, state)
-    end
-
-    then_branch = elixir_position(Keyword.fetch!(clauses, :do), :scalar, state)
-    else_branch = elixir_position(Keyword.get(clauses, :else), :scalar, state)
-    condition = condition_call(condition, state)
-
-    quote do
-      Derived.if_value(unquote(condition), unquote(then_branch), unquote(else_branch))
-    end
+    if do_clause?(clauses), do: if_call(ast, state), else: local_call(ast, where, state)
   end
 
   defp elixir_position({:=, _meta, [left, _right]} = ast, _where, state) do
@@ -732,6 +718,28 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp function_call?(ast, state) do
     if named_like_stage?(ast), do: stage_taken_by(ast, state) != nil, else: local_call?(ast)
+  end
+
+  defp if_call({:if, _meta, [condition, clauses]} = ast, state) do
+    if not condition?(condition) do
+      compile_error!(
+        "#{state.field} branches on #{Macro.to_string(condition)} - the condition of if compares fields with ==, !=, <, <=, >, >=, in and not in, joined by and and or",
+        ast,
+        state
+      )
+    end
+
+    if not Keyword.keyword?(clauses) or Keyword.keys(clauses) -- [:do, :else] != [] do
+      vocabulary_error!("uses if with #{Macro.to_string(clauses)}", ast, state)
+    end
+
+    then_branch = elixir_position(Keyword.fetch!(clauses, :do), :scalar, state)
+    else_branch = elixir_position(Keyword.get(clauses, :else), :scalar, state)
+    condition = condition_call(condition, state)
+
+    quote do
+      Derived.if_value(unquote(condition), unquote(then_branch), unquote(else_branch))
+    end
   end
 
   @spec import_below_error!(Macro.t(), map) :: no_return
@@ -1113,9 +1121,9 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
-  # Without a list of clauses as its second argument if is a function of the module.
+  # Without a do clause if is a function of the module.
   defp query_operator?({:if, _meta, args}) when is_list(args),
-    do: match?([_condition, clauses] when is_list(clauses), args)
+    do: match?([_condition, _clauses], args) and do_clause?(List.last(args))
 
   defp query_operator?({operator, _meta, args}) when is_list(args),
     do: operator in @query_operators
