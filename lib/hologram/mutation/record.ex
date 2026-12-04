@@ -60,7 +60,8 @@ defmodule Hologram.Mutation.Record do
   end
 
   @doc """
-  Records the answer the given batch got, in the caller's transaction, and returns :ok.
+  Records the answer the given batch got, with each NUL spelled as U+FFFD, in the caller's
+  transaction, and returns :ok.
   """
   @spec complete!(String.t(), non_neg_integer, map) :: :ok
   def complete!(replica_id, seq, result) do
@@ -72,7 +73,7 @@ defmodule Hologram.Mutation.Record do
     # Answering a batch that was never claimed is a broken invariant rather than something a
     # caller can be told - the claim and the answer are two halves of one transaction.
     {:ok, %Postgrex.Result{num_rows: 1}} =
-      Connection.query(statement, [replica_id, seq, result])
+      Connection.query(statement, [replica_id, seq, without_nul(result)])
 
     :ok
   end
@@ -181,8 +182,10 @@ defmodule Hologram.Mutation.Record do
   end
 
   # A jsonb column can't hold a NUL in any string, and a batch carrying one is among those refused,
-  # so the kept copy spells each NUL as U+FFFD. Keys too: jsonb refuses a NUL in a key the same way.
-  # Two keys differing only there would become one, and only keys the parser ignores can.
+  # so the kept copy spells each NUL as U+FFFD. So does an answer, which can name a value an older
+  # build's write sent that no current write carries, so nothing checked it. Keys too: jsonb refuses
+  # a NUL in a key the same way. Two keys differing only there would become one, and only keys the
+  # parser ignores can.
   #
   # The host app picks the JSON decoder, and one can hand back a struct, like a Decimal for a float.
   # A struct is left for the driver's JSON encoder, which is what spells it.

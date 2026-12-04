@@ -7,18 +7,32 @@ defmodule Hologram.Sync.Lens do
   # ops of every migration file after that point, walked forward in order, so a chain of several
   # deploys reads as one.
   #
-  # Only additions, renames and changes that leave a row's shape as it was can be served: an old
-  # tab is then sent the current rows under its own names, with what is new left out. Anything a
-  # tab's code could miss - a delete, a type change, an attribute turned server-only or optional,
-  # values moved to another entity type by a create backfill - makes the chain unservable, and the
-  # tab is told to reload as before.
+  # Additions, renames and changes that leave a row's shape as it was are served by the current rows
+  # under the tab's own names, with what is new left out. A deleted attribute or relationship is
+  # served when its op says what old clients get, and so is a deleted entity type, whose rows the tab
+  # is told to drop. An attribute of another type is cast back, or goes out as what its op says. A
+  # member turned optional goes out as it is, with what its op says in place of nil, or without the
+  # rows holding nil when it says nothing. An enum value added since goes out as the older one its op
+  # says old clients get, or keeps the rows holding it from the tab when it says nothing. A to-one
+  # turned into a to-many goes out as the only row it leads to, and a row leading to several as its op
+  # says, or not at all when it says nothing. A change of something added since needs nothing, since
+  # the tab never had it. Anything else a tab's code could miss - a deleted role, a type with no cast
+  # back, an attribute turned server-only, a relationship to another entity type - makes the chain
+  # unservable, and the tab is told to reload as before.
   #
   # The state is keyed by the names the model has at each step of the walk, and maps each to its
   # name at the tab's point, or a marker saying it is new since (see `new_since/0`). A name the
   # walk never touched is absent and means itself, so a chain renaming one attribute costs one
-  # entry, whatever the size of the model. The model term at the tab's point answers the two things
-  # the ops can't: whether an attribute turned server-only off was server-only for the tab, and
-  # which entity type the tab took as its user.
+  # entry, whatever the size of the model. The model term at the tab's point answers what the
+  # ops can't: whether an attribute was server-only for the tab, what the tab takes a deleted member
+  # to hold, and which entity type the tab took as its user.
+  #
+  # A member the tab has that no current one goes out as is given: a stand-in computes its value
+  # from the current row (see `Hologram.Sync.Lens.StandIn`), and it's sent under the member's old
+  # name. A row a stand-in has no value for is kept from the tab. The op deleting or reshaping the
+  # member makes the stand-in, and each op after it rewrites it, so it always reads fields of the
+  # current row. One can read related rows too, which a row read on its own doesn't hold, so what
+  # the tab gets for a row of such a type is worked out by `Hologram.Sync.Lens.Related`.
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
@@ -26,20 +40,35 @@ defmodule Hologram.Sync.Lens do
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
   alias Hologram.Migration.Value
+  alias Hologram.Policy.Edges
+  alias Hologram.Sync.Lens.StandIn
 
-  # `model_digest` is the digest of the running model the lens translates from, set by
-  # `for_digest/1` for the stream starting a session with it, and the session before everything it
-  # sends, to check that model still runs.
+  # `deleted_types` are the entity types the tab has that a file has deleted since, sorted, under the
+  # tab's own names. The current model can use one of the names again for another type.
+  #
+  # `model_digest` is the digest of the running model the lens translates from, set by `for_digest/1`
+  # for the stream starting a session with it, and the session before everything it sends, to check
+  # that model still runs.
   #
   # `reordered` names the enum attributes whose values a file has put in another order since, under
   # the names the model has at each step of the walk. It stands apart from `types`, since an order
-  # translates no name: points sharing a digest share the order too, so it has no say in whether
-  # they agree (see `for_digest/3`).
-  defstruct global_roles: %{}, model_digest: nil, reordered: %{}, resolved: nil, types: %{}
+  # translates no name: points sharing a digest share the order too, so it has no say in whether they
+  # agree (see `for_digest/3`).
+  defstruct deleted_types: [],
+            global_roles: %{},
+            model_digest: nil,
+            reordered: %{},
+            resolved: nil,
+            types: %{}
+
+  # The values of the members given to the tab for a row, and their revisions, by the members' old
+  # names.
+  @type given_row :: {%{atom => any}, %{atom => pos_integer}}
 
   @type old(name) :: name | :"$new"
 
   @type t :: %__MODULE__{
+          deleted_types: list(module),
           global_roles: %{module => old(module)},
           model_digest: String.t() | nil,
           reordered: %{module => MapSet.t(atom)},
@@ -78,15 +107,56 @@ defmodule Hologram.Sync.Lens do
   # What a frame spells of a type the lens changes nothing of, bar its label.
   @untouched_wire %{edges: %{}, enums: %{}, keys: %{}, label: nil}
 
-  # A type entry mapping no name of the type to another.
-  @untouched_entry %{attributes: %{}, enums: %{}, old: nil, relationships: %{}, roles: %{}}
+  # Where a delta's data holds what the tab gets for the members given to it, from `put_given/4`
+  # until the delta is translated. It never goes out.
+  @given :"$given"
 
+  # A type entry mapping no name of the type to another, and giving the tab nothing.
+  @untouched_entry %{
+    attributes: %{},
+    enums: %{},
+    given: %{},
+    merged: %{},
+    old: nil,
+    relationships: %{},
+    required: [],
+    reshaped: [],
+    roles: %{}
+  }
+
+  # `given` holds the old members no current one goes out as, by their old names. A member that is
+  # only renamed stays in `attributes` or `relationships`, where a current member whose old one is
+  # given is new since.
+  #
+  # `merged` holds the values added to each enum attribute since that go out as an older one, which
+  # still stands in the enum, in the order they were added. So the tab calls both by one name in
+  # `enums`, and means the older one by it.
+  #
+  # `required` holds the current fields, sorted, that go out as they are for a member the tab's
+  # model requires, and can hold nil now. It's worked out at the end of the walk.
+  #
+  # `reshaped` holds the current fields that are new since because of a change of their own member,
+  # which is given to the tab as it was. What it's given needn't be computed from them. A to-one turned
+  # into a to-many needs no entry here, since the tab is always given a value read from the to-many.
   @type type_entry :: %{
           attributes: %{atom => old(atom)},
           enums: %{atom => %{atom => old(atom)}},
+          given: %{atom => given},
+          merged: %{atom => list(atom)},
           old: old(module),
           relationships: %{atom => old(atom)},
+          required: list(atom),
+          reshaped: list(StandIn.leaf()),
           roles: %{atom => old(atom)}
+        }
+
+  # What the tab gets for a member, and the member's definition in the tab's model.
+  @type given :: %{
+          kind: :attribute | :relationship,
+          opts: keyword,
+          required?: boolean,
+          stand_in: StandIn.t(),
+          type: atom | [module]
         }
 
   # Changes of an attribute's options that leave every row's shape as an old tab expects it:
@@ -94,6 +164,7 @@ defmodule Hologram.Sync.Lens do
   # values it held. A fill of the NULLs a required column held changes rows at rest, with nothing
   # in the log to say so, which is the caller's to answer by filling the tab again.
   @attribute_keys_kept [
+    :backfill,
     :default,
     :format,
     :in,
@@ -105,7 +176,14 @@ defmodule Hologram.Sync.Lens do
     :unique
   ]
 
-  @relationship_keys_kept [:sort, :unique]
+  # Changes that say what rows hold from then on, which a stand-in can answer for.
+  @keys_reshaping [:old_clients_get, :optional, :type]
+
+  @member_deletes [:delete_attribute, :delete_relationship]
+
+  @member_modifications [:modify_attribute, :modify_relationship]
+
+  @relationship_keys_kept [:backfill, :sort, :unique]
 
   @role_keys_kept [:extends, :granted_to]
 
@@ -113,23 +191,40 @@ defmodule Hologram.Sync.Lens do
   Returns the lens a tab built at a point of the migration history is served through, given the
   model term at that point (see `Hologram.Entity.Model.fold/3`) and the ops of every migration file
   after it, in order - or `:unservable` when one of them changes something the tab's code reads in
-  a way no renaming can give back.
+  a way that no renaming, cast back or value the op says old clients get can give back.
 
-  No ops give the lens that changes nothing.
+  No ops give the lens that changes nothing. When one of them deletes an attribute or a
+  relationship, changes its type or turns it optional, all have to be ones the model term folds by,
+  since what the tab gets is worked out from the models around the op.
   """
   @spec build(%{atom => any}, list(map)) :: {:ok, t} | :unservable
   def build(old_model, ops) do
-    walked =
-      Enum.reduce_while(ops, {%__MODULE__{}, old_model.user_entity}, fn op, {lens, user_entity} ->
-        case step(op, lens, user_entity, old_model) do
-          {:unservable, _user_entity} -> {:halt, :unservable}
-          stepped -> {:cont, stepped}
-        end
-      end)
+    # Only what the tab gets for a deleted or reshaped member needs the models between the ops.
+    model = if Enum.any?(ops, &(&1.op in @member_deletes or reshapes?(&1))), do: old_model
 
-    case walked do
-      :unservable -> :unservable
-      {lens, _user_entity} -> {:ok, lens}
+    start = {%__MODULE__{}, old_model.user_entity, model}
+
+    step_fun = fn op, {lens, user_entity, model} ->
+      next_model = model && Model.fold_op(model, op)
+      models = {model, next_model}
+
+      with %__MODULE__{} = rewritten <- rewrite_given(lens, op, models),
+           {%__MODULE__{} = stepped, next_user_entity} <-
+             step(op, rewritten, user_entity, old_model, models) do
+        {:cont, {stepped, next_user_entity, next_model}}
+      else
+        _unservable -> {:halt, :unservable}
+      end
+    end
+
+    case Enum.reduce_while(ops, start, step_fun) do
+      :unservable ->
+        :unservable
+
+      {lens, _user_entity, model} ->
+        if keeps_all_rows?(lens, model),
+          do: :unservable,
+          else: {:ok, put_required(lens, old_model, model)}
     end
   end
 
@@ -137,7 +232,7 @@ defmodule Hologram.Sync.Lens do
   Returns the lens a tab built against the data model of the given digest is served through,
   resolved for the current model's entity types, or `:error` when it can't be served through one:
   the digest names no point of the release's migration history, the release's files no longer say
-  what that point held, or a change since it can't be given back by renaming (see `build/2`).
+  what that point held, or a change since it can't be given back (see `build/2`).
 
   A digest standing for several points is served from the latest when they all agree (see
   `for_digest/3`). Once a history leading to the running model is read, it is kept for that model,
@@ -217,7 +312,7 @@ defmodule Hologram.Sync.Lens do
   def changed_enum_value?(lens, value) do
     names =
       for {_entity_type, entry} <- lens.types,
-          {_attribute, values} <- entry.enums,
+          values <- Map.values(entry.enums) ++ given_labels(entry),
           {current, old} when current != old <- values,
           do: [current, old]
 
@@ -226,21 +321,22 @@ defmodule Hologram.Sync.Lens do
 
   @doc """
   Returns the current value of the given enum attribute of the given entity type that the tab calls
-  by the given name. A name the tab has for none of the changed values is returned as it is.
+  by the given name. A name the tab has for none of the changed values is returned as it is. When a
+  value added since goes out under the name too, it's the older one.
   """
   @spec current_enum_value(t, module, atom, any) :: any
   def current_enum_value(lens, entity_type, attribute, old_value) do
     lens
     |> type_entry(entity_type)
-    |> Map.fetch!(:enums)
-    |> Map.get(attribute, %{})
+    |> own_values(attribute)
     |> current_name(old_value)
   end
 
   @doc """
   Returns the current names of everything the tab has under another name, by the tab's name: entity
   types, attributes, relationships, reference fields of relationships, enum values and roles. One
-  name can stand for several things, each renamed on its own.
+  name can stand for several things, each renamed on its own. An enum value added since that goes out
+  as an older one isn't among them, since the tab means the older one by the name.
   """
   @spec current_names(t) :: %{atom => list(atom)}
   def current_names(lens) do
@@ -298,17 +394,24 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
+  Returns whether the given type label, as the tab spells it, is of an entity type it has that was
+  deleted since, with its migration saying what old clients get.
+  """
+  @spec deleted_type?(t, String.t()) :: boolean
+  def deleted_type?(lens, old_label), do: Enum.any?(lens.deleted_types, &(label(&1) == old_label))
+
+  @doc """
   Returns the given message of a sync session to its client - deltas, the links at held rows or a
   completeness marker - translated into the tab's names, and any other message as it is (see
   `resolve/2`).
 
   Every delta's type takes its old label, and a delta of a type new since is dropped. A row's data
   and revisions take the old keys, without the keys of what is new since, and its enum values
-  their old labels. A patch left with nothing to say is dropped, and so is an edge of a
-  relationship new since. Verdicts pass as they are: a verdict is keyed by a digest of its
-  condition, so one whose condition the tab's rules spell the same way keeps its key and meaning,
-  and one they spell otherwise is a key the tab never asks for. A row marked as the tab's own keeps
-  its mark.
+  their old labels. What `put_given/4` put in the delta goes under the old names. A patch left with
+  nothing to say is dropped, and so is an edge of a relationship new since. Verdicts pass as they
+  are: a verdict is keyed by a digest of its condition, so one whose condition the tab's rules spell
+  the same way keeps its key and meaning, and one they spell otherwise is a key the tab never asks
+  for. A row marked as the tab's own keeps its mark.
 
   A grant's entity type and role take their old labels too: an entity role is named per entity
   type, a global role by its module when the grant names no entity type.
@@ -337,11 +440,36 @@ defmodule Hologram.Sync.Lens do
   def message(_lens, message), do: message
 
   @doc """
+  Returns the given delta, putting or patching a row of the given entity type, with the given values
+  of the row (see `given_values/2`) and their revisions (see `given_revisions/2`) as the tab is sent
+  them, for `message/2` to put under their old names. A put takes every one of them, and a patch
+  those computed from a field it carries or from related rows, whose changes are in no delta of the
+  row.
+  """
+  @spec put_given(t, map, module, given_row) :: map
+  def put_given(lens, delta, entity_type, {values, revisions}) do
+    sent =
+      for {name, given} <- given(lens, entity_type),
+          delta.op == :put_entity or reads_related?(given) or reads_any?(given, delta.data),
+          do: {name, given_key(name, given), given}
+
+    data = Map.new(sent, fn {name, key, given} -> {key, wire_value(values[name], given)} end)
+
+    key_revisions =
+      for {name, key, _given} <- sent,
+          revision = revisions[name],
+          into: %{},
+          do: {key, revision}
+
+    put_in(delta, [:data, @given], Map.put(data, :"$revisions", key_revisions))
+  end
+
+  @doc """
   Returns the given lens with what a frame spells worked out for it, from the given entity types
   of the current model: each type's old label, the wire keys of its attributes and relationships -
   a to-one's reference field, a to-many's set - with their old names, and the old labels of its
-  enum values. An inverse of a to-many whose relationship is new since is a set the tab never had.
-  Other inverses keep their names: they are declared in code, not in the model, so the history
+  enum values. An inverse of a to-many whose relationship is new since, or whose name the tab has
+  for another member (see `old_name?/3`), is a set the tab never had. Other inverses keep their names: they are declared in code, not in the model, so the history
   says nothing of them. An inverse of a to-one never travels, its rows' reference fields saying
   what it holds.
   """
@@ -395,57 +523,138 @@ defmodule Hologram.Sync.Lens do
   Returns the given row with the rows of its to-many sets the tab can't be told about left out
   (see `servable?/2`), so no set it is sent names a row it is kept from. A set new since, which the
   tab is never sent, is left empty, so it names no row either.
+
+  The given function says which rows the tab can be told about.
   """
-  @spec servable_members(t, struct) :: struct
-  def servable_members(lens, %entity_type{} = row) do
+  @spec servable_members(t, struct, (struct -> boolean)) :: struct
+  def servable_members(lens, %entity_type{} = row, servable?) do
     to_many = for {name, [_target], _opts} <- entity_type.__relationships__(), do: name
     inverses = for {name, _type, _opts} <- entity_type.__inverse_relationships__(), do: name
 
-    Enum.reduce(to_many ++ inverses, row, fn name, acc ->
-      case Map.get(acc, name) do
-        members when is_list(members) ->
-          Map.put(acc, name, servable_set(lens, entity_type, name, members))
+    sets = Enum.filter(to_many ++ inverses, &is_list(Map.get(row, &1)))
 
-        _not_a_set ->
-          acc
-      end
+    Enum.reduce(sets, row, fn name, acc ->
+      if new_set?(lens, entity_type, name),
+        do: Map.put(acc, name, []),
+        else: Map.update!(acc, name, &Enum.filter(&1, servable?))
     end)
-  end
-
-  # A to-many new since, or an inverse of one, is a set `resolve/2` drops from what the tab is
-  # sent.
-  defp servable_set(lens, entity_type, name, members) do
-    new? =
-      case Entity.inverse_relationship(entity_type, name) do
-        nil -> old_relationship(lens, entity_type, name) == @new
-        inverse -> old_relationship(lens, inverse.target, inverse.forward) == @new
-      end
-
-    if new?, do: [], else: Enum.filter(members, &servable?(lens, &1))
   end
 
   @doc """
   Returns whether the tab can be told about the given row: not when it holds an enum value new
-  since, which the tab's code has no label for, nor for a role grant naming an entity type or a
-  role new since.
+  since, which the tab's code has no label for and no older one stands in for, nor when it holds nil
+  in a member the tab's model requires, nor when a member given to the tab has no value that model
+  allows, nor for a role grant naming an entity type or a role new since.
+
+  A row of a type `reads_related?/2` is true for has to hold the related rows its stand-ins read
+  (see `Hologram.Sync.Lens.Related.servable/3`).
   """
   @spec servable?(t, struct) :: boolean
-  def servable?(lens, %RoleGrant{entity_type: nil, role: role}) do
+  def servable?(lens, row), do: given_values(lens, row) != :none
+
+  @doc """
+  Returns whether the tab has every value of the given row that it's sent as it is, bar its name. A
+  row it lacks one of is kept from it, whatever it's given for the row (see `servable?/2`).
+  """
+  @spec known_values?(t, struct) :: boolean
+  def known_values?(lens, %RoleGrant{entity_type: nil, role: role}) do
     old_global_role(lens, role) != @new
   end
 
-  def servable?(lens, %RoleGrant{entity_type: entity_type, role: role}) do
+  def known_values?(lens, %RoleGrant{entity_type: entity_type, role: role}) do
     old_type(lens, entity_type) != @new and old_role(lens, entity_type, role) != @new
   end
 
-  def servable?(lens, %entity_type{} = row) do
-    lens
-    |> sent_enums(entity_type)
-    |> Enum.all?(fn {attribute, values} ->
-      value = Map.get(row, attribute)
+  def known_values?(lens, %entity_type{} = row) do
+    known_labels? =
+      lens
+      |> sent_enums(entity_type)
+      |> Enum.all?(fn {attribute, values} ->
+        value = Map.get(row, attribute)
 
-      is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
+        is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
+      end)
+
+    known_labels? and
+      Enum.all?(type_entry(lens, entity_type).required, &(not is_nil(Map.get(row, &1))))
+  end
+
+  @doc """
+  Returns the values of the members given to the tab for the given row, by the members' old names,
+  or `:none` when the tab can't be told about the row (see `servable?/2`). The values
+  are native: `put_given/4` writes them as a frame carries them.
+
+  The row has to hold the related rows the type's stand-ins read (see
+  `Hologram.Sync.Lens.StandIn.value/2`).
+  """
+  @spec given_values(t, struct) :: {:ok, %{atom => any}} | :none
+  def given_values(lens, %entity_type{} = row) do
+    if known_values?(lens, row) do
+      lens
+      |> given(entity_type)
+      |> Enum.reduce_while({:ok, %{}}, &put_given_value(&1, &2, row))
+    else
+      :none
+    end
+  end
+
+  @doc """
+  Returns the revisions of what `given_values/2` gives for the given row, by the members' old names.
+  One computed from no field with a revision has none.
+
+  A value's revision is the highest of the fields it's computed from, the ones of related rows
+  included, so the tab takes it as newer whenever one of them moved.
+  """
+  @spec given_revisions(t, struct) :: %{atom => pos_integer}
+  def given_revisions(lens, %entity_type{} = row) do
+    for {name, given} <- given(lens, entity_type),
+        revision = StandIn.revision(given.stand_in, row),
+        into: %{},
+        do: {name, revision}
+  end
+
+  @doc """
+  Returns whether the tab is given a value computed from related rows for rows of the given entity
+  type. Such a value can move with no change of the row itself.
+  """
+  @spec reads_related?(t, module) :: boolean
+  def reads_related?(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Enum.any?(fn {_name, given} -> reads_related?(given) end)
+  end
+
+  @doc """
+  Returns whether the tab is given a value computed from a set of related rows, for rows of the
+  given entity type. Such a value can move with no change but of what its user may read: a related
+  row they may no longer read leaves the set, while through a to-one the whole row is kept from the
+  tab.
+  """
+  @spec reads_related_set?(t, module) :: boolean
+  def reads_related_set?(lens, entity_type) do
+    lens
+    |> related_paths(entity_type)
+    |> Enum.any?(fn {chain, _type, _names} ->
+      {hops, [step]} = Enum.split(chain, -1)
+
+      entity_type
+      |> Entity.path_target(hops)
+      |> set_step?(step)
     end)
+  end
+
+  @doc """
+  Returns what the tab is given a value computed from of related rows, by entity type, as
+  `Hologram.Policy.Edges.index/2` takes it (see `Hologram.Sync.Lens.StandIn.paths/1`). A type given
+  no such value is left out, and so is one new since.
+  """
+  @spec related_paths(t) :: %{module => Edges.paths()}
+  def related_paths(lens) do
+    for {entity_type, _entry} <- lens.types,
+        paths = related_paths(lens, entity_type),
+        paths != [],
+        into: %{},
+        do: {entity_type, paths}
   end
 
   @doc """
@@ -457,12 +666,60 @@ defmodule Hologram.Sync.Lens do
     new_grant_values(lens) != %{entity_types: [], roles: %{}}
   end
 
-  def withholds?(lens, entity_type), do: new_enum_values(lens, entity_type) != %{}
+  # A stand-in gives an enum value the tab lacks only through a label new since or a fn, and
+  # `StandIn.may_give_none?/1` is true for both.
+  def withholds?(lens, entity_type) do
+    new_enum_values(lens, entity_type) != %{} or type_entry(lens, entity_type).required != [] or
+      lens
+      |> given(entity_type)
+      |> Enum.any?(fn {_name, given} ->
+        StandIn.may_give_none?(given.stand_in) or gives_refused_nil?(given, entity_type)
+      end)
+  end
+
+  @doc """
+  Returns whether the tab can be kept from some row of the given entity type for a reason only the
+  values computed from the row tell, so no clause of a query can leave it out (see
+  `Hologram.Sync.Lens.Term.withhold/2`): a value that doesn't cast back, an `old_clients_get:` with no
+  value for the row, one giving nil for a member the tab's model requires, or a to-many that was a
+  to-one leading to several rows, or to none when the tab's model requires it.
+  """
+  @spec hides_past_clauses?(t, module) :: boolean
+  # A grant is kept from the tab only for the entity type or the role it names.
+  def hides_past_clauses?(_lens, RoleGrant), do: false
+
+  def hides_past_clauses?(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Enum.any?(fn {_name, given} ->
+      StandIn.may_give_none?(given.stand_in) or
+        (gives_refused_nil?(given, entity_type) and not bare?(given.stand_in))
+    end)
+  end
+
+  @doc """
+  Returns the fields of the given entity type whose rows holding nil are kept from the tab, sorted:
+  each goes out as it is for a member the tab's model requires, and is optional now. One a stand-in
+  does more than read isn't among them.
+  """
+  @spec required_fields(t, module) :: list(atom)
+  def required_fields(lens, entity_type) do
+    given_fields =
+      for {_name, %{stand_in: {_kind, field} = stand_in} = given} <- given(lens, entity_type),
+          bare?(stand_in),
+          gives_refused_nil?(given, entity_type),
+          do: field
+
+    (type_entry(lens, entity_type).required ++ given_fields)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
 
   @doc """
   Returns the values new since of each enum attribute of the given entity type that the tab is sent,
-  by attribute: a row holding one is kept from the tab (see `servable?/2`). An attribute with no such
-  value is left out. A role grant's values are `new_grant_values/1`'s.
+  by attribute: a row holding one is kept from the tab (see `servable?/2`). One that goes out as an
+  older value isn't among them, and an attribute with no such value is left out. A role grant's values
+  are `new_grant_values/1`'s.
   """
   @spec new_enum_values(t, module) :: %{atom => list(atom)}
   def new_enum_values(lens, entity_type) do
@@ -519,8 +776,8 @@ defmodule Hologram.Sync.Lens do
 
   @doc """
   Returns what the tab calls the given value of the given enum attribute of the given entity type,
-  or the new-since marker - for a value added since, or a value of an attribute or a type added
-  since.
+  or the new-since marker - for a value added since that no older one stands in for, or a value of an
+  attribute or a type added since. Several values can have one name (see `shared_enum_names?/3`).
   """
   @spec old_enum_value(t, module, atom, atom) :: old(atom)
   def old_enum_value(lens, entity_type, attribute, value) do
@@ -543,9 +800,9 @@ defmodule Hologram.Sync.Lens do
 
   @doc """
   Returns whether the tab calls an attribute, a relationship or a to-one's reference field of the
-  given entity type, renamed since, by the given name. A derived field or an inverse of that name
-  is then another thing than the tab's: code declares those, so the history doesn't say that the
-  name is new.
+  given entity type, renamed since or given to it, by the given name. A derived field or an inverse
+  of that name is then another thing than the tab's: code declares those, so the history doesn't say
+  that the name is new.
   """
   @spec old_name?(t, module, atom) :: boolean
   def old_name?(lens, entity_type, name) do
@@ -557,8 +814,10 @@ defmodule Hologram.Sync.Lens do
           old = entry.relationships[relationship_name],
           do: "#{old}_id"
 
+    given_names = Enum.flat_map(entry.given, fn {old, given} -> [old, given_key(old, given)] end)
+
     name in Map.values(entry.attributes) or name in Map.values(entry.relationships) or
-      Atom.to_string(name) in old_references
+      name in given_names or Atom.to_string(name) in old_references
   end
 
   @doc """
@@ -604,6 +863,129 @@ defmodule Hologram.Sync.Lens do
     attribute in Map.get(lens.reordered, entity_type, [])
   end
 
+  @doc """
+  Returns the attributes, reference fields and to-manys new since that the tab has other values for,
+  each with its entity type: the field of a member given to the tab as it was before a change, and any
+  other a given member is computed from, of the row itself or of a related one. One the tab is sent
+  too isn't among them, whatever is computed from it.
+  """
+  @spec replaced_fields(t) :: list({module, atom})
+  def replaced_fields(lens) do
+    own_fields =
+      for {entity_type, entry} <- lens.types,
+          field <- new_fields(entity_type, entry),
+          field in reshaped_fields(entry) or field in given_fields(entry),
+          do: {entity_type, field}
+
+    related_fields =
+      for {entity_type, paths} <- related_paths(lens),
+          path <- paths,
+          {type, field} <- path_fields(entity_type, path),
+          new_field?(lens, type, field),
+          do: {type, field}
+
+    Enum.uniq(own_fields ++ related_fields)
+  end
+
+  @doc """
+  Returns whether the tab calls several values of the given enum attribute of the given entity type by
+  one name, since a value added to it goes out as an older one. The tab then takes rows for equal that
+  the current model tells apart.
+  """
+  @spec shared_enum_names?(t, module, atom) :: boolean
+  def shared_enum_names?(lens, entity_type, attribute) do
+    lens
+    |> type_entry(entity_type)
+    |> merged_values(attribute) != []
+  end
+
+  @doc """
+  Returns the stand-ins of the members given to the tab for rows of the given entity type, by the
+  members' old names.
+  """
+  @spec given_stand_ins(t, module) :: %{atom => StandIn.t()}
+  def given_stand_ins(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Map.new(fn {name, given} -> {name, given.stand_in} end)
+  end
+
+  @doc """
+  Returns the fields of the given entity type the tab can set whose value it isn't simply sent as
+  stored, under the names its writes spell them by, each with the stand-in computing what it's given
+  and the type that value has in its model. They are the members given to the tab, but for a to-many,
+  which links set, and the enum attributes with a value renamed since or standing in for an older one,
+  there still or deleted since. Such a value can go out under its own name and still not be the one the
+  tab's model had by it. An enum no op changed isn't among them.
+  """
+  @spec computed_fields(t, module) :: %{String.t() => {StandIn.t(), atom}}
+  def computed_fields(lens, entity_type) do
+    entry = type_entry(lens, entity_type)
+    server_only = Entity.server_only_attribute_names(entity_type)
+
+    relabeled =
+      for {attribute, values} <- entry.enums,
+          attribute not in server_only,
+          Enum.any?(values, fn {_value, old} -> old != @new end),
+          old_name = old_attribute(lens, entity_type, attribute),
+          old_name != @new,
+          into: %{},
+          do: {Atom.to_string(old_name), {stand_in(lens, entity_type, old_name), :enum}}
+
+    for {name, %{type: type} = given} <- given(lens, entity_type),
+        not is_list(type),
+        into: relabeled do
+      key = given_key(name, given)
+      wire_type = if given.kind == :relationship, do: :id, else: type
+
+      {Atom.to_string(key), {given.stand_in, wire_type}}
+    end
+  end
+
+  @doc """
+  Returns the enum attributes `shared_enum_names?/3` is true for, each with its entity type.
+  """
+  @spec shared_enums(t) :: list({module, atom})
+  def shared_enums(lens) do
+    for {entity_type, entry} <- lens.types,
+        {attribute, [_value | _others]} <- entry.merged,
+        do: {entity_type, attribute}
+  end
+
+  @doc """
+  Returns the stand-in computing what the tab has in the given member of the given entity type from a
+  current row: the one of a member given to the tab, or for any other attribute the current one it's
+  sent as, with the labels of its enum values that changed. Those can be of values deleted since too.
+
+  The member goes by its name in the tab's model, which has to have it. A relationship that isn't
+  given to the tab has no stand-in.
+  """
+  @spec stand_in(t, module, atom) :: StandIn.t()
+  def stand_in(lens, entity_type, old_name) do
+    entry = type_entry(lens, entity_type)
+
+    case entry.given do
+      %{^old_name => given} ->
+        given.stand_in
+
+      _not_given ->
+        name = current_name(entry.attributes, old_name)
+        put_labels({:field, name}, entry, name)
+    end
+  end
+
+  # Whether the tab's model allows the given value for the member given to it.
+  defp allowed?(nil, given), do: not given.required?
+
+  defp allowed?(value, %{type: :enum} = given), do: value in Keyword.fetch!(given.opts, :values)
+
+  defp allowed?(_value, _given), do: true
+
+  # Whether the stand-in reads a field as it is, so a clause on the field says what it gives.
+  defp bare?({kind, _name}), do: kind in [:field, :reference]
+
+  defp bare?(_stand_in), do: false
+
   # The marker of what is new since is no name of the tab's, though a client can send it as one.
   defp current_name(_names, @new), do: @new
 
@@ -639,6 +1021,40 @@ defmodule Hologram.Sync.Lens do
     _error in [ArgumentError, SystemLimitError] -> nil
   end
 
+  # The tab is sent nothing of a type new since.
+  defp given(lens, entity_type) do
+    case type_entry(lens, entity_type) do
+      %{old: @new} -> %{}
+      entry -> entry.given
+    end
+  end
+
+  # The current fields the members given to the tab are computed from, each once.
+  defp given_fields(entry) do
+    entry.given
+    |> Enum.flat_map(fn {_name, given} -> StandIn.fields(given.stand_in) end)
+    |> Enum.uniq()
+  end
+
+  # The labels of the enums deleted since that a given member is or is computed from, as they were
+  # when they were deleted, next to those of the current ones it reads.
+  defp given_labels(entry) do
+    Enum.flat_map(entry.given, fn {_name, given} -> StandIn.labels(given.stand_in) end)
+  end
+
+  # A to-one travels as its reference field, and a to-many under its own name.
+  defp given_key(name, %{kind: :relationship, type: type}) when not is_list(type),
+    do: reference_key(name)
+
+  defp given_key(name, _given), do: name
+
+  # Whether some row can give nil for a member the tab's model requires. The stand-in was last
+  # rewritten for the current model, whose definitions the modules of the entity types have.
+  defp gives_refused_nil?(given, entity_type) do
+    given.required? and
+      StandIn.nilable?(given.stand_in, read_model(given.stand_in, entity_type), entity_type)
+  end
+
   defp grant_role(resolved, nil, role), do: Map.get(resolved.grant_global_roles, role, role)
 
   defp grant_role(resolved, type_label, role) do
@@ -649,6 +1065,23 @@ defmodule Hologram.Sync.Lens do
 
   defp label(module), do: Codec.encode_enum_value(module)
 
+  # Last, so that what is given goes out whatever the current members are called.
+  defp merge_given(data, nil), do: data
+
+  defp merge_given(data, given) do
+    Map.merge(data, given, fn
+      :"$revisions", revisions, given_revisions -> Map.merge(revisions, given_revisions)
+      _key, _value, given_value -> given_value
+    end)
+  end
+
+  # An inverse is new to the tab when its relationship is, and when the tab has its name for another
+  # member.
+  defp new_inverse?(lens, entity_type, name, inverse) do
+    old_relationship(lens, inverse.target, inverse.forward) == @new or
+      old_name?(lens, entity_type, name)
+  end
+
   defp old_label(@new), do: @new
 
   defp old_label(name), do: label(name)
@@ -657,6 +1090,15 @@ defmodule Hologram.Sync.Lens do
     case wire.enums do
       %{^key => values} when is_binary(value) -> Map.get(values, value, value)
       _not_an_enum -> value
+    end
+  end
+
+  defp put_given_value({name, given}, {:ok, values}, row) do
+    with {:ok, value} <- StandIn.value(given.stand_in, row),
+         true <- allowed?(value, given) do
+      {:cont, {:ok, Map.put(values, name, value)}}
+    else
+      _no_value -> {:halt, :none}
     end
   end
 
@@ -674,20 +1116,29 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp translate_data(%{op: op, data: data} = delta, wire) do
-    translated =
-      Enum.reduce_while(data, %{}, fn {key, value}, acc ->
-        case translate_field(wire, key, value) do
-          @new -> {:halt, :unservable}
-          :dropped -> {:cont, acc}
-          {old_key, old_value} -> {:cont, Map.put(acc, old_key, old_value)}
-        end
-      end)
+    {given, current_data} = Map.pop(data, @given)
 
-    cond do
-      translated == :unservable -> []
-      op == :patch_entity and says_nothing?(translated) -> []
-      true -> [%{delta | data: translated}]
+    case translate_fields(current_data, wire) do
+      :unservable ->
+        []
+
+      translated ->
+        old_data = merge_given(translated, given)
+
+        if op == :patch_entity and says_nothing?(old_data),
+          do: [],
+          else: [%{delta | data: old_data}]
     end
+  end
+
+  defp translate_fields(data, wire) do
+    Enum.reduce_while(data, %{}, fn {key, value}, acc ->
+      case translate_field(wire, key, value) do
+        @new -> {:halt, :unservable}
+        :dropped -> {:cont, acc}
+        {old_key, old_value} -> {:cont, Map.put(acc, old_key, old_value)}
+      end
+    end)
   end
 
   # A grant's values name what the model declares: its entity type and its role, which is the
@@ -747,6 +1198,13 @@ defmodule Hologram.Sync.Lens do
     not Map.has_key?(lens.types, entity_type) and entry.keys == %{} and entry.edges == %{}
   end
 
+  # A given to-many is sent as the ids it holds, as any other is.
+  defp wire_value(value, %{kind: :attribute, type: type}), do: Codec.encode_wire(value, type)
+
+  defp wire_value(value, %{type: [_target]}), do: value
+
+  defp wire_value(value, _to_one), do: Codec.encode_wire(value, :id)
+
   defp wire_for(lens, label) do
     case Map.fetch(lens.resolved.by_label, label) do
       {:ok, entity_type} -> Map.fetch!(lens.resolved.wire, entity_type)
@@ -781,7 +1239,7 @@ defmodule Hologram.Sync.Lens do
       for {name, _type, _opts} <- entity_type.__inverse_relationships__(),
           inverse = Entity.inverse_relationship(entity_type, name),
           not inverse.reference?,
-          old_relationship(lens, inverse.target, inverse.forward) == @new,
+          new_inverse?(lens, entity_type, name, inverse),
           do: name
 
     enums =
@@ -860,7 +1318,7 @@ defmodule Hologram.Sync.Lens do
           into: %{},
           do: {entity_type, entry}
 
-    {types, changed(lens.global_roles)}
+    {types, changed(lens.global_roles), lens.deleted_types}
   end
 
   defp changed_entry(entity_type, entry) do
@@ -874,8 +1332,12 @@ defmodule Hologram.Sync.Lens do
     changed = %{
       attributes: changed(entry.attributes),
       enums: enums,
+      given: entry.given,
+      merged: Map.reject(entry.merged, fn {_attribute, values} -> values == [] end),
       old: entry.old,
       relationships: changed(entry.relationships),
+      required: entry.required,
+      reshaped: Enum.sort(entry.reshaped),
       roles: changed(entry.roles)
     }
 
@@ -887,20 +1349,57 @@ defmodule Hologram.Sync.Lens do
   # The walk keeps the user entity type under its name at each step, beside the lens: a file
   # renaming it can also designate it under its new name, which moves nothing (see
   # `Hologram.Migration.Diff`).
-  defp step(%{op: :rename_entity, from: from, to: to} = op, lens, user_entity, old_model) do
+  defp step(%{op: :rename_entity, from: from, to: to} = op, lens, user_entity, old_model, _models) do
     {apply_op(op, lens, old_model), if(user_entity == from, do: to, else: user_entity)}
   end
 
-  defp step(%{op: :designate_user_entity, entity: user_entity}, lens, user_entity, _old_model) do
+  defp step(
+         %{op: :designate_user_entity, entity: user_entity},
+         lens,
+         user_entity,
+         _old_model,
+         _models
+       ) do
     {lens, user_entity}
   end
 
-  defp step(op, lens, user_entity, old_model) do
+  # The designation goes with the type it's on.
+  defp step(%{op: :delete_entity, entity: user_entity}, _lens, user_entity, _old_model, _models) do
+    {:unservable, nil}
+  end
+
+  defp step(%{op: kind} = op, lens, user_entity, old_model, models)
+       when kind in @member_deletes do
+    {delete_member(lens, op, old_model, models), user_entity}
+  end
+
+  defp step(%{op: kind} = op, lens, user_entity, old_model, models)
+       when kind in @member_modifications do
+    {modify_member(lens, op, old_model, models), user_entity}
+  end
+
+  defp step(op, lens, user_entity, old_model, _models) do
     {apply_op(op, lens, old_model), user_entity}
   end
 
   defp apply_op(%{op: :create_entity, entity: entity_type}, lens, _old_model) do
     put_type(lens, entity_type, %{new_entry(entity_type) | old: @new})
+  end
+
+  # The tab never had a type added since. One it has goes by the op's option, whose only value is none
+  # of the type's rows.
+  defp apply_op(%{op: :delete_entity, entity: entity_type} = op, lens, _old_model) do
+    case {old_type(lens, entity_type), Value.fetch_old_clients_get(op)} do
+      {@new, _option} ->
+        drop_type(lens, entity_type)
+
+      {old_type, {:ok, []}} ->
+        dropped = drop_type(lens, entity_type)
+        %{dropped | deleted_types: Enum.sort([old_type | lens.deleted_types])}
+
+      {_old_type, :error} ->
+        :unservable
+    end
   end
 
   defp apply_op(%{op: :rename_entity, from: from, to: to}, lens, _old_model) do
@@ -924,20 +1423,19 @@ defmodule Hologram.Sync.Lens do
     lens
     |> rename_reordered(entity_type, from, to)
     |> update_type(entity_type, fn entry ->
-      {enum, enums} = Map.pop(entry.enums, from)
-      enums = if enum, do: Map.put(enums, to, enum), else: enums
-
-      %{rename_in(entry, :attributes, from, to) | enums: enums}
+      %{
+        rename_in(entry, :attributes, from, to)
+        | enums: rename_key(entry.enums, from, to),
+          merged: rename_key(entry.merged, from, to),
+          reshaped: rename_reshaped(entry, {:field, from}, {:field, to})
+      }
     end)
   end
 
-  # A create backfill moves values to rows the tab's code can't read, whether or not the file then
-  # deletes the attributes they came from.
-  defp apply_op(%{op: :add_relationship, entity: entity_type, name: name} = op, lens, _old_model) do
-    case Value.fetch_backfill(op) do
-      {:ok, %Value{term: {:create, _pairs}}} -> :unservable
-      _other -> put_member(lens, entity_type, :relationships, name, @new)
-    end
+  # With a create backfill too: the attributes whose values it moved still hold them, or are deleted
+  # with what old clients get in their place.
+  defp apply_op(%{op: :add_relationship, entity: entity_type, name: name}, lens, _old_model) do
+    put_member(lens, entity_type, :relationships, name, @new)
   end
 
   defp apply_op(
@@ -945,18 +1443,60 @@ defmodule Hologram.Sync.Lens do
          lens,
          _old_model
        ) do
-    update_type(lens, entity_type, &rename_in(&1, :relationships, from, to))
+    update_type(lens, entity_type, fn entry ->
+      reshaped =
+        rename_reshaped(entry, member_leaf(:relationships, from), member_leaf(:relationships, to))
+
+      %{rename_in(entry, :relationships, from, to) | reshaped: reshaped}
+    end)
   end
 
+  # The older value can be one added since itself, and then the new one goes the same way.
   defp apply_op(%{op: :add_enum_value} = op, lens, _old_model) do
-    update_enum(lens, op.entity, op.attribute, &Map.put(&1, op.value, @new))
+    old =
+      case Value.fetch_old_clients_get(op) do
+        {:ok, older} -> enum_value_name(lens, op, older)
+        :error -> @new
+      end
+
+    added = update_enum(lens, op.entity, op.attribute, &Map.put(&1, op.value, old))
+
+    if old == @new, do: added, else: update_merged(added, op, &List.insert_at(&1, -1, op.value))
+  end
+
+  # A value the tab has keeps its name, since rows no longer hold it. One added since is dropped, or
+  # the tab's reads would name a value the enum doesn't have (see `new_enum_values/2`).
+  defp apply_op(%{op: :delete_enum_value} = op, lens, _old_model) do
+    entry = type_entry(lens, op.entity)
+    merged = merged_values(entry, op.attribute)
+    old = enum_value_name(lens, op, op.value)
+    heirs = Enum.filter(merged, &(entry.enums[op.attribute][&1] == old))
+
+    cond do
+      old == @new or op.value in merged ->
+        lens
+        |> update_enum(op.entity, op.attribute, &Map.delete(&1, op.value))
+        |> update_merged(op, &List.delete(&1, op.value))
+
+      heirs != [] ->
+        inherit_enum_value(lens, op, hd(heirs))
+
+      true ->
+        lens
+    end
   end
 
   defp apply_op(%{op: :rename_enum_value} = op, lens, _old_model) do
-    update_enum(lens, op.entity, op.attribute, fn values ->
-      {old, values} = Map.pop(values, op.from, op.from)
+    old = enum_value_name(lens, op, op.from)
 
-      Map.put(values, op.to, old)
+    lens
+    |> update_enum(op.entity, op.attribute, fn values ->
+      values
+      |> Map.delete(op.from)
+      |> Map.put(op.to, old)
+    end)
+    |> update_merged(op, fn merged ->
+      Enum.map(merged, &if(&1 == op.from, do: op.to, else: &1))
     end)
   end
 
@@ -966,6 +1506,23 @@ defmodule Hologram.Sync.Lens do
 
   defp apply_op(%{op: :add_role, role: role}, lens, _old_model) do
     %{lens | global_roles: Map.put(lens.global_roles, role, @new)}
+  end
+
+  # The tab never had a role added since, nor the grants of it the op deletes.
+  defp apply_op(%{op: :delete_role, entity: entity_type, name: name}, lens, _old_model) do
+    if old_role(lens, entity_type, name) == @new do
+      update_type(lens, entity_type, &drop_in(&1, :roles, name))
+    else
+      :unservable
+    end
+  end
+
+  defp apply_op(%{op: :delete_role, role: role}, lens, _old_model) do
+    if old_global_role(lens, role) == @new do
+      %{lens | global_roles: Map.delete(lens.global_roles, role)}
+    else
+      :unservable
+    end
   end
 
   defp apply_op(%{op: :rename_role, entity: entity_type, from: from, to: to}, lens, _old_model) do
@@ -978,40 +1535,9 @@ defmodule Hologram.Sync.Lens do
     %{lens | global_roles: Map.put(global_roles, to, old)}
   end
 
-  defp apply_op(%{op: :reorder_enum_values} = op, lens, _old_model) do
-    reordered =
-      Map.update(
-        lens.reordered,
-        op.entity,
-        MapSet.new([op.attribute]),
-        &MapSet.put(&1, op.attribute)
-      )
-
-    %{lens | reordered: reordered}
-  end
+  defp apply_op(%{op: :reorder_enum_values} = op, lens, _old_model), do: put_reordered(lens, op)
 
   defp apply_op(%{op: op}, lens, _old_model) when op in [:add_unique, :delete_unique], do: lens
-
-  defp apply_op(
-         %{op: :modify_attribute, entity: entity_type, name: name, changes: changes},
-         lens,
-         old_model
-       ) do
-    server_only? = server_only_for_tab?(lens, old_model, entity_type, name)
-
-    case worst(Enum.map(changes, &attribute_change(&1, server_only?))) do
-      :unservable -> :unservable
-      @new -> put_member(lens, entity_type, :attributes, name, @new)
-      :kept -> lens
-    end
-  end
-
-  defp apply_op(%{op: :modify_relationship, changes: changes}, lens, _old_model) do
-    case worst(Enum.map(changes, &relationship_change/1)) do
-      :unservable -> :unservable
-      :kept -> lens
-    end
-  end
 
   defp apply_op(%{op: :modify_role, changes: changes}, lens, _old_model) do
     if Enum.all?(changes, fn {key, _value} -> key in @role_keys_kept end) do
@@ -1021,25 +1547,100 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # Every delete, a type change, a user designation that moves, arrives or leaves, the grants
-  # deleted with it, a draft op, and any op this doesn't know.
+  # A user designation that moves, arrives or leaves, the grants deleted with it, a draft op, and any
+  # op this doesn't know.
   defp apply_op(_op, _lens, _old_model), do: :unservable
 
-  # A flag set to nil is the flag turned off, as the model term reads it.
-  defp attribute_change({key, _value}, _server_only?) when key in @attribute_keys_kept, do: :kept
+  # The tab goes without what it never had, and is given what the op says old clients get for a
+  # member it has. The option's value is in the enum's labels right before the op, so it's mapped to
+  # the tab's as a value of the enum was.
+  defp delete_member(lens, op, old_model, models) do
+    kind = member_kind(op)
+    dropped = drop_member(lens, op.entity, kind, op.name)
 
-  defp attribute_change({:optional, flag}, _server_only?) when flag in [false, nil], do: :kept
-
-  # An attribute the tab's model keeps from it (see `Hologram.Sync.WireData`): it never had it. One
-  # that wasn't server-only for the tab is turned off again, which changes nothing.
-  defp attribute_change({:server_only, flag}, server_only?) when flag in [false, nil] do
-    if server_only?, do: @new, else: :kept
+    with {_old_name, _type, _opts} = member <-
+           tab_member(lens, old_model, op.entity, kind, op.name),
+         {:ok, stand_in} <- StandIn.from_option(op, models) do
+      put_given_member(dropped, op.entity, kind, member, put_op_labels(stand_in, lens, op))
+    else
+      nil -> dropped
+      :unservable -> :unservable
+    end
   end
 
-  defp attribute_change(_change, _server_only?), do: :unservable
+  defp drop_in(entry, kind, name), do: Map.update!(entry, kind, &Map.delete(&1, name))
+
+  # What the walk noted of the type goes, as a type of the same name created later is another one.
+  defp drop_type(lens, entity_type) do
+    %{
+      lens
+      | reordered: Map.delete(lens.reordered, entity_type),
+        types: Map.delete(lens.types, entity_type)
+    }
+  end
+
+  # What the walk noted of the attribute's values goes, as they are no longer of the same enum.
+  defp drop_enum(lens, entity_type, name) do
+    reordered =
+      Map.replace_lazy(lens.reordered, entity_type, fn attributes ->
+        MapSet.delete(attributes, name)
+      end)
+
+    update_type(%{lens | reordered: reordered}, entity_type, fn entry ->
+      entry
+      |> drop_in(:enums, name)
+      |> drop_in(:merged, name)
+    end)
+  end
+
+  # Everything the walk noted of the member goes, since another one can take its name.
+  defp drop_member(lens, entity_type, kind, name) do
+    kept = if kind == :attributes, do: drop_enum(lens, entity_type, name), else: lens
+
+    update_type(kept, entity_type, fn entry ->
+      dropped = drop_in(entry, kind, name)
+
+      %{dropped | reshaped: List.delete(entry.reshaped, member_leaf(kind, name))}
+    end)
+  end
+
+  defp drop_retyped_enum(lens, %{op: :modify_attribute, changes: changes} = op) do
+    if Keyword.has_key?(changes, :type), do: drop_enum(lens, op.entity, op.name), else: lens
+  end
+
+  defp drop_retyped_enum(lens, _op), do: lens
+
+  # What the tab calls the given value of the enum the op is on, or the new-since marker.
+  defp enum_value_name(lens, op, value) do
+    lens
+    |> type_entry(op.entity)
+    |> Map.fetch!(:enums)
+    |> Map.get(op.attribute, %{})
+    |> Map.get(value, value)
+  end
+
+  # With the older value the op deletes gone, the tab means the first one added since that goes out as
+  # it by its name. A later one can have been added as that one. It needn't stand where the older one
+  # stood among the others.
+  defp inherit_enum_value(lens, op, heir) do
+    lens
+    |> update_enum(op.entity, op.attribute, &Map.delete(&1, op.value))
+    |> update_merged(op, &List.delete(&1, heir))
+    |> put_reordered(op)
+  end
+
+  defp member_kind(%{op: op}) when op in [:delete_attribute, :modify_attribute], do: :attributes
+
+  defp member_kind(_op), do: :relationships
+
+  # The current field of an attribute or a to-one, as a stand-in names it.
+  defp member_leaf(:attributes, name), do: {:field, name}
+
+  defp member_leaf(:relationships, name), do: {:reference, reference_key(name)}
 
   # The current names of a type's members with the tab's. The values of an attribute new since are
-  # left out, since the tab knows none of them.
+  # left out, since the tab knows none of them, and so are those the tab doesn't mean by the name they
+  # go out under.
   defp member_names(entry) do
     references =
       for {name, old} <- entry.relationships,
@@ -1047,25 +1648,263 @@ defmodule Hologram.Sync.Lens do
           do: {reference_key(name), reference_key(old)}
 
     enum_values =
-      for {attribute, values} <- entry.enums,
+      for {attribute, _values} <- entry.enums,
           Map.get(entry.attributes, attribute) != @new,
-          value <- values,
+          value <- own_values(entry, attribute),
           do: value
 
     Enum.concat([entry.attributes, entry.relationships, references, enum_values, entry.roles])
   end
 
+  defp merged_values(entry, attribute), do: Map.get(entry.merged, attribute, [])
+
+  # A change of what the tab never had needs nothing. One turned from server-only is new since, as it's
+  # only sent from then on.
+  defp modify_member(
+         lens,
+         %{changes: changes, entity: entity_type, name: name} = op,
+         old_model,
+         models
+       ) do
+    kind = member_kind(op)
+
+    cond do
+      not Enum.all?(changes, &servable_change?(kind, &1, changes)) ->
+        :unservable
+
+      never_had?(lens, old_model, entity_type, kind, name) ->
+        modify_new_member(lens, op)
+
+      changes[:server_only] == true ->
+        :unservable
+
+      reshapes?(op) ->
+        reshape_member(lens, op, old_model, models)
+
+      true ->
+        lens
+    end
+  end
+
+  defp modify_new_member(lens, %{changes: changes} = op) do
+    retyped = drop_retyped_enum(lens, op)
+
+    if Keyword.has_key?(changes, :server_only),
+      do: put_member(retyped, op.entity, member_kind(op), op.name, @new),
+      else: retyped
+  end
+
+  # Whether the tab never had the current member: added since, server-only for it, or reshaped so
+  # that the tab is given another one in its place.
+  defp never_had?(lens, old_model, entity_type, kind, name) do
+    old_member(lens, entity_type, kind, name) == @new or
+      (kind == :attributes and server_only_for_tab?(lens, old_model, entity_type, name))
+  end
+
   defp new_entry(entity_type) do
-    %{attributes: %{}, enums: %{}, old: entity_type, relationships: %{}, roles: %{}}
+    %{@untouched_entry | old: entity_type}
+  end
+
+  # Whether the tab has no such attribute, reference field or to-many, or no such type at all.
+  defp new_field?(lens, entity_type, field) do
+    entry = type_entry(lens, entity_type)
+
+    entry.old == @new or Map.get(entry.relationships, field) == @new or
+      field in new_fields(entity_type, entry)
+  end
+
+  # The attributes and reference fields new since. A to-many has no reference field, so an attribute
+  # can have the name its own would be taken from.
+  defp new_fields(entity_type, entry) do
+    reference_keys =
+      entry.relationships
+      |> new_names()
+      |> Enum.reject(&is_list(Entity.relationship_target(entity_type, &1)))
+      |> Enum.map(&reference_key/1)
+
+    new_names(entry.attributes) ++ reference_keys
   end
 
   defp new_names(names), do: Enum.sort(for {name, @new} <- names, do: name)
+
+  # A to-many or an inverse new to the tab is a set `resolve/2` drops from what it is sent.
+  defp new_set?(lens, entity_type, name) do
+    case Entity.inverse_relationship(entity_type, name) do
+      nil -> old_relationship(lens, entity_type, name) == @new
+      inverse -> new_inverse?(lens, entity_type, name, inverse)
+    end
+  end
 
   defp old_member(lens, entity_type, kind, name) do
     entry = type_entry(lens, entity_type)
     members = Map.fetch!(entry, kind)
 
     if entry.old == @new, do: @new, else: Map.get(members, name, name)
+  end
+
+  # The changed values of an enum attribute with the tab's names, without the ones added since that go
+  # out as an older one.
+  defp own_values(entry, attribute) do
+    merged = merged_values(entry, attribute)
+
+    entry.enums
+    |> Map.get(attribute, %{})
+    |> Map.reject(fn {value, _old} -> value in merged end)
+  end
+
+  # The definitions of the given entity type and of the related ones the given stand-in reads, as
+  # the model term has them.
+  defp read_model(stand_in, entity_type) do
+    related_types =
+      stand_in
+      |> StandIn.paths()
+      |> Enum.map(fn {_chain, type, _names} -> type end)
+
+    entities =
+      Map.new([entity_type | related_types], fn type ->
+        {type, %{attributes: type.__attributes__(), relationships: type.__relationships__()}}
+      end)
+
+    %{entities: entities}
+  end
+
+  # What a path of a stand-in reads of related rows (see `Hologram.Sync.Lens.StandIn.paths/1`), each
+  # field with its entity type: the fields it names, and what its last step is taken by.
+  # The steps before it have paths of their own.
+  defp path_fields(entity_type, {chain, type, names}) do
+    {hops, [step]} = Enum.split(chain, -1)
+
+    step_field =
+      entity_type
+      |> Entity.path_target(hops)
+      |> step_field(step)
+
+    [step_field | Enum.map(names, &{type, &1})]
+  end
+
+  # Every update moves server_updated_seq, and no patch carries it.
+  defp reads_any?(given, data) do
+    given.stand_in
+    |> StandIn.fields()
+    |> Enum.any?(&(&1 == :server_updated_seq or is_map_key(data, &1)))
+  end
+
+  defp reads_related?(%{stand_in: stand_in}), do: StandIn.reads(stand_in) != %{}
+
+  # Each path once, in an order of its own, so lenses reading the same have equal ones.
+  defp related_paths(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Enum.flat_map(fn {_name, given} -> StandIn.paths(given.stand_in) end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  # What a step to related rows is taken by, with its entity type: a reference field, or a to-many.
+  defp step_field(_entity_type, {type, name}), do: {type, reference_key(name)}
+
+  defp step_field(entity_type, name) do
+    case Entity.inverse_relationship(entity_type, name) do
+      %{reference?: true, forward: forward, target: target} ->
+        {target, reference_key(forward)}
+
+      %{forward: forward, target: target} ->
+        {target, forward}
+
+      nil ->
+        if set_step?(entity_type, name),
+          do: {entity_type, name},
+          else: {entity_type, reference_key(name)}
+    end
+  end
+
+  # Whether a step can lead to several rows, or finds the row it leads to by that row's own
+  # reference: either way a row its user may not read isn't there for them.
+  defp set_step?(_entity_type, {_type, _name}), do: true
+
+  defp set_step?(entity_type, name) do
+    Entity.inverse_relationship(entity_type, name) != nil or
+      is_list(Entity.relationship_target(entity_type, name))
+  end
+
+  # Keeps the member as one that's only renamed when its values still go out as they are. Otherwise
+  # the current member is new since, and the tab's one is given.
+  defp reshape_member(lens, op, old_model, {model, _next_model} = models) do
+    kind = member_kind(op)
+
+    {_name, type, _opts} =
+      model.entities
+      |> Map.fetch!(op.entity)
+      |> Map.fetch!(kind)
+      |> List.keyfind!(op.name, 0)
+
+    leaf = member_leaf(kind, op.name)
+    unchanged = put_op_labels(leaf, lens, op)
+
+    # A to-many has no field a stand-in could read, and leads to other rows with another type. Turned
+    # optional, its set goes out as it is.
+    result =
+      cond do
+        not is_list(type) -> StandIn.rewrite(unchanged, op, op.entity, models)
+        Keyword.has_key?(op.changes, :type) -> :unservable
+        true -> {:ok, unchanged}
+      end
+
+    case result do
+      :unservable ->
+        :unservable
+
+      {:ok, ^unchanged} ->
+        lens
+
+      {:ok, stand_in} ->
+        member = tab_member(lens, old_model, op.entity, kind, op.name)
+
+        lens
+        |> drop_retyped_enum(op)
+        |> put_member(op.entity, kind, op.name, @new)
+        |> put_given_member(op.entity, kind, member, stand_in)
+        |> put_reshaped(op, leaf)
+    end
+  end
+
+  defp reshaped_fields(entry), do: Enum.map(entry.reshaped, fn {_kind, field} -> field end)
+
+  # Whether the op changes what rows can hold in a member, so that the tab may need a stand-in.
+  defp reshapes?(%{op: kind, changes: changes}) when kind in @member_modifications,
+    do: Keyword.has_key?(changes, :type) or changes[:optional] == true
+
+  defp reshapes?(_op), do: false
+
+  # What the tab is given, computed from the rows as the op leaves them. An op can change what's
+  # read of the related rows of any type.
+  defp rewrite_given(lens, op, models) do
+    given =
+      for {entity_type, entry} <- lens.types,
+          {name, given} <- entry.given,
+          do: {entity_type, name, given.stand_in}
+
+    Enum.reduce_while(given, lens, fn {entity_type, name, stand_in}, acc ->
+      case StandIn.rewrite(stand_in, op, entity_type, models) do
+        {:ok, rewritten} ->
+          {:cont, put_in(acc.types[entity_type].given[name].stand_in, rewritten)}
+
+        :unservable ->
+          {:halt, :unservable}
+      end
+    end)
+  end
+
+  # Whether a member has no value the tab can take for any row, as with a constant that is an enum
+  # value new since, or a nil where it requires a value. The tab would lose all rows of the type, so
+  # it's better off reloading.
+  defp keeps_all_rows?(lens, model) do
+    Enum.any?(lens.types, fn {entity_type, entry} ->
+      Enum.any?(entry.given, fn {_name, given} ->
+        StandIn.never_gives?(given.stand_in, model, entity_type) or
+          (given.required? and StandIn.always_nil?(given.stand_in))
+      end)
+    end)
   end
 
   # The enum attributes of the given type the walk changed values of, that the tab is sent: an
@@ -1085,6 +1924,21 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
+  # Whether a change of the given key of a member can be served, as long as the stand-in for it can.
+  # A key this doesn't know can't.
+  defp servable_change?(_kind, {key, _value}, _changes) when key in @keys_reshaping, do: true
+
+  defp servable_change?(:attributes, {:server_only, _flag}, _changes), do: true
+
+  # An enum's values come with its type, and change by ops of their own after that.
+  defp servable_change?(:attributes, {:values, _values}, changes),
+    do: Keyword.has_key?(changes, :type)
+
+  defp servable_change?(:attributes, {key, _value}, _changes), do: key in @attribute_keys_kept
+
+  defp servable_change?(:relationships, {key, _value}, _changes),
+    do: key in @relationship_keys_kept
+
   # An attribute the tab had can only have become server-only since through a change the walk
   # refuses, so it is server-only for the tab exactly when the tab's model term says so.
   defp server_only_for_tab?(lens, old_model, entity_type, name) do
@@ -1099,20 +1953,70 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
+  defp put_given_member(lens, entity_type, kind, {old_name, type, opts}, stand_in) do
+    given = %{
+      kind: if(kind == :attributes, do: :attribute, else: :relationship),
+      opts: opts,
+      required?: not is_list(type) and opts[:optional] != true,
+      stand_in: stand_in,
+      type: type
+    }
+
+    update_type(lens, entity_type, &put_in(&1, [:given, old_name], given))
+  end
+
+  # The given stand-in with what it gives mapped to the tab's values of the given current attribute,
+  # when it's an enum the walk changed values of.
+  defp put_labels(stand_in, entry, attribute) do
+    labels =
+      entry.enums
+      |> Map.get(attribute, %{})
+      |> changed()
+
+    if labels == %{}, do: stand_in, else: {:labels, labels, stand_in}
+  end
+
   defp put_member(lens, entity_type, kind, name, old) do
     update_type(lens, entity_type, &put_in(&1, [kind, name], old))
+  end
+
+  # The given stand-in for the member the op is on, with the labels of the attribute when it's one.
+  defp put_op_labels(stand_in, lens, op) when op.op in [:delete_attribute, :modify_attribute] do
+    put_labels(stand_in, type_entry(lens, op.entity), op.name)
+  end
+
+  defp put_op_labels(stand_in, _lens, _op), do: stand_in
+
+  # Notes that the values of the enum the op is on no longer stand in the tab's order.
+  defp put_reordered(lens, op) do
+    attributes = Map.get(lens.reordered, op.entity, MapSet.new())
+
+    %{lens | reordered: Map.put(lens.reordered, op.entity, MapSet.put(attributes, op.attribute))}
+  end
+
+  # Notes the fields turned optional since in the given model, the current one. It's nil when no op
+  # could have turned one.
+  defp put_required(lens, _old_model, nil), do: lens
+
+  defp put_required(lens, old_model, model) do
+    Enum.reduce(model.entities, lens, fn {entity_type, definitions}, acc ->
+      case turned_optional(lens, old_model, entity_type, definitions) do
+        [] -> acc
+        fields -> update_type(acc, entity_type, &%{&1 | required: fields})
+      end
+    end)
+  end
+
+  # A to-many has no field of its own to note.
+  defp put_reshaped(lens, op, leaf) do
+    if is_list(op.changes[:type]),
+      do: lens,
+      else: update_type(lens, op.entity, &%{&1 | reshaped: [leaf | &1.reshaped]})
   end
 
   defp put_type(lens, entity_type, entry) do
     %{lens | types: Map.put(lens.types, entity_type, entry)}
   end
-
-  defp relationship_change({key, _value}) when key in @relationship_keys_kept, do: :kept
-
-  defp relationship_change({:optional, flag}) when flag in [false, nil], do: :kept
-
-  # A backfill among them, so a create backfill tightening a to-one too.
-  defp relationship_change(_change), do: :unservable
 
   defp rename_in(entry, kind, from, to) do
     {old, members} =
@@ -1121,6 +2025,17 @@ defmodule Hologram.Sync.Lens do
       |> Map.pop(from, from)
 
     Map.put(entry, kind, Map.put(members, to, old))
+  end
+
+  defp rename_key(map, from, to) do
+    case Map.pop(map, from) do
+      {nil, map} -> map
+      {value, others} -> Map.put(others, to, value)
+    end
+  end
+
+  defp rename_reshaped(entry, from, to) do
+    Enum.map(entry.reshaped, &if(&1 == from, do: to, else: &1))
   end
 
   defp rename_reordered(lens, entity_type, from, to) do
@@ -1141,6 +2056,40 @@ defmodule Hologram.Sync.Lens do
 
   defp rename_reordered_type(entry, _from, _to), do: entry
 
+  # The member's definition in the tab's model, or nil for one the tab never had: added since, or
+  # server-only for it, as `server_only_for_tab?/4` says.
+  defp tab_member(lens, old_model, entity_type, kind, name) do
+    case old_member(lens, entity_type, kind, name) do
+      @new ->
+        nil
+
+      old_name ->
+        {_name, _type, opts} =
+          member =
+          old_model.entities
+          |> Map.fetch!(old_type(lens, entity_type))
+          |> Map.fetch!(kind)
+          |> List.keyfind!(old_name, 0)
+
+        if opts[:server_only] == true, do: nil, else: member
+    end
+  end
+
+  # The fields of the given current members, sorted, that go out as they are for a member the tab's
+  # model requires, and can hold nil now.
+  defp turned_optional(lens, old_model, entity_type, definitions) do
+    fields =
+      for kind <- [:attributes, :relationships],
+          {name, type, opts} <- Map.fetch!(definitions, kind),
+          not is_list(type) and opts[:optional] == true,
+          {_old_name, _old_type, old_opts} <-
+            [tab_member(lens, old_model, entity_type, kind, name)],
+          old_opts[:optional] != true,
+          do: if(kind == :attributes, do: name, else: reference_key(name))
+
+    Enum.sort(fields)
+  end
+
   defp type_entry(lens, entity_type) do
     Map.get(lens.types, entity_type, new_entry(entity_type))
   end
@@ -1153,17 +2102,20 @@ defmodule Hologram.Sync.Lens do
     end)
   end
 
+  defp update_merged(lens, op, fun) do
+    update_type(lens, op.entity, fn entry ->
+      merged =
+        entry
+        |> merged_values(op.attribute)
+        |> fun.()
+
+      %{entry | merged: Map.put(entry.merged, op.attribute, merged)}
+    end)
+  end
+
   defp update_type(lens, entity_type, fun) do
     entry = type_entry(lens, entity_type)
 
     put_type(lens, entity_type, fun.(entry))
-  end
-
-  defp worst(answers) do
-    cond do
-      :unservable in answers -> :unservable
-      @new in answers -> @new
-      true -> :kept
-    end
   end
 end

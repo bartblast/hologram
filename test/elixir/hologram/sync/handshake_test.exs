@@ -4,6 +4,7 @@ defmodule Hologram.Sync.HandshakeTest do
   import Hologram.Sync.Handshake
   import Hologram.Test.Stubs
 
+  alias Hologram.DB.Codec
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
   alias Hologram.Policy
@@ -46,8 +47,8 @@ defmodule Hologram.Sync.HandshakeTest do
   # A history as the migration table and the release's migrations give it, stood in the history's
   # cache so the handshake reads it without a database: the tab's point creates MyApp.OldTask with
   # a `title`, and the file after it renames the type to Module2 and `title` to `c`, or does what
-  # the test gives instead.
-  defp stand_history(later_ops \\ nil) do
+  # the test gives instead. The tab's point also runs the given ops.
+  defp stand_history(later_ops \\ nil, more_old_ops \\ []) do
     later_ops =
       later_ops ||
         [
@@ -60,6 +61,7 @@ defmodule Hologram.Sync.HandshakeTest do
         ops: [
           %{op: :create_entity, entity: MyApp.OldTask},
           %{op: :add_attribute, entity: MyApp.OldTask, name: :title, type: :string, opts: []}
+          | more_old_ops
         ],
         version: @old_version
       },
@@ -288,6 +290,83 @@ defmodule Hologram.Sync.HandshakeTest do
 
     test "reloads an old client across a change renaming can't give back" do
       stand_history([%{op: :delete_attribute, entity: MyApp.OldTask, name: :title}])
+
+      assert check(old_greeting()) == {:reload, :model_digest}
+    end
+
+    # A tab whose MyApp.OldTask was renamed to Module2, and whose MyApp.Comment and MyApp.Note were
+    # deleted.
+    defp stand_deletes do
+      deletes =
+        for entity_type <- [MyApp.Comment, MyApp.Note],
+            do: %{op: :delete_entity, entity: entity_type, opts: [old_clients_get: []]}
+
+      renames = [
+        %{op: :rename_entity, from: MyApp.OldTask, to: Module2},
+        %{op: :rename_attribute, entity: Module2, from: :title, to: :c}
+      ]
+
+      creates = Enum.map(deletes, &%{op: :create_entity, entity: &1.entity})
+
+      stand_history(renames ++ deletes, creates)
+    end
+
+    test "serves an old client naming a deleted type the others, and names the type in its lens" do
+      stand_deletes()
+
+      assert {:sync, _page, _cursor, _policy_digest, false,
+              %{lens: %Lens{deleted_types: [MyApp.Comment]}, types: [Module2]}} =
+               check(old_greeting(%{synced_types: ["MyApp.Comment", "MyApp.OldTask"]}))
+    end
+
+    test "serves an old client naming only a deleted type nothing" do
+      stand_deletes()
+
+      assert {:sync, _page, _cursor, _policy_digest, false,
+              %{lens: %Lens{deleted_types: [MyApp.Comment]}, types: []}} =
+               check(old_greeting(%{synced_types: ["MyApp.Comment"]}))
+    end
+
+    test "serves an old client a type renamed to a deleted one's name under its own old name" do
+      stand_history(
+        [
+          %{op: :delete_entity, entity: Module2, opts: [old_clients_get: []]},
+          %{op: :rename_entity, from: MyApp.OldTask, to: Module2}
+        ],
+        [%{op: :create_entity, entity: Module2}]
+      )
+
+      greeting =
+        old_greeting(%{synced_types: ["MyApp.OldTask", Codec.encode_enum_value(Module2)]})
+
+      assert {:sync, _page, _cursor, _policy_digest, false,
+              %{lens: %Lens{deleted_types: [Module2]} = lens, types: [Module2]}} = check(greeting)
+
+      assert Lens.old_type(lens, Module2) == MyApp.OldTask
+    end
+
+    test "serves an old client whose bundle syncs a deleted type lazily" do
+      stand_deletes()
+      syncing_lazily([Module2])
+
+      synced_types = ["MyApp.Comment", "MyApp.OldTask"]
+
+      assert {:sync, _page, _cursor, _policy_digest, false,
+              %{lens: %Lens{deleted_types: [MyApp.Comment]}, types: [Module2]}} =
+               check(old_greeting(%{lazy_types: synced_types, synced_types: synced_types}))
+
+      assert check(old_greeting(%{lazy_types: ["MyApp.Comment"], synced_types: synced_types})) ==
+               {:reload, :sync_mode}
+    end
+
+    test "reloads an old client across a deleted type whose op doesn't say what old clients get" do
+      stand_history(
+        [
+          %{op: :rename_entity, from: MyApp.OldTask, to: Module2},
+          %{op: :delete_entity, entity: MyApp.Comment}
+        ],
+        [%{op: :create_entity, entity: MyApp.Comment}]
+      )
 
       assert check(old_greeting()) == {:reload, :model_digest}
     end

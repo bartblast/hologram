@@ -278,7 +278,9 @@ defmodule HologramSyncBenchmark.Cases.SessionMemory do
     end
 
     read =
-      Enum.map(sessions, fn {pid, _user} -> Peer.rpc(peer, __MODULE__, :read_session, [pid]) end)
+      Enum.map(sessions, fn {pid, _user_id, _reads} ->
+        Peer.rpc(peer, __MODULE__, :read_session, [pid])
+      end)
 
     Map.new([:collected, :collected_binaries, :standing, :stream], fn key ->
       {key,

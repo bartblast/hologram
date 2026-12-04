@@ -12,12 +12,29 @@ defmodule Hologram.Migration.GeneratorTest do
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
   alias Hologram.Reflection
+  alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
 
   @module MyApp.Migrations.V20260813091522
 
   @timestamp ~U[2026-08-13 09:15:22Z]
+
+  # The draft with each question about a delete answered by the line at the given position in its
+  # menu, by default the last one, the op with no old_clients_get. The formatter sets a question
+  # apart with an empty line, which goes with it.
+  defp answer_deletes(draft, position \\ -1) do
+    question_regex =
+      ~r/(?:(?<=\n)\n)?^( *)# RESOLVE: [^\n]* still run code that reads it\.\n((?: *#[^\n]*\n)+) *resolve! :delete, [^\n]*$/m
+
+    Regex.replace(question_regex, draft, fn _question, indent, menu ->
+      ~r/^ *#   (.*?)  - /m
+      |> Regex.scan(menu, capture: :all_but_first)
+      |> Enum.at(position)
+      |> then(fn [line] -> indent <> line end)
+    end)
+  end
 
   # Compiles the module the given plan renders to, as the generator compiles a written file,
   # and returns its ops.
@@ -229,12 +246,23 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Task => %{attributes: [{:place_id, :uuid, [optional: true]}]}
         })
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
 
-      written = File.read!(path)
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes()
 
-      assert written =~ "add_attribute :place_id, :uuid"
-      assert written =~ "delete_relationship :place"
+      assert answered =~ "add_attribute :place_id, :uuid"
+      assert answered =~ "    delete_relationship :place\n"
+
+      File.write!(path, answered)
+      Code.compile_file(path)
+
+      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+      history = Enum.concat(migrations, [migration])
+
+      assert generate(history, current, @timestamp, opts) == :nothing_to_do
     end
 
     # A backfill applies apart from the ops around it, so the answer can't take the column while
@@ -326,7 +354,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
         assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
 
-        draft = File.read!(path)
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes()
 
         for line <- unquote(freeing_lines) do
           assert draft =~ ~r/#{Regex.escape(line)}\n *# RESOLVE: :place_id is required/
@@ -384,11 +415,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
       answered =
         path
         |> File.read!()
+        |> answer_deletes()
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
           "\\1modify_relationship :b, optional: false"
@@ -440,11 +472,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
       answered =
         path
         |> File.read!()
+        |> answer_deletes()
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
           "\\1modify_relationship :b, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
@@ -503,8 +536,7 @@ defmodule Hologram.Migration.GeneratorTest do
         assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
         assert File.read!(path) =~
-                 "modify_entity MyApp.Beta do\n    modify_relationship :a, #{unquote(text)}\n  end\n\n" <>
-                   "  modify_entity MyApp.Alpha do"
+                 ~r/modify_entity MyApp.Beta do\n    # Tabs .*\n    # To .*\n    modify_relationship :a, #{unquote(text)}\n  end\n\n  modify_entity MyApp.Alpha do/
 
         answered =
           path
@@ -558,9 +590,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 3} = generate(migrations, current, @timestamp, opts)
 
-      written = File.read!(path)
+      written =
+        path
+        |> File.read!()
+        |> answer_deletes()
 
       assert written =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
@@ -625,9 +660,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Other => %{}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
-      written = File.read!(path)
+      written =
+        path
+        |> File.read!()
+        |> answer_deletes()
 
       assert written =~
                "modify_entity MyApp.Gamma do\n    modify_relationship :g, type: MyApp.Alpha\n  end"
@@ -703,8 +741,7 @@ defmodule Hologram.Migration.GeneratorTest do
       written = File.read!(path)
 
       assert written =~
-               "  modify_entity MyApp.Zeta do\n" <>
-                 "    modify_relationship :e, optional: true\n" <>
+               "    modify_relationship :e, optional: true\n" <>
                  "  end\n\n" <>
                  "  modify_entity MyApp.Gamma do\n" <>
                  "    modify_relationship :g, type: MyApp.Zeta\n" <>
@@ -1188,7 +1225,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
         assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
 
-        draft = File.read!(path)
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes()
 
         for line <- unquote(draft_lines), do: assert(draft =~ line)
 
@@ -1208,6 +1248,622 @@ defmodule Hologram.Migration.GeneratorTest do
         assert generate(Enum.concat(migrations, [migration]), current, @timestamp, opts) ==
                  :nothing_to_do
       end
+    end
+
+    # The lines offered first, filled in by the generator, stand as written once the values are moved.
+    for {label, dir, trip_links, address_links, {from, to}, values} <- [
+          {"through a required to-one", "old_values_required", [{:address, MyApp.Address, []}],
+           [],
+           {"resolve! :fill, attributes: [:address]",
+            "add_relationship :address, MyApp.Address, " <>
+              "backfill: create(city: city, street: street)"},
+           ["address.city", "address.street"]},
+          {"through an optional to-one", "old_values_optional", [link], [],
+           {"#{move}    #{line}\n", "#{line}, backfill: create(city: city, street: street)\n"},
+           ["address.city", "address.street"]},
+          {"by the rows pointing at this one", "old_values_reverse", [],
+           [{:trip, MyApp.Trip, []}],
+           {move,
+            "add_relationship :tmp_address, MyApp.Address, optional: true, " <>
+              "backfill: create(city: city, street: street, trip_id: id)\n" <>
+              "    delete_relationship :tmp_address\n"},
+           [
+             "fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(city) end",
+             "fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(street) end"
+           ]}
+        ] do
+      @tag :database
+      test "writes what old tabs get for moved attributes: #{label}" do
+        opts = opts!(unquote(dir))
+        migrations = history([{"20260813091521", unquote(create_trip)}])
+
+        current =
+          model(%{
+            MyApp.Address => %{
+              attributes: unquote(Macro.escape(trip_fields)),
+              relationships: unquote(Macro.escape(address_links))
+            },
+            MyApp.Trip => %{relationships: unquote(Macro.escape(trip_links))}
+          })
+
+        assert {:ok, path, 3} = generate(migrations, current, @timestamp, opts)
+
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes(0)
+
+        [city, street] = unquote(values)
+
+        assert draft =~ "    delete_attribute :city, old_clients_get: #{city}\n"
+        assert draft =~ "    delete_attribute :street, old_clients_get: #{street}\n"
+
+        assert [_before, _after] = String.split(draft, unquote(from))
+
+        answered = String.replace(draft, unquote(from), unquote(to))
+
+        refute answered =~ ~r/^ *resolve!/m
+
+        File.write!(path, answered)
+        Code.compile_file(path)
+
+        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+
+        assert generate(Enum.concat(migrations, [migration]), current, @timestamp, opts) ==
+                 :nothing_to_do
+      end
+    end
+
+    @tag :database
+    test "writes nil and [] for old tabs where the option takes them" do
+      opts = opts!("old_values_empty")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.User
+
+           create_entity MyApp.Comment
+
+           create_entity MyApp.Task do
+             add_attribute :note, :string, optional: true
+             add_relationship :owner, MyApp.User, optional: true
+             add_relationship :tags, [MyApp.User]
+           end
+           """}
+        ])
+
+      current = model(%{MyApp.Task => %{}, MyApp.User => %{}})
+
+      assert {:ok, path, 4} = generate(migrations, current, @timestamp, opts)
+
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes(-2)
+
+      for line <- [
+            "    delete_attribute :note, old_clients_get: nil\n",
+            "    delete_relationship :owner, old_clients_get: nil\n",
+            "    delete_relationship :tags, old_clients_get: []\n",
+            "  delete_entity MyApp.Comment, old_clients_get: []\n"
+          ],
+          do: assert(answered =~ line)
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+      Code.compile_file(path)
+
+      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+      history = Enum.concat(migrations, [migration])
+
+      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+    end
+
+    @tag :database
+    test "writes a delete of a server_only attribute as a plain op" do
+      opts = opts!("server_only_delete")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :secret, :string, server_only: true
+           end
+           """}
+        ])
+
+      assert {:ok, path, 0} = generate(migrations, model(%{MyApp.Task => %{}}), @timestamp, opts)
+
+      expected = """
+      modify_entity MyApp.Task do
+        delete_attribute :secret
+      end
+      """
+
+      assert File.read!(path) == module_text(written_module(opts[:namespace]), expected)
+    end
+
+    # The members of MyApp.Task before and after, and the lines of its block.
+    for {label, old_members, new_entry, lines} <- [
+          {"a new enum value", "add_attribute :status, :enum, values: [:open, :done]",
+           %{attributes: [{:status, :enum, [values: [:open, :review, :done]]}]},
+           """
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           add_enum_value :status, :review, after: :open
+           """},
+          {"several new enum values, once for each attribute",
+           """
+           add_attribute :level, :enum, values: [:low]
+           add_attribute :status, :enum, values: [:open, :done]
+           """,
+           %{
+             attributes: [
+               {:level, :enum, [values: [:low, :high]]},
+               {:status, :enum, [values: [:new, :open, :review, :done]]}
+             ]
+           },
+           """
+           # Tabs opened before the deploy don't know the values added to :level, so rows holding one are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           add_enum_value :level, :high, after: :low
+
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           add_enum_value :status, :new, before: :open
+           add_enum_value :status, :review, after: :open
+           """},
+          {"a type change some values don't cast back from", "add_attribute :rating, :integer",
+           %{attributes: [{:rating, :float, []}]},
+           """
+           # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
+           # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
+           modify_attribute :rating, type: :float
+           """},
+          {"a type change some values don't cast back from, turning the attribute optional",
+           "add_attribute :rating, :integer",
+           %{attributes: [{:rating, :float, [optional: true]}]},
+           """
+           # Tabs opened before the deploy read :rating as :integer, so rows with none or with a value that doesn't fit it are missing there.
+           # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
+           modify_attribute :rating, optional: true, type: :float
+           """},
+          {"a type change no value casts back from", "add_attribute :due, :date",
+           %{attributes: [{:due, :string, []}]},
+           """
+           # Tabs opened before the deploy read :due as :date, which :string can't be turned back into, so they ask the user to reload.
+           # To keep them working with another value, give the type change of :due old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
+           modify_attribute :due, type: :string
+           """},
+          {"a type change every value casts back from", "add_attribute :rating, :string",
+           %{attributes: [{:rating, :integer, []}]}, "modify_attribute :rating, type: :integer"},
+          {"a type change every value casts back from, turning the attribute optional",
+           "add_attribute :rating, :string",
+           %{attributes: [{:rating, :integer, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :rating, so rows with none are missing there.
+           # To show one there, write optional: true as an op of its own below the type change, with old_clients_get: <value or expression>, before the migration is applied.
+           modify_attribute :rating, optional: true, type: :integer
+           """},
+          {"an attribute turned optional", "add_attribute :title, :string",
+           %{attributes: [{:title, :string, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :title, so rows with none are missing there.
+           # To show one there, give modify_attribute old_clients_get: <value or expression> before the migration is applied.
+           modify_attribute :title, optional: true
+           """},
+          {"a to-one turned optional", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, MyApp.User, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
+           # To show one there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+           modify_relationship :owner, optional: true
+           """},
+          {"a required to-one turned to-many", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, [MyApp.User], []}]},
+           """
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are missing there.
+           # To show one of several there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+           modify_relationship :owner, type: [MyApp.User]
+           """},
+          {"an optional to-one turned to-many",
+           "add_relationship :owner, MyApp.User, optional: true",
+           %{relationships: [{:owner, [MyApp.User], [optional: true]}]},
+           """
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several are missing there.
+           # To show one of several there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+           modify_relationship :owner, type: [MyApp.User]
+           """},
+          {"a to-one pointing at another type", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, MyApp.Team, []}]},
+           "modify_relationship :owner, type: MyApp.Team"},
+          {"a to-many turned optional", "add_relationship :owners, [MyApp.User]",
+           %{relationships: [{:owners, [MyApp.User], [optional: true]}]},
+           "modify_relationship :owners, optional: true"},
+          {"a new value of a server_only enum",
+           "add_attribute :status, :enum, values: [:open], server_only: true",
+           %{attributes: [{:status, :enum, [values: [:open, :done], server_only: true]}]},
+           "add_enum_value :status, :done, after: :open"},
+          {"a new value of an enum that was server_only",
+           "add_attribute :status, :enum, values: [:open], server_only: true",
+           %{attributes: [{:status, :enum, [values: [:open, :done]]}]},
+           """
+           modify_attribute :status, server_only: false
+           add_enum_value :status, :done, after: :open
+           """},
+          {"a new value of an enum turned server_only",
+           "add_attribute :status, :enum, values: [:open]",
+           %{attributes: [{:status, :enum, [values: [:open, :done], server_only: true]}]},
+           """
+           modify_attribute :status, server_only: true
+           add_enum_value :status, :done, after: :open
+           """},
+          {"a server_only attribute turned optional",
+           "add_attribute :secret, :string, server_only: true",
+           %{attributes: [{:secret, :string, [optional: true, server_only: true]}]},
+           "modify_attribute :secret, optional: true"},
+          {"an attribute turned server_only and optional", "add_attribute :secret, :string",
+           %{attributes: [{:secret, :string, [optional: true, server_only: true]}]},
+           "modify_attribute :secret, optional: true, server_only: true"}
+        ] do
+      @tag :database
+      test "writes what old tabs miss above the op: #{label}" do
+        opts = opts!("old_tabs_miss")
+
+        migrations =
+          history([
+            {"20260813091521",
+             """
+             create_entity MyApp.Team
+             create_entity MyApp.User
+
+             create_entity MyApp.Task do
+               #{unquote(old_members)}
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Task => unquote(Macro.escape(new_entry)),
+            MyApp.Team => %{},
+            MyApp.User => %{}
+          })
+
+        # No question is counted, so the file is compiled and verified.
+        assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+        body =
+          unquote(lines)
+          |> normalize_newlines()
+          |> String.trim_trailing()
+          |> String.replace(~r/^(?=.)/m, "  ")
+
+        assert File.read!(path) ==
+                 module_text(
+                   written_module(opts[:namespace]),
+                   "modify_entity MyApp.Task do\n#{body}\nend"
+                 )
+      end
+    end
+
+    @tag :database
+    test "offers old_clients_get where the written ops take it" do
+      opts = opts!("old_tabs_answered")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.User
+
+           create_entity MyApp.Task do
+             add_attribute :due, :date
+             add_attribute :rating, :string
+             add_attribute :score, :integer
+             add_attribute :status, :enum, values: [:open]
+             add_relationship :creator, MyApp.User
+             add_relationship :owner, MyApp.User
+             add_relationship :reviewer, MyApp.User
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:due, :string, []},
+              {:rating, :integer, [optional: true]},
+              {:score, :float, [optional: true]},
+              {:status, :enum, [values: [:open, :done]]}
+            ],
+            relationships: [
+              {:creator, MyApp.User, []},
+              {:owner, [MyApp.User], []},
+              {:reviewer, MyApp.User, [optional: true]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+      answers = [
+        {"modify_attribute :due, type: :string", ", old_clients_get: ^~D[2026-08-13]"},
+        {"modify_attribute :rating, optional: true, type: :integer",
+         "\n    modify_attribute :rating, optional: true, old_clients_get: 0"},
+        {"modify_attribute :score, optional: true, type: :float", ", old_clients_get: 0"},
+        {"add_enum_value :status, :done, after: :open", ", old_clients_get: :open"},
+        {"modify_relationship :owner, type: [MyApp.User]", ", old_clients_get: creator"},
+        {"modify_relationship :reviewer, optional: true", ", old_clients_get: creator_id"}
+      ]
+
+      written = File.read!(path)
+
+      answered =
+        Enum.reduce(answers, written, fn {line, answer}, text ->
+          assert text =~ line
+
+          # The one answered by an op of its own.
+          kept = if answer =~ "\n", do: String.replace(line, ", optional: true", ""), else: line
+
+          String.replace(text, line, kept <> answer)
+        end)
+
+      module = written_module(opts[:namespace])
+      :code.delete(module)
+      :code.purge(module)
+
+      File.write!(path, answered)
+      Code.compile_file(path)
+
+      [migration] = Loader.from_modules!([module])
+      history = Enum.concat(migrations, [migration])
+
+      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+
+      old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+
+      assert {:ok, _lens} = Lens.build(old_model, migration.ops)
+    end
+
+    for {label, new_relationship, lines} <- [
+          {"turned optional", {:owner, MyApp.Account, [optional: true]},
+           """
+               # If MyApp.Account is MyApp.User renamed:
+               # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
+               # To show one there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+               modify_relationship :owner, optional: true, type: MyApp.Account
+           """},
+          {"turned to-many", {:owner, [MyApp.Account], []},
+           """
+               # If MyApp.Account is MyApp.User renamed:
+               # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are missing there.
+               # To show one of several there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+               modify_relationship :owner, type: [MyApp.Account]
+           """}
+        ] do
+      @tag :database
+      test "writes what old tabs miss with a to-one #{label} as its type can be renamed" do
+        opts = opts!("old_tabs_renamed_target")
+
+        migrations =
+          history([
+            {"20260813091521",
+             """
+             create_entity MyApp.User
+
+             create_entity MyApp.Task do
+               add_relationship :creator, MyApp.User
+               add_relationship :owner, MyApp.User
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Task => %{
+              relationships: [
+                {:creator, MyApp.Account, []},
+                unquote(Macro.escape(new_relationship))
+              ]
+            }
+          })
+
+        assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+        written = File.read!(path)
+        lines = normalize_newlines(unquote(lines))
+
+        assert written =~ lines
+
+        # The to-one that only points at the renamed type has no note.
+        assert written =~ "do\n    modify_relationship :creator, type: MyApp.Account\n"
+
+        answered =
+          written
+          |> String.replace(~r/^ *resolve! .*$/m, "rename_entity MyApp.User, MyApp.Account")
+          |> String.replace(lines, String.trim_trailing(lines) <> ", old_clients_get: creator\n")
+
+        File.write!(path, answered)
+        Code.compile_file(path)
+
+        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+        history = Enum.concat(migrations, [migration])
+
+        assert generate(history, current, @timestamp, opts) == :nothing_to_do
+
+        old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+
+        assert {:ok, _lens} = Lens.build(old_model, migration.ops)
+      end
+    end
+
+    test "writes nothing about old tabs for a to-one turned to-many of another type they know" do
+      opts = opts!("old_tabs_other_target")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Account
+           create_entity MyApp.User
+
+           create_entity MyApp.Task do
+             add_relationship :owner, MyApp.User
+           end
+           """}
+        ])
+
+      # The old type is gone, but the other one was there before, so it isn't the old one renamed.
+      current =
+        model(%{
+          MyApp.Account => %{},
+          MyApp.Task => %{relationships: [{:owner, [MyApp.Account], []}]}
+        })
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~
+               "modify_entity MyApp.Task do\n    modify_relationship :owner, type: [MyApp.Account]\n"
+    end
+
+    test "writes what old tabs miss in the question about a type change" do
+      opts = opts!("old_tabs_fill")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :rating, :integer, optional: true
+             add_attribute :title, :string, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:rating, :float, []}, {:title, :string, []}]}})
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   #   keep optional: true on :title in the entity type  - no op, the nils stay
+                   # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
+                   # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+                   resolve! :fill, attributes: [:rating, :title]
+               """)
+    end
+
+    test "writes what old tabs miss in the question about an enum's values" do
+      opts = opts!("old_tabs_enum_question")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :status, :enum, values: [:open, :done]
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:open, :completed]]}]}})
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   #   add_enum_value :attr, :value, opts      - before:/after: place it in the order
+                   # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
+                   # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+                   # Looks likely: rename_enum_value :status, :done, :completed
+               """)
+    end
+
+    test "writes where an older value goes when the enum keeps none of its values" do
+      opts = opts!("old_tabs_enum_replaced")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :status, :enum, values: [:draft, :ready]
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:live, :gone]]}]}})
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~
+               "give add_enum_value old_clients_get: :older_value before the migration is " <>
+                 "applied, and write it above the delete_enum_value of that value."
+    end
+
+    @tag :database
+    test "writes nothing about old tabs for a job's framework fields" do
+      opts = opts!("old_tabs_job")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity #{inspect(JobModule1)} do
+             add_attribute :error, :string
+             add_attribute :status, :enum, values: [:queued]
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          JobModule1 => %{
+            attributes: [
+              {:error, :string, [optional: true]},
+              {:status, :enum, [values: [:queued, :running]]}
+            ]
+          }
+        })
+
+      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+      refute File.read!(path) =~ "#"
+    end
+
+    @tag :database
+    test "writes nothing about old tabs when the user designation changes, which they reload for" do
+      opts = opts!("old_tabs_designation")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.User do
+             add_attribute :name, :string
+           end
+           """}
+        ])
+
+      current = %{
+        model(%{MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}})
+        | user_entity: MyApp.User
+      }
+
+      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+      refute File.read!(path) =~ "#"
     end
 
     @tag :database
@@ -3089,6 +3745,133 @@ defmodule Hologram.Migration.GeneratorTest do
              }
     end
 
+    test "renders a question about a delete in place of its op" do
+      delete_question = fn op, values ->
+        %{
+          kind: :delete,
+          entity: op.entity,
+          op: op,
+          old_clients_get: values,
+          withheld_ops: []
+        }
+      end
+
+      add = %{
+        op: :add_attribute,
+        entity: MyApp.Task,
+        name: :name,
+        type: :string,
+        opts: [optional: true]
+      }
+
+      title = %{op: :delete_attribute, entity: MyApp.Task, name: :title}
+      note = %{op: :delete_attribute, entity: MyApp.Task, name: :note}
+      owner = %{op: :delete_relationship, entity: MyApp.Task, name: :owner}
+      tags = %{op: :delete_relationship, entity: MyApp.Task, name: :tags}
+      role = %{op: :delete_role, entity: MyApp.Task, name: :editor}
+      comment = %{op: :delete_entity, entity: MyApp.Comment}
+
+      plan = %{
+        ops: [add, title, note, owner, tags, role, comment],
+        questions: [
+          delete_question.(title, [{:path, [:page, :title]}, :value]),
+          delete_question.(note, [{:most_common, MyApp.Page, :task, :note}]),
+          delete_question.(owner, [:value, nil]),
+          delete_question.(tags, [[]]),
+          delete_question.(comment, [[]])
+        ]
+      }
+
+      expected = """
+      modify_entity MyApp.Task do
+        add_attribute :name, :string, optional: true
+
+        # RESOLVE: :title disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_attribute :title, old_clients_get: page.title  - those tabs keep working and read it where a line above moves its values, when you write that line, with the rows that have none there hidden from them if it was required
+        #   delete_attribute :title, old_clients_get: <value or expression>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included, with the rows it has no value for hidden from them if it was required
+        #   delete_attribute :title  - those tabs ask the user to reload
+        resolve! :delete, attribute: :title
+
+        # RESOLVE: :note disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Page |> filter(task_id == ^id) |> most_common(note) end  - those tabs keep working and read it where a line above moves its values, when you write that line, with the rows that have none there hidden from them if it was required, right only when no other MyApp.Page rows have their task set, and what those tabs save to it is left out
+        #   delete_attribute :note  - those tabs ask the user to reload
+        resolve! :delete, attribute: :note
+
+        # RESOLVE: :owner disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_relationship :owner, old_clients_get: <entity or id>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included, with the rows it has no value for hidden from them if it was required
+        #   delete_relationship :owner, old_clients_get: nil  - those tabs keep working and see it as empty, to pick only when the old code can't misread empty as meaning something
+        #   delete_relationship :owner  - those tabs ask the user to reload
+        resolve! :delete, relationship: :owner
+
+        # RESOLVE: :tags disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_relationship :tags, old_clients_get: []  - those tabs keep working and see none, and what they add to it is left out
+        #   delete_relationship :tags  - those tabs ask the user to reload
+        resolve! :delete, relationship: :tags
+        delete_role :editor
+      end
+
+      # RESOLVE: MyApp.Comment disappeared from the entity types, and tabs opened before the deploy still run code that reads it.
+      # Write the op with one of these, then delete the resolve! line. API:
+      #   delete_entity MyApp.Comment, old_clients_get: []  - those tabs keep working and see none, and what they save to it is refused
+      #   delete_entity MyApp.Comment  - those tabs ask the user to reload
+      resolve! :delete, entity: MyApp.Comment
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders what old tabs can get in the menu of a rename question" do
+      question = %{
+        kind: :attributes,
+        entity: MyApp.Task,
+        deleted: [:city, :note],
+        added: [:body],
+        hints: [],
+        old_clients_get: [
+          city: [{:path, [:address, :city]}, :value],
+          note: [{:most_common, MyApp.Address, :task, :note}, :value, nil]
+        ],
+        withheld_ops: []
+      }
+
+      expected_attributes = """
+      modify_entity MyApp.Task do
+        # RESOLVE: :city, :note disappeared from the attributes - :body appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_attribute :old, :new             - the column is renamed, its data kept
+        #   delete_attribute :name                  - the column and its data are dropped
+        #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above, with the rows that have none there hidden from them if it was required
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Address |> filter(task_id == ^id) |> most_common(note) end  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above, with the rows that have none there hidden from them if it was required, right only when no other MyApp.Address rows have their task set, and what those tabs save to it is left out
+        #   delete_attribute :name, old_clients_get: <value or expression>  - the same, but tabs opened before the deploy keep working and get this, a constant or an expression over the row's other fields, with the rows it has no value for hidden from them if it was required
+        #   delete_attribute :name, old_clients_get: nil  - the same, but tabs opened before the deploy keep working and see it as empty, for a member that was optional
+        #   add_attribute :name, :type, opts        - a new column, empty for existing rows
+        # After a delete without old_clients_get, those tabs ask the user to reload.
+        resolve! :attributes, deleted: [:city, :note], added: [:body]
+      end
+      """
+
+      assert render(%{ops: [], questions: [question]}, @module) ==
+               module_text(@module, expected_attributes)
+
+      relationships = %{
+        question
+        | kind: :relationships,
+          deleted: [:owner, :tags],
+          added: [:creator],
+          old_clients_get: [owner: [:value], tags: [[]]]
+      }
+
+      rendered = render(%{ops: [], questions: [relationships]}, @module)
+
+      assert rendered =~ "#   delete_relationship :name, old_clients_get: <entity or id>  - "
+      assert rendered =~ "#   delete_relationship :name, old_clients_get: []  - "
+      refute rendered =~ "old_clients_get: nil"
+    end
+
     test "renders an entity question at the top level" do
       plan = %{
         ops: [],
@@ -3098,6 +3881,7 @@ defmodule Hologram.Migration.GeneratorTest do
             deleted: [MyApp.Draft],
             added: [MyApp.Sketch],
             hints: [{:rename, MyApp.Draft, MyApp.Sketch}],
+            old_clients_get: [{MyApp.Draft, [[]]}],
             withheld_ops: []
           }
         ]
@@ -3108,12 +3892,39 @@ defmodule Hologram.Migration.GeneratorTest do
       # Write the ops that express what happened, then delete the resolve! line. API:
       #   rename_entity MyApp.Old, MyApp.New      - the table is renamed, its rows kept
       #   delete_entity MyApp.Old                 - the table and its rows are dropped
+      #   delete_entity MyApp.Old, old_clients_get: []  - the same, but tabs opened before the deploy keep working and see none
       #   create_entity MyApp.New do ... end      - a new table
+      # After a delete without old_clients_get, those tabs ask the user to reload.
       # Looks likely: rename_entity MyApp.Draft, MyApp.Sketch
       resolve! :entities, deleted: [MyApp.Draft], added: [MyApp.Sketch]
       """
 
       assert render(plan, @module) == module_text(@module, expected)
+
+      # The user entity type alone, which old tabs reload for.
+      [question] = plan.questions
+      without_option = %{plan | questions: [Map.delete(question, :old_clients_get)]}
+
+      refute render(without_option, @module) =~ "old_clients_get"
+    end
+
+    test "names the deleted types old tabs can get none of when the user entity type goes too" do
+      replayed = model(%{MyApp.Account => %{}, MyApp.Draft => %{}, MyApp.Note => %{}})
+      current = model(%{MyApp.Member => %{}})
+
+      rendered =
+        %{replayed | user_entity: MyApp.Account}
+        |> Diff.diff(%{current | user_entity: MyApp.Member})
+        |> render(@module)
+
+      assert rendered =~ "#   delete_entity MyApp.Draft, old_clients_get: []  - the same, but "
+      assert rendered =~ "#   delete_entity MyApp.Note, old_clients_get: []  - the same, but "
+
+      refute rendered =~ "delete_entity MyApp.Old, old_clients_get"
+      refute rendered =~ "delete_entity MyApp.Account, old_clients_get"
+
+      assert rendered =~
+               "# After a delete of MyApp.Account, the user entity type, they ask for it too, whatever the other deletes have."
     end
 
     test "names the attribute in an enum value question" do

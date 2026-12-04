@@ -39,19 +39,26 @@ defmodule Hologram.Sync.Recheck do
   "may read: no". A type with no ids, and a call with no users, run nothing and are left out of the
   result. Each type is its own statement, so two types see the same commits only inside one
   transaction.
-  """
-  @spec run(%{module => Enumerable.t()}, list(any)) ::
-          %{module => %{Entity.id() => {struct, readers, verdicts}}}
-  def run(_rows_to_check, []), do: %{}
 
-  def run(rows_to_check, user_ids) do
+  Options:
+
+    * `:verdicts` - `false` works out no verdicts, for a caller that only asks who may read the rows.
+  """
+  @spec run(%{module => Enumerable.t()}, list(any), keyword) ::
+          %{module => %{Entity.id() => {struct, readers, verdicts}}}
+  def run(rows_to_check, user_ids, opts \\ [])
+
+  def run(_rows_to_check, [], _opts), do: %{}
+
+  def run(rows_to_check, user_ids, opts) do
     mapping = DB.mapping()
 
     # Asked only when a type has something to answer, as Frame.row_verdicts/2 asks.
     verdicts? =
-      Enum.any?(rows_to_check, fn {entity_type, ids} ->
-        not Enum.empty?(ids) and Policy.verdict_operations(entity_type) != []
-      end) and QueryCache.permission_checking?()
+      Keyword.get(opts, :verdicts, true) and
+        Enum.any?(rows_to_check, fn {entity_type, ids} ->
+          not Enum.empty?(ids) and Policy.verdict_operations(entity_type) != []
+        end) and QueryCache.permission_checking?()
 
     for {entity_type, ids} <- rows_to_check, not Enum.empty?(ids), into: %{} do
       {entity_type, QueryRunner.recheck(entity_type, mapping, ids, user_ids, verdicts?)}

@@ -57,9 +57,11 @@ defmodule Hologram.DB.Writer do
   @spec cancel(module, String.t()) :: :ok
   def cancel(job_type, id), do: cancel_row(job_type, id, nil)
 
+  # The given revisions are stored in place of the write's stamp, see EntityOperations.create/2.
   @doc false
-  @spec create(struct) :: {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
-  def create(entity) do
+  @spec create(struct, %{atom => non_neg_integer}) ::
+          {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
+  def create(entity, revisions \\ %{}) do
     # Filled before anything reads the entity, so the rules and the validation judge the values the
     # write leaves.
     filled = Entity.fill_server_only(entity)
@@ -84,10 +86,10 @@ defmodule Hologram.DB.Writer do
           evaluate_operation!(:create, stamped)
 
           stamped
-          |> insert_as(authority)
+          |> insert_as(authority, revisions)
           |> refuse_absent_references!(stamped, absent)
         else
-          insert_as(stamped, authority)
+          insert_as(stamped, authority, revisions)
         end
       end)
 
@@ -516,10 +518,10 @@ defmodule Hologram.DB.Writer do
     if authority == :rules, do: check_fields!(row, fields, change), else: @not_judged
   end
 
-  defp insert_as(stamped, authority) do
+  defp insert_as(stamped, authority, revisions) do
     cleaned = clean(stamped)
 
-    Authority.with_authority(authority, fn -> EntityOperations.create(cleaned) end)
+    Authority.with_authority(authority, fn -> EntityOperations.create(cleaned, revisions) end)
   end
 
   # Read as the transaction will commit it: nothing can change the row between the claim's

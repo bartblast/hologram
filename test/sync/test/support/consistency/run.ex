@@ -178,7 +178,7 @@ defmodule HologramSyncTests.Consistency.Run do
           [%{client: "the run", failure: "the server never read the last commit off the log"}]
       end
 
-    Enum.each(Sessions.list(), fn {pid, _user_id} -> session_barrier(pid) end)
+    Enum.each(Sessions.list(), &session_barrier(elem(&1, 0)))
     Process.sleep(@quiet_ms)
 
     settled =

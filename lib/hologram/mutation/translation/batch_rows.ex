@@ -6,9 +6,18 @@ defmodule Hologram.Mutation.Translation.BatchRows do
   # rest, and ends with the delete taking it. A row made again under its id begins another. A cancel
   # of a job is left out of them.
 
-  # A write of a row, the index it had in the batch as it arrived, and the fields it has whose values
-  # can't be known.
-  @type change :: {map, non_neg_integer, MapSet.t()}
+  # What tells a write from the others: the index it had in the batch as it arrived, or for one that
+  # makes the row a create backfill made, the key of the write whose row it was made for, the
+  # relationship, and which of the rows made for that one under that relationship's name it is. The
+  # update of another row a moved value became has the key of the write it was in, and the label and id
+  # of that row.
+  @type key ::
+          non_neg_integer
+          | {:made, key, String.t(), non_neg_integer}
+          | {:moved, key, String.t(), String.t()}
+
+  # A write of a row, its key, and the fields it has whose values can't be known.
+  @type change :: {map, key, MapSet.t()}
 
   @type life :: %{base: :created | :rest, changes: list(change), gone: boolean}
 
@@ -18,7 +27,7 @@ defmodule Hologram.Mutation.Translation.BatchRows do
   Returns the rows the given writes write, by type label and id, each with its lives, the last one
   first. The function gives the fields of a write whose values can't be known.
   """
-  @spec new(list({any, non_neg_integer}), ({any, non_neg_integer} -> MapSet.t())) :: t
+  @spec new(list({any, key}), ({any, key} -> MapSet.t())) :: t
   def new(writes, unreadable) do
     writes
     |> Enum.reduce(%{}, fn {entry, index} = write, acc ->
@@ -38,6 +47,18 @@ defmodule Hologram.Mutation.Translation.BatchRows do
   end
 
   @doc """
+  Returns the value the last write of the given life setting the given field sets it to, or `:error`
+  when none does.
+  """
+  @spec fetch_set(life, String.t()) :: {:ok, any} | :error
+  def fetch_set(life, field) do
+    Enum.reduce(life.changes, :error, fn
+      {%{"data" => %{^field => value}}, _key, _unreadable}, _earlier -> {:ok, value}
+      _change, earlier -> earlier
+    end)
+  end
+
+  @doc """
   Returns the last life of the given row, an untouched row at rest when the batch doesn't write it.
   """
   @spec last(t, String.t(), any) :: life
@@ -48,11 +69,10 @@ defmodule Hologram.Mutation.Translation.BatchRows do
   end
 
   @doc """
-  Returns the life of the given row the change that arrived at the given index belongs to, or an
-  untouched row at rest when there is none. A delete ends a life and is no change of it, so its index
-  finds none.
+  Returns the life of the given row the change with the given key belongs to, or an untouched row at
+  rest when there is none. A delete ends a life and is no change of it, so its key finds none.
   """
-  @spec of_write(t, String.t(), any, non_neg_integer) :: life
+  @spec of_write(t, String.t(), any, key) :: life
   def of_write(rows, label, id, index) do
     rows
     |> Map.get({label, id}, [])

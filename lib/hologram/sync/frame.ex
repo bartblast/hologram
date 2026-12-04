@@ -356,7 +356,7 @@ defmodule Hologram.Sync.Frame do
   it is told that nothing will be synced to it, not told to restart. A client that threw its page
   away over this would be throwing away what someone was doing to fix a mismatch they did not
   cause. A client of an older model is served through a lens where one can be built (see
-  `Hologram.Sync.Lens`), so this goes to one only when its model changed in a way renaming can't give
+  `Hologram.Sync.Lens`), so this goes to one only when its model changed in a way a lens can't give
   back, the history doesn't know its model, it reads a type this build doesn't sync or doesn't
   say which it reads, or it syncs a type lazily this build syncs whole or the other way round (see
   `Hologram.Sync.Handshake.check/1`).

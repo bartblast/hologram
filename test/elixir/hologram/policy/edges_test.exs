@@ -21,6 +21,7 @@ defmodule Hologram.Policy.EdgesTest do
   alias Hologram.Test.Fixtures.Policy.Readers.Module24, as: ReadersModule24
   alias Hologram.Test.Fixtures.Policy.Readers.Module28, as: ReadersModule28
   alias Hologram.Test.Fixtures.Role
+  alias Hologram.Test.Fixtures.Sync.Lens.Related
 
   @index_key {Hologram.Policy.Edges, :index}
 
@@ -660,6 +661,117 @@ defmodule Hologram.Policy.EdgesTest do
     end
   end
 
+  describe "derive_stand_ins/2" do
+    test "derives nothing for stand-ins reading no related rows" do
+      assert derive_stand_ins(Related.Module1, []) == []
+    end
+
+    # The place's read rules read its open, and the members whose user it is.
+    test "derives the field read through a to-one, its reference, and what the related row's read rules read" do
+      paths = [{[:place], Related.Module2, [:city]}]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:attributes, [:place_id]},
+               {:relationship_attributes, [:place], Related.Module2, [:city, :open]},
+               {:set_attributes, [:place, :members], Related.Module6, [:place_id, :user_id]}
+             ]
+    end
+
+    test "derives what every step of a path reads" do
+      paths = [
+        {[:place], Related.Module2, [:region_id]},
+        {[:place, :region], Related.Module4, [:name]}
+      ]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:attributes, [:place_id]},
+               {:relationship_attributes, [:place], Related.Module2, [:open, :region_id]},
+               {:relationship_attributes, [:place, :region], Related.Module4, [:name, :open]},
+               {:set_attributes, [:place, :members], Related.Module6, [:place_id, :user_id]}
+             ]
+    end
+
+    test "derives the pairs of a to-many, and what the read rules of its rows read" do
+      assert derive_stand_ins(Related.Module1, [{[:tags], Related.Module3, []}]) == [
+               {:set_attributes, [:tags], Related.Module3, [:open]},
+               {:set_edges, [:tags], Related.Module1, [:tags]}
+             ]
+    end
+
+    # No relationship of the trip leads to the items, so the link names their type and its to-one.
+    test "derives the reference of the rows pointing at the row, beside the field read of them" do
+      items = [{Related.Module5, :trip}]
+
+      assert derive_stand_ins(Related.Module1, [{items, Related.Module5, [:kind]}]) == [
+               {:set_attributes, items, Related.Module5, [:kind, :open, :trip_id]}
+             ]
+    end
+
+    test "derives what's read through a to-one and a to-many from the rows pointing at the row" do
+      items = [{Related.Module5, :trip}]
+
+      paths = [
+        {items, Related.Module5, [:trip_id]},
+        {[{Related.Module5, :trip}, :trip], Related.Module1, [:name]},
+        {[{Related.Module5, :trip}, :trip, :tags], Related.Module3, []}
+      ]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:set_attributes, items, Related.Module5, [:open, :trip_id]},
+               {:set_attributes, [{Related.Module5, :trip}, :trip], Related.Module1,
+                [:name, :open]},
+               {:set_attributes, [{Related.Module5, :trip}, :trip, :tags], Related.Module3,
+                [:open]},
+               {:set_edges, [{Related.Module5, :trip}, :trip, :tags], Related.Module1, [:tags]}
+             ]
+    end
+
+    test "derives the reference of the rows pointing at a related row" do
+      paths = [
+        {[:parent], Related.Module1, []},
+        {[:parent, {Related.Module5, :trip}], Related.Module5, []}
+      ]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:attributes, [:parent_id]},
+               {:relationship_attributes, [:parent], Related.Module1, [:open]},
+               {:set_attributes, [:parent, {Related.Module5, :trip}], Related.Module5,
+                [:open, :trip_id]}
+             ]
+    end
+
+    test "derives the grants a related row's read rules name, through a to-one and in a set" do
+      assert derive_stand_ins(Policy.Module13, [{[:parent], Policy.Module2, [:public]}]) == [
+               {:attributes, [:parent_id]},
+               {:relationship_attributes, [:parent], Policy.Module2, [:public]},
+               {:relationship_grants, [:parent], Policy.Module2, [:member]}
+             ]
+
+      children = [{Policy.Module1, :parent}]
+
+      assert derive_stand_ins(Policy.Module2, [{children, Policy.Module1, []}]) == [
+               {:type_grants, Policy.Module2, [:admin]},
+               {:relationship_grants, children, Policy.Module1, [:viewer]},
+               {:set_attributes, children, Policy.Module1, [:parent_id, :public]}
+             ]
+    end
+
+    # Module5's read is its parent's, so the parent's rules are read one step further.
+    test "derives what a related row's read delegates to, in a set" do
+      members = [{Policy.Module12, :parent}, :parent]
+
+      assert derive_stand_ins(Policy.Module5, [{members, Policy.Module5, []}]) == [
+               {:type_grants, Policy.Module2, [:admin]},
+               {:relationship_grants, [{Policy.Module12, :parent}, :parent, :parent],
+                Policy.Module1, [:viewer]},
+               {:set_attributes, [{Policy.Module12, :parent}], Policy.Module12, [:parent_id]},
+               {:set_attributes, members, Policy.Module5, [:parent_id]},
+               {:set_attributes, [{Policy.Module12, :parent}, :parent, :parent], Policy.Module1,
+                [:public]}
+             ]
+    end
+  end
+
   # The cache is one term for the whole node, so these leave it empty, for the next read to derive
   # the project's real index.
   describe "index/1" do
@@ -760,6 +872,72 @@ defmodule Hologram.Policy.EdgesTest do
     end
   end
 
+  describe "index/2" do
+    setup do
+      on_exit(&reset_caches/0)
+
+      reset_caches()
+    end
+
+    @paths_by_type %{Related.Module1 => [{[:place], Related.Module2, [:city]}]}
+
+    test "puts the stand-ins' edges beside the others" do
+      stand_ins = derive_stand_ins(Related.Module1, @paths_by_type[Related.Module1])
+
+      assert stand_ins != []
+
+      for verdicts? <- [true, false] do
+        plain = index(verdicts?)
+
+        assert index(verdicts?, @paths_by_type) ==
+                 Map.put(plain, {Related.Module1, {:stand_ins}}, stand_ins)
+      end
+    end
+
+    test "is the plain index for no paths" do
+      assert index(true, %{}) == index(true)
+      assert index(false, %{}) == index(false)
+    end
+
+    test "leaves the plain index as it is" do
+      plain = index()
+      index(true, @paths_by_type)
+
+      assert index() == plain
+    end
+
+    test "answers from the cache, apart for each set of paths" do
+      index(true, @paths_by_type)
+      [cached_key] = stand_ins_index_keys()
+      :persistent_term.put(cached_key, :cached)
+
+      assert index(true, @paths_by_type) == :cached
+      assert index(false, @paths_by_type) != :cached
+
+      open_paths = [{[:place], Related.Module2, [:open]}]
+      open_stand_ins = derive_stand_ins(Related.Module1, open_paths)
+      city_stand_ins = derive_stand_ins(Related.Module1, @paths_by_type[Related.Module1])
+
+      assert open_stand_ins != city_stand_ins
+
+      base_index = index(true)
+
+      assert index(true, %{Related.Module1 => open_paths}) ==
+               Map.put(base_index, {Related.Module1, {:stand_ins}}, open_stand_ins)
+    end
+
+    test "raises when the model is under a hold, even when cached" do
+      on_exit(&Model.release/0)
+
+      index(true, @paths_by_type)
+      Model.hold()
+
+      assert_error Hologram.StaleModelError, @stale_model_msg, fn ->
+        index(true, @paths_by_type)
+      end
+    end
+  end
+
   describe "reset_index_cache/0" do
     setup do
       on_exit(&reset_caches/0)
@@ -780,12 +958,27 @@ defmodule Hologram.Policy.EdgesTest do
       assert reset_index_cache() == :ok
       assert :persistent_term.get(@index_without_verdicts_key, nil) == nil
     end
+
+    test "drops the cached indexes with the stand-ins' edges" do
+      index(true, @paths_by_type)
+      index(false, @paths_by_type)
+      assert length(stand_ins_index_keys()) == 2
+
+      assert reset_index_cache() == :ok
+      assert stand_ins_index_keys() == []
+    end
   end
 
   describe "universal_edges/0" do
     test "names the session-wide invalidation kinds" do
       assert universal_edges() == [:auth_change, :deploy]
     end
+  end
+
+  defp stand_ins_index_keys do
+    for {{{Hologram.Policy.Edges, :stand_ins_index}, _verdicts?, _paths} = key, _index} <-
+          :persistent_term.get(),
+        do: key
   end
 
   # The index is derived from the model cache, which an earlier test may have left holding

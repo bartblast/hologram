@@ -10,6 +10,7 @@ defmodule Hologram.Migration.Value.SQL do
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCompiler
+  alias Hologram.DB.Revisions
   alias Hologram.DB.WordSQL
   alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Resolver
@@ -25,6 +26,16 @@ defmodule Hologram.Migration.Value.SQL do
     time: "time",
     uuid: "uuid"
   }
+
+  # No edit changes these, so a value made from one is as old as a constant.
+  @fixed_columns ["created_at", "id", "server_created_at", "server_created_seq"]
+
+  @typedoc """
+  When what a value is made from last changed: the SQL of the revision of each field it reads, which is
+  NULL only for `most_common` over no rows, and `:migration` when it also reads what has no revision to
+  tell. A constant has none.
+  """
+  @type times :: list(String.t() | :migration)
 
   @doc """
   Returns the SQL expression of the given resolved backfill for the given target member of the
@@ -75,29 +86,135 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   @doc """
+  Returns the times the given resolved backfill gives the member it fills, read over the row `render/4`
+  reads, and the joins they're read through.
+
+  Only the row's own fields and references count, so a value read through a path is as new as the
+  reference the path starts with. An older write is saved in the member only when it sets one of those.
+  And a late delete of the row has to be newer than all its revisions, so with a time from elsewhere it
+  would be dropped though nobody changed the row since. The cost is that an older batch changing both the
+  reference and a field behind it that's gone now can win over a newer change of that field.
+
+  The exception is a backfill that's only `most_common` over the rows pointing at this one. Its value is
+  as new as the newest of their fields and references, since an older write of those is saved in the
+  member. One inside a larger expression is never followed there, so it has no time.
+  """
+  @spec render_times(
+          %{required(:term) => Resolver.resolved(), optional(atom) => any},
+          module,
+          %{module => %{atom => any}}
+        ) :: {list(String.t()), String.t()}
+  def render_times(%{term: term}, entity_type, mapping) do
+    {[times], joins} = terms_times([term], entity_type, mapping, own_only: true)
+
+    {Enum.reject(times, &(&1 == :migration)), joins}
+  end
+
+  @doc """
+  Returns the times of each column the given created rows hold, by the name of the target's column, and
+  the joins they're all read through.
+
+  No late write can be a delete of a row made here, so unlike in `render_times/3` a value has the times
+  of all it's made from. One read through a path is as new as the newest of its field and of the
+  references leading there. How long a row has been in a to-many, or in a count, has no revision.
+  """
+  @spec render_created_times(Value.created_rows(), module, %{module => %{atom => any}}) ::
+          {%{String.t() => times}, String.t()}
+  def render_created_times(%{columns: columns, target: target}, entity_type, mapping) do
+    {times, joins} =
+      columns
+      |> Enum.map(& &1.value.term)
+      |> terms_times(entity_type, mapping, own_only: false)
+
+    by_column =
+      columns
+      |> Enum.zip(times)
+      |> Map.new(fn {%{kind: kind, member: {name, _type, _opts}}, column_times} ->
+        {member_column!(mapping, target, {kind, name}).name, column_times}
+      end)
+
+    {by_column, joins}
+  end
+
+  @doc """
+  Returns the times the link gets in a row none is created for, since every given value is nil there. An
+  older write of one of the values is judged by them. They're the times of the given values, with only
+  the row's own fields and references counting, as in `render_times/3`, so they need no joins.
+  """
+  @spec render_skipped_times(Value.created_rows(), module, %{module => %{atom => any}}) ::
+          list(String.t())
+  def render_skipped_times(%{columns: columns}, entity_type, mapping) do
+    {times, ""} =
+      columns
+      |> Enum.filter(& &1.given)
+      |> Enum.map(& &1.value.term)
+      |> Enum.reject(&referencing?/1)
+      |> terms_times(entity_type, mapping, own_only: true)
+
+    times
+    |> List.flatten()
+    |> Enum.uniq()
+    |> Enum.reject(&(&1 == :migration))
+  end
+
+  @doc """
+  Returns the SQL of the revision the given column of the row under the given quoted alias gets from the
+  given times, the newest of them, or NULL where the one it has stays. An update's own newer revision
+  stays. So does created_at, which a column no update set has, where no field read was set by one either.
+  """
+  @spec filled_revision_sql(String.t(), String.t(), list(String.t())) :: String.t()
+  def filled_revision_sql(row, column, [_time | _times] = times) do
+    listed = ~s|(#{row}."$revisions"->>#{revision_key(column)})::int8|
+
+    "NULLIF(#{newest_sql([listed | times])}, #{revision_sql(row, column)})"
+  end
+
+  @doc """
+  Returns what a statement setting the given column of the row under the given quoted alias adds to its
+  `SET` to store the column's revision, see `filled_revision_sql/3`. Returns an empty string when there
+  are no times.
+  """
+  @spec set_revision_sql(String.t(), String.t(), list(String.t())) :: String.t()
+  def set_revision_sql(_row, _column, []), do: ""
+
+  def set_revision_sql(row, column, times) do
+    revision = revision_object(column, filled_revision_sql(row, column, times))
+
+    ~s/, "$revisions" = #{row}."$revisions" || jsonb_strip_nulls(#{revision})/
+  end
+
+  @doc """
   Returns the statement inserting the given rendered created rows into the table of the given target
   entry of the mapping, with the parameters it binds. It makes one row for each row of the given
   relation, whose source_id names the row of the source table it's read from and whose id is its
   own.
 
   A row is stored as a normal create stores it: both pairs of timestamps hold the given moment,
-  both sequence numbers hold one serial of the row's own, and no revision is listed, so every field,
-  given or not, has the row's created_at as its revision. The companions are left NULL.
+  both sequence numbers hold one serial of the row's own. A field made from others has the newest of
+  its given times as its revision, or the source row's created_at when nothing it's made from gives one.
+  No other field, given or not, has a revision listed, so it has the row's created_at. The companions
+  are left NULL.
   """
   @spec insert_statement(
           String.t(),
           %{atom => any},
           {list({String.t(), String.t()}), String.t(), list},
           String.t(),
-          DateTime.t()
+          %{times: {%{String.t() => times}, String.t()}, written_at: DateTime.t()}
         ) :: {String.t(), list}
-  def insert_statement(source_table, entry, {values, joins, params}, relation, written_at) do
+  def insert_statement(source_table, entry, {values, joins, params}, relation, written) do
+    %{times: {times, time_joins}, written_at: written_at} = written
     value_sqls = Map.new(values)
     written_at_slot = "$#{length(params) + 1}::timestamptz"
 
+    copied =
+      for {name, [_time | _rest] = column_times} <- Enum.sort(times), do: {name, column_times}
+
+    revisions_sql = inserted_revisions_sql(copied, DateTime.to_unix(written_at, :microsecond))
+
     inserted =
       for column <- entry.columns,
-          sql = inserted_sql(column, value_sqls, written_at_slot),
+          sql = inserted_sql(column, value_sqls, written_at_slot, revisions_sql),
           do: {Mapper.quote_identifier(column.name), sql}
 
     column_list = Enum.map_join(inserted, ", ", &elem(&1, 0))
@@ -111,7 +228,7 @@ defmodule Hologram.Migration.Value.SQL do
         ~s|AS "$sorted") INSERT INTO #{qualified_table(entry.table)} (#{column_list}) | <>
         ~s|SELECT #{select_list} FROM #{qualified_table(source_table)} AS "$r0" | <>
         ~s|JOIN "$new" ON "$new"."source_id" = "$r0"."id"| <>
-        if(joins == "", do: "", else: " #{joins}")
+        Enum.map_join([joins, time_joins], &if(&1 == "", do: "", else: " #{&1}"))
 
     {statement, Enum.concat(params, [written_at])}
   end
@@ -121,6 +238,9 @@ defmodule Hologram.Migration.Value.SQL do
   table. A backfill with joins reads the row through a self-join, since an `UPDATE` can't join its
   own target. With `nulls_only: true` it writes only the rows holding NULL, and with
   `returning: true` it returns the ids it wrote.
+
+  With `:times`, as `render_times/3` gives them, it also stores the column's revision, see
+  `set_revision_sql/3`.
   """
   @spec fill_statement(String.t(), String.t(), {String.t(), String.t(), list}, keyword) ::
           String.t()
@@ -131,16 +251,21 @@ defmodule Hologram.Migration.Value.SQL do
     filter = if opts[:nulls_only], do: "#{target}.#{quoted} IS NULL"
     returning = if opts[:returning], do: ~s| RETURNING #{target}."id"|, else: ""
 
-    update = ~s|UPDATE #{source} AS #{target} SET #{quoted} = #{fragment}|
+    {times, time_joins} = Keyword.get(opts, :times, {[], ""})
+
+    update =
+      ~s|UPDATE #{source} AS #{target} SET #{quoted} = #{fragment}| <>
+        set_revision_sql(target, column, times)
 
     statement =
       if joins == "" do
         update <> if(filter, do: " WHERE #{filter}", else: "")
       else
         and_filter = if filter, do: " AND #{filter}", else: ""
+        and_joins = if time_joins == "", do: "", else: " #{time_joins}"
 
         update <>
-          ~s| FROM #{source} AS "$r0" #{joins} WHERE "$u"."id" = "$r0"."id"#{and_filter}|
+          ~s| FROM #{source} AS "$r0" #{joins}#{and_joins} WHERE "$u"."id" = "$r0"."id"#{and_filter}|
       end
 
     statement <> returning
@@ -250,14 +375,14 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   # Each word over the rows pointing at this one, with the alias its join goes under.
-  defp aggregates(terms) do
+  defp aggregates(terms, prefix \\ "$a") do
     terms
     |> Enum.flat_map(&subterms/1)
     |> Enum.filter(&referencing?/1)
     |> Enum.uniq()
     |> Enum.with_index()
     |> Enum.map(fn {aggregate, index} ->
-      {aggregate, Mapper.quote_identifier("$a#{index}")}
+      {aggregate, Mapper.quote_identifier("#{prefix}#{index}")}
     end)
   end
 
@@ -275,6 +400,13 @@ defmodule Hologram.Migration.Value.SQL do
   defp column_sql(scope, column) do
     "#{row_alias(scope)}.#{Mapper.quote_identifier(column.name)}"
   end
+
+  # The time of what the given column holds, in the row under the given quoted alias.
+  defp column_times(_row, %{source: :system, name: name}) when name in @fixed_columns, do: []
+
+  defp column_times(_row, %{source: :system}), do: [:migration]
+
+  defp column_times(row, column), do: [revision_sql(row, column.name)]
 
   defp copied_enum_values({:enum, owner, name, values}, entity_type, mapping, %{
          kind: :attribute,
@@ -320,15 +452,35 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   # What the insert selects for the given column, or nil for one it leaves NULL.
-  defp inserted_sql(%{name: "id"}, _value_sqls, _written_at), do: ~s|"$new"."id"|
+  defp inserted_sql(%{name: "id"}, _value_sqls, _written_at, _revisions), do: ~s|"$new"."id"|
 
-  defp inserted_sql(%{source: :revisions}, _value_sqls, _written_at), do: "'{}'::jsonb"
+  defp inserted_sql(%{source: :revisions}, _value_sqls, _written_at, revisions), do: revisions
 
-  defp inserted_sql(%{source: :system} = column, _value_sqls, written_at) do
+  defp inserted_sql(%{source: :system} = column, _value_sqls, written_at, _revisions) do
     if Mapper.sequence?(column), do: ~s|"$new"."n"|, else: written_at
   end
 
-  defp inserted_sql(column, value_sqls, _written_at), do: value_sqls[column.name]
+  defp inserted_sql(column, value_sqls, _written_at, _revisions), do: value_sqls[column.name]
+
+  # One equal to the stamp is left out, as an unlisted field has it anyway. Each is an object of its own,
+  # as PostgreSQL takes no more than 50 pairs in one call.
+  defp inserted_revisions_sql([], _stamp), do: "'{}'::jsonb"
+
+  defp inserted_revisions_sql(copied, stamp) do
+    objects =
+      Enum.map_join(copied, " || ", fn {name, times} ->
+        newest =
+          times
+          |> Enum.map(&if(&1 == :migration, do: "#{stamp}::int8", else: &1))
+          |> newest_sql()
+
+        revision = ~s|COALESCE(#{newest}, #{Revisions.created_sql(~s("$r0".))})|
+
+        revision_object(name, "NULLIF(#{revision}, #{stamp}::int8)")
+      end)
+
+    "jsonb_strip_nulls(#{objects})"
+  end
 
   defp join_on(query, name) do
     ~s|LEFT JOIN (#{query}) AS #{name} ON #{name}.k = "$r0"."id"|
@@ -367,6 +519,11 @@ defmodule Hologram.Migration.Value.SQL do
     |> Enum.find(&(&1.source == source))
   end
 
+  # GREATEST skips NULLs, and is NULL when all it's given are.
+  defp newest_sql([time]), do: time
+
+  defp newest_sql(times), do: "GREATEST(#{Enum.join(times, ", ")})"
+
   # The id of the row a set hangs off, and the entity type it's of, read through the given to-one
   # hops. The last hop's reference is that id, so it needs no read of the row it points at.
   defp owner_id([], scope), do: {"#{row_alias(scope)}.\"id\"", scope.entity}
@@ -382,6 +539,34 @@ defmodule Hologram.Migration.Value.SQL do
     {inner_sql, owner} = owner_id(rest, inner_scope)
 
     {hop_subquery(inner_sql, reference, inner_scope, scope), owner}
+  end
+
+  # The times of a value read through the given to-one hops, each read as the value is. A reference
+  # that changed leads to another value, so it counts too. With own_only it's all that counts.
+  defp path_times([name], scope) do
+    entry = Map.fetch!(scope.mapping, scope.entity)
+
+    column_times(row_alias(scope), QueryCompiler.name_column(entry, name))
+  end
+
+  defp path_times([hop | _rest], %{own_only: true} = scope) do
+    {reference, _inner_scope} = hop(hop, scope)
+
+    [revision_sql(row_alias(scope), reference.name)]
+  end
+
+  defp path_times([hop | rest], scope) do
+    {reference, inner_scope} = hop(hop, scope)
+
+    inner_times =
+      rest
+      |> path_times(inner_scope)
+      |> Enum.map(fn
+        :migration -> :migration
+        time -> hop_subquery(time, reference, inner_scope, scope)
+      end)
+
+    [revision_sql(row_alias(scope), reference.name) | inner_times]
   end
 
   defp qualified_table(table) do
@@ -419,6 +604,16 @@ defmodule Hologram.Migration.Value.SQL do
     {sqls, joins, Enum.reverse(reversed_params)}
   end
 
+  defp revision_key(column), do: "'#{String.replace(column, "'", "''")}'"
+
+  defp revision_object(column, sql), do: "jsonb_build_object(#{revision_key(column)}, #{sql})"
+
+  defp revision_sql(row, column) do
+    column
+    |> revision_key()
+    |> Revisions.stored_sql("#{row}.")
+  end
+
   defp row_alias(%{depth: depth}), do: Mapper.quote_identifier("$r#{depth}")
 
   defp set_entry({:referencing, type, _ref}, scope), do: Map.fetch!(scope.mapping, type)
@@ -451,6 +646,15 @@ defmodule Hologram.Migration.Value.SQL do
 
     [join_table.name | hop_tables(Enum.drop(path, -2), scope)]
   end
+
+  # How long a row has been in a set has no revision, but the row's own reference leading to it has one.
+  defp set_times({:relationship, [hop, _next | _rest]}, %{own_only: true} = scope) do
+    {reference, _inner_scope} = hop(hop, scope)
+
+    [revision_sql(row_alias(scope), reference.name)]
+  end
+
+  defp set_times(_set, _scope), do: [:migration]
 
   defp slot(value, type, scope, reversed_params) do
     encoded = Codec.encode(value, Resolver.codec_type(type))
@@ -576,6 +780,38 @@ defmodule Hologram.Migration.Value.SQL do
     {sql, reversed_params}
   end
 
+  defp term_times({:name, path, _type}, scope), do: path_times(path, scope)
+
+  # An Elixir fn reads only the row.
+  defp term_times({:function, _module, _function, args, _type}, scope) do
+    Enum.flat_map(args, &path_times([&1], scope))
+  end
+
+  defp term_times(
+         {:most_common, {:referencing, type, _ref}, attribute, _type, _ranks} = term,
+         %{aggregates: aggregates} = scope
+       )
+       when is_map_key(aggregates, term) do
+    column =
+      scope.mapping
+      |> Map.fetch!(type)
+      |> QueryCompiler.name_column(attribute)
+
+    joined = "#{Map.fetch!(aggregates, term)}.t"
+
+    if :migration in column_times(row_alias(scope), column),
+      do: [:migration, joined],
+      else: [joined]
+  end
+
+  defp term_times({:count, set}, scope), do: set_times(set, scope)
+
+  defp term_times({:most_common, set, _attribute, _type, _ranks}, scope) do
+    set_times(set, scope)
+  end
+
+  defp term_times(_term, _scope), do: []
+
   # The tables the given word itself reads, as term_sql/3 and join_sql/2 render it.
   defp term_tables({:name, path, _type}, scope) do
     path
@@ -593,5 +829,56 @@ defmodule Hologram.Migration.Value.SQL do
 
   defp terms_sql(terms, scope, reversed_params) do
     Enum.map_reduce(terms, reversed_params, &term_sql(&1, scope, &2))
+  end
+
+  # The rows pointing at this one are aggregated once and joined, as for the values. With own_only they
+  # count only where most_common over them is the whole value, see render_times/3.
+  defp terms_times(terms, entity_type, mapping, own_only: own_only) do
+    aggregates =
+      terms
+      |> aggregates("$t")
+      |> Enum.filter(fn {term, _name} ->
+        elem(term, 0) == :most_common and (not own_only or term in terms)
+      end)
+
+    scope = %{
+      aggregates: Map.new(aggregates),
+      depth: 0,
+      entity: entity_type,
+      mapping: mapping,
+      own_only: own_only
+    }
+
+    times =
+      Enum.map(terms, fn term ->
+        term
+        |> subterms()
+        |> Enum.flat_map(&term_times(&1, scope))
+        |> Enum.uniq()
+      end)
+
+    {times, Enum.map_join(aggregates, " ", &times_join_sql(&1, scope))}
+  end
+
+  # A row holding nil counts too, since taking a value away is a change like any other.
+  defp times_join_sql(
+         {{:most_common, {:referencing, type, ref}, attribute, _type, _ranks}, name},
+         scope
+       ) do
+    {entry, key} = referencing_source(type, ref, scope)
+    table = qualified_table(entry.table)
+    reference = Enum.find(entry.columns, &(&1.source == {:relationship, ref}))
+
+    times =
+      for column <- [reference, QueryCompiler.name_column(entry, attribute)],
+          time <- column_times(table, column),
+          time != :migration,
+          do: time
+
+    join_on(
+      "SELECT #{key} AS k, MAX(#{newest_sql(times)}) AS t FROM #{table} " <>
+        "WHERE #{key} IS NOT NULL GROUP BY #{key}",
+      name
+    )
   end
 end
