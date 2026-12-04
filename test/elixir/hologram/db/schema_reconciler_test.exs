@@ -629,10 +629,43 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["env", "text", true],
                ["local_database_rebuild_enabled", "boolean", true],
                ["local_database_rebuild_seq", "integer", true],
-               ["managed_by", "text", true],
+               ["managed_by", ~s(hologram_system."database_managed_by_$enum"), true],
                ["otp_app", "text", true],
                ["system_schema_version", "integer", true]
              ]
+    end
+
+    test "gives the marker's managed_by type the two ways a database is managed" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT e.enumlabel
+      FROM pg_catalog.pg_enum e
+      JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'hologram_system' AND t.typname = 'database_managed_by_$enum'
+      ORDER BY e.enumsortorder
+      """
+
+      assert {:ok, %{rows: [["migrations"], ["reconciliation"]]}} = Connection.query(statement)
+    end
+
+    test "refuses a marker managed by anything else" do
+      drop_hologram_schemas()
+      assert ensure_managed!(@context) == :claimed
+
+      marker = read_marker()
+
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               Connection.query(
+                 ~s(UPDATE "hologram_system"."database" SET "managed_by" = 'migration')
+               )
+
+      assert postgres.code == :invalid_text_representation
+      assert read_marker() == marker
     end
 
     test "gives the oplog the indexes reading it forward and by time need" do
