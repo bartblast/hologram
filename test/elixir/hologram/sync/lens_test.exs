@@ -36,8 +36,8 @@ defmodule Hologram.Sync.LensTest do
   @staff MyApp.Roles.Staff
 
   # The model term at the tab's point. A chain that deletes no attribute or relationship, changes no
-  # type and turns nothing optional reads only server-only attributes and the user entity type from
-  # it.
+  # type, turns nothing optional and puts no enum's values in another order reads only server-only
+  # attributes and the user entity type from it.
   @model %{Model.empty() | entities: %{}, roles: %{}, user_entity: nil}
 
   defp trip_entry(budget_opts) do
@@ -1745,23 +1745,25 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "the value takes the older one's place once that one is deleted" do
-      lens =
-        lens!([
-          add_value_as(:paused, :open),
-          rename_value(:open, :active),
-          delete_value(:active)
-        ])
+      ops = [
+        add_value_as(:paused, :open),
+        rename_value(:open, :active),
+        delete_value(:active)
+      ]
+
+      lens = lens!(ops, trip_model([{:status, :enum, values: [:open, :closed]}]))
 
       assert old_enum_value(lens, @trip, :status, :paused) == :open
       assert current_enum_value(lens, @trip, :status, :open) == :paused
       refute shared_enum_names?(lens, @trip, :status)
 
       # It needn't stand where the older one did.
-      assert reordered?(lens, @trip, :status)
+      assert lens.reordered == %{@trip => %{status: [:open, :closed]}}
     end
 
     test "a value that is false takes the older one's place too" do
-      lens = lens!([add_value_as(false, :open), delete_value(:open)])
+      model = trip_model([{:status, :enum, values: [:open, true]}])
+      lens = lens!([add_value_as(false, :open), delete_value(:open)], model)
 
       assert old_enum_value(lens, @trip, :status, false) == :open
       assert current_enum_value(lens, @trip, :status, :open) == false
@@ -1769,10 +1771,12 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "the first of several values takes the older one's place, and the others go out as it" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+
       for {first, second} <- [paused: :blocked, blocked: :paused],
           older <- [:open, first] do
         ops = [add_value_as(first, :open), add_value_as(second, older), delete_value(:open)]
-        lens = lens!(ops)
+        lens = lens!(ops, model)
 
         assert old_enum_value(lens, @trip, :status, first) == :open
         assert old_enum_value(lens, @trip, :status, second) == :open
@@ -2098,8 +2102,16 @@ defmodule Hologram.Sync.LensTest do
       values: [:done, :draft]
     }
 
+    # Builds the lens of a tab whose trip has the enums the tests reorder, and whose stop has the same.
+    defp reordered_lens!(ops) do
+      opts = [values: [:draft, :done]]
+      model = trip_model([{:kind, :enum, opts}, {:status, :enum, opts}])
+
+      lens!(ops, put_in(model.entities[@stop], model.entities[@trip]))
+    end
+
     test "tells an enum attribute whose values were reordered, and changes no name" do
-      lens = lens!([@reorder_status])
+      lens = reordered_lens!([@reorder_status])
 
       assert reordered?(lens, @trip, :status)
       refute reordered?(lens, @trip, :kind)
@@ -2108,7 +2120,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "tells every attribute reordered on one entity type" do
-      lens = lens!([@reorder_status, %{@reorder_status | attribute: :kind}])
+      lens = reordered_lens!([@reorder_status, %{@reorder_status | attribute: :kind}])
 
       assert reordered?(lens, @trip, :kind)
       assert reordered?(lens, @trip, :status)
@@ -2116,7 +2128,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no attribute a value was added to or renamed on" do
       lens =
-        lens!([
+        reordered_lens!([
           %{
             op: :add_enum_value,
             entity: @trip,
@@ -2132,7 +2144,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "follows the attribute and its entity type through renames" do
       lens =
-        lens!([
+        reordered_lens!([
           @reorder_status,
           %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
           %{op: :rename_entity, from: @trip, to: @journey},
@@ -2146,7 +2158,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no attribute given a name a rename took away" do
       lens =
-        lens!([
+        reordered_lens!([
           @reorder_status,
           %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
           %{op: :rename_attribute, entity: @trip, from: :kind, to: :status}
@@ -2158,7 +2170,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no attribute of an entity type given a name a rename took away" do
       lens =
-        lens!([
+        reordered_lens!([
           @reorder_status,
           %{op: :rename_entity, from: @trip, to: @journey},
           %{op: :rename_entity, from: @stop, to: @trip}
@@ -2169,9 +2181,121 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "tells an attribute whose order a later file took back" do
-      lens = lens!([@reorder_status, %{@reorder_status | values: [:draft, :done]}])
+      lens = reordered_lens!([@reorder_status, %{@reorder_status | values: [:draft, :done]}])
 
       assert reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute new since" do
+      ops = [
+        add(:phase, :enum, values: [:draft, :done]),
+        %{@reorder_status | attribute: :phase},
+        %{op: :create_entity, entity: @journey},
+        %{
+          op: :add_attribute,
+          entity: @journey,
+          name: :status,
+          type: :enum,
+          opts: [values: [:draft, :done]]
+        },
+        %{@reorder_status | entity: @journey}
+      ]
+
+      lens = reordered_lens!(ops)
+
+      refute reordered?(lens, @trip, :phase)
+      refute reordered?(lens, @journey, :status)
+    end
+
+    test "tells a server-only attribute, unless it was no enum for the tab" do
+      model =
+        trip_model([
+          {:note, :string, server_only: true},
+          {:status, :enum, server_only: true, values: [:draft, :done]}
+        ])
+
+      ops = [
+        modify(:note, type: :enum, values: [:draft, :done]),
+        %{@reorder_status | attribute: :note},
+        @reorder_status
+      ]
+
+      lens = lens!(ops, model)
+
+      refute reordered?(lens, @trip, :note)
+      assert reordered?(lens, @trip, :status)
+    end
+  end
+
+  describe "build/2 - the tab's order of reordered enum values" do
+    @old_values [:draft, :open, :done]
+
+    defp old_order(ops, entity_type \\ @trip, attribute \\ :status) do
+      lens = lens!(ops, trip_model([{:status, :enum, values: @old_values}]))
+
+      lens.reordered[entity_type][attribute]
+    end
+
+    defp reorder(values), do: trip_op(:reorder_enum_values, attribute: :status, values: values)
+
+    defp value_op(kind, fields), do: trip_op(kind, [{:attribute, :status} | fields])
+
+    test "is kept through a reorder, two in a row and one taken back" do
+      first = reorder([:done, :open, :draft])
+
+      assert old_order([]) == nil
+      assert old_order([first]) == @old_values
+      assert old_order([first, reorder([:open, :done, :draft])]) == @old_values
+      assert old_order([first, reorder(@old_values)]) == @old_values
+    end
+
+    test "has the tab's names of values renamed before and after the reorder" do
+      ops = [
+        value_op(:rename_enum_value, from: :open, to: :active),
+        reorder([:done, :active, :draft]),
+        value_op(:rename_enum_value, from: :done, to: :closed)
+      ]
+
+      assert old_order(ops) == @old_values
+    end
+
+    test "is found under the names the attribute and its entity type have by then" do
+      rename_type = %{op: :rename_entity, from: @trip, to: @journey}
+      reorder = reorder([:done, :open, :draft])
+
+      assert old_order([reorder, rename(:status, :state), rename_type], @journey, :state) ==
+               @old_values
+
+      assert old_order(
+               [
+                 rename(:status, :state),
+                 rename_type,
+                 %{reorder | attribute: :state, entity: @journey}
+               ],
+               @journey,
+               :state
+             ) == @old_values
+    end
+
+    test "lacks the values added since, and has the ones deleted since" do
+      ops = [
+        value_op(:add_enum_value, opts: [after: :draft], value: :paused),
+        reorder([:done, :paused, :open, :draft]),
+        value_op(:add_enum_value, opts: [old_clients_get: :open], value: :blocked),
+        value_op(:delete_enum_value, value: :draft)
+      ]
+
+      assert old_order(ops) == @old_values
+    end
+
+    test "is kept once a value added since takes a deleted one's place" do
+      ops = [
+        value_op(:add_enum_value, opts: [old_clients_get: :open], value: :paused),
+        value_op(:delete_enum_value, value: :open)
+      ]
+
+      assert old_order([hd(ops)]) == nil
+      assert old_order(ops) == @old_values
     end
   end
 

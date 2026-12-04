@@ -121,8 +121,26 @@ defmodule Hologram.Sync.Lens.TermTest do
     values: [:done, :open]
   }
 
+  # The enums the tests reorder, under the names the tab has for them.
+  defp old_model do
+    enum_opts = [values: [:open, :done]]
+
+    definitions = %{
+      attributes: [
+        {:previous_status, :enum, enum_opts},
+        {:state, :enum, enum_opts},
+        {:status, :enum, enum_opts}
+      ],
+      relationships: [],
+      roles: [],
+      uniques: []
+    }
+
+    %{Model.empty() | entities: %{Project => definitions, Task => definitions}}
+  end
+
   defp lens!(ops) do
-    {:ok, lens} = Lens.build(Model.empty(), ops)
+    {:ok, lens} = Lens.build(old_model(), ops)
 
     lens
   end
