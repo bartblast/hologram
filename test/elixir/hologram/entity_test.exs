@@ -775,6 +775,40 @@ defmodule Hologram.EntityTest do
       assert diagnostics == []
     end
 
+    test "counts an import of a query stage as used when a macro importing another function of the name calls it" do
+      {_result, diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.eval_string("""
+          defmodule Hologram.EntityTest.DerivedStageMacro do
+            defmacro derived_first do
+              import Hologram.Test.Fixtures.Entity.Derived.Module3, only: [take: 2], warn: false
+
+              quote do
+                derived :first_mentors,
+                        [Hologram.Test.Fixtures.Entity.Module34],
+                        fn mentors -> query(take(mentors, 2)) end
+              end
+            end
+          end
+
+          defmodule Hologram.EntityTest.DerivedStageFromMacro do
+            use Hologram.Entity
+
+            import Hologram.EntityTest.DerivedStageMacro
+            import Hologram.Query, only: [take: 2]
+
+            relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+            derived_first()
+
+            allow :read
+          end
+          """)
+        end)
+
+      assert diagnostics == []
+    end
+
     test "names the pin on an argument a derived query compares a field with itself beside" do
       code = """
       defmodule Hologram.EntityTest.InlineEntityFixture175 do

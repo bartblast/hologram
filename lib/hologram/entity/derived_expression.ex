@@ -1510,7 +1510,10 @@ defmodule Hologram.Entity.DerivedExpression do
         macros: Enum.filter(env.macros, query_import?)
     }
 
-    expansion = Macro.Env.expand_import(query_env, meta, stage, arity, allow_locals: false)
+    # Code from a macro's quote carries the imports in force there, which would win over the module's.
+    stage_meta = Keyword.delete(meta, :imports)
+
+    expansion = Macro.Env.expand_import(query_env, stage_meta, stage, arity, allow_locals: false)
 
     not match?({:error, _reason}, expansion)
   end
