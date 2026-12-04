@@ -1547,9 +1547,11 @@ defmodule Hologram.Mutation.Translation do
   # A relationship added, deleted and added again has made a row under the name before.
   defp made_key(walked, source, member) do
     name = Atom.to_string(member)
-    nth = Enum.count(walked.made, &match?({:made, ^source, ^name, _nth}, &1))
 
-    {:made, source, name, nth}
+    0
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(&{:made, source, name, &1})
+    |> Enum.find(&(&1 not in walked.made))
   end
 
   # The values the create backfill gives the row, with the names of the write's fields they were made
