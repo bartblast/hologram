@@ -978,7 +978,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       stand_in = after_ops!({:field, :count}, [op], model)
 
-      assert value(stand_in, %{count: "many", size: 7}) == {:ok, 7}
+      assert value(stand_in, %{count: "many", size: 7}) === {:ok, 7}
     end
 
     test "is unservable for a type change with no cast back" do
