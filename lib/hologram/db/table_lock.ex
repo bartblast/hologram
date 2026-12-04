@@ -494,8 +494,8 @@ defmodule Hologram.DB.TableLock do
     end
   end
 
-  # A revision key is kept under a declared column alone, and only for rows written since the column
-  # is there.
+  # A revision key is kept under a declared column alone, and only for rows where an update set the
+  # column. Of the columns the ops add, only a link's is set by one, see follow_link/2.
   defp revised?(walked, table, column) do
     case walked.tables[table] do
       nil -> false

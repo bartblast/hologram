@@ -189,7 +189,7 @@ defmodule Hologram.DB.Schema do
   end
 
   # A column of a table that keeps its revisions column takes its revision key with it, so a
-  # member added again under the same name starts from no revision.
+  # member added again under the same name doesn't start from the dropped one's revision.
   defp column_drop_ops(table, actual_columns, target_columns) do
     revisions? =
       Map.has_key?(actual_columns, "$revisions") and Map.has_key?(target_columns, "$revisions")

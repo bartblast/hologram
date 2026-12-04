@@ -81,31 +81,23 @@ defmodule Hologram.Migration.Value.SQL do
   own.
 
   A row is stored as a normal create stores it: both pairs of timestamps hold the given moment,
-  both sequence numbers hold one serial of the row's own, and every field, given or not, has the
-  given stamp as its revision. The companions are left NULL.
+  both sequence numbers hold one serial of the row's own, and no revision is listed, so every field,
+  given or not, has the row's created_at as its revision. The companions are left NULL.
   """
   @spec insert_statement(
           String.t(),
           %{atom => any},
           {list({String.t(), String.t()}), String.t(), list},
           String.t(),
-          %{stamp: pos_integer, written_at: DateTime.t()}
+          DateTime.t()
         ) :: {String.t(), list}
-  def insert_statement(source_table, entry, {values, joins, params}, relation, written) do
-    %{stamp: stamp, written_at: written_at} = written
+  def insert_statement(source_table, entry, {values, joins, params}, relation, written_at) do
     value_sqls = Map.new(values)
     written_at_slot = "$#{length(params) + 1}::timestamptz"
-    revisions_slot = "$#{length(params) + 2}::jsonb"
-
-    revisions =
-      for %{source: {kind, _name}, name: name} <- entry.columns,
-          kind in [:attribute, :relationship],
-          into: %{},
-          do: {name, stamp}
 
     inserted =
       for column <- entry.columns,
-          sql = inserted_sql(column, value_sqls, written_at_slot, revisions_slot),
+          sql = inserted_sql(column, value_sqls, written_at_slot),
           do: {Mapper.quote_identifier(column.name), sql}
 
     column_list = Enum.map_join(inserted, ", ", &elem(&1, 0))
@@ -121,7 +113,7 @@ defmodule Hologram.Migration.Value.SQL do
         ~s|JOIN "$new" ON "$new"."source_id" = "$r0"."id"| <>
         if(joins == "", do: "", else: " #{joins}")
 
-    {statement, Enum.concat(params, [written_at, revisions])}
+    {statement, Enum.concat(params, [written_at])}
   end
 
   @doc """
@@ -328,15 +320,15 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   # What the insert selects for the given column, or nil for one it leaves NULL.
-  defp inserted_sql(%{name: "id"}, _value_sqls, _written_at, _revisions), do: ~s|"$new"."id"|
+  defp inserted_sql(%{name: "id"}, _value_sqls, _written_at), do: ~s|"$new"."id"|
 
-  defp inserted_sql(%{source: :revisions}, _value_sqls, _written_at, revisions), do: revisions
+  defp inserted_sql(%{source: :revisions}, _value_sqls, _written_at), do: "'{}'::jsonb"
 
-  defp inserted_sql(%{source: :system} = column, _value_sqls, written_at, _revisions) do
+  defp inserted_sql(%{source: :system} = column, _value_sqls, written_at) do
     if Mapper.sequence?(column), do: ~s|"$new"."n"|, else: written_at
   end
 
-  defp inserted_sql(column, value_sqls, _written_at, _revisions), do: value_sqls[column.name]
+  defp inserted_sql(column, value_sqls, _written_at), do: value_sqls[column.name]
 
   defp join_on(query, name) do
     ~s|LEFT JOIN (#{query}) AS #{name} ON #{name}.k = "$r0"."id"|

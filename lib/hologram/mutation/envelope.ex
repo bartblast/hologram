@@ -109,7 +109,7 @@ defmodule Hologram.Mutation.Envelope do
 
   # What the writer saw: the revision of each column the write touches, as of when it decided. An
   # entry missing altogether reads as no revisions, which is a write based on nothing having been
-  # seen - the merge answers it the same way it answers a column the row has never had set.
+  # seen - the merge reads revision 0 for each of its columns, so only its stamp can win them.
   defp based_on(entry, entity_type) do
     case Map.get(entry, "based_on") do
       nil -> {:ok, %{}}
