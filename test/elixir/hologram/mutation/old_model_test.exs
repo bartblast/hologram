@@ -3502,6 +3502,9 @@ defmodule Hologram.Mutation.OldModelTest do
                 "dropped" => %{"2" => %{"tags_id" => held.id}},
                 "kept" => %{}
               }}
+
+    assert linked_label_ids(moved.id) == Enum.sort([added.id, held.id, other.id])
+    assert linked_label_ids(unmoved.id) == Enum.sort([held.id, other.id])
   end
 
   test "takes no attribute called relationship for a changed link of an old pick" do
