@@ -6707,9 +6707,10 @@ defmodule Hologram.Sync.SessionTest do
       counts =
         session
         |> deltas_for([moved])
-        |> Map.new(&{&1.id, &1.data.item_count})
+        |> Enum.map(&{&1.id, &1.data.item_count})
+        |> Enum.sort()
 
-      assert counts == %{other_trip.id => 1, trip.id => 0}
+      assert counts == Enum.sort([{other_trip.id, 1}, {trip.id, 0}])
     end
 
     # The load of what the values are read from comes after the batch's own read.
