@@ -5688,6 +5688,52 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stored_stop(stop).city == "Moss"
   end
 
+  # As two backfills leave them: each made a row at its own time, gave the city the time it had, and the
+  # link of the row it was made for none.
+  test "saves an old update's value made before the moves that took it two to-ones away" do
+    [add_city, _add_keeper] = add_stop_fields()
+
+    add_area =
+      visit_member(Stop, :area, Stop,
+        backfill: %Value{term: {:create, [city: {:name, [:city]}]}},
+        optional: true
+      )
+
+    stand_visits([], [
+      %{op: :delete_relationship, entity: Stop, name: :area},
+      add_city,
+      add_stop(city: {:name, [:city]}),
+      add_area,
+      visit_delete(:delete_attribute, Visit, :city, [:stop, :area, :city])
+    ])
+
+    area = create_stop(%{city: "Oslo"})
+    stop = create_stop(%{area_id: area.id})
+    visit = create_visit(%{stop_id: stop.id})
+    minute = 60 * 1_000_000
+    edited = stamp_above(visit) - 3 * minute
+
+    set_created_at(Visit, visit.id, DateTime.from_unix!(edited - minute, :microsecond))
+    set_created_at(Stop, stop.id, DateTime.from_unix!(edited + minute, :microsecond))
+    set_created_at(Stop, area.id, DateTime.from_unix!(edited + 2 * minute, :microsecond))
+    set_revisions(Stop, area.id, %{"city" => edited - minute})
+
+    write = &visit_update(visit, %{"city" => &1}, stamp: edited)
+
+    assert run(envelope([write.("Moss")]), server()) == confirmed(%{})
+    assert stored_stop(area).city == "Moss"
+
+    # The area was picked after the edit.
+    set_revisions(Stop, stop.id, %{"area_id" => edited + 2 * minute})
+
+    capture_log(fn ->
+      assert {:ok, %{"left_out" => %{"0" => %{"city" => "Bergen"}}}} =
+               run(envelope([write.("Bergen")]), server())
+    end)
+
+    assert stored_stop(area).city == "Moss"
+  end
+
   test "refuses an old update whose moved value its sender may not save, with the whole batch" do
     stand_place_move()
 

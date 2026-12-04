@@ -133,7 +133,7 @@ defmodule Hologram.Mutation.Translation.Moved do
 
     # One set to nil at the very stamp of the update would beat the row it sets.
     case stored_reference(entry["id"], {reference.entity, reference.member}, context) do
-      {:ok, nil, revision} ->
+      {:ok, nil, revision, _created_at} ->
         revision < context.stamp and not points?(changes, revision, reference.field)
 
       _set_or_unreadable ->
@@ -213,9 +213,12 @@ defmodule Hologram.Mutation.Translation.Moved do
   end
 
   defp reference(life, id, {_type, name} = hop, context) do
-    with {:ok, stored_id, revision} <- stored_reference(id, hop, context),
+    # A row a backfill made after the write has the link a later backfill gave it since it was made. The row
+    # is the one the write's value went to, as the to-one leading to it passed this check.
+    with {:ok, stored_id, revision, created_at} <- stored_reference(id, hop, context),
          true <-
-           revision <= context.stamp or made_by_setting?({stored_id, revision}, hop, context) do
+           revision <= context.stamp or revision == created_at or
+             made_by_setting?({stored_id, revision}, hop, context) do
       {reference_id, _revision} =
         Enum.reduce(life.changes, {stored_id, revision}, &set_reference(&1, &2, "#{name}_id"))
 
@@ -238,12 +241,14 @@ defmodule Hologram.Mutation.Translation.Moved do
     case stored(id, target, context) do
       {:ok, row, _current_type} ->
         derived_id?(id) and
-          DateTime.to_unix(row.created_at, :microsecond) == revision
+          created_at(row) == revision
 
       _unreadable ->
         false
     end
   end
+
+  defp created_at(row), do: DateTime.to_unix(row.created_at, :microsecond)
 
   # Generated ids are UUIDs of version 7, derived ones of version 5.
   defp derived_id?(id), do: match?(<<_time::48, 5::4, _rest::76>>, Codec.encode(id, :id))
@@ -264,12 +269,14 @@ defmodule Hologram.Mutation.Translation.Moved do
     end
   end
 
-  # The reference the row holds at rest, with its revision.
+  # The reference the row holds at rest, with its revision and the time the row was made.
   defp stored_reference(id, {type, name}, context) do
     with {:ok, stored, current_type} <- stored(id, type, context),
          {:ok, {^current_type, key}} <- Fill.current_reference(type, name, context) do
       if is_integer(context.stamp),
-        do: {:ok, Map.fetch!(stored, key), Map.get(stored.__meta__.revisions, key, 0)},
+        do:
+          {:ok, Map.fetch!(stored, key), Map.get(stored.__meta__.revisions, key, 0),
+           created_at(stored)},
         else: :none
     else
       :at_rest -> :at_rest
