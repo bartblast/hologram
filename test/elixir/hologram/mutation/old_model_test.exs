@@ -6444,6 +6444,7 @@ defmodule Hologram.Mutation.OldModelTest do
     batch = envelope([visit_update(visit, %{"city" => "Moss", "title" => "New"})])
 
     assert run(batch, server()) == confirmed(%{})
+    assert stored_stop(stop).city == "Moss"
 
     DB.update!(Stop, stop.id, city: "Voss")
 
