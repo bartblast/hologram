@@ -147,7 +147,7 @@ defmodule Hologram.Migration.ShadowVerifier do
       lines = Enum.map_join(diff_ops, "\n", &"  * #{Migrator.describe_difference(&1)}")
 
       raise "shadow verification failed - replaying the migration history does not " <>
-              "produce the model's schema:\n" <> lines
+              "produce the data model's schema:\n" <> lines
     end
 
     :ok
