@@ -427,8 +427,9 @@ defmodule Hologram.Entity.Derived do
   own definition. They are attributes, reference fields and to-manys, of the row and of the rows its
   definition leads to.
 
-  What its queries include counts, as what the derived fields it includes do in turn. The includes of
-  one it only reads don't: its rows come without them. The same goes for the given field itself with
+  What its queries include counts, as what the derived fields it includes do in turn, but for a count,
+  which has no rows to include anything with. The includes of one it only reads don't: its rows come
+  without them. The same goes for the given field itself with
   `:read` as the kind, for one that a filter, a sort key or a path reads.
   """
   @spec stored_reads(module, atom, :included | :read) :: list({module, atom})
@@ -600,8 +601,10 @@ defmodule Hologram.Entity.Derived do
 
     include_reads =
       if kind == :included do
+        # A count holds no rows to include anything with.
         definition
         |> definition_queries()
+        |> Enum.reject(&(&1.cardinality == :count))
         |> Enum.flat_map(&include_reads/1)
       else
         []

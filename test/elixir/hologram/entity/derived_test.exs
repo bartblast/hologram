@@ -1089,6 +1089,8 @@ defmodule Hologram.Entity.DerivedTest do
       end
 
       derived :titled_count, :integer, fn titled_cards -> count(titled_cards) end
+
+      derived :titling_count, :integer, fn cards -> count(include(cards, title_tag)) end
     end
 
     defmodule IncludeCard do
@@ -1180,6 +1182,10 @@ defmodule Hologram.Entity.DerivedTest do
       for name <- [:few_titled_cards, :titled_count] do
         refute {IncludeCard, :title} in stored_reads(IncludeBoard, name)
       end
+    end
+
+    test "returns nothing a count includes" do
+      assert stored_reads(IncludeBoard, :titling_count) == [{IncludeCard, :board_id}]
     end
 
     test "returns nothing the given field includes when it's only read" do
