@@ -1859,7 +1859,15 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
         assert index_validity(@slug_index) == :absent
         assert count_rows(~s|"my_app_label"|) == 0
-        assert count_rows(~s|"my_app_task" WHERE "$revisions" ->> 'label_id' = '1'|) == 2
+
+        # The fillers had no amount to clear, so their links get no time.
+        {:ok, %{rows: stamped}} =
+          Connection.query(
+            ~s|SELECT "slug", "$revisions" -> 'label_id' FROM "hologram_data"."my_app_task" | <>
+              ~s|WHERE "$revisions" ? 'label_id'|
+          )
+
+        assert stamped == [["taken", 1], ["taken", 1]]
       end)
     end
 
