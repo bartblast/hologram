@@ -722,7 +722,9 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp needed({:cast, _from_type, _to_type, inner}), do: [inner]
 
-  defp needed({:when_nil, inner, _other}), do: [inner]
+  defp needed({:when_nil, inner, other}) do
+    if only_nil?(inner), do: [inner, other], else: [inner]
+  end
 
   # What's read of related rows isn't needed, since a row may have none. Nor is what only a fallback
   # reads.

@@ -655,7 +655,12 @@ defmodule Hologram.Sync.Lens.StandInTest do
         assert never_gives?({:term, {:concat, [coalesce, comma]}, reads, origin})
 
         refute never_gives?({:term, {:coalesce, [first, name, state]}, reads, origin})
+
+        assert never_gives?({:when_nil, {:term, first, reads, origin}, none})
+        refute never_gives?({:when_nil, {:term, first, reads, origin}, {:field, :name}})
       end
+
+      refute never_gives?({:when_nil, {:term, name, reads, origin}, none})
 
       assert never_gives?({:term, {:coalesce, [{:concat, [gone, state]}, name]}, reads, origin})
     end
