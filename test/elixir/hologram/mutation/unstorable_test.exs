@@ -38,7 +38,7 @@ defmodule Hologram.Mutation.UnstorableTest do
     }
   end
 
-  defp envelope(writes, replica_id \\ Entity.generate_id()) do
+  defp envelope(writes, replica_id \\ UUID.uuid4()) do
     %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
@@ -159,7 +159,7 @@ defmodule Hologram.Mutation.UnstorableTest do
   test "keeps a signed-in user's refused batch" do
     user = create_user()
     refuse_with("22008")
-    replica_id = Entity.generate_id()
+    replica_id = UUID.uuid4()
     raw = envelope([create_write(Entity.generate_id(), @refused_title)], replica_id)
 
     capture_log(fn ->

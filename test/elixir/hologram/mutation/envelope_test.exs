@@ -18,10 +18,34 @@ defmodule Hologram.Mutation.EnvelopeTest do
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyModule2
 
   @batch_id "4fXPgrMlrHtYA9xPEmAuCe"
+  @data_model_digest "0123456789abcdef0123456789abcdef"
   @granter_id "02y1zRviSAYGVwSyzxs4q9"
   @id "02y1zRviSAYGVwSyzxs4q7"
+  @replica_id "7c9e6679-7425-40de-944b-e07fc1f90ae7"
   @target_id "02y1zRviSAYGVwSyzxs4q8"
   @user_id "02y1zRviSAYGVwSyzxs4qA"
+
+  @malformed_digests [
+    nil,
+    1,
+    "",
+    String.slice(@data_model_digest, 1..-1//1),
+    @data_model_digest <> "0",
+    String.upcase(@data_model_digest),
+    String.replace(@data_model_digest, "a", "g"),
+    @data_model_digest <> "\n"
+  ]
+
+  @malformed_replica_ids [
+    nil,
+    1,
+    "",
+    @id,
+    String.upcase(@replica_id),
+    @replica_id <> "\n"
+  ]
+
+  @max_seq 9_223_372_036_854_775_807
 
   defp edge(op, entity_type, relationship, opts \\ []) do
     %{
@@ -79,8 +103,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
     %{
       "batch_id" => @batch_id,
       "instance_id" => "i1",
-      "replica_id" => "c1",
-      "data_model_digest" => "h",
+      "replica_id" => @replica_id,
+      "data_model_digest" => @data_model_digest,
       "seq" => 1,
       "writes" => writes
     }
@@ -107,15 +131,62 @@ defmodule Hologram.Mutation.EnvelopeTest do
     end
   end
 
+  describe "data_model_digest/1" do
+    test "returns the digest" do
+      assert data_model_digest(raw([])) == {:ok, @data_model_digest}
+    end
+
+    test "refuses a batch with no digest" do
+      assert data_model_digest(%{}) ==
+               {:error, "data_model_digest must be 32 lowercase hex characters"}
+    end
+
+    test "refuses a malformed digest" do
+      for value <- @malformed_digests do
+        assert data_model_digest(%{raw([]) | "data_model_digest" => value}) ==
+                 {:error, "data_model_digest must be 32 lowercase hex characters"}
+      end
+    end
+  end
+
+  describe "identity/1" do
+    test "returns the batch's identity" do
+      assert identity(raw([])) ==
+               {:ok,
+                %{
+                  batch_id: @batch_id,
+                  data_model_digest: @data_model_digest,
+                  replica_id: @replica_id,
+                  seq: 1
+                }}
+    end
+
+    test "returns an error for a malformed replica id" do
+      for value <- @malformed_replica_ids do
+        assert identity(%{raw([]) | "replica_id" => value}) == :error
+      end
+    end
+
+    test "returns an error for a malformed data model digest" do
+      for value <- @malformed_digests do
+        assert identity(%{raw([]) | "data_model_digest" => value}) == :error
+      end
+    end
+
+    test "returns an error for a sequence number past the largest bigint" do
+      assert identity(%{raw([]) | "seq" => @max_seq + 1}) == :error
+    end
+  end
+
   describe "parse/1" do
     test "parses a header into an envelope" do
       assert parse(raw([])) ==
                {:ok,
                 %Envelope{
                   batch_id: @batch_id,
-                  data_model_digest: "h",
+                  data_model_digest: @data_model_digest,
                   instance_id: "i1",
-                  replica_id: "c1",
+                  replica_id: @replica_id,
                   seq: 1,
                   writes: []
                 }}
@@ -518,8 +589,11 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert parse(%{raw([]) | "instance_id" => 1}) == {:error, "instance_id must be a string"}
     end
 
-    test "refuses a replica id that is not a string" do
-      assert parse(%{raw([]) | "replica_id" => nil}) == {:error, "replica_id must be a string"}
+    test "refuses a replica id that is not a lowercase UUID" do
+      for value <- @malformed_replica_ids do
+        assert parse(%{raw([]) | "replica_id" => value}) ==
+                 {:error, "replica_id must be a lowercase UUID"}
+      end
     end
 
     test "refuses a sequence number that is not a non-negative integer" do
@@ -527,9 +601,18 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert parse(%{raw([]) | "seq" => "1"}) == {:error, "seq must be a non-negative integer"}
     end
 
-    test "refuses a data model digest that is not a string" do
-      assert parse(%{raw([]) | "data_model_digest" => 1}) ==
-               {:error, "data_model_digest must be a string"}
+    test "takes a sequence number up to the largest bigint" do
+      assert {:ok, %Envelope{seq: @max_seq}} = parse(%{raw([]) | "seq" => @max_seq})
+
+      assert parse(%{raw([]) | "seq" => @max_seq + 1}) ==
+               {:error, "seq must be at most 9223372036854775807"}
+    end
+
+    test "refuses a data model digest that is not 32 lowercase hex characters" do
+      for value <- @malformed_digests do
+        assert parse(%{raw([]) | "data_model_digest" => value}) ==
+                 {:error, "data_model_digest must be 32 lowercase hex characters"}
+      end
     end
 
     test "refuses writes that are not a list" do

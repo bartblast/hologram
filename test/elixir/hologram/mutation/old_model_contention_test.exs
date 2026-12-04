@@ -23,7 +23,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   alias Hologram.Test.Fixtures.Mutation.Module12, as: Stop
   alias Hologram.Test.Fixtures.Mutation.Module13, as: Visit
 
-  @old_digest "0ld"
+  @old_digest "0123456789abcdef0123456789abcdef"
 
   # A minute, as stamps count it.
   @minute 60 * 1_000_000
@@ -119,7 +119,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "data_model_digest" => @old_digest,
-      "replica_id" => Entity.generate_id(),
+      "replica_id" => UUID.uuid4(),
       "seq" => 1,
       "writes" => writes
     }

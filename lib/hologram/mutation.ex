@@ -107,18 +107,22 @@ defmodule Hologram.Mutation do
     valid_opts = Keyword.validate!(opts, clock_allowance_ms: @clock_allowance_ms)
     clock_allowance_ms = valid_opts[:clock_allowance_ms]
 
-    cond do
-      # Checked before anything is parsed: a client built against another model has its batch
-      # rewritten into this model's names first, rather than tripping over a field name its model
-      # no longer has.
-      not is_binary(raw["data_model_digest"]) ->
-        {:invalid, "data_model_digest must be a string"}
+    # Checked before anything is parsed: a client built against another model has its batch
+    # rewritten into this model's names first, rather than tripping over a field name its model
+    # no longer has.
+    case Envelope.data_model_digest(raw) do
+      {:ok, data_model_digest} ->
+        result =
+          if data_model_digest == Model.digest() do
+            parse_and_apply(raw, server_struct, nil, clock_allowance_ms)
+          else
+            translate_and_apply(raw, server_struct, clock_allowance_ms)
+          end
 
-      raw["data_model_digest"] != Model.digest() ->
-        put_sync_tokens_digest(translate_and_apply(raw, server_struct, clock_allowance_ms))
+        put_sync_tokens_digest(result)
 
-      true ->
-        put_sync_tokens_digest(parse_and_apply(raw, server_struct, nil, clock_allowance_ms))
+      {:error, message} ->
+        {:invalid, message}
     end
   end
 
