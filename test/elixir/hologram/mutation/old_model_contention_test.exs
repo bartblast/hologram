@@ -18,6 +18,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   alias Hologram.Migration.Value
   alias Hologram.Mutation
   alias Hologram.Server
+  alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Mutation.Module12, as: Stop
   alias Hologram.Test.Fixtures.Mutation.Module13, as: Visit
@@ -81,10 +82,12 @@ defmodule Hologram.Mutation.OldModelContentionTest do
         %{ops: moved, version: "20260201000000"}
       ])
 
-    key = {History, :history, Model.hash()}
+    # The steps and the lens worked out of a history are kept too.
+    Lens.reset_cache()
+    on_exit(&Lens.reset_cache/0)
 
+    key = {History, :history, Model.hash()}
     :persistent_term.put(key, {:ok, %{history | model_hash: Model.hash()}})
-    on_exit(fn -> :persistent_term.erase(key) end)
   end
 
   defp on_own_session(scratch_opts, fun) do
