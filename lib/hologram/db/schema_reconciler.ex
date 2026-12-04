@@ -1125,33 +1125,37 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE INDEX "oplog_inserted_at_$idx" ON "#{system_schema}"."oplog"
       USING brin ("inserted_at")
       """,
-      # One row naming this incarnation of the database, which all nodes share. A new one starts
-      # when PostgreSQL may have lost writes: after a crash, on a promoted standby, or when Hologram
-      # finds a loss itself (see `Hologram.DB.Oplog.rotate_log_id/1`). A clean restart keeps it.
-      # Which copy of the database this is, database_copy below says.
+      # One row, which all nodes share, holding a sync token that's part of the log id (see
+      # `Hologram.DB.Oplog.log_id/0`). It's renewed when PostgreSQL may have lost writes: after a
+      # crash, on a promoted standby, after a physical backup of a running server is restored, or
+      # when Hologram finds a loss itself (see `Hologram.DB.Oplog.rotate_log_id/1`). Hologram can't
+      # always tell whether writes were lost, so it's also renewed when none were. A clean restart
+      # keeps it, and so does restoring a physical backup of a cleanly stopped server, which starts
+      # with no recovery.
       #
-      # Unlogged for what that does to it: PostgreSQL empties it after a crash, and a promoted
-      # standby holds it empty. Seeded here, so a first round has nothing to write.
+      # Unlogged for what that does to it: PostgreSQL empties it after recovery from a crash, and a
+      # promoted standby holds it empty. Seeded here, so a first round has nothing to write.
       """
-      CREATE UNLOGGED TABLE "#{system_schema}"."database_incarnation" (
-        "id" uuid NOT NULL DEFAULT gen_random_uuid()
+      CREATE UNLOGGED TABLE "#{system_schema}"."sync_token_renewed_on_write_loss" (
+        "value" uuid NOT NULL DEFAULT gen_random_uuid()
       )
       """,
       """
-      CREATE UNIQUE INDEX "database_incarnation_$uidx"
-      ON "#{system_schema}"."database_incarnation" ((true))
+      CREATE UNIQUE INDEX "sync_token_renewed_on_write_loss_$uidx"
+      ON "#{system_schema}"."sync_token_renewed_on_write_loss" ((true))
       """,
       """
-      INSERT INTO "#{system_schema}"."database_incarnation" DEFAULT VALUES
+      INSERT INTO "#{system_schema}"."sync_token_renewed_on_write_loss" DEFAULT VALUES
       """,
-      # One row naming this copy of the database (see `Hologram.DB.Oplog.log_id/0`). A restored dump
-      # is a new copy, while a crash or a promoted standby keeps the copy and starts a new
-      # incarnation (see database_incarnation above).
+      # One row holding another sync token that's part of the log id (see
+      # `Hologram.DB.Oplog.log_id/0`). It's renewed when a dump is restored, and not by a
+      # crash or the other restores, which the one above is for.
       #
-      # A view for what a dump does with it: it carries the query and not the row, and a restore
-      # runs the query again, so every restored copy names itself anew.
+      # A materialized view for what a dump does with it: it carries the query and not the row, and
+      # the restore runs the query again.
       """
-      CREATE MATERIALIZED VIEW "#{system_schema}"."database_copy" AS SELECT gen_random_uuid() AS "id"
+      CREATE MATERIALIZED VIEW "#{system_schema}"."sync_token_renewed_on_dump_restore"
+      AS SELECT gen_random_uuid() AS "value"
       """,
       """
       CREATE TABLE "#{system_schema}"."mutation" (

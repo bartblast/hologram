@@ -26,17 +26,17 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     serial
   end
 
-  defp flip_incarnation(session) do
+  defp flip_token(session) do
     Postgrex.query!(
       session,
-      ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|,
+      ~s|UPDATE "hologram_system"."sync_token_renewed_on_write_loss" SET "value" = gen_random_uuid()|,
       []
     )
 
     receive do
       :stop -> :ok
     after
-      0 -> flip_incarnation(session)
+      0 -> flip_token(session)
     end
   end
 
@@ -307,7 +307,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     end
   end
 
-  test "puts the incarnation back after it was emptied, and takes the new run as a restart", %{
+  test "puts the token renewed on write loss back, and takes the new run as a restart", %{
     scratch: scratch
   } do
     serial = committed_serial(scratch)
@@ -315,7 +315,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
 
     {:ok, _result} =
       route(scratch, fn ->
-        Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+        Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
       end)
 
     after_empty = advance(scratch, state)
@@ -328,7 +328,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     assert FinalLimit.limit(moved) == serial
   end
 
-  test "fills the view naming the copy of the database once a restore left it empty", %{
+  test "fills the view of the token renewed on a dump restore once a restore left it empty", %{
     scratch: scratch
   } do
     serial = committed_serial(scratch)
@@ -336,7 +336,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     {:ok, _result} =
       route(scratch, fn ->
         Connection.query(
-          ~s|REFRESH MATERIALIZED VIEW "hologram_system"."database_copy" WITH NO DATA|
+          ~s|REFRESH MATERIALIZED VIEW "hologram_system"."sync_token_renewed_on_dump_restore" WITH NO DATA|
         )
       end)
 
@@ -346,31 +346,36 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     assert limit_after(scratch, state) == serial
   end
 
-  test "adds no incarnation row while a restore has the table without its index", %{
+  test "adds no token row while a restore has the table without its index", %{
     scratch: scratch
   } do
     route(scratch, fn ->
       {:ok, _result} =
-        Connection.query(~s|DROP INDEX "hologram_system"."database_incarnation_$uidx"|)
+        Connection.query(
+          ~s|DROP INDEX "hologram_system"."sync_token_renewed_on_write_loss_$uidx"|
+        )
 
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+      {:ok, _result} =
+        Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
 
-      assert Oplog.ensure_database_incarnation() == :no_index
+      assert Oplog.ensure_sync_token_renewed_on_write_loss() == :no_index
 
       assert {:ok, %Postgrex.Result{rows: [[0]]}} =
-               Connection.query(~s|SELECT count(*) FROM "hologram_system"."database_incarnation"|)
+               Connection.query(
+                 ~s|SELECT count(*) FROM "hologram_system"."sync_token_renewed_on_write_loss"|
+               )
     end)
   end
 
-  test "warns once while the incarnation's index stays missing, and again after it's back", %{
+  test "warns once while the token's index stays missing, and again after it's back", %{
     scratch: scratch
   } do
-    drop_index = ~s|DROP INDEX "hologram_system"."database_incarnation_$uidx"|
+    drop_index = ~s|DROP INDEX "hologram_system"."sync_token_renewed_on_write_loss_$uidx"|
 
     create_index =
-      ~s|CREATE UNIQUE INDEX "database_incarnation_$uidx" ON "hologram_system"."database_incarnation" ((true))|
+      ~s|CREATE UNIQUE INDEX "sync_token_renewed_on_write_loss_$uidx" ON "hologram_system"."sync_token_renewed_on_write_loss" ((true))|
 
-    empty = ~s|DELETE FROM "hologram_system"."database_incarnation"|
+    empty = ~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|
 
     run = fn statement ->
       {:ok, _result} = route(scratch, fn -> Connection.query(statement) end)
@@ -390,7 +395,8 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       end)
 
     assert warnings.(log) == 1
-    assert state.incarnation_index_missing
+    assert log =~ ~s(table "sync_token_renewed_on_write_loss" has no unique index)
+    assert state.token_index_missing
 
     run.(create_index)
 
@@ -400,7 +406,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       |> advance(state)
       |> then(&advance(scratch, &1))
 
-    refute recovered.incarnation_index_missing
+    refute recovered.token_index_missing
 
     run.(drop_index)
     run.(empty)
@@ -412,16 +418,16 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
 
   # Every node finding the table empty puts the row back, and the ones after the first find it
   # there.
-  test "puts one incarnation row back between sessions finding the table empty at once", %{
+  test "puts one token row back between sessions finding the table empty at once", %{
     scratch: scratch,
     scratch_opts: scratch_opts
   } do
-    select_ids = ~s|SELECT "id" FROM "hologram_system"."database_incarnation"|
+    select_tokens = ~s|SELECT "value" FROM "hologram_system"."sync_token_renewed_on_write_loss"|
     test_pid = self()
 
     {:ok, _result} =
       route(scratch, fn ->
-        Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+        Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
       end)
 
     first =
@@ -429,10 +435,12 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
         {:ok, session} = Postgrex.start_link(scratch_opts)
 
         Postgrex.transaction(session, fn tx ->
-          result = Connection.with_connection(tx, &Oplog.ensure_database_incarnation/0)
-          %Postgrex.Result{rows: [[id]]} = Postgrex.query!(tx, select_ids, [])
+          result =
+            Connection.with_connection(tx, &Oplog.ensure_sync_token_renewed_on_write_loss/0)
 
-          send(test_pid, {:put_back, id})
+          %Postgrex.Result{rows: [[token]]} = Postgrex.query!(tx, select_tokens, [])
+
+          send(test_pid, {:put_back, token})
 
           receive do
             :commit -> result
@@ -440,13 +448,13 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
         end)
       end)
 
-    assert_receive {:put_back, id}, 5_000
+    assert_receive {:put_back, token}, 5_000
 
     second =
       Task.async(fn ->
         {:ok, session} = Postgrex.start_link(scratch_opts)
 
-        Connection.with_connection(session, &Oplog.ensure_database_incarnation/0)
+        Connection.with_connection(session, &Oplog.ensure_sync_token_renewed_on_write_loss/0)
       end)
 
     :ok = wait_for_blocked_sessions(scratch_opts, 1)
@@ -455,15 +463,17 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     assert Task.await(first) == {:ok, :ok}
     assert Task.await(second) == :ok
 
-    assert {:ok, %Postgrex.Result{rows: [[^id]]}} =
-             route(scratch, fn -> Connection.query(select_ids) end)
+    assert {:ok, %Postgrex.Result{rows: [[^token]]}} =
+             route(scratch, fn -> Connection.query(select_tokens) end)
   end
 
-  test "keeps the incarnation's table unlogged, so a crash empties it", %{scratch: scratch} do
+  test "keeps the table of the token renewed on write loss unlogged, so a crash empties it", %{
+    scratch: scratch
+  } do
     statement = """
     SELECT c.relpersistence FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'hologram_system' AND c.relname = 'database_incarnation'
+    WHERE n.nspname = 'hologram_system' AND c.relname = 'sync_token_renewed_on_write_loss'
     """
 
     assert {:ok, %Postgrex.Result{rows: [["u"]]}} =
@@ -568,7 +578,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       Task.async(fn ->
         {:ok, session} = Postgrex.start_link(scratch_opts)
 
-        flip_incarnation(session)
+        flip_token(session)
       end)
 
     assert route(scratch, fn -> reads_a_moving_run?(2_000) end)

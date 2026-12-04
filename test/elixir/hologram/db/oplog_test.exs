@@ -203,7 +203,7 @@ defmodule Hologram.DB.OplogTest do
   end
 
   describe "log_id/0" do
-    # The test database was claimed when the suite started, so its incarnation is there.
+    # The test database was claimed when the suite started, so both sync tokens are there.
     test "returns the id of the log as 32 hex digits" do
       assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
     end
@@ -212,31 +212,34 @@ defmodule Hologram.DB.OplogTest do
       assert log_id() == log_id()
     end
 
-    # A crash and a promoted standby leave the incarnation's table empty, and the row put back names
-    # a new one.
-    test "returns another id once the database has a new incarnation" do
+    # A crash and a promoted standby leave the token's table empty, and the row put back holds a new
+    # one.
+    test "returns another id once the sync token renewed on write loss is renewed" do
       log_id = log_id()
 
       {:ok, _result} =
         Connection.query(
-          ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|
+          ~s|UPDATE "hologram_system"."sync_token_renewed_on_write_loss" SET "value" = gen_random_uuid()|
         )
 
       refute log_id() == log_id
     end
 
     # A restore runs the view's query again, since a dump carries the query and not the row.
-    test "returns another id once the database is restored as a new copy" do
+    test "returns another id once the sync token renewed on a dump restore is renewed" do
       log_id = log_id()
 
       {:ok, _result} =
-        Connection.query(~s|REFRESH MATERIALIZED VIEW "hologram_system"."database_copy"|)
+        Connection.query(
+          ~s|REFRESH MATERIALIZED VIEW "hologram_system"."sync_token_renewed_on_dump_restore"|
+        )
 
       refute log_id() == log_id
     end
 
-    test "returns nil while the database names no incarnation" do
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+    test "returns nil while the sync token renewed on write loss is missing" do
+      {:ok, _result} =
+        Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
 
       assert log_id() == nil
     end
@@ -253,33 +256,33 @@ defmodule Hologram.DB.OplogTest do
     test "raises the error a failed read returns" do
       {:ok, _result} =
         Connection.query(
-          ~s|ALTER TABLE "hologram_system"."database_incarnation" RENAME TO "database_incarnation_away"|
+          ~s|ALTER TABLE "hologram_system"."sync_token_renewed_on_write_loss" RENAME TO "sync_token_renewed_on_write_loss_away"|
         )
 
       assert_raise Postgrex.Error, fn -> entry_at(1) end
     end
   end
 
-  describe "ensure_database_incarnation/0" do
+  describe "ensure_sync_token_renewed_on_write_loss/0" do
     # A restore drops the system tables for a while, and the insert fails until they're back.
     test "raises the error a failed insert returns" do
       {:ok, _result} =
         Connection.query(
-          ~s|ALTER TABLE "hologram_system"."database_incarnation" RENAME TO "database_incarnation_away"|
+          ~s|ALTER TABLE "hologram_system"."sync_token_renewed_on_write_loss" RENAME TO "sync_token_renewed_on_write_loss_away"|
         )
 
-      assert_raise Postgrex.Error, fn -> ensure_database_incarnation() end
+      assert_raise Postgrex.Error, fn -> ensure_sync_token_renewed_on_write_loss() end
     end
   end
 
-  describe "populate_database_copy/0" do
+  describe "populate_sync_token_renewed_on_dump_restore/0" do
     test "fills the view a schema-only restore leaves empty" do
       {:ok, _result} =
         Connection.query(
-          ~s|REFRESH MATERIALIZED VIEW "hologram_system"."database_copy" WITH NO DATA|
+          ~s|REFRESH MATERIALIZED VIEW "hologram_system"."sync_token_renewed_on_dump_restore" WITH NO DATA|
         )
 
-      assert populate_database_copy() == :ok
+      assert populate_sync_token_renewed_on_dump_restore() == :ok
 
       assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
     end
@@ -287,16 +290,16 @@ defmodule Hologram.DB.OplogTest do
     test "leaves a filled view as it is" do
       log_id = log_id()
 
-      assert populate_database_copy() == :ok
+      assert populate_sync_token_renewed_on_dump_restore() == :ok
 
       assert log_id() == log_id
     end
 
     # Two nodes starting together would otherwise both find the view empty, and the second filling
-    # would name a new copy under the first's cursors. The lock is held for the transaction, which
+    # would renew the token under the first's cursors. The lock is held for the transaction, which
     # here is the test's own.
     test "checks the view under a lock nodes take turns on" do
-      assert populate_database_copy() == :ok
+      assert populate_sync_token_renewed_on_dump_restore() == :ok
 
       statement = """
       SELECT EXISTS (
@@ -306,7 +309,7 @@ defmodule Hologram.DB.OplogTest do
       )
       """
 
-      <<class_id::32, object_id::32>> = <<4_596_668_662_837_798_245::signed-64>>
+      <<class_id::32, object_id::32>> = <<2_126_211_436_789_114_366::signed-64>>
 
       assert {:ok, %Postgrex.Result{rows: [[true]]}} =
                Connection.query(statement, [class_id, object_id])
@@ -333,9 +336,11 @@ defmodule Hologram.DB.OplogTest do
       assert log_id() == rotated
     end
 
-    test "leaves a database with no incarnation as it is" do
+    test "leaves a missing sync token missing" do
       log_id = log_id()
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+
+      {:ok, _result} =
+        Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
 
       assert rotate_log_id(log_id) == :ok
 
