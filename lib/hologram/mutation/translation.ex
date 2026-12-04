@@ -1848,13 +1848,7 @@ defmodule Hologram.Mutation.Translation do
       lives: lives(indexed),
       ordered: [],
       placed: %{},
-      set_last:
-        for(
-          {{%{"data" => %{} = data, "op" => "update"} = entry, _key}, index} <- indexed,
-          {field, _value} <- data,
-          into: %{},
-          do: {{row(entry), field}, index}
-        ),
+      sets: sets(indexed),
       updates: %{}
     }
 
@@ -1883,6 +1877,16 @@ defmodule Hologram.Mutation.Translation do
       fn {{entry, _key}, index} -> {entry["op"], index} end
     )
     |> Map.new(fn {row, changes} -> {row, {false, changes}} end)
+  end
+
+  # For each field of a row, the calls with the updates setting it.
+  defp sets(indexed) do
+    sets =
+      for {{%{"data" => %{} = data, "op" => "update"} = entry, _key}, index} <- indexed,
+          {field, _value} <- data,
+          do: {{row(entry), field}, index}
+
+    Enum.group_by(sets, &elem(&1, 0), &elem(&1, 1))
   end
 
   defp continue_placed({:ok, _order} = placed), do: {:cont, placed}
@@ -1971,12 +1975,13 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  # A field a later write of the batch sets is left to it, as the update could beat it.
+  # A field a later write of the batch sets is left to it, as the update could beat it, unless the row is
+  # deleted before and made again.
   defp cut(order, index, awaited, named) do
     {[{entry, _key} = write | followers], references} = order.calls[index]
 
     fields = Enum.map(named, & &1.field)
-    to_set = Enum.reject(fields, &(Map.get(order.set_last, {row(entry), &1}, index) > index))
+    to_set = Enum.reject(fields, &set_later?(order, row(entry), &1, index))
 
     {created, update} = split_create(write, fields, to_set)
 
@@ -1992,6 +1997,17 @@ defmodule Hologram.Mutation.Translation do
       | calls: Map.put(order.calls, index, {[created | followers], references -- named}),
         updates: updates
     }
+  end
+
+  defp set_later?(order, row, field, index) do
+    {_created?, changes} = order.lives[row]
+
+    deleted =
+      Enum.find_value(changes, fn {op, change} -> op == "delete" and change > index and change end)
+
+    order.sets
+    |> Map.get({row, field}, [])
+    |> Enum.any?(&(&1 > index and (deleted == nil or &1 < deleted)))
   end
 
   # The role grants sent before a create that moves go along, as it may need the role, unless the grant

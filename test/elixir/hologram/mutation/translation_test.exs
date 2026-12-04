@@ -3826,6 +3826,12 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert {:ok, %{"writes" => [^label, ^task, _set, ^later]}, %{positions: [1, 0, 2, 3]}} =
              translate(batch(Enum.concat(writes, [later])), steps(ops, model))
+
+    # One setting it on the row made again isn't of the one deleted.
+    again = [delete_entry(@label_type, "7"), create_label(%{}, "7"), later]
+
+    assert {:ok, %{"writes" => [^label, ^task, ^label_set, _set | ^again]}, _info} =
+             translate(batch(Enum.concat(writes, again)), steps(ops, model))
   end
 
   test "tells every field a fill gave an old create whose reference is set by an update" do
