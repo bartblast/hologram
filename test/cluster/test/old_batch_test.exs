@@ -15,13 +15,13 @@ defmodule HologramClusterTests.OldBatchTest do
   alias HologramClusterTests.HTTPClient
 
   # The point before the file that deletes Item's `memo`.
-  @memo_version "20260820120000"
+  @memo_version "20260820120000000"
 
   # The point before the file that renames Item's `parent` to `container`.
-  @old_version "20260901120000"
+  @old_version "20260901120000000"
 
   # The point before the file that reshapes Trip and says what the tabs of this point get instead.
-  @trip_version "20261203130000"
+  @trip_version "20261203130000000"
 
   setup do
     reset_migrations_database!()

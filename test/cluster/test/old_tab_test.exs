@@ -20,18 +20,18 @@ defmodule HologramClusterTests.OldTabTest do
   @page "HologramClusterTests.SyncPage"
 
   # The point before the file that renames Item's `parent` to `container`.
-  @old_version "20260901120000"
+  @old_version "20260901120000000"
 
   # The point before the file that renames Ticket's `subject` to `title` and adds `:archived` to its
   # `status`.
-  @ticket_version "20261201120000"
+  @ticket_version "20261201120000000"
 
   # The point before the file that deletes Trip's `note`, with nothing for the tabs reading it.
-  @note_version "20261203120000"
+  @note_version "20261203120000000"
 
   # The point right after that file, and before the one that reshapes Trip and says what the tabs of
   # this point get instead.
-  @trip_version "20261203130000"
+  @trip_version "20261203130000000"
 
   # A production peer applies the chain at boot, recording the model digest after each file - what
   # a tab built at that point greets with.
