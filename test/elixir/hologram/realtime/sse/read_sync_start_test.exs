@@ -554,7 +554,14 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   describe "start_applied_seq/2" do
     setup do
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -588,7 +595,14 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
     test "answers how far the replica's batches are applied" do
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 

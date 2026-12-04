@@ -42,7 +42,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
   alias Hologram.Test.Fixtures.Policy.Module61, as: Board
 
-  @old_digest "0ld"
+  @old_digest "0123456789abcdef0123456789abcdef"
 
   # The names a type renamed since had at the batch's point.
   @old_gone Hologram.Test.Fixtures.Entity.OldGone
@@ -165,7 +165,7 @@ defmodule Hologram.Mutation.OldModelTest do
     %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
-      "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
+      "replica_id" => Keyword.get(opts, :replica_id, UUID.uuid4()),
       "data_model_digest" => Keyword.get(opts, :data_model_digest, @old_digest),
       "seq" => 1,
       "writes" => writes
@@ -677,7 +677,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Task, task.id).phase == "review"
   end
 
-  test "refuses an old write of a deleted type and keeps the batch as it arrived" do
+  test "refuses an old write of a deleted type and keeps its writes as they arrived" do
     stand_deletes()
 
     user = create_user("old-gone@example.com")
@@ -694,7 +694,7 @@ defmodule Hologram.Mutation.OldModelTest do
     raw = envelope([update_write(task, %{"stage" => "review"}), create])
 
     assert run(raw, server(user.id)) == rejected(1, :deleted_type)
-    assert record_envelope(raw["replica_id"]) == raw
+    assert recorded_writes(raw["replica_id"]) == raw["writes"]
     assert EntityOperations.get(Task, task.id).phase == "draft"
 
     # Answered the same from the record.
@@ -3727,17 +3727,45 @@ defmodule Hologram.Mutation.OldModelTest do
   end
 
   test "still refuses a batch built against a model the history can't place" do
-    replica_id = Entity.generate_id()
+    replica_id = UUID.uuid4()
     task = create_task()
 
     raw =
       envelope([update_write(task, %{"phase" => "x"})],
         replica_id: replica_id,
-        data_model_digest: "other"
+        data_model_digest: "fedcba9876543210fedcba9876543210"
       )
 
     assert run(raw, server()) == rejected(nil, :stale_build)
     assert Record.find(replica_id, 1, raw["batch_id"]) == nil
+  end
+
+  test "answers an old batch whose replica id is malformed with what is wrong" do
+    task = create_task()
+    write = update_write(task, %{"stage" => "review"})
+
+    assert run(envelope([write], replica_id: Entity.generate_id()), server()) ==
+             {:invalid, "replica_id must be a lowercase UUID"}
+
+    assert EntityOperations.get(Task, task.id).phase == "draft"
+  end
+
+  # A write of a deleted type is refused before the batch is parsed, so only the header is parsed.
+  test "answers an old batch of a deleted type whose replica id is malformed with what is wrong" do
+    stand_deletes()
+
+    create = %{
+      "op" => "create",
+      "type" => inspect(@old_gone),
+      "id" => Entity.generate_id(),
+      "data" => %{},
+      "stamp" => System.os_time(:microsecond)
+    }
+
+    assert run(envelope([create]), server()) == rejected(0, :deleted_type)
+
+    assert run(envelope([create], replica_id: Entity.generate_id()), server()) ==
+             {:invalid, "replica_id must be a lowercase UUID"}
   end
 
   test "refuses an old write by a current constraint, naming the field as the write spelled it" do
@@ -3796,7 +3824,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert {:ok, %{"status" => "confirmed"} = first} = run(batch, server())
 
-    resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 2}
+    resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 2}
 
     assert run(resent, server()) == {:ok, Map.put(first, "other_replica", true)}
   end
@@ -4134,7 +4162,7 @@ defmodule Hologram.Mutation.OldModelTest do
              rejected(1, {:untranslatable, ~s(write 1: "phase" is not a valid string)})
 
     # Kept as it arrived, in the names it spelled.
-    assert record_envelope(raw["replica_id"]) == raw
+    assert recorded_writes(raw["replica_id"]) == raw["writes"]
 
     # A history that no longer places the batch's model, so only the record can answer the same.
     Lens.reset_cache()
@@ -6631,23 +6659,24 @@ defmodule Hologram.Mutation.OldModelTest do
 
   defp record_under_earlier_model(replica_id, kept \\ nil) do
     statement = """
-    UPDATE "hologram_system"."mutation"
-    SET "result" = jsonb_set(
-      jsonb_set("result", '{$translation,data_model_digest}', '"earlier"'),
-      '{kept}',
-      coalesce($2::jsonb, "result"->'kept')
-    )
+    UPDATE "hologram_system"."write_batch"
+    SET
+      "translation" = jsonb_set("translation", '{data_model_digest}', '"earlier"'),
+      "replacement_values" = coalesce($2::jsonb, "replacement_values")
     WHERE "replica_id" = $1
     """
 
-    {:ok, %Postgrex.Result{num_rows: 1}} = Connection.query(statement, [replica_id, kept])
+    {:ok, %Postgrex.Result{num_rows: 1}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid), kept])
   end
 
-  defp record_envelope(replica_id) do
-    statement = ~s(SELECT "envelope" FROM "hologram_system"."mutation" WHERE "replica_id" = $1)
+  defp recorded_writes(replica_id) do
+    statement =
+      ~s(SELECT "rejected_writes" FROM "hologram_system"."write_batch" WHERE "replica_id" = $1)
 
-    {:ok, %Postgrex.Result{rows: [[envelope]]}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: [[writes]]}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-    envelope
+    writes
   end
 end

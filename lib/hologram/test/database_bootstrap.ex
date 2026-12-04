@@ -439,7 +439,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
   # A data-modifying CTE per table that has rows, so the statement stays short whatever the model has.
   # ONLY, because a table's children are tables of their own here. The system tables other than the
-  # log and the mutations describe the schema.
+  # log and the write batches describe the schema.
   defp empty_statement do
     system_schema = literal(Mapper.system_schema())
 
@@ -456,7 +456,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
         JOIN pg_catalog.pg_namespace AS "n" ON "n"."oid" = "c"."relnamespace"
         WHERE "c"."relkind" = 'r' AND "c"."relpersistence" <> 't'
           AND "n"."nspname" NOT IN ('pg_catalog', 'information_schema')
-          AND ("n"."nspname" <> #{system_schema} OR "c"."relname" IN ('oplog', 'mutation'))
+          AND ("n"."nspname" <> #{system_schema} OR "c"."relname" IN ('oplog', 'write_batch'))
       LOOP
         EXECUTE format('SELECT EXISTS (SELECT FROM %s)', "found_table"."target") INTO "filled";
 

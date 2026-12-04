@@ -340,8 +340,8 @@ defmodule HologramFeatureTests.RebuildTest do
     assert [%Todo{title: "beta", votes: 6}] = DB.read(Todo)
 
     assert [
-             %{seq: 1, result: %{"status" => "confirmed"}},
-             %{seq: 2, result: %{"status" => "confirmed"}}
+             %{seq: 1, status: "confirmed"},
+             %{seq: 2, status: "confirmed"}
            ] = mutation_record_rows(held_replica_id)
   end
 
