@@ -296,11 +296,18 @@ defmodule Hologram.DB.Oplog do
   The digest changes whenever the server may have lost commits a client was sent: a crash and a
   promoted standby renew one sync token (see `ensure_sync_token_renewed_on_write_loss/0`), a
   restored dump renews another (see `populate_sync_token_renewed_on_dump_restore/0`), a reload of
-  the log in place gives it a new file, whose number is the third, and a database dropped and
-  claimed again, which starts its serials over, has new values of the first two. A clean restart
-  loses nothing, and keeps it. A client holds rows sent above the place it claims, so only a changed
-  digest reaches every one that holds a lost commit, offline ones included (see
-  `rotate_sync_tokens_digest/1` for a loss found otherwise).
+  the log in place gives it a new file, whose number is the third, and a copy of the database made
+  with `CREATE DATABASE ... TEMPLATE` has a number of its own, which is the fourth. A database
+  dropped and claimed again, which starts its serials over, has new values of the first two. A clean
+  restart loses nothing, and keeps the digest, and so does renaming the database. A client holds rows
+  sent above the place it claims, so only a changed digest reaches every one that holds a lost
+  commit, offline ones included (see `rotate_sync_tokens_digest/1` for a loss found otherwise).
+
+  Restoring a physical backup of a cleanly stopped server can lose commits but keeps the digest,
+  since nothing in the database tells it from a clean restart. Refreshing the view of the sync token
+  renewed on a dump restore by hand after it is what changes the digest then:
+
+      REFRESH MATERIALIZED VIEW hologram_system.sync_token_renewed_on_dump_restore;
 
   Anything else that rewrites the log's file loses nothing but changes the digest too, so every
   client is sent everything again: `VACUUM FULL`, `CLUSTER`, `TRUNCATE`, a column change that
@@ -805,20 +812,26 @@ defmodule Hologram.DB.Oplog do
   end
 
   # A sync token is any value whose change has to make browsers download their data again. Hologram
-  # keeps two of them in tables of its own, and PostgreSQL keeps the third, the number of the
-  # oplog's file.
+  # keeps two of them in relations of its own, and PostgreSQL keeps the other two, the number of the
+  # oplog's file and the database's own number, its oid.
   #
   # The token renewed on a dump restore tells a restored dump apart, in this cluster or another,
   # since the dump carries the token renewed on write loss over and can land the log on the same
   # file. The number of the log's file tells a reload in place apart, since a data-only one into the
   # truncated tables leaves the token renewed on a dump restore as it was. The token renewed on
   # write loss is the value of the row the statement around it reads or updates.
+  #
+  # The oid tells a database copied with CREATE DATABASE ... TEMPLATE apart, since the copy takes
+  # over the other three. It can't replace any of them: a standby and a physical backup have the
+  # original's, and a dump can be restored, or the log reloaded, into the same database. A rename
+  # keeps it.
   defp sync_tokens_digest_expression do
     schema = Mapper.system_schema()
 
     ~s|md5("sync_token_renewed_on_write_loss"."value"::text \|\| '/' \|\| | <>
       ~s|(SELECT "value" FROM "#{schema}"."sync_token_renewed_on_dump_restore")::text \|\| '/' \|\| | <>
-      ~s|pg_catalog.pg_relation_filenode('"#{schema}"."oplog"'::pg_catalog.regclass)::text)|
+      ~s|pg_catalog.pg_relation_filenode('"#{schema}"."oplog"'::pg_catalog.regclass)::text \|\| '/' \|\| | <>
+      ~s|(SELECT "oid" FROM pg_catalog.pg_database WHERE "datname" = current_database())::text)|
   end
 
   defp sync_tokens_digest_sql do

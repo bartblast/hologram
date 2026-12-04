@@ -70,18 +70,16 @@ defmodule Hologram.Test.DatabaseBootstrap do
   end
 
   @doc """
-  Creates the given slot or sandbox database as a copy of the given template database, with a digest
-  of the sync tokens of its own (see Hologram.DB.Oplog.sync_tokens_digest/0) and the mark (see
-  mark/0), and returns the pid of a connection to it, linked to the caller. While that one is open,
-  no later run drops the database.
+  Creates the given slot or sandbox database as a copy of the given template database, with the mark
+  (see mark/0), and returns the pid of a connection to it, linked to the caller. While that one is
+  open, no later run drops the database. The copy has an oid of its own, and so a digest of the sync
+  tokens of its own (see Hologram.DB.Oplog.sync_tokens_digest/0).
 
   The caller passes the resolved database options. When the copy can't be finished, it's dropped and
   the error raised. A caller that ends meanwhile, as one that doesn't trap exits does when the
   connection breaks, leaves an unmarked copy, which the test env's mix holo.db.reset drops by name.
   """
   @spec create_slot!(pid, keyword, String.t(), String.t()) :: pid
-  # The template's sync token renewed on a dump restore is filled in, and a copy takes it over, so
-  # it's renewed to have every slot give out places under a digest of its own.
   def create_slot!(maintenance_pid, database_opts, slot, template) do
     Connection.query!(
       maintenance_pid,
@@ -89,7 +87,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
         "TEMPLATE #{Mapper.quote_identifier(template)}"
     )
 
-    hold_database!(maintenance_pid, database_opts, slot, &renew_dump_restore_token!/1)
+    hold_database!(maintenance_pid, database_opts, slot)
   end
 
   @doc """
@@ -159,8 +157,8 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
   @doc """
   Empties the database the given connection reaches, made by create_slot!/4, and changes its digest
-  of the sync tokens again. Every other client's session of the database is ended first. The
-  sequences go on counting.
+  of the sync tokens. Every other client's session of the database is ended first. The sequences go
+  on counting.
   """
   @spec empty_slot!(pid) :: :ok
   # One statement deletes the rows of every table, so a key that restricts deletes finds no row left
@@ -500,10 +498,10 @@ defmodule Hologram.Test.DatabaseBootstrap do
     end
   end
 
-  # Opens the connection that holds the database, runs the given function with it and marks the
-  # database. Returns the connection's pid. A database that can't be held, or fails before the mark,
-  # is dropped at once: without the mark, no later run would drop it.
-  defp hold_database!(maintenance_pid, database_opts, database, prepare \\ fn _pid -> :ok end) do
+  # Opens the connection that holds the database and marks the database. Returns the connection's
+  # pid. A database that can't be held or marked is dropped at once: without the mark, no later run
+  # would drop it.
+  defp hold_database!(maintenance_pid, database_opts, database) do
     connection_result =
       database_opts
       |> connection_opts(database)
@@ -512,7 +510,6 @@ defmodule Hologram.Test.DatabaseBootstrap do
     case connection_result do
       {:ok, connection_pid} ->
         try do
-          prepare.(connection_pid)
           mark_database!(connection_pid, database)
         catch
           kind, reason ->
@@ -637,8 +634,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
     end
   end
 
-  # Gives the database a digest of the sync tokens of its own (see
-  # Hologram.DB.Oplog.sync_tokens_digest/0).
+  # Changes the database's digest of the sync tokens (see Hologram.DB.Oplog.sync_tokens_digest/0).
   defp renew_dump_restore_token!(connection_pid) do
     quoted_schema = Mapper.quote_identifier(Mapper.system_schema())
 
