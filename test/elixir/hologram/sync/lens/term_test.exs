@@ -75,6 +75,11 @@ defmodule Hologram.Sync.Lens.TermTest do
     use Hologram.Entity
 
     attribute :notes, :string, optional: true
+
+    attribute :phase, :enum,
+      values: [:todo, :in_progress, :in_review, :done],
+      optional: true
+
     attribute :position, :integer
     attribute :previous_status, :enum, values: [:done, :open], optional: true
     attribute :status, :enum, values: [:done, :open], optional: true
@@ -939,6 +944,335 @@ defmodule Hologram.Sync.Lens.TermTest do
              ])
 
       refute refused?(query, [%{op: :create_entity, entity: Module39}])
+    end
+  end
+
+  describe "widen/2" do
+    @add_in_review %{
+      op: :add_enum_value,
+      entity: Task,
+      attribute: :phase,
+      value: :in_review,
+      opts: [after: :in_progress, old_clients_get: :in_progress]
+    }
+
+    @reorder_phase %{
+      op: :reorder_enum_values,
+      entity: Task,
+      attribute: :phase,
+      values: [:todo, :in_progress, :in_review, :done]
+    }
+
+    # A lens of a tab whose tasks have the given phases, in its order.
+    defp phase_lens!(old_values, ops, name \\ :phase) do
+      definitions = %{
+        attributes: [{name, :enum, [optional: true, values: old_values]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      {:ok, lens} = Lens.build(%{Model.empty() | entities: %{Task => definitions}}, ops)
+
+      lens
+    end
+
+    # The tab has the tasks in review as ones in progress.
+    defp shared_lens!, do: phase_lens!([:todo, :in_progress, :done], [@add_in_review])
+
+    defp reordered_lens!,
+      do: phase_lens!([:done, :in_review, :todo, :in_progress], [@reorder_phase])
+
+    defp widened(query, lens), do: widen(lens, Stage.normalize(query))
+
+    defp widened_filter(query, lens), do: widened(query, lens).filter
+
+    test "returns a term comparing and sorting by nothing the tab has otherwise as it is" do
+      query =
+        Task
+        |> filter(
+          status in [:open, :done] and previous_status > :done and stage == :open and
+            status != previous_status and project.title == "Home" and
+            (position > 1 or any(label <- labels, label.text == title))
+        )
+        |> include([heading, labels, project.done_tasks])
+        |> sort(status: :desc, title: :asc)
+        |> take(5)
+
+      for lens <- [lens!([]), reordered_lens!(), shared_lens!()] do
+        assert widened(query, lens) == Stage.normalize(query)
+      end
+    end
+
+    test "leaves an enum with a value added that goes out as no other" do
+      op = %{@add_in_review | opts: [after: :in_progress]}
+      lens = phase_lens!([:todo, :in_progress, :done], [op])
+
+      query =
+        Task
+        |> filter(phase > :todo and phase != :done)
+        |> sort(phase)
+
+      assert widened(query, lens) == Stage.normalize(query)
+    end
+
+    test "leaves role grants" do
+      query =
+        RoleGrant
+        |> filter(role in [:editor, :owner] and role > :editor)
+        |> sort(role)
+
+      assert widened(query, shared_lens!()) == Stage.normalize(query)
+    end
+
+    test "takes a value of a shared enum for every one with its name" do
+      lens = shared_lens!()
+
+      for {query, operator, values} <- [
+            {filter(Task, phase == :in_progress), :in, [:in_progress, :in_review]},
+            {filter(Task, phase == :todo), :in, [:todo]},
+            {filter(Task, phase != :in_progress), :not_in, [:in_progress, :in_review]},
+            {filter(Task, phase in [:in_progress, :todo]), :in,
+             [:todo, :in_progress, :in_review]},
+            {filter(Task, phase not in [:done, :in_review]), :not_in,
+             [:in_progress, :in_review, :done]}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, operator, values}]
+      end
+    end
+
+    test "compares a shared enum in the tab's order" do
+      lens = shared_lens!()
+
+      for {query, values} <- [
+            {filter(Task, phase < :in_review), [:todo]},
+            {filter(Task, phase <= :in_progress), [:todo, :in_progress, :in_review]},
+            {filter(Task, phase > :in_progress), [:done]},
+            {filter(Task, phase >= :in_review), [:in_progress, :in_review, :done]},
+            {filter(Task, phase > :done), []}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, :in, values}]
+      end
+    end
+
+    test "compares a reordered enum in the tab's order" do
+      lens = reordered_lens!()
+
+      for {query, values} <- [
+            {filter(Task, phase < :todo), [:in_review, :done]},
+            {filter(Task, phase <= :todo), [:todo, :in_review, :done]},
+            {filter(Task, phase > :todo), [:in_progress]},
+            {filter(Task, phase >= :todo), [:todo, :in_progress]},
+            {filter(Task, phase < :done), []}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, :in, values}]
+      end
+    end
+
+    test "leaves a reordered enum a query only tests for equality" do
+      for query <- [
+            filter(Task, phase == :done),
+            filter(Task, phase != :done),
+            filter(Task, phase in [:in_review, nil, :done]),
+            filter(Task, phase not in [:in_review, :done])
+          ] do
+        assert widened(query, reordered_lens!()) == Stage.normalize(query)
+      end
+    end
+
+    test "leaves a test for nil, and keeps nil in a list" do
+      lens = shared_lens!()
+
+      for query <- [
+            filter(Task, phase == nil),
+            filter(Task, phase != nil),
+            filter(Task, phase in [nil])
+          ],
+          tested_lens <- [lens, reordered_lens!()] do
+        assert widened(query, tested_lens) == Stage.normalize(query)
+      end
+
+      assert widened_filter(filter(Task, phase in [:in_review, nil]), lens) == [
+               {:phase, :in, [nil, :in_progress, :in_review]}
+             ]
+
+      assert widened_filter(filter(Task, phase not in [nil, :todo]), lens) == [
+               {:phase, :not_in, [nil, :todo]}
+             ]
+    end
+
+    test "widens terms with one key to the same term" do
+      lens = shared_lens!()
+
+      for {query, other_query} <- [
+            {filter(Task, phase == :in_progress), filter(Task, phase == :in_review)},
+            {filter(Task, phase != :in_progress), filter(Task, phase != :in_review)},
+            {filter(Task, phase in [:in_review, :in_progress]),
+             filter(Task, phase == :in_progress)},
+            {filter(Task, phase not in [:in_progress, :in_review]),
+             filter(Task, phase != :in_review)},
+            {filter(Task, phase in [:in_review, nil]),
+             filter(Task, phase in [:in_progress, nil])},
+            {filter(Task, phase >= :in_review), filter(Task, phase >= :in_progress)},
+            {filter(Task, phase < :in_review), filter(Task, phase < :in_progress)},
+            {filter(Task, phase == :in_progress or phase == :done),
+             filter(Task, phase == :in_review or phase == :done)}
+          ] do
+        assert widened(query, lens) == widened(other_query, lens)
+      end
+    end
+
+    test "widens a clause at any depth" do
+      for {lens, operator, values} <- [
+            {shared_lens!(), :==, [:in_progress, :in_review]},
+            {reordered_lens!(), :>=, [:in_progress, :in_review, :todo]}
+          ] do
+        clause = {:phase, operator, :in_review}
+        widened_values = Enum.filter([:todo, :in_progress, :in_review, :done], &(&1 in values))
+        widened_clause = {:phase, :in, widened_values}
+
+        for {entity_type, deep_clause, widened_deep_clause} <- [
+              {Subtask, {[:task, :phase], operator, :in_review},
+               {[:task, :phase], :in, widened_values}},
+              {Task, {:or, [[clause], [{:title, :==, "a"}]]},
+               {:or, [[widened_clause], [{:title, :==, "a"}]]}},
+              {Project, {:all, {[:tasks], [clause]}}, {:all, {[:tasks], [widened_clause]}}},
+              {Project, {:any, {[:tasks], [{:any, {[:labels, :tasks], [clause]}}]}},
+               {:any, {[:tasks], [{:any, {[:labels, :tasks], [widened_clause]}}]}}},
+              {Task, {:none, {[:labels], [{{:outer, 1, :phase}, operator, :in_review}]}},
+               {:none, {[:labels], [{{:outer, 1, :phase}, :in, widened_values}]}}},
+              {Subtask,
+               {:any, {[:task, :labels], [{{:outer, 1, [:task, :phase]}, operator, :in_review}]}},
+               {:any, {[:task, :labels], [{{:outer, 1, [:task, :phase]}, :in, widened_values}]}}},
+              {Task, {:any, {[:labels], [{:any, {{:outer, 1, [:project, :tasks]}, [clause]}}]}},
+               {:any, {[:labels], [{:any, {{:outer, 1, [:project, :tasks]}, [widened_clause]}}]}}}
+            ] do
+          assert widened_filter(%Query{entity: entity_type, filter: [deep_clause]}, lens) ==
+                   Stage.normalized_filter([widened_deep_clause])
+        end
+      end
+    end
+
+    test "sorts by the tab's order" do
+      query =
+        Task
+        |> sort(title: :asc, phase: :desc)
+        |> take(2)
+
+      for {lens, ranks} <- [
+            {shared_lens!(), [[:todo], [:in_progress, :in_review], [:done]]},
+            {reordered_lens!(), [[:done], [:in_review], [:todo], [:in_progress]]}
+          ] do
+        sort = [{:title, :asc}, {{:ranked, :phase, ranks}, :desc}, {:id, :asc}]
+
+        assert widened(query, lens) == %{Stage.normalize(query) | sort: sort}
+      end
+    end
+
+    test "widens an include" do
+      term = %Query{
+        entity: Subtask,
+        include: %{
+          task: %Query{
+            entity: Task,
+            include: %{
+              labels: %Query{
+                entity: Label,
+                include: %{
+                  tasks: %Query{
+                    entity: Task,
+                    filter: [{:phase, :==, :in_review}],
+                    sort: [phase: :asc]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      tasks = widened(term, shared_lens!()).include.task.include.labels.include.tasks
+
+      assert tasks.filter == [{:phase, :in, [:in_progress, :in_review]}]
+
+      assert tasks.sort == [
+               {{:ranked, :phase, [[:todo], [:in_progress, :in_review], [:done]]}, :asc},
+               {:id, :asc}
+             ]
+    end
+
+    test "gives a value new since that goes out as no other no place in the tab's order" do
+      ops = [
+        %{@reorder_phase | values: [:todo, :in_progress, :done]},
+        %{@add_in_review | opts: [after: :in_progress]}
+      ]
+
+      lens = phase_lens!([:done, :todo, :in_progress], ops)
+
+      for {query, values} <- [
+            {filter(Task, phase < :in_progress), [:todo, :done]},
+            {filter(Task, phase <= :todo), [:todo, :done]},
+            {filter(Task, phase > :todo), [:in_progress]},
+            {filter(Task, phase >= :todo), [:todo, :in_progress]}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, :in, values}]
+      end
+
+      assert [{{:ranked, :phase, ranks}, :asc}, {:id, :asc}] =
+               widened(sort(Task, phase), lens).sort
+
+      assert ranks == [[:done], [:todo], [:in_progress]]
+    end
+
+    test "goes by the place of a value deleted since, which no row has" do
+      ops = [
+        %{@reorder_phase | values: [:todo, :in_progress, :paused, :in_review, :done]},
+        %{op: :delete_enum_value, entity: Task, attribute: :phase, value: :paused}
+      ]
+
+      lens = phase_lens!([:done, :paused, :in_review, :todo, :in_progress], ops)
+
+      assert widened_filter(filter(Task, phase <= :in_review), lens) == [
+               {:phase, :in, [:in_review, :done]}
+             ]
+
+      assert [{{:ranked, :phase, ranks}, :asc}, {:id, :asc}] =
+               widened(sort(Task, phase), lens).sort
+
+      assert ranks == [[:done], [], [:in_review], [:todo], [:in_progress]]
+    end
+
+    test "goes through two migrations in a row" do
+      first_ops = [
+        %{@reorder_phase | attribute: :step, values: [:todo, :started, :done]},
+        %{
+          op: :rename_enum_value,
+          entity: Task,
+          attribute: :step,
+          from: :started,
+          to: :in_progress
+        }
+      ]
+
+      second_ops = [
+        %{op: :rename_attribute, entity: Task, from: :step, to: :phase},
+        @add_in_review
+      ]
+
+      lens = phase_lens!([:done, :started, :todo], first_ops ++ second_ops, :step)
+
+      assert widened_filter(filter(Task, phase == :in_review), lens) == [
+               {:phase, :in, [:in_progress, :in_review]}
+             ]
+
+      assert widened_filter(filter(Task, phase <= :in_review), lens) == [
+               {:phase, :in, [:in_progress, :in_review, :done]}
+             ]
+
+      assert [{{:ranked, :phase, ranks}, :asc}, {:id, :asc}] =
+               widened(sort(Task, phase), lens).sort
+
+      assert ranks == [[:done], [:in_progress, :in_review], [:todo]]
     end
   end
 

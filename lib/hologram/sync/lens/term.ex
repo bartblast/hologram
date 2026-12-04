@@ -17,6 +17,8 @@ defmodule Hologram.Sync.Lens.Term do
   alias Hologram.Query.Stage
   alias Hologram.Sync.Lens
 
+  @equality_operators [:!=, :==, :in, :not_in]
+
   @new Lens.new_since()
 
   @order_operators [:<, :<=, :>, :>=]
@@ -77,6 +79,35 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   @doc """
+  Returns the given normalized query term as the one that means to the database what the term
+  `to_old/2` makes of it means to the tab. The term is in the current names, and so is the returned
+  one, which is normalized too. `to_old/2` has to accept the given term.
+
+  The two differ only where the term compares an enum attribute with a value, or sorts by one, and the
+  tab has other values of it or has them in another order:
+
+    * When values added since go out as an older one, a value stands for every current value the tab
+      calls by the same name, so `==` and `in` become `in` all of those, and `!=` and `not_in` become
+      `not_in` all of those. A test for nil stays, also in a list.
+    * When that's so, or when the values have been reordered, `<`, `<=`, `>` and `>=` become `in` the
+      current values that compare that way in the tab's order. There may be none, and a value new
+      since that goes out as no other has no place in that order, so it's never among them. A sort goes
+      by the tab's order (see `t:Hologram.Query.ranked/0`).
+
+  Only the tab's names of the values the term compares with count, not which of the current values it
+  names. So terms the tab spells with one key are widened to the same term.
+
+  A comparison with another field stays as it is, since `to_old/2` refuses the ones the tab means
+  otherwise. So does what a derived field is computed from.
+  """
+  @spec widen(Lens.t(), Query.t()) :: Query.t()
+  def widen(lens, term) do
+    lens
+    |> widened_term(term)
+    |> Stage.normalize()
+  end
+
+  @doc """
   Returns the given read term (see `Hologram.Sync.Subscription.read_term/1`), in the current names,
   without the rows the tab is kept from (see `Hologram.Sync.Lens.servable?/2`), so a page is filled
   and a count is taken over the rows it can be told about.
@@ -128,10 +159,8 @@ defmodule Hologram.Sync.Lens.Term do
     if old_labels != Enum.sort(old_labels), do: throw(:new_since)
   end
 
-  defp ensure_same_order(lens, {entity_type, name}) do
-    if Lens.reordered?(lens, entity_type, name) or
-         Lens.shared_enum_names?(lens, entity_type, name),
-       do: throw(:new_since)
+  defp ensure_same_order(lens, field) do
+    if other_order?(lens, field), do: throw(:new_since)
   end
 
   # Two enum fields compare by the names of their values, so the tab means the same comparison only
@@ -179,6 +208,10 @@ defmodule Hologram.Sync.Lens.Term do
   defp known(@new), do: throw(:new_since)
 
   defp known(old), do: old
+
+  defp membership_operator(operator) when operator in [:==, :in], do: :in
+
+  defp membership_operator(operator) when operator in [:!=, :not_in], do: :not_in
 
   defp old_clause(lens, {:or, alternatives}, scope) do
     {:or, Enum.map(alternatives, &old_clauses(lens, &1, scope))}
@@ -362,6 +395,29 @@ defmodule Hologram.Sync.Lens.Term do
 
   defp operand_names(_value), do: []
 
+  # The current values the tab has before or after the given one, as the operator says.
+  defp ordered_values(lens, {entity_type, name} = field, operator, value) do
+    places =
+      lens
+      |> Lens.old_enum_order(entity_type, name)
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {{_old_value, values}, place} -> Enum.map(values, &{&1, place}) end)
+      |> Map.new()
+
+    compared_place = Map.fetch!(places, value)
+
+    for current_value <- enum_values(field),
+        place = places[current_value],
+        apply(Kernel, operator, [place, compared_place]),
+        do: current_value
+  end
+
+  # Whether the tab orders rows by the given field otherwise than the current model does, which only an
+  # enum attribute can be.
+  defp other_order?(lens, {entity_type, name}) do
+    Lens.reordered?(lens, entity_type, name) or Lens.shared_enum_names?(lens, entity_type, name)
+  end
+
   # The type of the row a name or a quantifier's source is read on, with the name as that row reads
   # it.
   defp read_on({:outer, levels, name}, scope), do: {Enum.at(scope, levels), name}
@@ -388,6 +444,22 @@ defmodule Hologram.Sync.Lens.Term do
     global_roles = Enum.map(Model.roles(), &{&1, Lens.old_global_role(lens, &1)})
 
     Enum.uniq(entity_roles ++ global_roles)
+  end
+
+  # The current values the tab calls by the name of one of the given ones, with nil when it's among
+  # them.
+  defp same_name_values(lens, {entity_type, name} = field, values) do
+    old_values =
+      for value <- values,
+          value != nil,
+          do: Lens.old_enum_value(lens, entity_type, name, value)
+
+    current_values =
+      for current_value <- enum_values(field),
+          Lens.old_enum_value(lens, entity_type, name, current_value) in old_values,
+          do: current_value
+
+    if nil in values, do: [nil | current_values], else: current_values
   end
 
   defp servable_include(lens, term) do
@@ -440,6 +512,73 @@ defmodule Hologram.Sync.Lens.Term do
     definitions = entity_type.__relationships__() ++ entity_type.__inverse_relationships__()
 
     match?({_name, [_target], _opts}, List.keyfind(definitions, name, 0))
+  end
+
+  defp widened_clause(lens, {:or, alternatives}, scope) do
+    {:or, Enum.map(alternatives, &widened_clauses(lens, &1, scope))}
+  end
+
+  defp widened_clause(lens, {quantifier, {source, clauses}}, scope)
+       when quantifier in @quantifiers do
+    {start_type, hops} = read_on(source, scope)
+    related_type = Derived.path_target(start_type, hops)
+
+    {quantifier, {source, widened_clauses(lens, clauses, [related_type | scope])}}
+  end
+
+  defp widened_clause(_lens, {_name, _operator, {:attribute, _other}} = clause, _scope),
+    do: clause
+
+  defp widened_clause(_lens, {_name, _operator, nil} = clause, _scope), do: clause
+
+  defp widened_clause(lens, {name, operator, operand} = clause, scope) do
+    {entity_type, last_name} = field = field_read(name, scope)
+
+    cond do
+      operator in @order_operators and other_order?(lens, field) ->
+        {name, :in, ordered_values(lens, field, operator, operand)}
+
+      operator in @equality_operators and Lens.shared_enum_names?(lens, entity_type, last_name) ->
+        values = same_name_values(lens, field, List.wrap(operand))
+
+        {name, membership_operator(operator), values}
+
+      true ->
+        clause
+    end
+  end
+
+  defp widened_clauses(lens, clauses, scope),
+    do: Enum.map(clauses, &widened_clause(lens, &1, scope))
+
+  defp widened_sort(lens, term) do
+    Enum.map(term.sort, fn {name, direction} ->
+      {widened_sort_key(lens, term.entity, name), direction}
+    end)
+  end
+
+  defp widened_sort_key(lens, entity_type, name) do
+    if other_order?(lens, {entity_type, name}) do
+      old_order = Lens.old_enum_order(lens, entity_type, name)
+
+      {:ranked, name, Enum.map(old_order, fn {_old_value, values} -> values end)}
+    else
+      name
+    end
+  end
+
+  defp widened_term(lens, term) do
+    include =
+      Map.new(term.include, fn {name, sub_term} ->
+        {name, sub_term && widened_term(lens, sub_term)}
+      end)
+
+    %{
+      term
+      | filter: widened_clauses(lens, term.filter, [term.entity]),
+        include: include,
+        sort: widened_sort(lens, term)
+    }
   end
 
   defp with_name({:outer, levels, _name}, old_name), do: {:outer, levels, old_name}
