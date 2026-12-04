@@ -6763,17 +6763,18 @@ defmodule Hologram.Sync.SessionTest do
 
       start_reading_session!([city_member(), tag_count_member()], gap: gap)
 
-      told =
+      told_deltas =
         for {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} <- catch_up_frames(),
             delta <- deltas,
-            into: %{},
-            do: {delta.id, delta}
+            do: delta
 
-      assert told[moved_trip.id].data.city == "Bern"
-      assert told[hidden_trip.id].op == :unsync_entity
-      assert told[opened_trip.id].data.city == "Rome"
-      assert told[counted_trip.id].data.tag_count == 1
-      assert told[own_trip.id].data.city == "Lyon"
+      told = Enum.group_by(told_deltas, & &1.id)
+
+      assert List.last(told[moved_trip.id]).data.city == "Bern"
+      assert [%{op: :unsync_entity}] = told[hidden_trip.id]
+      assert List.last(told[opened_trip.id]).data.city == "Rome"
+      assert List.last(told[counted_trip.id]).data.tag_count == 1
+      assert List.last(told[own_trip.id]).data.city == "Lyon"
     end
 
     defp forward_as_old(test_pid) do
