@@ -222,8 +222,8 @@ defmodule Hologram.Migration do
 
   A tab open on the older code keeps working, with what `old_clients_get:` says in place of the
   attributes moved, as in the deletes of `street` and `city` above. A row it creates
-  gets a row of the target too, made from the values it sends, when the create rule of the target allows
-  the user to make it.
+  gets a row of the target too, made from the values it sends, where the rules above make one and the
+  create rule of the target allows the user to make it.
 
   The log gets an entry for each row made and one for each row that points at it, holding what the
   file leaves. An entity type or a link the file drops again gets none, and a link it widens to a
