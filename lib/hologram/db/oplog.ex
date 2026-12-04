@@ -145,13 +145,13 @@ defmodule Hologram.DB.Oplog do
 
   The given data model digest is the one of the model the migration leaves, which the running model
   can be past. The caller records that model in the same transaction. The entries carry no actor and
-  no batch of client writes, and their authority is the framework's.
+  no batch of client writes, and their authority is the migration's.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
   def append_encoded([], _data_model_digest), do: :ok
 
   def append_encoded(effects, data_model_digest) do
-    insert_all(effects, data_model_digest, nil, :framework, nil)
+    insert_all(effects, data_model_digest, nil, :migration, nil)
     notify(data_model_digest)
 
     :ok

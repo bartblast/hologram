@@ -262,7 +262,7 @@ defmodule Hologram.TestRunJobsTest do
       as_user(create_user())
       run_jobs()
 
-      assert [{"server", nil}, {"framework", nil}, {"framework", nil}] =
+      assert [{"outside_session", nil}, {"framework", nil}, {"framework", nil}] =
                oplog_authorities(job.id)
     end
 

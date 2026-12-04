@@ -888,17 +888,6 @@ defmodule Hologram.DB.OplogTest do
       assert other_delete.entity_id == @target_id
     end
 
-    # A newer peer writing a sixth op is what a rolling deploy produces, and raising here would
-    # take the dispatcher down mid-window - it restarts with no cursor and resumes at the final
-    # limit, so everything between would be skipped rather than retried. Downstream is already
-    # indifferent: what reads an op matches it against atoms and leaves an unknown one alone.
-    test "keeps an op this build does not know as the label it was written with" do
-      %{seq: seq} = insert_oplog_row(%{entity_id: @entity_id, op: "op_from_a_newer_build"})
-
-      assert [event] = read_unsent(seq - 1, [])
-      assert event.op == "op_from_a_newer_build"
-    end
-
     test "keeps an entity type this node has never compiled as the label it was written with" do
       # A name no test anywhere in the suite writes as an atom LITERAL: one that does makes the
       # atom exist for every test, and this one is about a type whose atom does not exist.
@@ -979,7 +968,7 @@ defmodule Hologram.DB.OplogTest do
       assert rows() == [
                %{
                  actor_id: nil,
-                 authority: "framework",
+                 authority: "migration",
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
                  data_model_digest: "abcd",
                  entity_id: @entity_id,

@@ -2839,11 +2839,11 @@ defmodule Hologram.AuthTest do
       assert grant_rows(user.id) == []
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("grant-authority-1-user@example.com")
 
       grant_role(user, Role.Module1)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
   end
 
@@ -3028,12 +3028,12 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"create", "trust", nil}
     end
 
-    test "records the server for a trust claim outside a session" do
+    test "records outside_session for a trust claim outside a session" do
       user = create_user("grant-authority-5-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource, trust: true)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
     test "records trust and the user for a trust claim on a whole type" do
@@ -3054,11 +3054,11 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"create", "trust", actor.id}
     end
 
-    test "records the server for a trust claim on a global role outside a session" do
+    test "records outside_session for a trust claim on a global role outside a session" do
       user = create_user("grant-authority-8-user@example.com")
 
       grant_role(user, Role.Module1, :global, trust: true)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
   end
 
@@ -3379,15 +3379,15 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"create", "rules", actor.id}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("grant-authority-10-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       actor = create_user("grant-authority-11-actor@example.com")
       user = create_user("grant-authority-11-user@example.com")
       resource = create_resource()
@@ -3396,21 +3396,21 @@ defmodule Hologram.AuthTest do
         Context.without_session(fn -> grant_role(user, :owner, resource) end)
       end)
 
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server on a whole type outside a session" do
+    test "records outside_session on a whole type outside a session" do
       user = create_user("grant-authority-12-user@example.com")
 
       grant_role(user, :owner, Module1)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server on a global role outside a session" do
+    test "records outside_session on a global role outside a session" do
       user = create_user("grant-authority-13-user@example.com")
 
       grant_role(user, Role.Module1, :global)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
   end
 
@@ -4056,13 +4056,13 @@ defmodule Hologram.AuthTest do
       assert [_grant] = grant_rows(user.id)
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("revoke-authority-14-user@example.com")
 
       grant_role(user, Role.Module1)
 
       revoke_role(user, Role.Module1)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
   end
 
@@ -4222,14 +4222,14 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"delete", "trust", nil}
     end
 
-    test "records the server for a trust claim outside a session" do
+    test "records outside_session for a trust claim outside a session" do
       user = create_user("revoke-authority-18-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource)
 
       revoke_role(user, :owner, resource, trust: true)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
     test "records trust and the user for a trust claim on a whole type" do
@@ -4254,13 +4254,13 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"delete", "trust", actor.id}
     end
 
-    test "records the server for a trust claim on a global role outside a session" do
+    test "records outside_session for a trust claim on a global role outside a session" do
       user = create_user("revoke-authority-21-user@example.com")
 
       grant_role(user, Role.Module1)
 
       revoke_role(user, Role.Module1, :global, trust: true)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
   end
 
@@ -4532,17 +4532,17 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"delete", "rules", user.id}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("revoke-authority-24-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource)
 
       revoke_role(user, :owner, resource)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       actor = create_user("revoke-authority-25-actor@example.com")
       user = create_user("revoke-authority-25-user@example.com")
       resource = create_resource()
@@ -4553,25 +4553,25 @@ defmodule Hologram.AuthTest do
         Context.without_session(fn -> revoke_role(user, :owner, resource) end)
       end)
 
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server on a whole type outside a session" do
+    test "records outside_session on a whole type outside a session" do
       user = create_user("revoke-authority-26-user@example.com")
 
       grant_role(user, :owner, Module1)
 
       revoke_role(user, :owner, Module1)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server on a global role outside a session" do
+    test "records outside_session on a global role outside a session" do
       user = create_user("revoke-authority-27-user@example.com")
 
       grant_role(user, Role.Module1)
 
       revoke_role(user, Role.Module1, :global)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
   end
 

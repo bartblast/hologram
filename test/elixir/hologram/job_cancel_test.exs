@@ -248,11 +248,11 @@ defmodule Hologram.JobCancelTest do
       assert last_oplog_entry(job.id) == {"update", "rules", user.id}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       job = job_with(%{})
 
       assert cancel(job) == :ok
-      assert last_oplog_entry(job.id) == {"update", "server", nil}
+      assert last_oplog_entry(job.id) == {"update", "outside_session", nil}
     end
 
     test "is undone by a transaction that rolls back" do

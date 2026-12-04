@@ -1032,7 +1032,8 @@ defmodule Hologram.DB.SchemaReconciler do
   # whole row in data, and an edge names both ends.
   #
   # The oplog's authority column says how the write got through access control (see
-  # `Hologram.DB.Authority`). It has no default, so a write that names none fails.
+  # `Hologram.DB.Authority`). It has no default, so a write that names none fails. Its type and the
+  # op column's are enums for the same reason as the type of the marker's managed_by column, below.
   #
   # No foreign key ties a data_model_digest to the data_model table: checking one locks the model's
   # row, the same row for every write of the fleet.
@@ -1129,6 +1130,14 @@ defmodule Hologram.DB.SchemaReconciler do
       'Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it.'
       """,
       """
+      CREATE TYPE "#{system_schema}"."oplog_op_$enum"
+      AS ENUM ('create', 'update', 'delete', 'add_relationship', 'delete_relationship')
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."oplog_authority_$enum"
+      AS ENUM ('rules', 'trust', 'outside_session', 'creator_grant', 'migration', 'framework')
+      """,
+      """
       CREATE SEQUENCE "#{system_schema}"."oplog_seq_$seq"
       """,
       # Every serial comes from here, so no save can hold one without holding the lock (see
@@ -1151,9 +1160,9 @@ defmodule Hologram.DB.SchemaReconciler do
         "inserted_at" timestamptz NOT NULL DEFAULT now(),
         "actor_id" uuid,
         "mutation_ref" jsonb,
-        "authority" text NOT NULL,
+        "authority" "#{system_schema}"."oplog_authority_$enum" NOT NULL,
         "data_model_digest" text NOT NULL,
-        "op" text NOT NULL,
+        "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
         "entity_type" text NOT NULL,
         "entity_id" uuid NOT NULL,
         "data" jsonb,

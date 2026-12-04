@@ -343,7 +343,7 @@ defmodule Hologram.Job.RunnerTest do
       job = Job.create!(Module1)
 
       assert {:claimed, _job} = claim(Module1, job.id, run_lock)
-      assert oplog_authorities(job.id) == [{"server", nil}, {"framework", nil}]
+      assert oplog_authorities(job.id) == [{"outside_session", nil}, {"framework", nil}]
     end
   end
 
@@ -484,7 +484,7 @@ defmodule Hologram.Job.RunnerTest do
 
       assert as_user(user, fn -> invoke(job) end) == :done
       assert [entity] = DB.read(Entity2)
-      assert oplog_authorities(entity.id) == [{"server", nil}]
+      assert oplog_authorities(entity.id) == [{"outside_session", nil}]
     end
   end
 
@@ -1006,7 +1006,7 @@ defmodule Hologram.Job.RunnerTest do
 
       # The create, the update leaving it running and the failure.
       assert oplog_authorities(job.id) == [
-               {"server", nil},
+               {"outside_session", nil},
                {"framework", nil},
                {"framework", nil}
              ]
@@ -1140,7 +1140,7 @@ defmodule Hologram.Job.RunnerTest do
 
       # The create, the update leaving it running and the failure.
       assert oplog_authorities(job.id) == [
-               {"server", nil},
+               {"outside_session", nil},
                {"framework", nil},
                {"framework", nil}
              ]

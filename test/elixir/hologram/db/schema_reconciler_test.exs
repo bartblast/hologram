@@ -1046,15 +1046,72 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["inserted_at", "timestamp with time zone", true],
                ["actor_id", "uuid", false],
                ["mutation_ref", "jsonb", false],
-               ["authority", "text", true],
+               ["authority", ~s(hologram_system."oplog_authority_$enum"), true],
                ["data_model_digest", "text", true],
-               ["op", "text", true],
+               ["op", ~s(hologram_system."oplog_op_$enum"), true],
                ["entity_type", "text", true],
                ["entity_id", "uuid", true],
                ["data", "jsonb", false],
                ["old", "jsonb", false],
                ["revisions", "jsonb", false]
              ]
+    end
+
+    test "gives the oplog's op and authority their values in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT t.typname, array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
+      FROM pg_catalog.pg_enum e
+      JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'hologram_system'
+        AND t.typname IN ('oplog_authority_$enum', 'oplog_op_$enum')
+      GROUP BY t.typname
+      ORDER BY t.typname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               [
+                 "oplog_authority_$enum",
+                 [
+                   "rules",
+                   "trust",
+                   "outside_session",
+                   "creator_grant",
+                   "migration",
+                   "framework"
+                 ]
+               ],
+               [
+                 "oplog_op_$enum",
+                 ["create", "update", "delete", "add_relationship", "delete_relationship"]
+               ]
+             ]
+    end
+
+    test "refuses an oplog row with an unknown op or authority" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      for {op, authority} <- [{"upsert", "framework"}, {"delete", "server"}] do
+        # Written as literals, so it's the column that refuses them and not the encoding of a parameter.
+        statement = """
+        INSERT INTO "hologram_system"."oplog"
+          ("authority", "data_model_digest", "op", "entity_type", "entity_id")
+        VALUES ('#{authority}', 'seeded', '#{op}', 'Task', gen_random_uuid())
+        """
+
+        assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+        assert postgres.code == :invalid_text_representation
+      end
     end
 
     test "gives the write_batch table its columns in order" do

@@ -173,13 +173,25 @@ defmodule Hologram.Migration.ExtractTest do
     {:ok, %{rows: rows}} =
       Connection.query(
         ~s|SELECT "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", "data_model_digest", | <>
-          ~s|"actor_id", "mutation_ref" FROM "hologram_system"."oplog" ORDER BY "seq"|
+          ~s|"actor_id", "authority", "mutation_ref" FROM "hologram_system"."oplog" ORDER BY "seq"|
       )
 
-    for [seq, op, entity_type, entity_id, data, old, revisions, data_model_digest, actor_id, ref] <-
-          rows do
+    for [
+          seq,
+          op,
+          entity_type,
+          entity_id,
+          data,
+          old,
+          revisions,
+          data_model_digest,
+          actor_id,
+          authority,
+          ref
+        ] <- rows do
       %{
         actor_id: actor_id,
+        authority: authority,
         data: data,
         data_model_digest: data_model_digest,
         entity_id: entity_id,
@@ -1034,6 +1046,7 @@ defmodule Hologram.Migration.ExtractTest do
         assert log() == [
                  %{
                    actor_id: nil,
+                   authority: "migration",
                    data: %{
                      "city" => nil,
                      "created_at" => json_moment(moment),
@@ -1054,6 +1067,7 @@ defmodule Hologram.Migration.ExtractTest do
                  },
                  %{
                    actor_id: nil,
+                   authority: "migration",
                    data: %{
                      "address_id" => id_text(address_id),
                      "server_updated_at" => json_moment(moment)
