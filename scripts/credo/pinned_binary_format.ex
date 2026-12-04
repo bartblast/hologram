@@ -60,10 +60,9 @@ defmodule Hologram.Credo.PinnedBinaryFormat do
     )
   end
 
-  defp pinned?(args) do
-    opts = List.last(args)
-    is_list(opts) and {:minor_version, 2} in opts
-  end
+  defp pinned?([_term, opts]) when is_list(opts), do: {:minor_version, 2} in opts
+
+  defp pinned?(_args), do: false
 
   defp token_issue_for(ctx, meta, module, function) do
     call = "#{Enum.join(module, ".")}.#{function}"
@@ -74,6 +73,15 @@ defmodule Hologram.Credo.PinnedBinaryFormat do
       trigger: call,
       line_no: meta[:line]
     )
+  end
+
+  # A piped term becomes the first argument, so the options are always the second one.
+  defp walk(
+         {:|>, _pipe_meta, [term, {{:., _dot_meta, [:erlang, function]} = dot, meta, args}]},
+         ctx
+       )
+       when function in @functions do
+    walk({dot, meta, [term | args]}, ctx)
   end
 
   # A capture like &:erlang.term_to_binary/1 holds a call with no arguments, so it's reported too.

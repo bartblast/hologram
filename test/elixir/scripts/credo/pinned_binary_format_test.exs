@@ -61,6 +61,18 @@ defmodule Hologram.Credo.PinnedBinaryFormatTest do
       assert_issue(issues)
     end
 
+    test "minor_version: 2 in the term" do
+      issues = check(":erlang.term_to_binary([minor_version: 2])")
+
+      assert_issue(issues)
+    end
+
+    test "minor_version: 2 in a piped term" do
+      issues = check("[minor_version: 2] |> :erlang.term_to_binary() |> byte_size()")
+
+      assert_issue(issues)
+    end
+
     test "a capture of the function" do
       issues = check("Enum.map(term, &:erlang.term_to_binary/1)")
 
@@ -69,6 +81,12 @@ defmodule Hologram.Credo.PinnedBinaryFormatTest do
 
     test "term_to_iovec" do
       issues = check(":erlang.term_to_iovec(term)")
+
+      assert_issue(issues, %{trigger: ":erlang.term_to_iovec"})
+    end
+
+    test "term_to_iovec with minor_version: 2 in the term" do
+      issues = check(":erlang.term_to_iovec([minor_version: 2])")
 
       assert_issue(issues, %{trigger: ":erlang.term_to_iovec"})
     end
