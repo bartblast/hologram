@@ -601,7 +601,7 @@ describe("DataLayer", () => {
 
       describe("with this client's own writes", () => {
         const KEY = QuerySpelling.spell;
-        const STAMP = 1_756_100_000_123 * 1024;
+        const STAMP = 1_756_100_000_123 * 1000;
 
         const pushed = (write, seq = null) => {
           const batch = new Batch("tasks");
@@ -6440,7 +6440,7 @@ describe("DataLayer", () => {
         deltas: {points: 1},
         id: "u2",
         op: "update",
-        stamp: 1_798_246_400_125_952,
+        stamp: 1_756_100_000_123_000,
         type: USER,
       });
 

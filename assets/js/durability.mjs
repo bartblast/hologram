@@ -1033,10 +1033,7 @@ export default class Durability {
   // of the device clock. Taken up, it would have every write made here refused until real time
   // caught up, where left alone it costs at most a write waiting there winning over a later one.
   static observeOldClock(clock) {
-    if (
-      Clock.wallClockMs(clock) <=
-      Date.now() + Durability.CLOCK_ALLOWANCE_MS
-    ) {
+    if (clock <= (Date.now() + Durability.CLOCK_ALLOWANCE_MS) * 1000) {
       Clock.observe(clock);
     }
   }
@@ -1069,7 +1066,8 @@ export default class Durability {
 
   // The databases of older bundles this browser still holds, as `{clock, modelHash, name}`, in the
   // order the given owner's batches are to be sent: by the first stamp of the first batch waiting,
-  // or by the clock where nothing waits or no write of the batch carries a stamp (an edge doesn't).
+  // or by the clock where nothing waits or no write of the batch carries a stamp (a cancel carries
+  // none).
   //
   // Old is last opened before this page opened its own. One opened later can be a newer bundle's,
   // and is left alone by a tab still on this bundle, also once the newer bundle's tabs are closed.

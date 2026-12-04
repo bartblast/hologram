@@ -34,7 +34,7 @@ defmodule Hologram.Mutation.UnstorableTest do
       "type" => inspect(Module8),
       "id" => id,
       "data" => %{"title" => title},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -217,7 +217,7 @@ defmodule Hologram.Mutation.UnstorableTest do
         "type" => inspect(Module5),
         "id" => id,
         "data" => %{"title" => "x"},
-        "stamp" => System.os_time(:millisecond) * 1024
+        "stamp" => System.os_time(:microsecond)
       }
 
       assert run(envelope([write]), %Server{user_id: Entity.generate_id()}) ==

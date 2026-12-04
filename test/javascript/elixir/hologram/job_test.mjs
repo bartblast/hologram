@@ -42,7 +42,7 @@ describe("Elixir_Hologram_Job", () => {
   const createWithOpts = Elixir_Hologram_Job["create/3"];
 
   const NOW_MS = 1_756_100_000_123;
-  const STAMP = NOW_MS * 1024;
+  const STAMP = NOW_MS * 1000;
 
   let timers;
 

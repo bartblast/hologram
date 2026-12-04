@@ -13,7 +13,11 @@ defmodule Hologram.Mutation.Translation.BatchRowsTest do
 
   defp change(entry, index), do: {entry, index, MapSet.new(["field_#{index}"])}
 
-  defp write(op, id, type \\ "A"), do: %{"op" => op, "type" => type, "id" => id}
+  defp write(op, id, type \\ "A")
+
+  defp write("cancel", id, type), do: %{"op" => "cancel", "type" => type, "id" => id}
+
+  defp write(op, id, type), do: %{"op" => op, "type" => type, "id" => id, "stamp" => 5}
 
   test "new/2 skips what names no row" do
     assert rows([nil, %{}, write("create", 1), write("create", "1", nil)]) == %{}

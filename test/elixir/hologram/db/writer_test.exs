@@ -1985,7 +1985,7 @@ defmodule Hologram.DB.WriterTest do
     test "judges a late write by the updated_at the row keeps" do
       user = create_user("tracer@example.com")
       task = create_changed_task()
-      stamp = DateTime.to_unix(task.updated_at, :millisecond) * 1024 - 3_600_000 * 1024
+      stamp = DateTime.to_unix(task.updated_at, :microsecond) - 3_600_000_000
 
       traced =
         task

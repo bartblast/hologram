@@ -30,7 +30,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
       "id" => Keyword.get(opts, :id, @id),
       "relationship" => relationship,
       "target_id" => Keyword.get(opts, :target_id, @target_id),
-      "claim" => Keyword.get(opts, :claim)
+      "claim" => Keyword.get(opts, :claim),
+      "stamp" => Keyword.get(opts, :stamp, 5)
     }
   end
 
@@ -299,7 +300,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
                id: @id,
                op: :add_relationship,
                relationship: :secrets,
-               stamp: nil,
+               stamp: 5,
                target_id: @target_id
              }
     end
@@ -311,6 +312,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert write.op == :delete_relationship
       assert write.relationship == :secrets
+      assert write.stamp == 5
       assert write.target_id == @target_id
     end
 
@@ -1100,13 +1102,23 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert parse(raw([entry])) == {:error, "write 0: target_id must be an entity id"}
     end
 
-    test "refuses a stamp on an edge" do
-      entry =
-        "add_relationship"
-        |> edge(Module16, "secrets")
-        |> Map.put("stamp", 5)
+    test "refuses an edge without a stamp" do
+      for op <- ["add_relationship", "delete_relationship"] do
+        entry =
+          op
+          |> edge(Module16, "secrets")
+          |> Map.delete("stamp")
 
-      assert parse(raw([entry])) == {:error, "write 0: an edge carries no stamp"}
+        assert parse(raw([entry])) == {:error, "write 0: stamp must be a positive integer"}
+      end
+    end
+
+    test "refuses an edge with a stamp that is not a positive integer" do
+      for op <- ["add_relationship", "delete_relationship"], stamp <- [nil, 0, -5, 5.0, "5"] do
+        entry = edge(op, Module16, "secrets", stamp: stamp)
+
+        assert parse(raw([entry])) == {:error, "write 0: stamp must be a positive integer"}
+      end
     end
 
     # The whole point of parsing here: a value the model cannot hold is answered as a bad envelope

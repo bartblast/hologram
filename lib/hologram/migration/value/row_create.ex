@@ -509,11 +509,8 @@ defmodule Hologram.Migration.Value.RowCreate do
   defp value_checks(_kind, _column, _quoted), do: []
 
   defp write!(op) do
-    # A migration can run before the node has made its clock.
-    Clock.init()
-
     stamp = Clock.stamp()
-    written_at = DateTime.from_unix!(Clock.wall_clock_ms(stamp) * 1000, :microsecond)
+    written_at = DateTime.from_unix!(stamp, :microsecond)
 
     {insert, params} =
       SQL.insert_statement(op.table, op.entry, op.sql, @created, %{

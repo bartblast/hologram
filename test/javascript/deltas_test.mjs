@@ -478,15 +478,15 @@ describe("Deltas", () => {
               id: "t1",
               title: "Draft copy",
               $revisions: {
-                done: nowMs * 1024 + 5000,
-                title: nowMs * 1024 + 9000,
+                done: nowMs * 1000 + 5000,
+                title: nowMs * 1000 + 9000,
               },
             },
           ],
         },
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024 + 9001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 9001);
     });
 
     it("advances past every revision a patch carries", () => {
@@ -500,13 +500,13 @@ describe("Deltas", () => {
             {
               id: "t1",
               title: "Ship it",
-              $revisions: {title: nowMs * 1024 + 7000},
+              $revisions: {title: nowMs * 1000 + 7000},
             },
           ],
         },
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024 + 7001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 7001);
     });
 
     // The rule is about what arrived, not about what was kept. Neither this case nor the carried
@@ -520,13 +520,13 @@ describe("Deltas", () => {
             {
               id: "t9",
               title: "Ship it",
-              $revisions: {title: nowMs * 1024 + 3000},
+              $revisions: {title: nowMs * 1000 + 3000},
             },
           ],
         },
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024 + 3001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 3001);
     });
 
     it("advances past the revisions of a carried row it leaves alone", () => {
@@ -542,7 +542,7 @@ describe("Deltas", () => {
                 done: false,
                 id: "t1",
                 title: "Carried copy",
-                $revisions: {title: nowMs * 1024 + 4000},
+                $revisions: {title: nowMs * 1000 + 4000},
               },
             ],
           },
@@ -551,7 +551,7 @@ describe("Deltas", () => {
       );
 
       assert.equal(LocalDatabase.getRow(TASK, "t1").title, "Draft copy");
-      assert.equal(Clock.stamp(), nowMs * 1024 + 4001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 4001);
     });
 
     it("leaves the clock alone for a row carrying no revisions", () => {
@@ -559,7 +559,7 @@ describe("Deltas", () => {
         put_entity: {[TASK]: [{done: false, id: "t1", title: "Draft copy"}]},
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024);
+      assert.equal(Clock.stamp(), nowMs * 1000);
     });
   });
 
@@ -575,7 +575,7 @@ describe("Deltas", () => {
         data: {done: false, title: "Mine, unsent"},
         id: "t9",
         op: "create",
-        stamp: 1024,
+        stamp: 1000,
         type: TASK,
       });
 

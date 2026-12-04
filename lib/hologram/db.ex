@@ -8,7 +8,6 @@ defmodule Hologram.DB do
 
   alias Hologram.Auth.Context
   alias Hologram.Component.Derived.QueryCheck
-  alias Hologram.DB.Clock
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -924,9 +923,8 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Derives and caches the mapping and creates the node's clock: what the database sets up
-  before it has a server, and what code reading the mapping or stamping a write needs
-  whether or not one is running. Returns :ok.
+  Derives and caches the mapping: what the database sets up before it has a server, and what
+  code reading the mapping needs whether or not one is running. Returns :ok.
   """
   @spec put_boot_facts() :: :ok
   def put_boot_facts do
@@ -935,10 +933,6 @@ defmodule Hologram.DB do
     # other column.
     mapping = Mapper.derive!(Model.entity_types(), Model.roles())
     :persistent_term.put(@mapping_key, mapping)
-
-    # The clock every server-tier write stamps its column revisions from - a boot-time fact like
-    # the mapping, and read the same way.
-    Clock.init()
   end
 
   @doc """

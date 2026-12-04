@@ -11,8 +11,8 @@ defmodule HologramFeatureTests.UpdatedAtTest do
 
     journal_a = create_journal("a")
 
-    # Both rows' created_at hold milliseconds, so b is made a millisecond on at least - in the same
-    # one, the order before any edit would fall to their ids.
+    # A coarse clock can give both rows the same created_at, and the order before any edit would then
+    # fall to their ids.
     Process.sleep(2)
 
     journal_b = create_journal("b")
@@ -34,7 +34,8 @@ defmodule HologramFeatureTests.UpdatedAtTest do
     |> click(button("Write notes"))
     |> await_pending_writes(1)
 
-    # updated_at holds milliseconds, so each edit is made a millisecond on at least.
+    # The browser's edit is stamped from a clock that counts milliseconds, and the server's clock can
+    # be coarse, so each edit is made a little later than the one before.
     Process.sleep(2)
     DB.update!(Journal, journal_b.id, title: "b2")
 
@@ -54,6 +55,46 @@ defmodule HologramFeatureTests.UpdatedAtTest do
     assert %Journal{notes: "mine", title: "a2"} = landed
     assert landed.updated_at == edited.updated_at
     assert DateTime.compare(landed.server_updated_at, edited.server_updated_at) == :gt
+  end
+
+  # The browser's clock stands still for its two edits, so the second one's stamp is a microsecond
+  # above the first's. The server's own edit is made in the same test, at a later time.
+  feature "shows the same microseconds in the browser and on the server",
+          %{journal_a: journal, session: session} do
+    session =
+      session
+      |> visit(UpdatedAtPage)
+      |> await_local_fill()
+
+    frozen_ms =
+      script_result(session, "const now = Date.now(); Date.now = () => now; return now;")
+
+    session
+    |> click(button("Write notes"))
+    |> click(button("Write title"))
+    |> await_pending_writes(0)
+
+    landed = DB.read(Journal, journal.id)
+
+    assert %Journal{notes: "mine", title: "a2"} = landed
+    assert landed.updated_at == DateTime.from_unix!(frozen_ms * 1_000 + 1, :microsecond)
+
+    await_shown_updated_at(session, landed)
+
+    Process.sleep(2)
+    DB.update!(Journal, journal.id, title: "a3")
+
+    edited = DB.read(Journal, journal.id)
+
+    assert DateTime.compare(edited.updated_at, landed.updated_at) == :gt
+
+    await_shown_updated_at(session, edited)
+  end
+
+  defp await_shown_updated_at(session, journal) do
+    expected = DateTime.to_iso8601(journal.updated_at)
+
+    await_local_read(session, "Show updated at", "updated_at", expected)
   end
 
   defp create_journal(title) do

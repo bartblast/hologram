@@ -132,17 +132,13 @@ defmodule Hologram.DB.EntityOperationsTest do
   defp signed(key), do: key
 
   # The stamp a writer whose clock reads the given moment authors.
-  defp stamp_at(datetime), do: DateTime.to_unix(datetime, :millisecond) * 1024
+  defp stamp_at(datetime), do: DateTime.to_unix(datetime, :microsecond)
 
   # The system clock can be coarser than a microsecond (Windows timer granularity reaches
   # ~16ms), making consecutive utc_now readings equal - wait until the clock has visibly
   # advanced, so that a subsequent write provably stamps a later timestamp.
-  #
-  # Both timestamp columns are written from a stamp, which holds milliseconds - so waiting for the
-  # wall clock to pass a microsecond of the same millisecond proves nothing: the next write would
-  # land on the very same value. What has to move is the millisecond.
   defp wait_until_clock_advances_past(datetime) do
-    now = DateTime.utc_now(:millisecond)
+    now = DateTime.utc_now()
 
     if DateTime.compare(now, datetime) == :gt do
       :ok
@@ -527,8 +523,8 @@ defmodule Hologram.DB.EntityOperationsTest do
     test "stamps the row from the moment its writer made it" do
       # Months before this node's clock would answer - which is what a row written offline and
       # synced later carries. The moment it arrived is not the moment it was made.
-      written_at = ~U[2026-01-15 10:30:00.000000Z]
-      stamp = DateTime.to_unix(written_at, :millisecond) * 1024
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = stamp_at(written_at)
 
       {:ok, created_entity} =
         %{a: true, c: "abc"}
@@ -542,12 +538,12 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     # The row reached this node now, whenever its writer made it - so the server's pair is read
-    # off this node's clock, bracketed by two stamps for the reason the test below gives.
+    # off this node's clock, between two stamps taken around the write.
     test "stamps the server's pair from this node's clock when its writer authored the stamp" do
-      written_at = ~U[2026-01-15 10:30:00.000000Z]
-      stamp = DateTime.to_unix(written_at, :millisecond) * 1024
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = stamp_at(written_at)
 
-      before_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_before = Clock.stamp()
 
       {:ok, created_entity} =
         %{a: true, c: "abc"}
@@ -555,34 +551,30 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Map.put(:__meta__, %Metadata{stamp: stamp})
         |> create()
 
-      after_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_after = Clock.stamp()
 
       reloaded_entity = get(Module2, created_entity.id)
 
-      assert DateTime.to_unix(created_entity.server_created_at, :millisecond) in before_ms..after_ms
+      assert stamp_at(created_entity.server_created_at) in stamp_before..stamp_after
       assert created_entity.server_updated_at == created_entity.server_created_at
       assert reloaded_entity.server_created_at == created_entity.server_created_at
       assert reloaded_entity.server_updated_at == created_entity.server_created_at
       assert reloaded_entity.created_at == written_at
     end
 
-    # Bracketed against the CLOCK THE WRITE ITSELF READS, not against DateTime.utc_now/0. Two
-    # reasons, and each one alone is enough: Windows ticks its wall clock about every 16 ms, so a
-    # row created between two reads of it carries the same instant as both - and a stamp taken
-    # after 1024 stamps in one millisecond runs a millisecond AHEAD of os_time, so an upper bound
-    # read from outside the clock is not safe either. Between two stamps it is exact on every
-    # platform, because the counter only moves forward.
+    # The bounds are inclusive: Windows ticks its wall clock about every 16 ms, so a row created
+    # between two stamps can carry the same moment as both.
     test "stamps the row from this node's clock when its writer authored none" do
-      before_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_before = Clock.stamp()
 
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
         |> create()
 
-      after_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_after = Clock.stamp()
 
-      assert DateTime.to_unix(created_entity.created_at, :millisecond) in before_ms..after_ms
+      assert stamp_at(created_entity.created_at) in stamp_before..stamp_after
     end
 
     test "answers a struct carrying nothing of the write it made" do
@@ -1936,7 +1928,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert update(Module2, created_entity.id, [c: "after"], clock_stamp: clock_stamp) == :ok
 
       reloaded_entity = get(Module2, created_entity.id)
-      clock_at = ~U[2093-10-13 05:26:40.000000Z]
+      clock_at = ~U[2096-10-02 07:06:40.000000Z]
 
       assert reloaded_entity.__meta__.revisions.c == clock_stamp
       assert reloaded_entity.updated_at == clock_at
@@ -1961,8 +1953,8 @@ defmodule Hologram.DB.EntityOperationsTest do
              ) == :ok
 
       reloaded_entity = get(Module2, created_entity.id)
-      stamp_at = ~U[2090-09-08 22:42:30.000000Z]
-      clock_at = ~U[2093-10-13 05:26:40.000000Z]
+      stamp_at = ~U[2093-08-01 21:20:00.000000Z]
+      clock_at = ~U[2096-10-02 07:06:40.000000Z]
 
       assert reloaded_entity.__meta__.revisions.c == stamp
       assert reloaded_entity.updated_at == stamp_at
@@ -1999,8 +1991,8 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Module2.new()
         |> create()
 
-      # An hour past the row, so the moment can't be one this node's clock would answer.
-      written_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      # Far past the row, so the moment can't be one this node's clock would answer.
+      written_at = ~U[2093-10-13 05:26:40.123456Z]
 
       assert update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at)) == :ok
 
@@ -2081,18 +2073,17 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> create()
 
       written_at = DateTime.add(created_entity.updated_at, 1, :hour)
-      before_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_before = Clock.stamp()
 
       assert update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at)) == :ok
 
-      after_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_after = Clock.stamp()
 
       reloaded_entity = get(Module2, created_entity.id)
 
       assert reloaded_entity.updated_at == written_at
 
-      assert DateTime.to_unix(reloaded_entity.server_updated_at, :millisecond) in before_ms..after_ms
-
+      assert stamp_at(reloaded_entity.server_updated_at) in stamp_before..stamp_after
       assert reloaded_entity.server_created_at == created_entity.server_created_at
     end
 
@@ -2224,7 +2215,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       # A revision a day ahead of this node's clock - what a peer whose clock runs fast, or a
       # client stamping its own write, can leave behind.
-      ahead_of_this_node = (System.os_time(:millisecond) + 86_400_000) * 1024
+      ahead_of_this_node = (System.os_time(:millisecond) + 86_400_000) * 1000
 
       set_revisions(Module2, created_entity.id, %{"a" => ahead_of_this_node})
 
@@ -2251,21 +2242,22 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert revisions.c == created_entity.__meta__.revisions.c
     end
 
-    test "never lowers a revision to a given stamp" do
+    test "raises a revision by one for a given stamp that isn't above it" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
         |> create()
 
-      ahead = created_entity.__meta__.revisions.a + 1_000_000
+      stamp = created_entity.__meta__.revisions.a + 1_000_000
 
-      set_revisions(Module2, created_entity.id, %{"a" => ahead})
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp)
+      :ok = update(Module2, created_entity.id, [a: true], stamp: stamp)
 
-      :ok = update(Module2, created_entity.id, [a: false], stamp: ahead - 1)
+      assert get(Module2, created_entity.id).__meta__.revisions.a == stamp + 1
 
-      revisions = get(Module2, created_entity.id).__meta__.revisions
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp - 1)
 
-      assert revisions.a == ahead + 1
+      assert get(Module2, created_entity.id).__meta__.revisions.a == stamp + 2
     end
 
     test "moves an integer attribute by a delta" do
