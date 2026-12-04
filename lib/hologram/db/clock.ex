@@ -1,61 +1,30 @@
 defmodule Hologram.DB.Clock do
   @moduledoc false
 
-  # The stamps the server tier authors as column revisions: wall_clock_ms * 1024 + logical,
-  # strictly increasing per node and never behind the wall clock. 43 bits of milliseconds and 10
-  # of logical counter keep a stamp under JavaScript's 53-bit safe integer, since a client reads
-  # the same number off the wire and stamps its own writes from a clock of the same shape.
+  # The stamps the server tier authors as column revisions: microseconds since 1970, which is the
+  # moment the write was made. A client stamps its own writes with the same kind of number, and it
+  # stays under JavaScript's 53-bit safe integer until the year 2255.
   #
-  # Held in an atomics array behind a persistent term - a stamp is a compare-and-swap, with no
-  # process in the way of a write path every entity write goes through.
-
-  @key {__MODULE__, :counter}
-
-  @logical_span 1024
-
-  @doc """
-  Creates this node's clock, unless it already has one.
-
-  Keeping an existing counter is what makes the strictly-increasing claim survive a restart of
-  the supervisor holding it: a fresh counter starts below the stamps already handed out, and
-  within one millisecond the wall clock does not yet lift it back above them.
-  """
-  @spec init() :: :ok
-  def init do
-    case :persistent_term.get(@key, nil) do
-      nil -> :persistent_term.put(@key, :atomics.new(1, signed: false))
-      _counter -> :ok
-    end
-  end
+  # Two stamps of one node can be equal, when the system clock hasn't moved between them, or go
+  # backwards, when it was set back. What relies on order doesn't rely on that: a column's stored
+  # revision goes up on its own when the row is updated, updated_at keeps the later time, and the
+  # order of changes across nodes is the seq of the operation log.
+  #
+  # The exception is a row deleted and made again under its id. Its revisions come straight from the
+  # new stamp, so they can be equal to the old row's or below them, and a browser's change based on
+  # the old row can then win over the new one. The framework itself makes such rows only for role
+  # grants, whose ids are derived from their contents, but server code can give any row an id. This
+  # is accepted: it takes a tie or a clock set back, and two nodes whose clocks differ can always
+  # cause it.
+  #
+  # server_updated_at is the plain clock reading, so it can go back when the machine's clock does.
+  # server_updated_seq is what to order by.
 
   @doc """
-  Returns the next stamp, above every stamp this node has already returned and at or above the
-  current wall clock.
+  Returns the stamp of a write made now.
   """
   @spec stamp() :: pos_integer
   def stamp do
-    @key
-    |> :persistent_term.get()
-    |> advance()
-  end
-
-  @doc """
-  Returns the wall clock, in milliseconds, that the given stamp was taken at.
-  """
-  @spec wall_clock_ms(pos_integer) :: non_neg_integer
-  def wall_clock_ms(stamp) do
-    div(stamp, @logical_span)
-  end
-
-  # A lost race means another caller took the value this one read, so what it computed from it is
-  # no longer next - it reads the winner's value and computes again.
-  defp advance(counter) do
-    last = :atomics.get(counter, 1)
-    next = max(last + 1, System.os_time(:millisecond) * @logical_span)
-
-    case :atomics.compare_exchange(counter, 1, last, next) do
-      :ok -> next
-      _current -> advance(counter)
-    end
+    System.os_time(:microsecond)
   end
 end

@@ -28,28 +28,28 @@ describe("Clock", () => {
     it("answers the stamp just issued", () => {
       Clock.stamp();
 
-      assert.equal(Clock.last(), nowMs * 1024);
+      assert.equal(Clock.last(), nowMs * 1000);
     });
 
     it("answers a stamp observed above the last issued", () => {
       Clock.stamp();
-      Clock.observe(nowMs * 1024 + 5000);
+      Clock.observe(nowMs * 1000 + 5000);
 
-      assert.equal(Clock.last(), nowMs * 1024 + 5000);
+      assert.equal(Clock.last(), nowMs * 1000 + 5000);
     });
   });
 
   describe("observe()", () => {
     it("lifts the clock above a stamp ahead of the wall clock", () => {
-      Clock.observe(nowMs * 1024 + 5000);
+      Clock.observe(nowMs * 1000 + 5000);
 
-      assert.equal(Clock.stamp(), nowMs * 1024 + 5001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 5001);
     });
 
     it("leaves the clock alone for a stamp behind it", () => {
-      Clock.observe(nowMs * 1024 - 5000);
+      Clock.observe(nowMs * 1000 - 5000);
 
-      assert.equal(Clock.stamp(), nowMs * 1024);
+      assert.equal(Clock.stamp(), nowMs * 1000);
     });
 
     it("leaves the clock alone for a stamp it has already authored", () => {
@@ -67,49 +67,44 @@ describe("Clock", () => {
       Clock.stamp();
       Clock.reset();
 
-      assert.equal(Clock.stamp(), nowMs * 1024);
+      assert.equal(Clock.stamp(), nowMs * 1000);
     });
 
     it("forgets what the clock observed", () => {
-      Clock.observe(nowMs * 1024 + 5000);
+      Clock.observe(nowMs * 1000 + 5000);
       Clock.reset();
 
-      assert.equal(Clock.stamp(), nowMs * 1024);
-    });
-  });
-
-  describe("wallClockMs()", () => {
-    it("answers the millisecond a stamp was taken at", () => {
-      assert.equal(Clock.wallClockMs(Clock.stamp()), nowMs);
-    });
-
-    it("answers the same millisecond for every stamp taken within it", () => {
-      Clock.stamp();
-
-      assert.equal(Clock.wallClockMs(Clock.stamp()), nowMs);
+      assert.equal(Clock.stamp(), nowMs * 1000);
     });
   });
 
   describe("stamp()", () => {
     it("increases strictly within one millisecond", () => {
-      assert.equal(Clock.stamp(), nowMs * 1024);
-      assert.equal(Clock.stamp(), nowMs * 1024 + 1);
-      assert.equal(Clock.stamp(), nowMs * 1024 + 2);
+      assert.equal(Clock.stamp(), nowMs * 1000);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 1);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 2);
     });
 
     it("stays under the largest integer JavaScript holds exactly", () => {
       assert.isBelow(Clock.stamp(), Number.MAX_SAFE_INTEGER);
     });
 
-    it("takes the wall clock as its upper bits", () => {
-      assert.equal(Clock.stamp(), nowMs * 1024);
+    it("answers the wall clock in microseconds", () => {
+      assert.equal(Clock.stamp(), nowMs * 1000);
+    });
+
+    it("goes on increasing after the wall clock steps back", () => {
+      Clock.stamp();
+      timers.setSystemTime(nowMs - 60_000);
+
+      assert.equal(Clock.stamp(), nowMs * 1000 + 1);
     });
 
     it("takes the wall clock forward with it", () => {
       Clock.stamp();
       timers.tick(1);
 
-      assert.equal(Clock.stamp(), (nowMs + 1) * 1024);
+      assert.equal(Clock.stamp(), (nowMs + 1) * 1000);
     });
   });
 });

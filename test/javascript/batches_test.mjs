@@ -129,7 +129,7 @@ describe("Batches", () => {
   });
 
   describe("flush()", () => {
-    const STAMP = 1_798_246_400_125_952;
+    const STAMP = 1_756_100_000_123_000;
 
     let renderStub, sendStub;
 
@@ -2338,6 +2338,7 @@ describe("Batches", () => {
         id: "t1",
         op: "add_relationship",
         relationship: "tags",
+        stamp: STAMP,
         target_id: "g1",
         type: TODO,
       });
@@ -4056,7 +4057,7 @@ describe("Batches", () => {
   });
 
   describe("landUnsent()", () => {
-    const STAMP = 1_798_246_400_125_952;
+    const STAMP = 1_756_100_000_123_000;
 
     const create = (id, type = TODO) => ({
       data: {title: "created here"},
@@ -4376,7 +4377,7 @@ describe("Batches", () => {
   });
 
   describe("settle()", () => {
-    const STAMP = 1_798_246_400_125_952;
+    const STAMP = 1_756_100_000_123_000;
 
     const queued = (seq, id) => {
       const record = {
@@ -5708,6 +5709,7 @@ describe("Batches", () => {
         id: "t1",
         op,
         relationship: "tags",
+        stamp: 1_756_100_000_123_000,
         target_id: "g1",
         type: TODO,
       });
@@ -5773,6 +5775,7 @@ describe("Batches", () => {
         id: "t1",
         op,
         relationship: "tags",
+        stamp: 1_756_100_000_123_000,
         target_id: "g1",
         type: TODO,
       });
@@ -5814,7 +5817,7 @@ describe("Batches", () => {
   });
 
   describe("disown()", () => {
-    const STAMP = 1_798_246_400_125_952;
+    const STAMP = 1_756_100_000_123_000;
 
     beforeEach(() => {
       globalThis.Hologram.sync = {model: TODO_MODEL};
@@ -6130,7 +6133,7 @@ describe("Batches", () => {
   });
 
   describe("adopt()", () => {
-    const STAMP = 1_798_246_400_125_952;
+    const STAMP = 1_756_100_000_123_000;
 
     const stored = (seq, id, landed = []) => ({
       actorUserId: "u1",
@@ -6413,12 +6416,29 @@ describe("Batches", () => {
     // anything observed it. Ahead is also the case that matters - a burst of stamps inside one
     // millisecond runs ahead of the wall clock, and every tab of a browser shares one clock.
     it("lifts the clock past the writes it takes", () => {
-      const ahead = Date.now() * 1024 + 10_000_000;
+      const ahead = Date.now() * 1000 + 10_000_000;
       const record = stored(3, "t1");
 
       record.writes[0].stamp = ahead;
 
       Batches.adopt([record]);
+
+      assert.isAbove(Clock.stamp(), ahead);
+    });
+
+    it("lifts the clock past the stamp of a batch that only changes a relationship", () => {
+      const ahead = Date.now() * 1000 + 10_000_000;
+
+      const edge = {
+        id: "t1",
+        op: "add_relationship",
+        relationship: "tags",
+        stamp: ahead,
+        target_id: "g1",
+        type: TODO,
+      };
+
+      Batches.adopt([{...stored(3, "t1"), writes: [edge]}]);
 
       assert.isAbove(Clock.stamp(), ahead);
     });

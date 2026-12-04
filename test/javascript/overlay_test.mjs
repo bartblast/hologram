@@ -18,7 +18,7 @@ describe("Overlay", () => {
   // The instant every stamp below is taken at, so an expected timestamp is a value rather than
   // whatever the machine's clock read.
   const nowMs = 1_756_100_000_123;
-  const stamp = nowMs * 1024;
+  const stamp = nowMs * 1000;
   const timestamp = "2025-08-25T05:33:20.123000Z";
 
   beforeEach(() => {
@@ -406,7 +406,7 @@ describe("Overlay", () => {
     });
 
     it("timestamps a create from the moment its writer made it", () => {
-      const daysAgo = (nowMs - 2 * 86_400_000) * 1024;
+      const daysAgo = (nowMs - 2 * 86_400_000) * 1000;
 
       pushed(createWrite({stamp: daysAgo}));
 
@@ -414,6 +414,17 @@ describe("Overlay", () => {
 
       assert.equal(row.created_at, "2025-08-23T05:33:20.123000Z");
       assert.equal(row.created_at, row.updated_at);
+    });
+
+    it("timestamps a write to the last digit of its stamp", () => {
+      pushed(createWrite());
+
+      pushed(updateWrite({data: {title: "Ship it"}, stamp: stamp + 1}));
+
+      const row = Overlay.foldRow(TODO, "t1", null);
+
+      assert.equal(row.created_at, timestamp);
+      assert.equal(row.updated_at, "2025-08-25T05:33:20.123001Z");
     });
 
     // The server's pair is when the row reaches the server, which a pending update has not - so
@@ -792,6 +803,7 @@ describe("Overlay", () => {
         id: "t1",
         op: "add_relationship",
         relationship: "tags",
+        stamp,
         target_id: "g1",
         type: TODO,
       });
@@ -959,6 +971,7 @@ describe("Overlay", () => {
           id: "t1",
           op: "add_relationship",
           relationship: "tags",
+          stamp,
           target_id: "g2",
           type: TODO,
         },
@@ -1029,6 +1042,7 @@ describe("Overlay", () => {
         id: "t1",
         op: "add_relationship",
         relationship: "tags",
+        stamp,
         target_id: "g2",
         type: TODO,
       });
@@ -1089,6 +1103,7 @@ describe("Overlay", () => {
           id: "t1",
           op: "add_relationship",
           relationship: "labels",
+          stamp,
           target_id: "l1",
           type: TODO,
         },
@@ -1604,6 +1619,7 @@ describe("Overlay", () => {
             id: "t1",
             op,
             relationship: "labels",
+            stamp,
             target_id: "l1",
             type: TODO,
           },

@@ -428,7 +428,6 @@ defmodule Hologram.Migration.ExtractTest do
       route(scratch, fn ->
         insert_trip("a", street: "Main")
 
-        Clock.init()
         stamp_before = Clock.stamp()
 
         assert apply_file(context, ops) == :ok
@@ -450,9 +449,8 @@ defmodule Hologram.Migration.ExtractTest do
         stamp = revisions["street"]
 
         assert revisions == %{"street" => stamp, "city" => stamp}
-        assert stamp > stamp_before
-        assert stamp < stamp_after
-        assert div(stamp, 1024) == DateTime.to_unix(created, :millisecond)
+        assert stamp in stamp_before..stamp_after
+        assert stamp == DateTime.to_unix(created, :microsecond)
 
         assert [[@old_moment, @old_moment, ^created, trip_seq, trip_revisions]] =
                  rows(

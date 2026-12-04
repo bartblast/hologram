@@ -28,8 +28,8 @@ defmodule HologramFeatureTests.ServerTimeTest do
     |> click(button("Write mine"))
     |> await_pending_writes(1)
 
-    # Both rows' created_at hold milliseconds, so theirs is made a millisecond on at least - in the
-    # same one, the writer's order would fall to their ids.
+    # Mine is stamped from a clock that counts milliseconds, and the server's clock can be coarse, so
+    # theirs is made a little later - at the same time, the writer's order would fall to their ids.
     Process.sleep(2)
 
     %{title: "theirs"}

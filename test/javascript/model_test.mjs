@@ -1857,19 +1857,19 @@ describe("Model", () => {
 
   describe("wireDateTime()", () => {
     it("spells an instant the way a datetime arrives on the wire", () => {
-      const milliseconds = Date.UTC(2026, 7, 29, 14, 32, 7, 481);
+      const microseconds = Date.UTC(2026, 7, 29, 14, 32, 7, 481) * 1000 + 7;
 
       assert.equal(
-        Model.wireDateTime(milliseconds),
-        "2026-08-29T14:32:07.481000Z",
+        Model.wireDateTime(microseconds),
+        "2026-08-29T14:32:07.481007Z",
       );
     });
 
     it("spells a whole second with its fraction, so every value has the same shape", () => {
-      const milliseconds = Date.UTC(2026, 7, 29, 14, 32, 7);
+      const microseconds = Date.UTC(2026, 7, 29, 14, 32, 7) * 1000;
 
       assert.equal(
-        Model.wireDateTime(milliseconds),
+        Model.wireDateTime(microseconds),
         "2026-08-29T14:32:07.000000Z",
       );
     });

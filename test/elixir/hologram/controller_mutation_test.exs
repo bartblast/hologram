@@ -86,7 +86,7 @@ defmodule Hologram.ControllerMutationTest do
       "type" => inspect(MutationModule1),
       "id" => id,
       "data" => %{"priority" => 9},
-      "stamp" => (System.os_time(:millisecond) + 60_000) * 1024
+      "stamp" => (System.os_time(:millisecond) + 60_000) * 1000
     }
   end
 
@@ -132,7 +132,7 @@ defmodule Hologram.ControllerMutationTest do
       "type" => inspect(Module20),
       "id" => counter.id,
       "deltas" => %{"count" => 1},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -180,7 +180,7 @@ defmodule Hologram.ControllerMutationTest do
       "type" => inspect(MutationModule2),
       "id" => id,
       "data" => %{"public" => true},
-      "stamp" => Keyword.get(opts, :stamp, System.os_time(:millisecond) * 1024)
+      "stamp" => Keyword.get(opts, :stamp, System.os_time(:microsecond))
     }
   end
 
@@ -358,7 +358,7 @@ defmodule Hologram.ControllerMutationTest do
         "type" => inspect(Module19),
         "id" => Entity.generate_id(),
         "data" => %{"code" => "c"},
-        "stamp" => System.os_time(:millisecond) * 1024
+        "stamp" => System.os_time(:microsecond)
       }
 
       conn = post_batch(envelope([write]))

@@ -47,6 +47,22 @@ defmodule HologramFeatureTests.EntityLinkTest do
     assert [%Docket{stickers: []}] = read_dockets()
   end
 
+  # The clock step comes last: the browser keeps its clock, so every later write would be refused too.
+  feature "refuses a to-many link added by a browser whose clock runs too far ahead", %{
+    session: session
+  } do
+    session
+    |> visit(EntityLinkPage)
+    |> await_local_fill()
+    |> execute_script("const now = Date.now; Date.now = () => now() + 3_600_000;")
+    |> click(button("Add sticker"))
+    |> assert_text(css("#result"), "added")
+
+    assert [%{"reason" => ":clock", "write" => 0}] = await_rejected_writes(session)
+
+    assert [%Docket{stickers: []}] = read_dockets()
+  end
+
   defp read_dockets do
     Docket
     |> Query.include(stickers)

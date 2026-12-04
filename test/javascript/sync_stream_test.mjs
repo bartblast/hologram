@@ -312,7 +312,7 @@ describe("SyncStream", () => {
         data: {title: "made here"},
         id: "t2",
         op: "create",
-        stamp: 1024,
+        stamp: 1000,
         type: TASK,
       });
 
@@ -332,7 +332,7 @@ describe("SyncStream", () => {
         data: {title: "made here"},
         id: "t2",
         op: "create",
-        stamp: 1024,
+        stamp: 1000,
         type: TASK,
       });
 

@@ -99,7 +99,7 @@ describe("LocalDatabase", () => {
   // spelled here end to end rather than as two halves nobody puts side by side.
   describe("a frame landing under a pending write", () => {
     const TASK = "MyApp.Task";
-    const stamp = 1_756_100_000_123 * 1024;
+    const stamp = 1_756_100_000_123 * 1000;
 
     beforeEach(() => {
       globalThis.Hologram.sync = {

@@ -454,7 +454,7 @@ describe("OldDatabases", () => {
     });
 
     it("moves the clock past the old database's", async () => {
-      const clock = Date.now() * 1_024;
+      const clock = Date.now() * 1000;
 
       await seed(OLD_NAME, [record("b1", 1)], {
         clock,
@@ -468,7 +468,7 @@ describe("OldDatabases", () => {
 
     it("leaves the clock where the old database's is too far ahead", async () => {
       await seed(OLD_NAME, [record("b1", 1)], {
-        clock: (Date.now() + 3_600_000) * 1_024,
+        clock: (Date.now() + 3_600_000) * 1000,
         "replica:u1": OLD_PAIR,
       });
 
@@ -971,7 +971,7 @@ describe("OldDatabases", () => {
 
       await OldDatabases.drain();
 
-      const clock = Date.now() * 1_024;
+      const clock = Date.now() * 1000;
 
       await seed(OLD_NAME, [], {clock});
       await OldDatabases.drain();

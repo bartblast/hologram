@@ -1120,8 +1120,9 @@ defmodule Hologram.DB.EntityOperations do
 
   defp run_update!(statement, params, entity_type, id, data, old, set_columns, delta_columns) do
     case Connection.query(statement, params) do
-      # The stored map comes back rather than the stamp that was sent: a column already past the
-      # stamp keeps its own revision, so what the row now holds is the only true answer.
+      # The stored map comes back rather than the stamp that was sent: a column already at or past
+      # the stamp has its own revision raised by one, so what the row now holds is the only true
+      # answer.
       {:ok,
        %Postgrex.Result{
          num_rows: 1,
@@ -1541,20 +1542,12 @@ defmodule Hologram.DB.EntityOperations do
   defp write_violations!(_entity_type, violations), do: violations
 
   # A row carries two pairs of timestamps. created_at and updated_at are the moment its WRITER
-  # made it, which the stamp already carries in its upper bits - so a note written offline on
-  # Monday and synced on Wednesday is filed as Monday, rather than as the moment the batch
-  # happened to arrive. A client cannot send either column, and does not need to: the number it
-  # authored says when. An update moves updated_at only forward, so Monday's note synced after
-  # someone's Tuesday edit of the same row leaves it at Tuesday.
-  #
-  # A stamp holds milliseconds, so the microseconds below them are zero. Two rows written in the
-  # same millisecond therefore carry the same timestamp where they once differed - the stamps
-  # still order them, but an ordering read from these columns alone sees a tie.
-  defp written_at(stamp) do
-    microseconds = Clock.wall_clock_ms(stamp) * 1000
-
-    DateTime.from_unix!(microseconds, :microsecond)
-  end
+  # made it, which is what the stamp says - so a note written offline on Monday and synced on
+  # Wednesday is filed as Monday, rather than as the moment the batch happened to arrive. A client
+  # cannot send either column, and does not need to: the number it authored says when. An update
+  # moves updated_at only forward, so Monday's note synced after someone's Tuesday edit of the same
+  # row leaves it at Tuesday.
+  defp written_at(stamp), do: DateTime.from_unix!(stamp, :microsecond)
 
   # server_created_at and server_updated_at are the moment the row reached THIS tier, from the
   # node's own clock. The writer's pair cannot answer what arrived since someone last looked -
@@ -1562,8 +1555,8 @@ defmodule Hologram.DB.EntityOperations do
   # be faked, since a writer's clock may run as far back as it likes. A write the server authored
   # has no other moment, so it takes its own writer's timestamp and the two pairs agree exactly,
   # unless the row already holds a later updated_at; a stamp authored elsewhere is the writer's
-  # alone, and the node's clock answers beside it. The same shape of number either way,
-  # milliseconds of a stamp, so the two pairs compare cleanly.
+  # alone, and the node's clock answers beside it. Both are the microseconds of a stamp, so the two
+  # pairs compare cleanly.
   defp server_written_at(given_stamp, own_written_at, clock_stamp \\ nil)
 
   defp server_written_at(nil = _given_stamp, own_written_at, _clock_stamp), do: own_written_at

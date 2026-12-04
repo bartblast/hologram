@@ -106,7 +106,7 @@ defmodule Hologram.Mutation.DedupTest do
       "type" => inspect(Module8),
       "id" => "not-an-entity-id",
       "data" => %{"title" => "x"},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 

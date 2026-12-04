@@ -202,6 +202,7 @@ defmodule Hologram.Mutation.TranslationTest do
       "type" => @label,
       "id" => "1",
       "relationship" => "tags",
+      "stamp" => 5,
       "target_id" => "2"
     }
 
@@ -236,6 +237,7 @@ defmodule Hologram.Mutation.TranslationTest do
       "type" => @old_task_label,
       "id" => "1",
       "relationship" => "tags",
+      "stamp" => 5,
       "target_id" => "2",
       "same_call" => true
     }
@@ -325,6 +327,7 @@ defmodule Hologram.Mutation.TranslationTest do
       "type" => Keyword.get(opts, :type, @label),
       "id" => "1",
       "relationship" => Keyword.get(opts, :relationship, "tags"),
+      "stamp" => 5,
       "target_id" => "2"
     }
 
@@ -878,6 +881,7 @@ defmodule Hologram.Mutation.TranslationTest do
       "type" => @label,
       "id" => "1",
       "relationship" => relationship,
+      "stamp" => 5,
       "target_id" => target_id
     }
   end
@@ -2606,6 +2610,24 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.leads == %{}
     assert info.left_out == %{}
     assert info.positions == [0, 1, 2, 2]
+  end
+
+  test "stamps the edges of a to-one widened since as the old write they come from" do
+    writes = [
+      %{create(%{"board_id" => "7"}) | "stamp" => 6},
+      %{update(%{"board_id" => "8"}) | "stamp" => 7},
+      %{update(%{"board_id" => "9"}, was: %{"board_id" => "8"}) | "stamp" => 8}
+    ]
+
+    assert {:ok, %{"writes" => [_created | edges]}, _info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert Enum.map(edges, &{&1["op"], &1["target_id"], &1["stamp"]}) == [
+             {"add_relationship", "7", 6},
+             {"add_relationship", "8", 7},
+             {"add_relationship", "9", 8},
+             {"delete_relationship", "8", 8}
+           ]
   end
 
   test "removes no target an old update of a to-one widened since doesn't move it off" do

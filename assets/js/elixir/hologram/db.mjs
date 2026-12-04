@@ -134,7 +134,8 @@ function basedOn(held, changes) {
 
 // The edges an update records, each its own entry, in one order however the stages were called -
 // two clients making the same two edges send the same two writes. The order is by code point,
-// since a locale's order folds the letter case two ids differ in.
+// since a locale's order folds the letter case two ids differ in. They carry no stamp yet: the
+// caller sets the one of the whole call, taken once no id is left to refuse.
 function edgeEntries(entity, entityType, relationshipOps) {
   return Object.values(relationshipOps.data)
     .map(([key, op]) => {
@@ -661,11 +662,11 @@ function validateEntityType(query) {
 
 // One entry for the columns an update sets and moves - the values it puts, the amounts it moves,
 // the revisions it saw for what it puts, and the targets the references it puts had before.
-function updateEntry(entity, entityType, id, held, data, deltas) {
+function updateEntry(entity, entityType, id, held, data, deltas, stamp) {
   const entry = {
     id,
     op: "update",
-    stamp: Clock.stamp(),
+    stamp,
     type: entityType,
   };
 
@@ -755,10 +756,7 @@ function writeEntry(entity, entityType, stamp) {
 // metadata starts over, because what the struct was holding has been spent by the write. The
 // server's pair is the one difference: nil until the row reaches the server, which stamps it.
 function storedEntity(entity, entityType, stamp) {
-  const timestamp = Model.boxValue(
-    Model.wireDateTime(Clock.wallClockMs(stamp)),
-    "datetime",
-  );
+  const timestamp = Model.boxValue(Model.wireDateTime(stamp), "datetime");
 
   const revisions = Model.settableFields(entityType).map((name) => [
     Type.atom(name),
@@ -1054,10 +1052,17 @@ const Elixir_Hologram_DB = {
     }
 
     const data = Model.unboxChanges(entityType, changes);
-    const entries = edgeEntries(entity, entityType, relationshipOps);
+    const edges = edgeEntries(entity, entityType, relationshipOps);
+
+    // One stamp for the whole call, since it's one change made at one moment. Taken once nothing is
+    // left to refuse the update.
+    const stamp = Clock.stamp();
+    const entries = edges.map((edge) => ({...edge, stamp}));
 
     if (Object.keys(changes).length > 0 || Object.keys(deltas).length > 0) {
-      entries.unshift(updateEntry(entity, entityType, id, held, data, deltas));
+      entries.unshift(
+        updateEntry(entity, entityType, id, held, data, deltas, stamp),
+      );
     }
 
     // One call, several entries: the ones after the first say they came with it, so the server
