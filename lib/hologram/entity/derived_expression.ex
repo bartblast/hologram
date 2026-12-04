@@ -17,13 +17,16 @@ defmodule Hologram.Entity.DerivedExpression do
   # query(...) around the whole body marks it as a query. A value of the surrounding code is pinned in
   # it wherever it stands, so there a pin is read in an Elixir position too.
   #
+  # A body whose outermost part calls a query builder is Elixir instead: the call's arguments take
+  # fields, constants, module attributes written plain and other such calls, but nothing only a query
+  # computes, at any depth.
+  #
   # A derived field is computed by the database, so anything else is refused at its line: Elixir
   # over a row is a plain def in the module. A def a derived body calls is a query builder, held to
   # the query vocabulary by the build's walk.
   #
-  # TODO(#1853): read a body the way a migration's backfill fn is read: a query only when its
-  # outermost part is a query word or query(...), or it's only a field or a path, and a module
-  # attribute in a query spelled ^@x.
+  # TODO(#1853): require query(...) around a body whose outermost part is an operator or if, and a
+  # module attribute in a query to be spelled ^@x.
 
   alias Hologram.Entity.Derived
   alias Hologram.Query.Expression
@@ -57,6 +60,9 @@ defmodule Hologram.Entity.DerivedExpression do
   ]
 
   @quantifiers [:all, :any, :none]
+
+  # What only a query computes, so a call's arguments don't take it outside one.
+  @query_operators [:<>, :and, :if, :in, :not, :or | @comparison_operators]
 
   # The two-argument functions use Hologram.DB reserves for query words.
   @reserved_names [:average, :inverse, :most_common, :sum]
@@ -100,7 +106,13 @@ defmodule Hologram.Entity.DerivedExpression do
   Hologram.Query. Then it calls that function, at any depth, but inside `query(...)` it's still the
   stage. Any other local call is a query builder, which the module imports or defines.
 
-  Raises Hologram.CompileError, located at the offending node, on anything else: a local binding, a
+  A body whose outermost part is a call to such a function, rather than a stage, is Elixir unless
+  `query(...)` wraps it. Its arguments, and those of the calls in them, take fields, constants, module
+  attributes without a pin and other such calls.
+
+  Raises Hologram.CompileError, located at the offending node, on anything else: a query stage, an
+  operator or `if` in the arguments of such a call (naming `query(...)`, unless the lowering refuses the
+  body inside it too, which is raised instead), a pin there (naming the plain spelling), a local binding, a
   call into Elixir's or Erlang's own modules, an imported one included, a local call to a function
   the module neither defines nor imports, that it both defines and imports, or that an import below
   the declaration brings in, a call the module's function named like a query stage can't take (naming
@@ -135,7 +147,9 @@ defmodule Hologram.Entity.DerivedExpression do
     state = %{
       attribute_values: attribute_values,
       bindings: [],
+      body: body,
       defines?: defines?,
+      elixir_body?: false,
       end_env: end_env,
       env: env,
       field: "derived field #{Macro.to_string(name)} in #{inspect(env.module)}",
@@ -215,6 +229,19 @@ defmodule Hologram.Entity.DerivedExpression do
     :ok
   end
 
+  # Adds what the name of the given call stands for and how to write the query word, unless the refusal
+  # of a call in its arguments says so already.
+  defp add_query_word_hint(error, {name, _meta, args}, taken_by, state) do
+    if String.contains?(error.message, @query_word_hint_start) do
+      error
+    else
+      message =
+        "#{error.message} - #{name}/#{length(args)} is #{taken_by_description(taken_by)}#{@query_word_hint_start}#{name}#{query_remedy(state)}"
+
+      %{error | message: message}
+    end
+  end
+
   # A reserved name another import also brings in can't be called, so the refusal says which
   # import to change. Any other clash reads as the module's own call and is refused there.
   defp ambiguous_module(name, arity, meta, modules, state) do
@@ -254,14 +281,25 @@ defmodule Hologram.Entity.DerivedExpression do
     body_expression(inner, %{state | marked?: marked?})
   end
 
-  # The whole body: a condition, which makes a boolean field, or anything an Elixir position takes.
+  # The whole body: a condition, which makes a boolean field, or anything an Elixir position takes. One
+  # whose outermost part is a function call is Elixir, unless query(...) wraps it.
   defp body_expression({:__block__, _meta, [ast]}, state), do: body_expression(ast, state)
+
+  defp body_expression({:|>, _meta, [left, right]}, state) do
+    left
+    |> Macro.pipe(right, 0)
+    |> body_expression(state)
+  end
 
   defp body_expression(ast, state) do
     if condition?(ast) do
       condition_call(ast, state)
     else
-      elixir_position(ast, :query, state)
+      elixir_body? = not state.marked? and function_call?(ast, state)
+
+      if elixir_body?, do: validate_unmixed!(ast, state)
+
+      elixir_position(ast, :query, %{state | elixir_body?: elixir_body?})
     end
   end
 
@@ -421,6 +459,19 @@ defmodule Hologram.Entity.DerivedExpression do
     ast
     |> unpinned!(state)
     |> elixir_position(where, state)
+  end
+
+  # What the pin holds is read first, so dropping the pin is only told when that is taken.
+  defp elixir_position({:^, _meta, [expr]} = pin, where, %{elixir_body?: true} = state) do
+    elixir_position(expr, where, state)
+
+    spelled = Macro.to_string(expr)
+
+    compile_error!(
+      "#{state.field} pins #{spelled} in the arguments of a function call - outside a query a value is written plain, so drop the pin: #{spelled}",
+      pin,
+      state
+    )
   end
 
   defp elixir_position({:__aliases__, _meta, _segments} = ast, _where, state) do
@@ -613,6 +664,18 @@ defmodule Hologram.Entity.DerivedExpression do
     marker
   end
 
+  # Whether the given outermost part of a body calls a function, so the body is Elixir: one of another
+  # module, or a local one, which a query stage is only when its name is taken.
+  defp function_call?({{:., _dot_meta, [_left, _name]}, _meta, args} = ast, _state)
+       when is_list(args),
+       do: args != [] or Expression.hops(ast) == nil
+
+  defp function_call?({:if, _meta, _args}, _state), do: false
+
+  defp function_call?(ast, state) do
+    if named_like_stage?(ast), do: stage_taken_by(ast, state) != nil, else: local_call?(ast)
+  end
+
   @spec import_below_error!(Macro.t(), map) :: no_return
   defp import_below_error!({name, _meta, args} = ast, state) do
     compile_error!(
@@ -732,6 +795,32 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
+  # How to write a body that has to be a query as a whole, the given calls in it being to functions named
+  # like a query stage.
+  defp marker_remedy(taken_calls, state) do
+    words =
+      taken_calls
+      |> Enum.map(fn {{name, _meta, args}, taken_by} ->
+        function = if taken_by == :definition, do: "", else: "the one "
+
+        "#{name}/#{length(args)} is the query word, not #{function}#{taken_by_description(taken_by)}"
+      end)
+      |> Enum.uniq()
+      |> Enum.join(", and ")
+
+    pins =
+      state.body
+      |> plain_attributes()
+      |> Enum.map_join(", ", &"^@#{&1}")
+
+    Enum.join([
+      "wrap the whole body in query(...)",
+      if(words != "", do: ", where #{words}"),
+      query_remedy(state),
+      if(pins != "", do: ", and pin its module attributes there: #{pins}")
+    ])
+  end
+
   # The right side of in: a list of values and @attributes, or an @attribute holding the list.
   defp membership!(ast, comparison, state) do
     value = membership_value!(ast, ast, comparison, state)
@@ -798,6 +887,11 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp name_of(path), do: path
 
+  defp named_like_stage?({name, _meta, args}) when is_atom(name) and is_list(args),
+    do: {name, length(args)} in @stages
+
+  defp named_like_stage?(_ast), do: false
+
   defp or_alternatives({:or, _meta, [left, right]}),
     do: or_alternatives(left) ++ or_alternatives(right)
 
@@ -859,6 +953,28 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
+  # The names of the module attributes the given code reads without a pin, each once.
+  defp plain_attributes(ast) do
+    {_ast, names} =
+      Macro.prewalk(ast, [], fn
+        {:^, _meta, [_expr]}, names ->
+          {nil, names}
+
+        node, names ->
+          if module_attribute?(node) do
+            {:@, _meta, [{name, _name_meta, _context}]} = node
+
+            {nil, [name | names]}
+          else
+            {node, names}
+          end
+      end)
+
+    names
+    |> Enum.reverse()
+    |> Enum.uniq()
+  end
+
   # A condition in the filter data form, its names the row's: comparisons and memberships joined by
   # and into a list, by or into a disjunction of lists.
   defp predicates({:and, _meta, [left, right]}, state),
@@ -914,6 +1030,40 @@ defmodule Hologram.Entity.DerivedExpression do
       {:error, {:ambiguous, [module | _modules]}} -> module
       {:error, _reason} -> nil
     end
+  end
+
+  defp query_operator?({operator, _meta, args}) when is_list(args),
+    do: operator in @query_operators
+
+  defp query_operator?(_ast), do: false
+
+  # What the given unmarked body holds of a query: its first part only a query computes, or nil, and its
+  # calls to functions named like a query stage, each with what takes the name. Of a stage only the source
+  # is walked, since its other arguments hold the queried row's words.
+  defp query_parts(body, state) do
+    {_body, {query_part, taken_calls}} =
+      Macro.prewalk(body, {nil, []}, fn node, {query_part, taken_calls} ->
+        call = unpiped_call(node)
+
+        cond do
+          query_operator?(call) ->
+            {call, {query_part || call, taken_calls}}
+
+          not named_like_stage?(call) ->
+            {call, {query_part, taken_calls}}
+
+          taken_by = stage_taken_by(call, state) ->
+            {call, {query_part, [{call, taken_by} | taken_calls]}}
+
+          true ->
+            {_stage, _meta, [source | _rest]} = call
+
+            # In a list, since the walk goes on below the node put in place of this one.
+            {[source], {query_part || call, taken_calls}}
+        end
+      end)
+
+    {query_part, Enum.reverse(taken_calls)}
   end
 
   defp query_position({:^, meta, [expr]}, state), do: {:^, meta, [pinned!(expr, state)]}
@@ -998,6 +1148,21 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp query_position(ast, _state), do: ast
 
+  # What a refusal naming query(...) goes on with when the module has a query/1, which the marker can't
+  # stand beside, so wrapping the body needs that renamed too.
+  defp query_remedy(state) do
+    case query_taken_by([], state) do
+      nil ->
+        ""
+
+      :definition ->
+        ", and rename the module's own query/1, which can't stand beside it"
+
+      {:import, module} ->
+        ", and rename query/1 imported from #{inspect(module)}, which can't stand beside it, or leave it out of the import"
+    end
+  end
+
   # What else a call to query/1 with the given meta could mean: the module's own function, or one
   # imported at the field or below it. Nil when there is none.
   defp query_taken_by(meta, state) do
@@ -1079,6 +1244,11 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
+  defp taken_by_description(:definition), do: "the module's own function"
+
+  defp taken_by_description({:import, modules}),
+    do: "imported from #{Enum.map_join(modules, " and ", &inspect/1)}"
+
   # A call to a function named like a query stage. What can't be read as one is most likely written
   # for the stage, so the refusal says what the name stands for and how to write the stage. The source
   # is read before that, since what is refused in it says nothing about this call, and a placeholder
@@ -1092,37 +1262,11 @@ defmodule Hologram.Entity.DerivedExpression do
     {function, call_meta, [lowered_source | lowered_rest]}
   end
 
-  defp taken_stage_call_without_source({name, _meta, args} = ast, taken_by, where, state) do
+  defp taken_stage_call_without_source(ast, taken_by, where, state) do
     local_call(ast, where, state)
   rescue
     error in Hologram.CompileError ->
-      if String.contains?(error.message, @query_word_hint_start) do
-        reraise error, __STACKTRACE__
-      end
-
-      taken =
-        case taken_by do
-          :definition -> "the module's own function"
-          {:import, modules} -> "imported from #{Enum.map_join(modules, " and ", &inspect/1)}"
-        end
-
-      # The marker can't stand beside a query/1 of the module, so following the hint needs that too.
-      query_remedy =
-        case query_taken_by([], state) do
-          nil ->
-            ""
-
-          :definition ->
-            ", and rename the module's own query/1, which can't stand beside it"
-
-          {:import, module} ->
-            ", and rename query/1 imported from #{inspect(module)}, which can't stand beside it, or leave it out of the import"
-        end
-
-      message =
-        "#{error.message} - #{name}/#{length(args)} is #{taken}#{@query_word_hint_start}#{name}#{query_remedy}"
-
-      reraise %{error | message: message}, __STACKTRACE__
+      reraise add_query_word_hint(error, ast, taken_by, state), __STACKTRACE__
   end
 
   # A pinned name a quantifier binds is that row, whose fields read without a pin, and one no
@@ -1197,6 +1341,13 @@ defmodule Hologram.Entity.DerivedExpression do
     do: {form, call_meta, [left | args]}
 
   defp unpiped(ast), do: ast
+
+  # The call the given pipe makes, as unpiped/1 gives it, a right side without parentheses included.
+  defp unpiped_call({:|>, _meta, [left, {name, name_meta, context}]})
+       when is_atom(name) and is_atom(context),
+       do: {name, name_meta, [left]}
+
+  defp unpiped_call(ast), do: unpiped(ast)
 
   # The unquote the given node is, if it's one - row.unquote(name) spells it as a call through the row.
   defp unquote_name({name, _meta, [_expr]}) when name in [:unquote, :unquote_splicing], do: name
@@ -1289,6 +1440,44 @@ defmodule Hologram.Entity.DerivedExpression do
     end
 
     :ok
+  end
+
+  # A body that calls a function holds nothing only a query computes, or it has to be a query as a whole.
+  # It's read as if query(...) wrapped it first, so what the lowering refuses there too is raised instead,
+  # since wrapping wouldn't help. A function named like a query stage isn't called in there, so the refusal
+  # says which those are.
+  defp validate_unmixed!(ast, state) do
+    {query_part, taken_calls} = query_parts(ast, state)
+
+    if query_part do
+      marked_state = %{state | marked?: true}
+
+      Enum.each(taken_calls, fn {call, taken_by} ->
+        validate_word_arguments!(call, taken_by, marked_state)
+      end)
+
+      body_expression(ast, marked_state)
+
+      compile_error!(
+        "#{state.field} mixes a function call with query words, got: #{Macro.to_string(state.body)} - #{marker_remedy(taken_calls, state)}",
+        query_part,
+        state
+      )
+    end
+
+    :ok
+  end
+
+  # What is refused in the arguments of a call to a function named like a query stage, read as that stage's,
+  # is most likely written for the stage, so it's told what the name stands for. A placeholder stands for the
+  # source, since what is refused in it says nothing about this call.
+  defp validate_word_arguments!({name, meta, [_source | rest]} = call, taken_by, state) do
+    elixir_position({name, meta, [nil | rest]}, :query, state)
+
+    :ok
+  rescue
+    error in Hologram.CompileError ->
+      reraise add_query_word_hint(error, call, taken_by, state), __STACKTRACE__
   end
 
   @spec vocabulary_error!(String.t(), Macro.t(), map) :: no_return

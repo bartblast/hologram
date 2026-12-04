@@ -40,6 +40,13 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     }
   end
 
+  # The given code as a refusal spells it.
+  defp formatted(code) do
+    code
+    |> Code.string_to_quoted!()
+    |> Macro.to_string()
+  end
+
   # The module defines every function its body calls but query/1, which can't stand beside
   # query(...), those named like a query stage, which would win over it, and those it imports, which
   # it can't define too, unless told otherwise.
@@ -887,7 +894,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     test "raises on a pinned module attribute outside a stage's arguments without query(...)" do
       for code <- [
             "fn name -> name <> ^@label end",
-            "fn messages -> recent(messages, ^@limit) end"
+            "fn messages -> count(recent(messages, ^@limit)) end"
           ] do
         expected_msg = "lib/my_app/channel.ex:12: #{@field} uses ^ - #{@vocabulary_reason}"
 
@@ -1409,13 +1416,14 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn messages -> messages |> filter(position > 1) |> take(2) |> count() end",
+        lower(
+          "fn messages -> messages |> filter(position > 1) |> take(2) |> count() |> one() end",
           defines?: &(&1 in [count: 1, filter: 2, take: 2])
         )
       end
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn messages -> take(messages, filter(messages, position > 1)) end",
+        lower("fn messages -> one(take(messages, filter(messages, position > 1))) end",
           defines?: &(&1 in [filter: 2, take: 2])
         )
       end
@@ -1435,7 +1443,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "names the function a query stage's name stands for beside another mistake in its arguments" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} holds the condition author_id == ^user where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter"
+        "lib/my_app/channel.ex:12: #{@field} pins user, which is no argument of its function - add it to the head to read the row's field, or drop the pin to read the queried row's: user - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn messages -> filter(messages, author_id == ^user) end",
@@ -1473,6 +1481,13 @@ defmodule Hologram.Entity.DerivedExpressionTest do
           "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter, and #{remedy}"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages -> one(filter(messages, position > 1)) end", opts)
+        end
+
+        expected_mixed_msg =
+          "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: filter(messages, position > 1) - wrap the whole body in query(...), where filter/2 is the query word, not the module's own function, and #{remedy}"
+
+        assert_error Hologram.CompileError, expected_mixed_msg, fn ->
           lower("fn messages -> filter(messages, position > 1) end", opts)
         end
       end
@@ -1588,6 +1603,234 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         lower("fn messages -> take(messages, 2) end", env: importing_env, end_env: importing_env)
 
       assert builder_call?
+    end
+
+    test "reads a body that is a query builder call as Elixir" do
+      field = "Derived.field(MyApp.Channel, "
+
+      for {body, expected} <- [
+            {"recent(messages, @limit)", "recent(#{field}[:messages]), 3)"},
+            {"messages |> recent(@limit)", "recent(#{field}[:messages]), 3)"},
+            {"(messages |> recent(@limit))", "recent(#{field}[:messages]), 3)"},
+            {"recent(channel.messages, score)",
+             "recent(#{field}[:channel, :messages]), #{field}[:score]))"},
+            {"recent(messages, :new, \"a\", 1, -1, nil, true)",
+             "recent(#{field}[:messages]), :new, \"a\", 1, -1, nil, true)"},
+            {"messages |> latest(@limit) |> recent()", "recent(latest(#{field}[:messages]), 3))"},
+            {"MyApp.Queries.recent(messages |> latest(), @limit)",
+             "MyApp.Queries.recent(latest(#{field}[:messages])), 3)"},
+            {"recent(MyApp.Queries.latest(messages, @limit))",
+             "recent(MyApp.Queries.latest(#{field}[:messages]), 3))"}
+          ] do
+        {_names, lowered_body, builder_call?} =
+          lower("fn messages, channel, score -> #{body} end", attribute_values: %{limit: 3})
+
+        assert emitted(lowered_body) == expected
+        assert builder_call?
+      end
+    end
+
+    test "raises on a pin in the arguments of a query builder the body is a call to" do
+      for {body, spelled} <- [
+            {"recent(messages, ^@limit)", "@limit"},
+            {"messages |> MyApp.Queries.recent(^@limit)", "@limit"},
+            {"recent(latest(messages, ^channel.limit))", "channel.limit"},
+            {"recent(messages, ^3)", "3"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} pins #{spelled} in the arguments of a function call - outside a query a value is written plain, so drop the pin: #{spelled}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages, channel -> #{body} end")
+        end
+      end
+    end
+
+    test "offers the query word for a pin given to the module's function named like a query stage" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} pins @limit in the arguments of a function call - outside a query a value is written plain, so drop the pin: @limit - take/2 is the module's own function here, so wrap the whole body in query(...) for the query word take"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> take(messages, ^@limit) end", defines?: &(&1 == {:take, 2}))
+      end
+    end
+
+    test "raises on a query word, an operator or if in the arguments of a query builder the body is a call to" do
+      for body <- [
+            "recent(sort(messages, created_at))",
+            "recent(sort(messages, desc: created_at))",
+            "recent(take(messages, ^@limit))",
+            "recent(messages, ^@limit, sort(messages, created_at))",
+            "messages |> filter(pinned == true) |> recent()",
+            "recent(latest(count(messages)))",
+            "MyApp.Queries.recent(count(messages))",
+            "recent(messages, name <> \"!\")",
+            "recent(messages, if(score > 1, do: 1, else: 2))"
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: #{formatted(body)} - wrap the whole body in query(...)"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages, name, score -> #{body} end")
+        end
+
+        {_names, _body, builder_call?} =
+          lower("fn messages, name, score -> query(#{body}) end")
+
+        assert builder_call?
+      end
+    end
+
+    test "names the module attributes to pin when a query builder's arguments hold query words" do
+      for {body, marked_body, pins} <- [
+            {"recent(sort(messages, created_at), @limit)",
+             "recent(sort(messages, created_at), ^@limit)", "^@limit"},
+            {"messages |> take(^@count) |> recent(@limit, @label, @limit)",
+             "messages |> take(^@count) |> recent(^@limit, ^@label, ^@limit)",
+             "^@limit, ^@label"},
+            {"recent(messages, name <> @label)", "recent(messages, name <> ^@label)", "^@label"},
+            {"recent(messages, if(score > @limit, do: 1))",
+             "recent(messages, if(score > ^@limit, do: 1))", "^@limit"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: #{formatted(body)} - wrap the whole body in query(...), and pin its module attributes there: #{pins}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages, name, score -> #{body} end")
+        end
+
+        {_names, _body, builder_call?} =
+          lower("fn messages, name, score -> query(#{marked_body}) end")
+
+        assert builder_call?
+      end
+    end
+
+    test "raises what a body mixing a query builder call with query words is refused for inside query(...) too" do
+      for {body, reason} <- [
+            {"recent(sort(messages, created_at), String.upcase(name))",
+             "calls String.upcase/1 - #{@vocabulary_reason}"},
+            {"recent(name <> String.upcase(name))",
+             "calls String.upcase/1 - #{@vocabulary_reason}"},
+            {"recent(messages, score > 1)",
+             "holds the condition score > 1 where a value goes - a condition stands as the whole body or as the condition of if"},
+            {"recent(messages, ^(name <> \"!\"))",
+             "pins name <> \"!\" - a pin here takes an @attribute or a literal"},
+            {"recent(messages, ^String.upcase(name))",
+             "calls String.upcase/1 - #{@vocabulary_reason}"},
+            {"recent(messages, not score)", "calls not/1 - #{@vocabulary_reason}"}
+          ] do
+        expected_msg = "lib/my_app/channel.ex:12: #{@field} #{reason}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages, name, score -> #{body} end")
+        end
+      end
+    end
+
+    test "raises at its line on a query word in a multi-line query builder call" do
+      expected_msg =
+        ~r/^lib\/my_app\/channel\.ex:14: .+ mixes a function call with query words, got: /
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("""
+        fn messages ->
+          messages
+          |> sort(created_at)
+          |> recent()
+        end
+        """)
+      end
+    end
+
+    test "says which functions named like a query stage query(...) would read as the word" do
+      for {body, opts, note} <- [
+            {"take(sort(messages, created_at), 2)", [defines?: &(&1 == {:take, 2})],
+             "take/2 is the query word, not the module's own function"},
+            {"messages |> count |> recent(sort(messages, created_at))",
+             [defines?: &(&1 in [count: 1, recent: 2])],
+             "count/1 is the query word, not the module's own function"},
+            {"filter(messages, pinned == true)", [defines?: &(&1 == {:filter, 2})],
+             "filter/2 is the query word, not the module's own function"},
+            {"take(sort(messages, created_at), 2)",
+             [env: %{env() | functions: [{Module3, [take: 2]}]}],
+             "take/2 is the query word, not the one imported from #{inspect(Module3)}"},
+            {"messages |> take(2) |> take(3) |> recent(sort(messages, created_at)) |> count()",
+             [defines?: &(&1 in [count: 1, recent: 2, take: 2])],
+             "count/1 is the query word, not the module's own function, and take/2 is the query word, not the module's own function"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: #{body} - wrap the whole body in query(...), where #{note}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages -> #{body} end", opts)
+        end
+      end
+    end
+
+    test "raises on a function that is no query builder called with query words" do
+      for {body, opts, spelled} <- [
+            {"latest(sort(messages, created_at))", [defines?: fn _function -> false end],
+             "latest/1"},
+            {"String.upcase(sort(messages, created_at))", [], "String.upcase/1"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} calls #{spelled} - #{@vocabulary_reason}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages -> #{body} end", opts)
+        end
+      end
+    end
+
+    test "raises on a function the module both defines and imports in a body mixed with query words" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls take/2, which the module both defines and imports from #{inspect(Module3)} - rename the function or leave it out of the import"
+
+      for body <- [
+            "recent(take(messages, 2), sort(messages, created_at))",
+            "recent(sort(messages, created_at), take(messages, 2))"
+          ] do
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages -> #{body} end",
+            defines?: &(&1 in [recent: 2, take: 2]),
+            env: %{env() | functions: [{Module3, [take: 2]}]}
+          )
+        end
+      end
+    end
+
+    test "offers the query word for a mistake in the arguments of an imported function named like a query stage" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} pins user, which is no argument of its function - add it to the head to read the row's field, or drop the pin to read the queried row's: user - filter/2 is imported from #{inspect(Module3)} here, so wrap the whole body in query(...) for the query word filter"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> filter(messages, author_id == ^user) end",
+          env: %{env() | functions: [{Module3, [filter: 2]}]}
+        )
+      end
+    end
+
+    test "offers no query word for what another call of a body mixed with query words is refused for" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls String.upcase/1 - #{@vocabulary_reason}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower(
+          "fn messages, name -> recent(filter(messages, pinned == true), String.upcase(name)) end",
+          defines?: &(&1 in [filter: 2, recent: 2])
+        )
+      end
+    end
+
+    test "keeps reading a query builder call below a query stage as part of a query" do
+      {_names, body, builder_call?} =
+        lower("fn messages -> messages |> sort(created_at) |> recent() |> take(1) end")
+
+      assert builder_call?
+
+      assert emitted(body) ==
+               "Hologram.Query.take(recent(Hologram.Query.sort(Derived.field(MyApp.Channel, [:messages]), created_at)), 1)"
     end
   end
 
