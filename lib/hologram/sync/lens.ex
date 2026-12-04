@@ -1596,6 +1596,7 @@ defmodule Hologram.Sync.Lens do
 
   # The tab's names of the current values of an enum attribute, in the order the current model declares
   # them. A value that goes out as an older one has no name of its own, and one new since has none.
+  # A name can be `false`, which a plain match in the comprehension would filter out.
   defp declared_order(lens, entity_type, attribute) do
     {_name, :enum, opts} = List.keyfind!(entity_type.__attributes__(), attribute, 0)
 
@@ -1605,7 +1606,7 @@ defmodule Hologram.Sync.Lens do
       |> merged_values(attribute)
 
     for value <- Keyword.fetch!(opts, :values) -- merged,
-        old_value = old_enum_value(lens, entity_type, attribute, value),
+        old_value <- [old_enum_value(lens, entity_type, attribute, value)],
         old_value != @new,
         do: old_value
   end

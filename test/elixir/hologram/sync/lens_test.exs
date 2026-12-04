@@ -2065,6 +2065,13 @@ defmodule Hologram.Sync.LensTest do
       assert order_of_priority(ops, [:low, :top]) == [low: [:low], top: [:high]]
     end
 
+    test "has a value the tab calls false" do
+      ops = [enum_op(:rename_enum_value, attribute: :priority, from: false, to: :medium)]
+
+      assert order_of_priority(ops, [:low, false, :high]) ==
+               [{:low, [:low]}, {false, [:medium]}, {:high, [:high]}]
+    end
+
     test "has a value that goes out as an older one with that one" do
       ops = [
         enum_op(:add_enum_value,
