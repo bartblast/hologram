@@ -198,8 +198,8 @@ defmodule Hologram.Sync.Lens.RelatedTest do
 
       lens = lens([{:kind, :string, @top_kind}, {:tag_count, :integer, @tag_count}])
 
-      assert given_one(lens, trip) == {:ok, %{kind: "box", tag_count: 2}, %{kind: 7}}
-      assert given_one(lens, empty_trip) == {:ok, %{kind: nil, tag_count: 0}, %{}}
+      assert given_one(lens, trip) === {:ok, %{kind: "box", tag_count: 2}, %{kind: 7}}
+      assert given_one(lens, empty_trip) === {:ok, %{kind: nil, tag_count: 0}, %{}}
     end
 
     test "reads a row of the same type, also one asked for itself" do
@@ -323,7 +323,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
 
       lens = lens([{:kind, :string, @top_kind}, {:tag_count, :integer, @tag_count}])
 
-      assert given_one(lens, trip) == {:ok, %{kind: "bag", tag_count: 1}, %{kind: 3}}
+      assert given_one(lens, trip) === {:ok, %{kind: "bag", tag_count: 1}, %{kind: 3}}
     end
 
     test "gives the only link of a to-one turned into a to-many, with no revision" do
