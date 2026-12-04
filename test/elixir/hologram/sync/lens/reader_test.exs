@@ -251,10 +251,10 @@ defmodule Hologram.Sync.Lens.ReaderTest do
     test "counts the servable rows" do
       create_players([:guest, :staff, :guest, :guest])
 
-      assert read_query(count(Player)) == 3
+      assert read_query(count(Player)) === 3
 
       filtered = filter(Player, score < 3)
-      assert read_query(count(filtered)) == 1
+      assert read_query(count(filtered)) === 1
     end
 
     test "counts within bounds" do
@@ -267,17 +267,17 @@ defmodule Hologram.Sync.Lens.ReaderTest do
           |> take(^take)
           |> count()
 
-        assert read_query(bounded) == expected
+        assert read_query(bounded) === expected
       end
 
       skipped = skip(Player, 1)
-      assert read_query(count(skipped)) == 2
+      assert read_query(count(skipped)) === 2
     end
 
     test "counts a type with no such rows in one run" do
       create_players([:guest, :staff])
 
-      assert read_counted(count(Player), %{Member => %{number: @number}}) == {2, 1}
+      assert read_counted(count(Player), %{Member => %{number: @number}}) === {2, 1}
     end
   end
 
@@ -406,8 +406,8 @@ defmodule Hologram.Sync.Lens.ReaderTest do
       assert names.(nil) == ["a", "d"]
       assert names.(user.id) == ["a", "c"]
 
-      assert read_as(count(Trip), nil) == 2
-      assert read_as(count(Trip), user.id) == 3
+      assert read_as(count(Trip), nil) === 2
+      assert read_as(count(Trip), user.id) === 3
     end
   end
 end
