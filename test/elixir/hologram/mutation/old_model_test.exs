@@ -6174,6 +6174,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert run(envelope([last, back]), server()) == confirmed(%{})
     assert stored_stop(%{id: made["id"]}).city == "Hamar"
     assert stored_stop(stop) == stop
+    assert stored_visit(visit).stop_id == stop.id
   end
 
   test "leaves out an old update's moved value when its row was pointed elsewhere after it" do
