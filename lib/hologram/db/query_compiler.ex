@@ -116,7 +116,8 @@ defmodule Hologram.DB.QueryCompiler do
   inequality matches missing values (`!=` widens with `OR IS NULL` on optional
   attributes), membership lists may hold nil (compiled into the `IS [NOT] NULL`
   branch alongside the stripped array), and negated membership without nil matches
-  missing values. Ordering comparisons match actual values only. No param slot binds
+  missing values. An empty list, which no app query holds, compiles to `FALSE` for membership and
+  `TRUE` for negated membership. Ordering comparisons match actual values only. No param slot binds
   nil - a nil compiles to its `IS [NOT] NULL` form instead.
 
   A comparison between two attributes of the row binds no slot. Equality compiles to
@@ -840,6 +841,13 @@ defmodule Hologram.DB.QueryCompiler do
 
     {null_inclusive(condition_sql, subject_sql, column), new_params}
   end
+
+  # The subject isn't rendered, since it could bind slots the statement would then not refer to.
+  defp compared_condition({_name, :in, []}, _scope, reversed_params),
+    do: {"FALSE", reversed_params}
+
+  defp compared_condition({_name, :not_in, []}, _scope, reversed_params),
+    do: {"TRUE", reversed_params}
 
   defp compared_condition({name, :in, values}, scope, reversed_params) do
     {subject_sql, column, params_after_subject} = subject_sql(scope, name, reversed_params)
@@ -2578,6 +2586,9 @@ defmodule Hologram.DB.QueryCompiler do
   # there; descending says NULLS LAST only for a field that can be nil, since PostgreSQL serves an
   # ORDER BY from an index only when their NULL placements match, even on a NOT NULL column, and the
   # plain DESC lets the primary key and the other indexes serve a required field.
+  #
+  # A ranked entry orders an enum attribute by the place its value has in the given lists of values,
+  # so the values of one list tie, and a value in none of them has no place and goes with nil.
   defp order_clause(%{sort: []}, _scope, reversed_params), do: {"", reversed_params}
 
   defp order_clause(%{sort: entries}, scope, reversed_params) do
@@ -2599,13 +2610,21 @@ defmodule Hologram.DB.QueryCompiler do
   # Whether the named field a sort orders by can be nil, by the entity's mapping: an attribute's or
   # a reference's column says, a string's sort key companion included, which follows its
   # attribute's column rather than its own nullable one since it's written with the value, and a
-  # derived field, which has no column, can always be nil.
-  @spec nullable_order_key?(map, atom) :: boolean
+  # derived field, which has no column, can always be nil, as can the place a ranked entry gives.
+  @spec nullable_order_key?(map, atom | Query.ranked()) :: boolean
+  def nullable_order_key?(_entity_mapping, {:ranked, _name, _ranks}), do: true
+
   def nullable_order_key?(entity_mapping, name) do
     case name_column(entity_mapping, name) do
       nil -> true
       column -> column.null
     end
+  end
+
+  defp order_keys_sql(scope, {:ranked, name, ranks}, reversed_params) do
+    column = fetch_column!(scope.entity_mapping, name)
+
+    {[rank_sql(column_sql(scope, column), ranks)], reversed_params}
   end
 
   defp order_keys_sql(scope, name, reversed_params) do
@@ -2664,6 +2683,14 @@ defmodule Hologram.DB.QueryCompiler do
     end)
   end
 
+  defp labels_sql(values) do
+    Enum.map_join(values, ", ", fn value ->
+      label = Codec.encode_enum_value(value)
+
+      "'#{String.replace(label, "'", "''")}'"
+    end)
+  end
+
   # The scope of the row the given number of levels out, its columns qualified, since the current
   # row's unqualified ones are the innermost table's.
   defp outer_scope(scope, levels) do
@@ -2679,14 +2706,7 @@ defmodule Hologram.DB.QueryCompiler do
   # A computed enum orders by its label's position among the declared labels, since no enum type in
   # the database holds a derived field's labels. Every other value orders by itself.
   defp position_sql(sql, %{source: :derived, type: :enum, values: values}) do
-    labels_sql =
-      Enum.map_join(values, ", ", fn value ->
-        label = Codec.encode_enum_value(value)
-
-        "'#{String.replace(label, "'", "''")}'"
-      end)
-
-    "array_position(ARRAY[#{labels_sql}], #{sql})"
+    "array_position(ARRAY[#{labels_sql(values)}], #{sql})"
   end
 
   defp position_sql(sql, _column), do: sql
@@ -2729,6 +2749,20 @@ defmodule Hologram.DB.QueryCompiler do
 
       {target_type, membership.(quoted_alias, quoted_join), new_params}
     end
+  end
+
+  # The place of an enum value in the given lists of values, in order - NULL for one in none of
+  # them. An empty list takes a place no value has.
+  defp rank_sql(value_sql, ranks) do
+    branches_sql =
+      ranks
+      |> Enum.with_index(1)
+      |> Enum.map_join(" ", fn
+        {[], rank} -> "WHEN FALSE THEN #{rank}"
+        {values, rank} -> "WHEN #{value_sql} IN (#{labels_sql(values)}) THEN #{rank}"
+      end)
+
+    "CASE #{branches_sql} END"
   end
 
   # A string's sort key - its companion column, read through the path when the string is a related
