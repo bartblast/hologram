@@ -159,6 +159,23 @@ defmodule Hologram.MigrationTest do
       end
     end
 
+    test "refuses a date or a time holding a bitstring that isn't a binary" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :due_at, :datetime, default: due_at()
+      end
+
+      defp due_at, do: %{~U[2026-01-01 00:00:00Z] | zone_abbr: <<1::1>>}
+      """
+
+      error = catch_error(compile_migration("20260813091522000", body))
+
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 5} = error
+
+      assert error.message =~
+               "an op holds a value that can't be stored in the database - can't encode <<1::size(1)>>"
+    end
+
     test "takes an op holding a string with a NUL" do
       body = ~S"""
       update_entity_type MyApp.Task do

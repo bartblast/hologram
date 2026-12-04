@@ -1916,6 +1916,11 @@ defmodule Hologram.Migration do
   defp validate_storable_value!(%module{calendar: Calendar.ISO} = value)
        when module in [Date, DateTime, NaiveDateTime, Time] do
     module.to_iso8601(value)
+
+    # The ISO text leaves out some fields, like the zone's abbreviation.
+    value
+    |> Map.to_list()
+    |> validate_storable_value!()
   end
 
   defp validate_storable_value!(map) when is_map(map) do
