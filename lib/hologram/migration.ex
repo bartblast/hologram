@@ -347,7 +347,8 @@ defmodule Hologram.Migration do
   The value is of the type the member had before the op, and reads what the row has after it. So an
   attribute it needs is added above the delete, and the deleted member itself can't be read. It reads
   no `server_only` attribute, and none stands in for one, since no client is sent it. An added enum
-  value takes a value the enum already has. On `modify_attribute` and `modify_relationship` it goes
+  value takes no expression, only a value the enum has at that point, so one the file deletes is
+  deleted below the add. On `modify_attribute` and `modify_relationship` it goes
   beside a change of an attribute's type, `optional: true` on a required member, or a to-one turned
   into a to-many of the same entity type.
 
