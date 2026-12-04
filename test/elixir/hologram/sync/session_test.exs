@@ -6315,8 +6315,8 @@ defmodule Hologram.Sync.SessionTest do
           {name, type, opts, term} = member
           op = %{entity: RelatedTrip, line: 3, name: name}
           add = Map.merge(op, %{op: :add_attribute, opts: opts, type: type})
-          delete_opts = [old_clients_get: %Value{term: term}]
-          delete = Map.merge(op, %{op: :delete_attribute, opts: delete_opts})
+          value = if is_struct(term, Value), do: term, else: %Value{term: term}
+          delete = Map.merge(op, %{op: :delete_attribute, opts: [old_clients_get: value]})
 
           {Model.fold_op(model, add), [delete | deletes]}
         end)
@@ -6808,20 +6808,33 @@ defmodule Hologram.Sync.SessionTest do
       assert flush_deltas() == []
     end
 
-    test "sends nothing read from a log that changed since the batch" do
-      {_trip, place} = create_trip()
-      log = :atomics.new(1, [])
+    # The function a migration's fn value would be hoisted to. It runs in the session, once the related
+    # rows are read.
+    defmodule LogSwap do
+      @spec run(String.t()) :: String.t()
+      def run(name) do
+        if name == "swap", do: Process.put(__MODULE__, true)
+
+        name
+      end
+
+      @spec swapped? :: boolean
+      def swapped?, do: Process.get(__MODULE__, false)
+    end
+
+    test "sends nothing read from a log that changed while it was read" do
+      {trip, _place} = create_trip()
+      swap = %Value{args: [:name], term: {:function, LogSwap, :run, [:name]}}
 
       session =
-        start_reading_session!([city_member()],
-          read_log_id: fn -> if :atomics.get(log, 1) == 0, do: @log_id, else: @other_log_id end
+        start_reading_session!([city_member(), {:label, :string, [], swap}],
+          read_log_id: fn -> if LogSwap.swapped?(), do: @other_log_id, else: @log_id end
         )
 
       await_fill()
       ref = Process.monitor(session)
-      :atomics.put(log, 1, 1)
 
-      route([update_related(place, city: "Bern")])
+      route([update_related(trip, name: "swap")])
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
       refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
@@ -6854,7 +6867,14 @@ defmodule Hologram.Sync.SessionTest do
     test "fills nothing through a lens of a model no longer running" do
       Process.flag(:trap_exit, true)
 
+      test_pid = self()
       trip = %{RelatedTrip.new() | tags: [RelatedTag.new()]}
+
+      read_fill = fn _type, _actor_user_id, _replica_id, _synced_types ->
+        send(test_pid, :fill_read)
+
+        {[trip], nil}
+      end
 
       {:ok, session} =
         Session.start_link(
@@ -6865,7 +6885,7 @@ defmodule Hologram.Sync.SessionTest do
           policy_hash: @policy_hash,
           read_applied_seq: fn _replica_id -> nil end,
           read_edge: fn -> {at_seq(0), @log_id} end,
-          read_fill: fn _type, _actor_user_id, _replica_id, _synced_types -> {[trip], nil} end,
+          read_fill: read_fill,
           read_final: fn -> 0 end,
           read_log_id: fn -> @log_id end,
           rebuild_seq: 0,
@@ -6874,6 +6894,7 @@ defmodule Hologram.Sync.SessionTest do
         )
 
       assert_receive {:EXIT, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received :fill_read
     end
 
     # Reading a trip's tags asks what they're given, before anything is told.
