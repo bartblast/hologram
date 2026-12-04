@@ -4355,6 +4355,75 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.left_out == %{}
   end
 
+  test "copies an enum value to the row made for an old update as the row's own enum calls it now" do
+    grade = fn entity_type ->
+      %{
+        add(:grade, :enum, values: [:low, :mid, :high, :top], optional: true)
+        | entity: entity_type
+      }
+    end
+
+    change = fn kind, entity_type, opts ->
+      Map.merge(%{op: kind, entity: entity_type, attribute: :grade}, opts)
+    end
+
+    moved = [
+      grade.(Task),
+      grade.(Label),
+      add_place([optional: true], street: {:name, [:stage]}, grade: {:name, [:grade]}),
+      change.(:rename_enum_value, Label, %{from: :low, to: :poor}),
+      change.(:rename_enum_value, Task, %{from: :mid, to: :fair}),
+      change.(:delete_enum_value, Label, %{value: :high}),
+      change.(:add_enum_value, Task, %{value: :new, opts: []}),
+      change.(:add_enum_value, Label, %{value: :new, opts: []}),
+      change.(:add_enum_value, Task, %{value: :odd, opts: []})
+    ]
+
+    again = fn entity_type ->
+      [
+        change.(:delete_enum_value, entity_type, %{value: :high}),
+        change.(:add_enum_value, entity_type, %{value: :high, opts: []})
+      ]
+    end
+
+    unshared = Enum.take(moved, 3) ++ Enum.take(moved, -1)
+
+    made_grade = fn grade, moved ->
+      writes = [create(%{"grade" => grade}), update(%{"stage" => "Side"})]
+
+      assert {:ok, %{"writes" => [_task, made, _update]}, _info} =
+               translate_moved(writes, [delete_moved_stage()], moved)
+
+      assert %{"op" => "create", "data" => %{"street" => "Side"} = data} = made
+
+      data["grade"]
+    end
+
+    assert Enum.map(["low", "fair", "high", "top", "new", "odd", nil], &made_grade.(&1, moved)) ==
+             ["poor", "mid", nil, "top", "new", nil, nil]
+
+    for entity_type <- [Task, Label] do
+      assert made_grade.("high", Enum.take(moved, 3) ++ again.(entity_type)) == "high"
+    end
+
+    # One the row can't hold is told of as left out.
+    writes = [create(%{}), update(%{"grade" => "odd", "stage" => "Side"})]
+    ops = [delete_moved_stage(), delete_given(:delete_attribute, :grade, [:place, :grade])]
+
+    assert {:ok, %{"writes" => [_task, %{"data" => %{"grade" => nil}}, _update]}, info} =
+             translate_moved(writes, ops, unshared)
+
+    assert info.left_out == %{"1" => %{"grade" => "odd"}}
+
+    # A field server-only now is none a write may name, with a nil either.
+    hide = [delete_moved_stage(), modify_label(:grade, server_only: true)]
+
+    assert {:ok, %{"writes" => [_task, %{"data" => made}, _update]}, _info} =
+             translate_moved(writes, hide, unshared)
+
+    assert made == %{"street" => "Side"}
+  end
+
   test "moves no old update's value by a create backfill that only made rows for nils" do
     add_place = %{
       op: :add_relationship,

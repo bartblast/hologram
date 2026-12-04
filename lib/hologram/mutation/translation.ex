@@ -1555,8 +1555,8 @@ defmodule Hologram.Mutation.Translation do
     start = %{given: MapSet.new(), read: MapSet.new(), values: %{}, walked: walked}
 
     made =
-      Enum.reduce(created.columns, start, fn %{fill: fill, given: given?}, acc ->
-        case Fill.value(fill, entry, context) do
+      Enum.reduce(created.columns, start, fn %{fill: fill, given: given?} = column, acc ->
+        case column_value(column, entry, context) do
           {:ok, value, fields, hidden?} ->
             held = held_by(walked, write, fill, fields, context)
             withheld? = withheld_fill?(fill, context)
@@ -1566,7 +1566,11 @@ defmodule Hologram.Mutation.Translation do
             |> Map.update!(:walked, &put_shared_reads(&1, write, {made_key, fill}, context))
 
           _unreadable when op == "update" ->
-            %{acc | values: Map.put(acc.values, fill.field, nil)}
+            %{
+              acc
+              | values: Map.put(acc.values, fill.field, nil),
+                walked: put_filled(acc.walked, made_key, fill.field)
+            }
 
           failed ->
             %{
@@ -1581,6 +1585,17 @@ defmodule Hologram.Mutation.Translation do
       not created.optional or true in made.given -> {made.values, made.read, made.walked}
       :unreadable in made.given -> :unreadable
       true -> :none
+    end
+  end
+
+  # An enum value the column has no label for is as good as unread, so the write's field isn't held by the row.
+  defp column_value(%{fill: fill, labels: labels}, entry, context) do
+    case Fill.value(fill, entry, context) do
+      {:ok, value, fields, hidden?} when is_map_key(labels, value) ->
+        if label = labels[value], do: {:ok, label, fields, hidden?}, else: :unreadable
+
+      result ->
+        result
     end
   end
 

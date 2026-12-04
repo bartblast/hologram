@@ -647,8 +647,54 @@ defmodule Hologram.Mutation.Translation.Moved do
             member: name
         }
 
-        [%{column | fill: fill}]
+        [%{column | fill: fill, labels: later_labels(column.fill, entity_type, steps)}]
     end
+  end
+
+  # What the values of an enum a column is copied from are called in the column after the given steps, by
+  # what they're called in the enum then. The two can rename, delete and add values each on its own.
+  defp later_labels(
+         %{backfill: {:computed, {:name, [read], {:enum, _owner, _name, _values}}}} = fill,
+         entity_type,
+         [{_op, model, _post_model, _chunk_model} | _later] = steps
+       ) do
+    source = {entity_type, :attribute, read}
+    target = {fill.entity, :attribute, fill.member}
+
+    with {source_values, later_source_values} <- values_around(source, model, steps),
+         {_target_values, later_target_values} <- values_around(target, model, steps) do
+      copied =
+        Map.new(source_values, &{later_label(&1, source, steps), later_label(&1, target, steps)})
+
+      # One added since goes by its own name, on either side, unless that's what another is called now.
+      kept = Map.delete(copied, nil)
+      added = later_target_values -- Map.values(kept)
+
+      Map.new(later_source_values, fn value ->
+        label = copied[value] || Enum.find(added, &(&1 == value))
+
+        {Codec.encode_enum_value(value), label && Codec.encode_enum_value(label)}
+      end)
+    else
+      nil -> %{}
+    end
+  end
+
+  defp later_labels(_fill, _entity_type, _steps), do: %{}
+
+  # The values the enum has in the given model and after the steps, or nil when it's gone or retyped.
+  defp values_around(member, model, steps) do
+    {_op, _pre_model, later_model, _chunk_model} = List.last(steps)
+
+    with later when later != nil <- follow_all(member, steps),
+         values when values != nil <- enum_values(model, member),
+         do: {values, enum_values(later_model, later)}
+  end
+
+  defp later_label(value, member, steps) do
+    {value, _member} = Enum.reduce(steps, {value, member}, &follow_value/2)
+
+    value
   end
 
   defp later_backfill(
@@ -674,12 +720,8 @@ defmodule Hologram.Mutation.Translation.Moved do
          %{backfill: {:computed, {:value, value, _type}}} = fill,
          _entity_type,
          steps
-       ) do
-    {value, _member} =
-      Enum.reduce(steps, {value, {fill.entity, fill.kind, fill.member}}, &follow_value/2)
-
-    {:constant, value}
-  end
+       ),
+       do: {:constant, later_label(value, {fill.entity, fill.kind, fill.member}, steps)}
 
   defp later_backfill(_fill, _entity_type, _steps), do: {:constant, nil}
 

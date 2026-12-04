@@ -71,9 +71,10 @@ defmodule Hologram.Mutation.Translation.Fill do
 
   # What a create backfill makes: a row of the target for each row whose reference it fills, given the
   # columns, each a fill of one of the target's members that reads the row the reference is on. An
-  # optional reference makes none where no given column has a value.
+  # optional reference makes none where no given column has a value. The labels of a column are what
+  # the enum values read for it are called there, nil for one it doesn't have. One with no label stays as read.
   @type created :: %{
-          columns: list(%{fill: t, given: boolean}),
+          columns: list(%{fill: t, given: boolean, labels: %{String.t() => String.t() | nil}}),
           optional: boolean,
           reference: t,
           target: module
@@ -167,7 +168,8 @@ defmodule Hologram.Mutation.Translation.Fill do
         required: opts[:optional] != true,
         type: type
       },
-      given: given
+      given: given,
+      labels: %{}
     }
   end
 
