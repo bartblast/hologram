@@ -3338,6 +3338,47 @@ defmodule Hologram.Mutation.TranslationTest do
              {:rejected, 0, :unfillable}
   end
 
+  test "leaves the reference of rows naming each other to a later write setting it when the update would beat it" do
+    place = %{
+      op: :add_relationship,
+      entity: Task,
+      name: :place,
+      opts: [optional: true, unique: true],
+      type: Label
+    }
+
+    tighten =
+      :place
+      |> modify_relationship(
+        optional: false,
+        backfill: computed({:create, [street: {:name, [:stage]}, task_id: {:name, [:id]}]})
+      )
+      |> Map.put(:line, 1)
+
+    model = place_model([place, add_label_relationship(:task, optional: true)])
+    steps = steps([tighten, modify_relationship(:place, optional: true)], model)
+
+    writes = fn stamp ->
+      [create(%{"stage" => "Main"}), %{update(%{"place_id" => "7"}) | "stamp" => stamp}]
+    end
+
+    for stamp <- [5, 6] do
+      assert {:ok, %{"writes" => [task, made, later]}, _info} =
+               translate(batch(writes.(stamp)), steps)
+
+      assert task == create(%{"stage" => "Main"})
+      assert %{"street" => "Main", "task_id" => "1"} = made["data"]
+      assert later["data"] == %{"place_id" => "7"}
+    end
+
+    # One with a higher stamp wins anyway, and the writes before it can need the reference.
+    assert {:ok, %{"writes" => [_task, made, set, _later]}, _info} =
+             translate(batch(writes.(7)), steps)
+
+    assert %{"data" => data, "id" => "1", "stamp" => 6} = set
+    assert data == %{"place_id" => made["id"]}
+  end
+
   test "makes the row of an old create whose to-one a create backfill filled when it was made required" do
     optional = %{
       op: :add_relationship,

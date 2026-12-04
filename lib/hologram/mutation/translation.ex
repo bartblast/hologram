@@ -1790,9 +1790,9 @@ defmodule Hologram.Mutation.Translation do
   defp order_creates(creates, {ordered, updates}, walked, types) do
     case Enum.find(creates, &(references_among(&1, creates, walked, types) == [])) do
       nil ->
-        {creates, update, walked} = break_cycle(creates, walked, types)
+        {creates, added, walked} = break_cycle(creates, walked, types)
 
-        order_creates(creates, {ordered, update ++ updates}, walked, types)
+        order_creates(creates, {ordered, added ++ updates}, walked, types)
 
       write ->
         order_creates(List.delete(creates, write), {[write | ordered], updates}, walked, types)
@@ -1811,7 +1811,8 @@ defmodule Hologram.Mutation.Translation do
   defp references_among(_malformed, _creates, _walked, _types), do: []
 
   # Each create left names another one left, so one is made without its reference, set by an update once
-  # the row it names is there. With every reference required, no client could make the rows either.
+  # the row it names is there, or by a later write of the batch the update would beat. With every reference
+  # required, no client could make the rows either.
   defp break_cycle(creates, walked, types) do
     optional =
       for write <- Enum.reverse(creates),
@@ -1821,14 +1822,34 @@ defmodule Hologram.Mutation.Translation do
     case optional do
       [{write, field} | _others] ->
         {created, update} = split_create(write, [field], [field])
+        updates = if left_to_later?(walked, write, field), do: [], else: [update]
 
-        {replace(creates, write, created), [update], walked}
+        {replace(creates, write, created), updates, walked}
 
       [] ->
         [{_entry, key} | others] = creates
 
         {others, [], refuse_unfillable(walked, key)}
     end
+  end
+
+  # Whether a later write of the created row sets the given field too, and would lose to an update setting
+  # it right after the create.
+  defp left_to_later?(walked, {entry, key}, field) do
+    update_stamp = next_stamp(entry["stamp"])
+
+    life =
+      walked
+      |> batch_rows()
+      |> BatchRows.of_write(type_label(entry), entry["id"], key)
+
+    Enum.any?(life.changes, fn
+      {%{"data" => %{^field => _value}} = change, change_key, _unreadable} ->
+        change_key != key and change["stamp"] <= update_stamp
+
+      _other_fields ->
+        false
+    end)
   end
 
   # The given create without the given fields, and an update setting those of them to set. The update is
