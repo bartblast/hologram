@@ -1027,8 +1027,8 @@ defmodule Hologram.DB.SchemaReconciler do
   # per-row tree descent on a table every entity write appends to. A btree here would put
   # its rightmost page in the path of every write in the system to serve a read nothing does yet.
   #
-  # No foreign key ties a model_digest to the model table: checking one locks the model's row, the
-  # same row for every write of the fleet.
+  # No foreign key ties a data_model_digest to the model table: checking one locks the model's row,
+  # the same row for every write of the fleet.
   #
   # A unique index on the constant true keeps its table at one row, since every row has the same
   # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
@@ -1070,7 +1070,7 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE TABLE "#{system_schema}"."migration" (
         "version" text NOT NULL,
         "applied_at" timestamptz NOT NULL,
-        "model_digest" text NOT NULL,
+        "data_model_digest" text NOT NULL,
         "ops" jsonb NOT NULL,
         "source" text,
         "hologram_version" text NOT NULL,
@@ -1109,7 +1109,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "entity_id" uuid NOT NULL,
         "data" jsonb,
         "tx" xid8 NOT NULL DEFAULT pg_current_xact_id(),
-        "model_digest" text NOT NULL,
+        "data_model_digest" text NOT NULL,
         "mutation_ref" jsonb,
         "revisions" jsonb,
         "old" jsonb,
@@ -1164,7 +1164,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "seq" bigint NOT NULL,
         "batch_id" uuid NOT NULL UNIQUE,
         "actor_id" uuid,
-        "model_digest" text NOT NULL,
+        "data_model_digest" text NOT NULL,
         "result" jsonb,
         "envelope" jsonb,
         "answered_at" timestamptz NOT NULL DEFAULT now(),

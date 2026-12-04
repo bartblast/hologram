@@ -168,7 +168,7 @@ defmodule Hologram.Migration.ApplyTest do
       model: model,
       scratch: scratch
     } do
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       route(scratch, fn ->
         assert run(chain, model, @context) == :ok
@@ -177,7 +177,7 @@ defmodule Hologram.Migration.ApplyTest do
 
         assert run(chain, model, %{@next_context | hologram_version: "0.6.0"}) == :ok
 
-        assert ModelHistory.fetch_model(model_digest) ==
+        assert ModelHistory.fetch_model(data_model_digest) ==
                  {:ok, %{hologram_version: "0.6.0", model: model}}
       end)
     end
@@ -201,7 +201,7 @@ defmodule Hologram.Migration.ApplyTest do
 
       unique_chain = Enum.concat(chain, [unique])
       unique_model = Enum.reduce(unique_chain, Model.empty(), &Model.fold(&2, &1.ops))
-      unique_model_digest = Model.digest(unique_model)
+      unique_data_model_digest = Model.digest(unique_model)
 
       route(scratch, fn ->
         assert run(unique_chain, unique_model, @context) == :ok
@@ -212,7 +212,7 @@ defmodule Hologram.Migration.ApplyTest do
         assert run(unique_chain, unique_model, @next_context) == :ok
 
         assert unique_index()
-        assert {:ok, _fetched} = ModelHistory.fetch_model(unique_model_digest)
+        assert {:ok, _fetched} = ModelHistory.fetch_model(unique_data_model_digest)
       end)
     end
 

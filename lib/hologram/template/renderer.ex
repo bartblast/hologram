@@ -640,8 +640,8 @@ defmodule Hologram.Template.Renderer do
   #
   # Nor is it read for a tab of another model, which the given function answers: the row is spelled
   # the way the current model names it, and that tab reads the old names, which only its sync
-  # translates to. Asked in here, since the current model's digest raises while a live reload holds
-  # the data model.
+  # translates to. Asked in here, since the current data model's digest raises while a live reload
+  # holds the data model.
   @doc false
   @spec try_session_user_rows(Server.identity_id() | nil, (-> boolean)) ::
           {map | nil, String.t() | nil}

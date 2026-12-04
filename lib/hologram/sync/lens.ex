@@ -27,7 +27,7 @@ defmodule Hologram.Sync.Lens do
   alias Hologram.Migration.History
   alias Hologram.Migration.Value
 
-  # `model_digest` is the digest of the running model the lens translates from, set by
+  # `data_model_digest` is the digest of the running data model the lens translates from, set by
   # `for_digest/1` for the stream starting a session with it, and the session before everything it
   # sends, to check that model still runs.
   #
@@ -35,13 +35,13 @@ defmodule Hologram.Sync.Lens do
   # the names the model has at each step of the walk. It stands apart from `types`, since an order
   # translates no name: points sharing a digest share the order too, so it has no say in whether
   # they agree (see `for_digest/3`).
-  defstruct global_roles: %{}, model_digest: nil, reordered: %{}, resolved: nil, types: %{}
+  defstruct data_model_digest: nil, global_roles: %{}, reordered: %{}, resolved: nil, types: %{}
 
   @type old(name) :: name | :"$new"
 
   @type t :: %__MODULE__{
+          data_model_digest: String.t() | nil,
           global_roles: %{module => old(module)},
-          model_digest: String.t() | nil,
           reordered: %{module => MapSet.t(atom)},
           resolved: resolved | nil,
           types: %{module => type_entry}
@@ -148,12 +148,12 @@ defmodule Hologram.Sync.Lens do
   database fails, which raises.
   """
   @spec for_digest(String.t()) :: {:ok, t} | :error
-  def for_digest(model_digest) do
+  def for_digest(data_model_digest) do
     current_digest = Model.digest()
     entity_types = Model.entity_types()
 
     with {:ok, history} <- History.read(current_digest),
-         {:ok, versions} <- History.positions(history, model_digest) do
+         {:ok, versions} <- History.positions(history, data_model_digest) do
       agreed(versions, &cached_lens(current_digest, &1, history, entity_types))
     end
   end
@@ -182,12 +182,12 @@ defmodule Hologram.Sync.Lens do
   the same translation, from the latest. A tab says only its digest, and the points can mean
   different things by the same names: two attributes swapped through a temporary name leave a
   model of the same digest whose values sit under each other's names. A rename and back translates
-  as nothing did. A tab greeting with the running model's own digest is never asked about here,
+  as nothing did. A tab greeting with the running data model's own digest is never asked about here,
   and is served as current even when an earlier point shares that digest.
   """
   @spec for_digest(String.t(), history, list(module)) :: {:ok, t} | :error
-  def for_digest(model_digest, history, entity_types) do
-    with {:ok, versions} <- History.positions(history, model_digest) do
+  def for_digest(data_model_digest, history, entity_types) do
+    with {:ok, versions} <- History.positions(history, data_model_digest) do
       agreed(versions, &lens_at(&1, history, entity_types))
     end
   end
@@ -816,7 +816,7 @@ defmodule Hologram.Sync.Lens do
   defp cached_lens(current_digest, version, history, entity_types) do
     History.cached({__MODULE__, :lens, current_digest, version}, current_digest, fn ->
       case lens_at(version, history, entity_types) do
-        {:ok, lens} -> {:keep, {:ok, %{lens | model_digest: current_digest}}}
+        {:ok, lens} -> {:keep, {:ok, %{lens | data_model_digest: current_digest}}}
         :error -> {:keep, :error}
       end
     end)

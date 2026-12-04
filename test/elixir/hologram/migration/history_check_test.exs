@@ -57,8 +57,8 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     %{
       applied_at: ~U[2026-08-13 09:30:00.000000Z],
+      data_model_digest: "abc123",
       hologram_version: hologram_version,
-      model_digest: "abc123",
       ops: ops,
       source: migration.source,
       version: migration.version

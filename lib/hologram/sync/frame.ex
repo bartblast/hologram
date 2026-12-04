@@ -114,12 +114,12 @@ defmodule Hologram.Sync.Frame do
   (see `Hologram.Sync.Cursor`): the rest is the server's business, so its shape can change without
   the protocol changing.
 
-  The model digest is stamped once for the frame rather than once per delta, and it is the digest
-  of the model the server runs. Every value in the frame was read from the rows as they stand, so a
-  frame's deltas are always of one model - the server's, or, for a client built against an older
-  one, that client's, translated through its lens (see `Hologram.Sync.Lens`). Such a client tells
-  from the digest that the server runs another model than its own, and loads its next page afresh
-  rather than running the new build's page code over its own runtime and store.
+  The data model digest is stamped once for the frame rather than once per delta, and it is the
+  digest of the data model the server runs. Every value in the frame was read from the rows as they
+  stand, so a frame's deltas are always of one model - the server's, or, for a client built against
+  an older one, that client's, translated through its lens (see `Hologram.Sync.Lens`). Such a client
+  tells from the digest that the server runs another model than its own, and loads its next page
+  afresh rather than running the new build's page code over its own runtime and store.
 
   The deltas travel grouped op -> type, with the payload alone as the delta: a whole row for a
   put (its id is one of its attributes), the changed attributes plus the id for a patch or an
@@ -169,9 +169,9 @@ defmodule Hologram.Sync.Frame do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
+      data_model_digest: Model.digest(),
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
-      model_digest: Model.digest(),
       protocol_version: @protocol_version,
       sync_tokens_digest: sync_tokens_digest
     }
@@ -228,8 +228,8 @@ defmodule Hologram.Sync.Frame do
       |> scope_payload()
       |> Map.merge(%{
         cursor: cursor,
+        data_model_digest: Model.digest(),
         final_seq: Codec.encode_wire(final_seq, :integer),
-        model_digest: Model.digest(),
         protocol_version: @protocol_version,
         sync_tokens_digest: sync_tokens_digest
       })

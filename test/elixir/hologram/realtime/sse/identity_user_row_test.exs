@@ -87,7 +87,7 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
     send(self(), {:identity_changed, "session-1", user.id, "1.tag"})
 
     {:cont, updated_conn, _session_id, _user_id, nil} =
-      "/?model_digest=#{Model.digest()}&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
+      "/?data_model_digest=#{Model.digest()}&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
       |> prepared_conn()
       |> process_message("session-1", nil)
 
@@ -169,7 +169,7 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
 
     {:cont, updated_conn, _session_id, _user_id, nil} =
       FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
-        "/?model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
+        "/?data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
         |> prepared_conn()
         |> process_message("session-1", nil)
       end)

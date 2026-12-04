@@ -36,16 +36,16 @@ defmodule Hologram.DB.ModelHistoryTest do
       assert fetch_migrations() == [
                %{
                  applied_at: ~U[2026-08-13 09:30:00.000000Z],
+                 data_model_digest: Model.digest(Model.empty()),
                  hologram_version: "0.5.0",
-                 model_digest: Model.digest(Model.empty()),
                  ops: ops,
                  source: nil,
                  version: "20260813091522"
                },
                %{
                  applied_at: ~U[2026-08-13 14:30:00.000000Z],
+                 data_model_digest: Model.digest(model()),
                  hologram_version: "0.6.0",
-                 model_digest: Model.digest(model()),
                  ops: [],
                  source: "later",
                  version: "20260813142237"
@@ -104,13 +104,13 @@ defmodule Hologram.DB.ModelHistoryTest do
     test "returns the recorded model with the Hologram version that shaped it" do
       record_model(model(), "0.5.0")
 
-      model_digest = Model.digest(model())
+      data_model_digest = Model.digest(model())
 
       assert {:ok, %{hologram_version: "0.5.0", model: read_model} = fetched} =
-               fetch_model(model_digest)
+               fetch_model(data_model_digest)
 
       assert fetched == %{hologram_version: "0.5.0", model: model()}
-      assert Model.digest(read_model) == model_digest
+      assert Model.digest(read_model) == data_model_digest
     end
 
     test "returns a model naming modules that don't exist" do
@@ -156,37 +156,37 @@ defmodule Hologram.DB.ModelHistoryTest do
 
   describe "record_model/3" do
     test "records the model under the given digest, with the time" do
-      model_digest = Model.digest(model())
+      data_model_digest = Model.digest(model())
 
-      assert record_model(model_digest, model(), "0.5.0") == :ok
+      assert record_model(data_model_digest, model(), "0.5.0") == :ok
 
-      assert [["0.5.0", %DateTime{}]] = rows(model_digest)
+      assert [["0.5.0", %DateTime{}]] = rows(data_model_digest)
     end
 
     test "leaves a recorded digest as it is" do
-      model_digest = Model.digest(model())
+      data_model_digest = Model.digest(model())
 
-      record_model(model_digest, model(), "0.5.0")
-      recorded = rows(model_digest)
+      record_model(data_model_digest, model(), "0.5.0")
+      recorded = rows(data_model_digest)
 
-      assert record_model(model_digest, model(), "0.6.0") == :ok
+      assert record_model(data_model_digest, model(), "0.6.0") == :ok
 
-      assert rows(model_digest) == recorded
-      assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(model_digest)
+      assert rows(data_model_digest) == recorded
+      assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(data_model_digest)
     end
 
     test "rolls back with the caller's transaction" do
-      model_digest = Model.digest(model())
+      data_model_digest = Model.digest(model())
 
       assert {:error, :undo} =
                Connection.transaction(fn ->
-                 record_model(model_digest, model(), "0.5.0")
-                 assert {:ok, _fetched} = fetch_model(model_digest)
+                 record_model(data_model_digest, model(), "0.5.0")
+                 assert {:ok, _fetched} = fetch_model(data_model_digest)
 
                  Connection.rollback(:undo)
                end)
 
-      assert fetch_model(model_digest) == :error
+      assert fetch_model(data_model_digest) == :error
     end
   end
 end

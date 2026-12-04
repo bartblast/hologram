@@ -171,16 +171,16 @@ defmodule Hologram.Migration.ExtractTest do
   defp log do
     {:ok, %{rows: rows}} =
       Connection.query(
-        ~s|SELECT "seq", "op", "type", "entity_id", "data", "old", "revisions", "model_digest", | <>
+        ~s|SELECT "seq", "op", "type", "entity_id", "data", "old", "revisions", "data_model_digest", | <>
           ~s|"actor_id", "mutation_ref" FROM "hologram_system"."oplog" ORDER BY "seq"|
       )
 
-    for [seq, op, type, entity_id, data, old, revisions, model_digest, actor_id, ref] <- rows do
+    for [seq, op, type, entity_id, data, old, revisions, data_model_digest, actor_id, ref] <- rows do
       %{
         actor_id: actor_id,
         data: data,
+        data_model_digest: data_model_digest,
         entity_id: entity_id,
-        model_digest: model_digest,
         mutation_ref: ref,
         old: old,
         op: op,
@@ -1040,8 +1040,8 @@ defmodule Hologram.Migration.ExtractTest do
                      "street" => "Main",
                      "updated_at" => json_moment(moment)
                    },
+                   data_model_digest: digest,
                    entity_id: address_id,
-                   model_digest: digest,
                    mutation_ref: nil,
                    old: nil,
                    op: "create",
@@ -1055,8 +1055,8 @@ defmodule Hologram.Migration.ExtractTest do
                      "address_id" => id_text(address_id),
                      "server_updated_at" => json_moment(moment)
                    },
+                   data_model_digest: digest,
                    entity_id: trip_id,
-                   model_digest: digest,
                    mutation_ref: nil,
                    old: %{"address_id" => nil},
                    op: "update",
@@ -1236,7 +1236,7 @@ defmodule Hologram.Migration.ExtractTest do
         assert update.data["stay_id"] == id_text(place_id)
         assert update.old == %{"stay_id" => nil}
 
-        assert Enum.uniq([create.model_digest, update.model_digest]) == [
+        assert Enum.uniq([create.data_model_digest, update.data_model_digest]) == [
                  post_digest(context, ops)
                ]
       end)
@@ -1331,7 +1331,7 @@ defmodule Hologram.Migration.ExtractTest do
         assert %{actor_id: nil, mutation_ref: nil, old: nil, revisions: nil} =
                  pair = Enum.find(logged, &(&1.entity_id == trip_id))
 
-        assert pair.model_digest == post_digest(context, ops)
+        assert pair.data_model_digest == post_digest(context, ops)
 
         creates = entries("create", "MyApp.User")
         assert length(creates) == 1201
@@ -1789,7 +1789,7 @@ defmodule Hologram.Migration.ExtractTest do
         digests =
           Enum.map([second_model, second_model, third_model, third_model], &Model.digest/1)
 
-        assert Enum.map(log(), & &1.model_digest) == digests
+        assert Enum.map(log(), & &1.data_model_digest) == digests
       end)
     end
   end

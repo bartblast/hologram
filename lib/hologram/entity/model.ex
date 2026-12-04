@@ -56,7 +56,7 @@ defmodule Hologram.Entity.Model do
   """
   @spec current() :: %{atom => any}
   def current do
-    {_model_digest, model} = identified()
+    {_data_model_digest, model} = identified()
 
     model
   end
@@ -75,13 +75,13 @@ defmodule Hologram.Entity.Model do
   """
   @spec digest() :: String.t()
   def digest do
-    {model_digest, _model} = identified()
+    {data_model_digest, _model} = identified()
 
-    model_digest
+    data_model_digest
   end
 
   @doc """
-  Returns the digest identifying the given model term - a lowercase hex string of the truncated
+  Returns the digest identifying the given data model term - a lowercase hex string of the truncated
   SHA-256 of the term's deterministic external representation.
 
   Terms describing the same model share a digest, across builds and machines - the term is

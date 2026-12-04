@@ -346,33 +346,33 @@ defmodule Hologram.Migrator do
 
   @doc """
   Records the given migration as applied at the given time by the given Hologram version, under
-  the digest of the given model, the one it produces, in the caller's transaction. The model is
+  the digest of the given data model, the one it produces, in the caller's transaction. The model is
   recorded with it (see `Hologram.DB.ModelHistory`).
 
   The row keeps the migration's ops, and the text of its file when the migration carries it, so what
   ran here stays readable after the file is edited or removed.
 
-  The digest is of the model as it stands at that point in the history rather than of the
+  The digest is of the data model as it stands at that point in the history rather than of the
   current one, so each row pairs a position in the chain with the model shape reached there -
   which is what lets a row written under an older model be traced back to the migration that
   produced it.
   """
   @spec record_applied(%{atom => any}, DateTime.t(), String.t(), %{atom => any}) :: :ok
   def record_applied(migration, timestamp, hologram_version, post_model) do
-    model_digest = Model.digest(post_model)
+    data_model_digest = Model.digest(post_model)
 
-    ModelHistory.record_model(model_digest, post_model, hologram_version)
+    ModelHistory.record_model(data_model_digest, post_model, hologram_version)
 
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."migration"
-      ("version", "applied_at", "model_digest", "ops", "source", "hologram_version")
+      ("version", "applied_at", "data_model_digest", "ops", "source", "hologram_version")
     VALUES ($1, $2, $3, $4::text::jsonb, $5, $6)
     """
 
     params = [
       migration.version,
       timestamp,
-      model_digest,
+      data_model_digest,
       TermCodec.encode(migration.ops),
       Map.get(migration, :source),
       hologram_version

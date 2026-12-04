@@ -47,10 +47,10 @@ defmodule Hologram.Migration.HistoryTest do
   defp fold(files), do: Enum.reduce(files, Model.empty(), &Model.fold(&2, &1))
 
   describe "steps_since/2" do
-    test "answers the running model's digest as current" do
+    test "answers the running data model's digest as current" do
       history = history()
 
-      assert steps_since(history.model_digest, history) == :current
+      assert steps_since(history.data_model_digest, history) == :current
     end
 
     test "answers a digest naming no point as unknown" do

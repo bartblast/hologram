@@ -719,9 +719,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["actor_id", "uuid", false],
                ["authority", "text", true],
                ["data", "jsonb", false],
+               ["data_model_digest", "text", true],
                ["entity_id", "uuid", true],
                ["inserted_at", "timestamp with time zone", true],
-               ["model_digest", "text", true],
                ["mutation_ref", "jsonb", false],
                ["old", "jsonb", false],
                ["op", "text", true],
@@ -781,8 +781,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["actor_id", "uuid", false],
                ["answered_at", "timestamp with time zone", true],
                ["batch_id", "uuid", true],
+               ["data_model_digest", "text", true],
                ["envelope", "jsonb", false],
-               ["model_digest", "text", true],
                ["replica_id", "text", true],
                ["result", "jsonb", false],
                ["seq", "bigint", true]
@@ -826,7 +826,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert create_system_tables() == :ok
 
       insert = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_digest", "authority")
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data_model_digest", "authority")
       VALUES ('create', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
              ('delete', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
       """
@@ -1224,14 +1224,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     test "records the model the context carries, with the context's Hologram version" do
       model = Model.from_modules([Module1])
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       [Module1]
       |> reconcile_context()
       |> Map.put(:model, model)
       |> reconcile()
 
-      assert ModelHistory.fetch_model(model_digest) ==
+      assert ModelHistory.fetch_model(data_model_digest) ==
                {:ok, %{hologram_version: "0.5.0", model: model}}
 
       assert recorded_model_count() == 1
@@ -1242,7 +1242,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       reconcile(context)
 
       model = Model.from_modules([Module1])
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       result =
         context
@@ -1250,7 +1250,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         |> reconcile()
 
       assert result.ops == []
-      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(model_digest)
+      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(data_model_digest)
     end
 
     test "records nothing more on a run with the model recorded already" do

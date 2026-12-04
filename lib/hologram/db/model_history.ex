@@ -2,8 +2,9 @@ defmodule Hologram.DB.ModelHistory do
   @moduledoc false
 
   # The data models the database has had: one row per model, under the digest the rows written by it
-  # carry as their model_digest, holding the term that digest was made from. A row is never updated
-  # or deleted, so what a digest stands for stays readable after the code that declared it is gone.
+  # carry as their data_model_digest, holding the term that digest was made from. A row is never
+  # updated or deleted, so what a digest stands for stays readable after the code that declared it
+  # is gone.
   #
   # And the migrations that took it from one model to the next, as they were when they ran (see
   # `Hologram.Migrator.record_applied/4`).
@@ -16,7 +17,7 @@ defmodule Hologram.DB.ModelHistory do
   @doc """
   Returns the migrations recorded as applied, ordered by version, each with its ops, the text of its
   file - nil when the migration carried none (see `Hologram.Migration`) - the Hologram version that
-  shaped the ops, the time it was applied and the digest of the model it produced.
+  shaped the ops, the time it was applied and the digest of the data model it produced.
 
   The ops are in the shape that version gave them, and a later one may shape ops differently. A regex
   in an op comes back as the tuple `Hologram.DB.TermCodec` keeps one as. No module an op names has to
@@ -25,26 +26,26 @@ defmodule Hologram.DB.ModelHistory do
   @spec fetch_migrations() ::
           list(%{
             applied_at: DateTime.t(),
+            data_model_digest: String.t(),
             hologram_version: String.t(),
-            model_digest: String.t(),
             ops: list(%{atom => any}),
             source: String.t() | nil,
             version: String.t()
           })
   def fetch_migrations do
     statement = """
-    SELECT "version", "applied_at", "hologram_version", "model_digest", "ops"::text, "source"
+    SELECT "version", "applied_at", "data_model_digest", "hologram_version", "ops"::text, "source"
     FROM "#{Mapper.system_schema()}"."migration"
     ORDER BY "version"
     """
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version, applied_at, hologram_version, model_digest, json, source] ->
+    Enum.map(rows, fn [version, applied_at, data_model_digest, hologram_version, json, source] ->
       %{
         applied_at: applied_at,
+        data_model_digest: data_model_digest,
         hologram_version: hologram_version,
-        model_digest: model_digest,
         ops: TermCodec.decode(json),
         source: source,
         version: version

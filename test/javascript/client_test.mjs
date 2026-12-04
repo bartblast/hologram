@@ -122,8 +122,8 @@ describe("Client", () => {
       it("names the identity the tab follows and its model", () => {
         Hologram.dataLayer = {
           commandIdentity: () => ({
+            dataModelDigest: "model-1",
             identityTag: "1.tag-1",
-            modelDigest: "model-1",
           }),
         };
 
@@ -132,7 +132,7 @@ describe("Client", () => {
         const expected = Type.map([
           [Type.atom("identity_tag"), Type.bitstring("1.tag-1")],
           [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
-          [Type.atom("model_digest"), Type.bitstring("model-1")],
+          [Type.atom("data_model_digest"), Type.bitstring("model-1")],
           [Type.atom("module"), module],
           [Type.atom("name"), name],
           [Type.atom("params"), params],
@@ -1684,8 +1684,8 @@ describe("Client", () => {
         describe("when the reply names none", () => {
           beforeEach(() => {
             Hologram.dataLayer.commandIdentity = () => ({
+              dataModelDigest: "model-1",
               identityTag: "1.tag-1",
-              modelDigest: "model-1",
             });
           });
 
@@ -1709,8 +1709,8 @@ describe("Client", () => {
                 IdentityTracker.observe("2.tag-2");
 
                 Hologram.dataLayer.commandIdentity = () => ({
+                  dataModelDigest: "model-1",
                   identityTag: "2.tag-2",
-                  modelDigest: "model-1",
                 });
               }
 

@@ -185,7 +185,7 @@ defmodule Hologram.MigratorTest do
              ]
     end
 
-    test "records each file under the digest of the model that file produces" do
+    test "records each file under the digest of the data model that file produces" do
       create =
         migration("20260813091522", [
           %{op: :create_entity, entity: MyApp.Task, line: 3},
@@ -217,7 +217,7 @@ defmodule Hologram.MigratorTest do
       apply_pending([create, add], Model.empty(), @context)
 
       statement =
-        ~s(SELECT "model_digest" FROM "hologram_system"."migration" ORDER BY "version")
+        ~s(SELECT "data_model_digest" FROM "hologram_system"."migration" ORDER BY "version")
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
@@ -1487,15 +1487,15 @@ defmodule Hologram.MigratorTest do
         |> Map.put(:source, "the file's text")
 
       post_model = Model.fold(Model.empty(), migration.ops)
-      model_digest = Model.digest(post_model)
+      data_model_digest = Model.digest(post_model)
 
       assert record_applied(migration, @context.timestamp, "0.6.0", post_model) == :ok
 
       assert ModelHistory.fetch_migrations() == [
                %{
                  applied_at: @context.timestamp,
+                 data_model_digest: data_model_digest,
                  hologram_version: "0.6.0",
-                 model_digest: model_digest,
                  ops: migration.ops,
                  source: "the file's text",
                  version: "20260813091522"
@@ -1503,7 +1503,7 @@ defmodule Hologram.MigratorTest do
              ]
 
       assert recorded_models() == %{
-               model_digest => %{hologram_version: "0.6.0", model: post_model}
+               data_model_digest => %{hologram_version: "0.6.0", model: post_model}
              }
     end
 

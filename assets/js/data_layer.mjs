@@ -343,15 +343,15 @@ export default class DataLayer {
   }
 
   // What a command tells the server of this tab: the tag of the identity it follows and the digest
-  // of its model. The reply names the identity the session is left with when that's another one
-  // (see followReplyIdentity), and brings the user's row when the model is the server's. Null while
-  // the tab follows no identity.
+  // of its data model. The reply names the identity the session is left with when that's another
+  // one (see followReplyIdentity), and brings the user's row when the model is the server's. Null
+  // while the tab follows no identity.
   static commandIdentity() {
     return SyncStream.followedTag === null
       ? null
       : {
+          dataModelDigest: globalThis.Hologram.sync.dataModelDigest,
           identityTag: SyncStream.followedTag,
-          modelDigest: globalThis.Hologram.sync.modelDigest,
         };
   }
 

@@ -105,10 +105,10 @@ defmodule Hologram.Mutation do
       # Checked before anything is parsed: a client built against another model has its batch
       # rewritten into this model's names first, rather than tripping over a field name its model
       # no longer has.
-      not is_binary(raw["model_digest"]) ->
-        {:invalid, "model_digest must be a string"}
+      not is_binary(raw["data_model_digest"]) ->
+        {:invalid, "data_model_digest must be a string"}
 
-      raw["model_digest"] != Model.digest() ->
+      raw["data_model_digest"] != Model.digest() ->
         put_sync_tokens_digest(translate_and_apply(raw, server_struct, clock_allowance_ms))
 
       true ->
@@ -230,7 +230,7 @@ defmodule Hologram.Mutation do
         envelope.seq,
         envelope.batch_id,
         record_actor_id,
-        envelope.model_digest
+        envelope.data_model_digest
       )
 
       result =
@@ -700,7 +700,7 @@ defmodule Hologram.Mutation do
         batch.seq,
         batch.batch_id,
         actor_id,
-        batch.model_digest,
+        batch.data_model_digest,
         raw,
         answer
       )
@@ -804,7 +804,7 @@ defmodule Hologram.Mutation do
   defp old_kept(kept, _translation) when kept == %{}, do: %{}
 
   defp old_kept(kept, %{translated: %{"writes" => writes}} = translation) do
-    case Lens.for_digest(translation.raw["model_digest"]) do
+    case Lens.for_digest(translation.raw["data_model_digest"]) do
       {:ok, lens} ->
         Enum.reduce(kept, %{}, &put_old_kept(&1, &2, lens, writes, translation.info.positions))
 
@@ -1021,7 +1021,7 @@ defmodule Hologram.Mutation do
   end
 
   defp replayed_answer(result, batch, raw, actor_id) do
-    if Map.has_key?(result, "$translation") or raw["model_digest"] != Model.digest() do
+    if Map.has_key?(result, "$translation") or raw["data_model_digest"] != Model.digest() do
       replay(result, raw, actor_id)
     else
       current_answer(result, Map.get(batch, :writes, []), actor_id)
@@ -1036,9 +1036,9 @@ defmodule Hologram.Mutation do
 
   defp recorded_result(%{"status" => "confirmed"} = result, translation) do
     stored = %{
+      "data_model_digest" => Model.digest(),
       "filled" => translation.info.filled,
       "holds" => translation.info.holds,
-      "model_digest" => Model.digest(),
       "names" => translation.info.names,
       "positions" => translation.info.positions
     }
@@ -1138,7 +1138,8 @@ defmodule Hologram.Mutation do
           positions: positions
         }
 
-        case recorded["model_digest"] == Model.digest() && retranslate(raw, positions, actor_id) do
+        case recorded["data_model_digest"] == Model.digest() &&
+               retranslate(raw, positions, actor_id) do
           {translated, writes} ->
             answer
             |> current_answer(writes, actor_id)
@@ -1195,7 +1196,7 @@ defmodule Hologram.Mutation do
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same.
   defp retranslate(raw, positions, actor_id) do
-    with {:ok, steps} <- History.steps_since(raw["model_digest"]),
+    with {:ok, steps} <- History.steps_since(raw["data_model_digest"]),
          {:ok, translated, %{positions: ^positions}} <-
            Translation.translate(raw, steps, actor_id),
          {:ok, envelope} <- Envelope.parse(translated) do
@@ -1277,7 +1278,7 @@ defmodule Hologram.Mutation do
   end
 
   defp translate_new(raw, server_struct, clock_allowance_ms) do
-    case History.steps_since(raw["model_digest"]) do
+    case History.steps_since(raw["data_model_digest"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 
