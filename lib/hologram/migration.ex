@@ -64,13 +64,14 @@ defmodule Hologram.Migration do
   designation elsewhere. Requiring the line rather than deleting the grants silently keeps
   the destruction in the file, where a reviewer sees it.
 
-  An op's options are the ones its declaration takes, with one addition: `backfill:`, what
-  the rows that predate the change receive. `add_attribute` and `add_relationship` (to-one)
-  take it, and so do `modify_attribute` and `modify_relationship` (to-one) turning an
-  optional member required with no type change, which fill only the rows holding nil. It is
-  a one-time transition value rather than a declaration, so it never enters the model and
-  never needs repeating in a later file - once applied, the column reads as though it had
-  always been declared that way.
+  An op's options are the ones its declaration takes, with two additions:
+  `old_clients_get:`, described at the end, and `backfill:`, what the rows that predate the
+  change receive. `add_attribute` and `add_relationship` (to-one) take it, and so do
+  `modify_attribute` and `modify_relationship` (to-one) turning an optional member required
+  with no type change, which fill only the rows holding nil. It is a one-time transition
+  value rather than a declaration, so it never enters the model and never needs repeating in
+  a later file - once applied, the column reads as though it had always been declared that
+  way.
 
   A backfill is a constant, or an expression computed from each row:
 
@@ -179,8 +180,8 @@ defmodule Hologram.Migration do
       modify_entity Offgrid.Trip do
         add_relationship :address, Offgrid.Address, backfill: create(street: street, city: city)
 
-        delete_attribute :street
-        delete_attribute :city
+        delete_attribute :street, old_clients_get: address.street
+        delete_attribute :city, old_clients_get: address.city
       end
 
   Each key is an attribute or a to-one of the target. Each value is a constant or an expression read
@@ -215,10 +216,17 @@ defmodule Hologram.Migration do
   Giving a value that's never nil makes a row every time, like the `id` in `trip_id: id` below.
 
   The rows made are new ones, as if server code with no signed-in user ran `DB.create!` for each.
-  Each has its own id, serial and field revisions, and its times are when the migration ran. None of
-  it is copied from the row moved. They get no role grants, and no access rule is asked. The row
-  that points at each keeps its `updated_at`, while its `server_updated_at`, its serial and the
-  reference's revision are new. A tab open on the older code has to reload.
+  Each has its own id and serial, and its times are when the migration ran. None of it is copied from
+  the row moved, other than when each value last changed, see below. They get no role grants, and no
+  access rule is asked. The row that points at each keeps its `updated_at`, while its
+  `server_updated_at` and its serial are new. So is the revision of a reference that was there before.
+  One the op adds has the row's `created_at`, other than where every given value is nil and no row is
+  made. There it has the newest of the values' times, counted as for any other backfill, see below.
+
+  A tab open on the older code keeps working, with what `old_clients_get:` says in place of the
+  attributes moved, as in the deletes of `street` and `city` above. A row it creates
+  gets a row of the target too, made from the values it sends, where the rules above make one and the
+  create rule of the target allows the user to make it.
 
   The log gets an entry for each row made and one for each row that points at it, holding what the
   file leaves. An entity type or a link the file drops again gets none, and a link it widens to a
@@ -244,8 +252,16 @@ defmodule Hologram.Migration do
           backfill: create(street: street, city: city, trip_id: id)
 
         delete_relationship :tmp_address
-        delete_attribute :street
-        delete_attribute :city
+
+        delete_attribute :street,
+          old_clients_get: fn id ->
+            Offgrid.Address |> filter(trip_id == ^id) |> most_common(street)
+          end
+
+        delete_attribute :city,
+          old_clients_get: fn id ->
+            Offgrid.Address |> filter(trip_id == ^id) |> most_common(city)
+          end
       end
 
   Moving the attributes back reads them through the to-one, above the deletes:
@@ -279,8 +295,21 @@ defmodule Hologram.Migration do
   goes below it. Types are strict: the expression's type must be the member's. A required
   member an expression leaves nil refuses with the count of rows, the filled values are
   checked against the member's declared rules, and a `default:` never fills what a backfill
-  left nil. A fill leaves `updated_at`, `server_updated_at` and the rows' revisions alone, other
-  than what a `create` writes.
+  left nil. A fill leaves `updated_at` and `server_updated_at` alone, other than what a `create`
+  writes.
+
+  A filled value keeps the time its field last changed, which is the row's `created_at` when nothing
+  changed it since. So of two edits of a field made before the migration the newer one wins, also when
+  the older one arrives after it. A value made from several fields has the newest of their times. Only
+  the row's own fields and references count, so `address.city` has the time of `address`, and a
+  constant, `count(users)` or `updated_at` counts as unchanged since the row was created. That way the
+  fill alone doesn't make the row look changed to a delete made before the migration and arriving after
+  it. A backfill that's only a `most_common` over the rows pointing at this one has the newest of their
+  times. A member that only has its nils filled keeps the time it had.
+
+  In a row a `create` makes, the fields a path leads to count too, and a constant, a `count`, a
+  `most_common` over a to-many and a value made from `updated_at` count as changed when the migration
+  ran.
 
   A string default that fills rows as an attribute turns required, or fills a row a `create` makes,
   is refused when it's longer than a unique key holding it is sure to carry. This holds even where
@@ -291,6 +320,40 @@ defmodule Hologram.Migration do
   needs one of these: a `backfill:`, a `default:` on the declaration (not for a unique
   attribute, which can't declare one), or making the attribute optional. Without any of them
   the apply refuses, naming the table and how many rows would have been left without a value.
+
+  Tabs opened before a deploy still run the code of the older model. `old_clients_get:` is the value
+  those old clients get where the model no longer has the one they know, worked out from the row as
+  it is now:
+
+      add_enum_value :status, :in_review, old_clients_get: :in_progress
+      delete_attribute :title, old_clients_get: area <> ": " <> name
+      delete_attribute :archived_at, old_clients_get: nil
+      delete_relationship :owner, old_clients_get: creator
+      delete_relationship :tags, old_clients_get: []
+      modify_attribute :rating, type: :integer, old_clients_get: "n/a"
+
+      delete_entity Offgrid.Comment, old_clients_get: []
+
+  It goes on `delete_attribute`, `delete_relationship`, `delete_entity`, `modify_attribute`,
+  `modify_relationship` and `add_enum_value`, and on no op of an entity type the same file creates,
+  which no old client has. It's never required, but after a delete without it those tabs ask the user
+  to reload, so `mix holo.gen.migration` asks about the deletes it finds. Like a backfill it never
+  enters the model, and it changes no row. Once the migration is applied, it can't be added.
+
+  It's a constant or an expression in the words a backfill takes, a `fn` included, but not
+  `create(...)`. A to-one takes an entity or an id, as in a backfill: `creator` or `creator_id`,
+  `trip.owner` or `trip.owner_id`. Unlike a backfill it can be `nil`, written as the whole value:
+  old clients see the member as empty, which only a member that was optional can be. `[]` is for a
+  deleted to-many relationship or entity type: old clients see none. When an expression gives a row
+  no value for a member that was required, old clients don't get that row.
+
+  The value is of the type the member had before the op, and reads what the row has after it. So an
+  attribute it needs is added above the delete, and the deleted member itself can't be read. It reads
+  no `server_only` attribute, and none stands in for one, since no client is sent it. An added enum
+  value takes no expression, only a value the enum has at that point, so one the file deletes is
+  deleted below the add. On `modify_attribute` and `modify_relationship` it goes
+  beside a change of an attribute's type, `optional: true` on a required member, or a to-one turned
+  into a to-many of the same entity type.
 
   A key declared with `unique` is a member of its entity type like any other: `add_unique`
   and `delete_unique` take the key's fields in declared order. A key follows a rename of a
@@ -354,9 +417,12 @@ defmodule Hologram.Migration do
     add_unique: 1,
     create_entity: 1,
     delete_attribute: 1,
+    delete_attribute: 2,
     delete_entity: 1,
+    delete_entity: 2,
     delete_enum_value: 2,
     delete_relationship: 1,
+    delete_relationship: 2,
     delete_role: 1,
     delete_unique: 1,
     designate_user_entity: 1,
@@ -410,6 +476,7 @@ defmodule Hologram.Migration do
           create_entity: 1,
           create_entity: 2,
           delete_entity: 1,
+          delete_entity: 2,
           delete_role: 1,
           delete_role_grants: 0,
           designate_user_entity: 1,
@@ -484,7 +551,7 @@ defmodule Hologram.Migration do
 
     version = Path.basename(env.file, ".ex")
     path = Path.relative_to_cwd(env.file)
-    source = read_source(env.file)
+    source_code = read_source_code(env.file)
 
     quote do
       unquote_splicing(functions)
@@ -495,7 +562,7 @@ defmodule Hologram.Migration do
           version: unquote(version),
           path: unquote(path),
           ops: List.flatten(unquote(ops)),
-          source: unquote(source)
+          source_code: unquote(source_code)
         }
       end
     end
@@ -527,6 +594,7 @@ defmodule Hologram.Migration do
   defmacro add_role(role, opts \\ []) do
     validate_placement!(__CALLER__)
     validate_global_role_args!([role], :add_role, __CALLER__)
+    refuse_old_clients_get!({:add_role, [], [role, opts]}, __CALLER__)
     line = __CALLER__.line
 
     op =
@@ -573,6 +641,7 @@ defmodule Hologram.Migration do
       |> Enum.map(
         &(&1
           |> refuse_bare_field_names!(__CALLER__)
+          |> refuse_old_clients_get!(__CALLER__)
           |> member_op(entity_type, __CALLER__))
       )
 
@@ -590,6 +659,28 @@ defmodule Hologram.Migration do
     op =
       quote do
         %{op: :delete_entity, entity: unquote(entity_type), line: unquote(line)}
+      end
+
+    register(op, __CALLER__)
+  end
+
+  @doc """
+  Records that the given entity type was deleted, as `delete_entity/1` does, with what old clients
+  get of it: `old_clients_get: []`, none of its rows.
+  """
+  defmacro delete_entity(entity_type, opts) do
+    validate_placement!(__CALLER__)
+
+    line = __CALLER__.line
+
+    op =
+      quote do
+        %{
+          op: :delete_entity,
+          entity: unquote(entity_type),
+          opts: unquote(lower_delete_options(:delete_entity, opts, __CALLER__)),
+          line: unquote(line)
+        }
       end
 
     register(op, __CALLER__)
@@ -664,6 +755,7 @@ defmodule Hologram.Migration do
     |> Enum.map(
       &(&1
         |> refuse_bare_field_names!(__CALLER__)
+        |> refuse_old_clients_get!(__CALLER__)
         |> member_op(entity_type, __CALLER__))
     )
     |> register(__CALLER__)
@@ -677,6 +769,7 @@ defmodule Hologram.Migration do
   defmacro modify_role(role, changes) do
     validate_placement!(__CALLER__)
     validate_global_role_args!([role], :modify_role, __CALLER__)
+    refuse_old_clients_get!({:modify_role, [], [role, changes]}, __CALLER__)
     line = __CALLER__.line
 
     op =
@@ -901,18 +994,18 @@ defmodule Hologram.Migration do
     end)
   end
 
-  # One function per backfill, so its clause never lands apart from itself. The name is built from
-  # a per-module counter, bounded by the source.
+  # One function per fn, so its clause never lands apart from itself. The name is built from a
+  # per-module counter, bounded by the source.
   # sobelow_skip ["DOS.BinToAtom"]
   defp hoist_fn_backfill(reading, index, body, env, functions) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    name = :"__backfill_#{index}__"
+    name = :"__#{reading.option}_#{index}__"
 
     if Module.defines?(env.module, {name, length(reading.args)}) do
       raise Hologram.CompileError,
         message:
-          "#{name}/#{length(reading.args)} is the name a backfill fn runs under - rename the " <>
-            "function",
+          "#{name}/#{length(reading.args)} is the name " <>
+            "#{Value.subject(reading.option)} fn runs under - rename the function",
         file: env.file,
         line: reading.env.line
     end
@@ -930,23 +1023,37 @@ defmodule Hologram.Migration do
     {Value.function_value(reading, env.module, name), [{signature, function} | functions]}
   end
 
-  # Options written as a list in place. Ones from a variable or a call are evaluated with the
-  # op, and validate_ops!/4 checks a computed value they hold.
   defp imports_at(code, caller) do
     code
     |> Value.local_calls(caller)
     |> Map.new(&{&1, Macro.Env.lookup_import(caller, &1)})
   end
 
-  defp lower_backfill(opts, caller) when is_list(opts) do
+  defp lower_delete_options(op, opts, caller) do
+    if is_list(opts), do: Value.validate_delete_options!(op, opts, caller.file, caller.line)
+
+    lower_options(opts, [:old_clients_get], caller)
+  end
+
+  # Options written as a list in place. Ones from a variable or a call are evaluated with the
+  # op, and validate_ops!/4 checks a computed value they hold.
+  defp lower_options(opts, lowered, caller) when is_list(opts) do
     Enum.map(opts, fn
-      {:backfill, {:fn, _meta, _clauses} = value} -> {:backfill, read_fn_backfill(value, caller)}
-      {:backfill, value} -> {:backfill, Value.lower(value, caller)}
-      other -> other
+      {option, value} = pair ->
+        if option in lowered, do: {option, lower_value(value, option, caller)}, else: pair
+
+      other ->
+        other
     end)
   end
 
-  defp lower_backfill(opts, _caller), do: opts
+  defp lower_options(opts, _lowered, _caller), do: opts
+
+  defp lower_value({:fn, _meta, _clauses} = value, option, caller) do
+    read_value_fn(value, option, caller)
+  end
+
+  defp lower_value(value, option, caller), do: Value.lower(value, caller, option)
 
   # Role ops with module args are global - pattern-specific, so it must precede the
   # generic role clauses below (a module arg would otherwise build an entity-role op).
@@ -975,7 +1082,7 @@ defmodule Hologram.Migration do
         entity: unquote(entity_type),
         name: unquote(name),
         type: unquote(type),
-        opts: unquote(lower_backfill(opts, %{caller | line: line})),
+        opts: unquote(lower_options(opts, [:backfill], %{caller | line: line})),
         line: unquote(line)
       }
     end
@@ -994,7 +1101,7 @@ defmodule Hologram.Migration do
         entity: unquote(entity_type),
         attribute: unquote(attribute),
         value: unquote(value),
-        opts: unquote(opts),
+        opts: unquote(lower_options(opts, [:old_clients_get], %{caller | line: line})),
         line: unquote(line)
       }
     end
@@ -1013,7 +1120,7 @@ defmodule Hologram.Migration do
         entity: unquote(entity_type),
         name: unquote(name),
         type: unquote(type),
-        opts: unquote(lower_backfill(opts, %{caller | line: line})),
+        opts: unquote(lower_options(opts, [:backfill], %{caller | line: line})),
         line: unquote(line)
       }
     end
@@ -1063,6 +1170,20 @@ defmodule Hologram.Migration do
     end
   end
 
+  defp member_op({:delete_attribute, meta, [name, opts]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :delete_attribute,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        opts: unquote(lower_delete_options(:delete_attribute, opts, %{caller | line: line})),
+        line: unquote(line)
+      }
+    end
+  end
+
   defp member_op({:delete_enum_value, meta, [attribute, value]}, entity_type, caller) do
     line = statement_line(meta, caller)
 
@@ -1085,6 +1206,20 @@ defmodule Hologram.Migration do
         op: :delete_relationship,
         entity: unquote(entity_type),
         name: unquote(name),
+        line: unquote(line)
+      }
+    end
+  end
+
+  defp member_op({:delete_relationship, meta, [name, opts]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :delete_relationship,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        opts: unquote(lower_delete_options(:delete_relationship, opts, %{caller | line: line})),
         line: unquote(line)
       }
     end
@@ -1124,7 +1259,8 @@ defmodule Hologram.Migration do
         op: :modify_attribute,
         entity: unquote(entity_type),
         name: unquote(name),
-        changes: unquote(lower_backfill(changes, %{caller | line: line})),
+        changes:
+          unquote(lower_options(changes, [:backfill, :old_clients_get], %{caller | line: line})),
         line: unquote(line)
       }
     end
@@ -1138,7 +1274,8 @@ defmodule Hologram.Migration do
         op: :modify_relationship,
         entity: unquote(entity_type),
         name: unquote(name),
-        changes: unquote(lower_backfill(changes, %{caller | line: line})),
+        changes:
+          unquote(lower_options(changes, [:backfill, :old_clients_get], %{caller | line: line})),
         line: unquote(line)
       }
     end
@@ -1297,6 +1434,22 @@ defmodule Hologram.Migration do
 
   defp refuse_bare_field_names!(statement, _caller), do: statement
 
+  # The options an op doesn't lower reach the compiler as written, which would tell of an undefined
+  # variable rather than of the option. Ones from a call are judged evaluated (see
+  # Value.validate_ops!/4).
+  defp refuse_old_clients_get!({op, meta, [_first | _rest] = args} = statement, caller)
+       when is_atom(op) do
+    opts = List.last(args)
+
+    if is_list(opts) and List.keymember?(opts, :old_clients_get, 0) do
+      Value.validate_old_clients_get_op!(op, caller.file, statement_line(meta, caller))
+    end
+
+    statement
+  end
+
+  defp refuse_old_clients_get!(statement, _caller), do: statement
+
   defp special_form_name?(name) do
     name_string = Atom.to_string(name)
     String.starts_with?(name_string, "__") and String.ends_with?(name_string, "__")
@@ -1310,8 +1463,8 @@ defmodule Hologram.Migration do
   # __before_compile__ can see, so the op holds a placeholder until then. The query reading and the
   # body ride in it, so their attributes and aliases are read where the op is written, like any
   # op's, even though an Elixir body is emitted at the end of the module.
-  defp read_fn_backfill(ast, caller) do
-    reading = Value.read_fn(ast, caller)
+  defp read_value_fn(ast, option, caller) do
+    reading = Value.read_fn(ast, caller, option)
     index = length(Module.get_attribute(caller.module, @fn_backfills_attribute))
 
     Module.put_attribute(caller.module, @fn_backfills_attribute, {index, reading})
@@ -1322,7 +1475,7 @@ defmodule Hologram.Migration do
   # The text of the migration's file, which the database keeps once the migration is applied. A
   # compile of code that is in no file has none. A NUL, which Elixir takes in a literal, PostgreSQL
   # refuses in text, so the deploy would fail on it.
-  defp read_source(file) do
+  defp read_source_code(file) do
     with {:ok, text} <- File.read(file),
          true <- String.valid?(text) and not String.contains?(text, <<0>>) do
       text

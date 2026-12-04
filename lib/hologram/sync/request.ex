@@ -97,7 +97,7 @@ defmodule Hologram.Sync.Request do
 
       {:ok,
        <<pack_number(number)::binary, length(replaced)::size(@count_bits), numbers::binary,
-         :erlang.term_to_binary(ops)::binary>>}
+         :erlang.term_to_binary(ops, minor_version: 2)::binary>>}
     else
       :error
     end
@@ -191,7 +191,7 @@ defmodule Hologram.Sync.Request do
 
   defp parse_op(["subscribe", key, module, field, args])
        when is_binary(key) and is_binary(module) and is_binary(field) do
-    {:subscribe, key, module, field, :erlang.term_to_binary(args)}
+    {:subscribe, key, module, field, :erlang.term_to_binary(args, minor_version: 2)}
   end
 
   defp parse_op(_spelling), do: :error

@@ -35,12 +35,12 @@ defmodule Hologram.Mutation.Record do
   is answered from its record rather than applied again.
   """
   @spec claim!(String.t(), non_neg_integer, String.t(), String.t() | nil, String.t()) :: :ok
-  def claim!(replica_id, seq, batch_id, actor_id, model_digest) do
+  def claim!(replica_id, seq, batch_id, actor_id, data_model_digest) do
     # A conflict inserts nothing rather than raising, because PostgreSQL logs a unique violation
     # with the key it met, which can be the batch id.
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."mutation"
-      ("replica_id", "seq", "batch_id", "actor_id", "model_digest")
+      ("replica_id", "seq", "batch_id", "actor_id", "data_model_digest")
     VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT DO NOTHING
     """
@@ -50,7 +50,7 @@ defmodule Hologram.Mutation.Record do
       seq,
       Codec.encode(batch_id, :id),
       Codec.encode(actor_id, :id),
-      model_digest
+      data_model_digest
     ]
 
     case Connection.query!(statement, params) do
@@ -60,7 +60,8 @@ defmodule Hologram.Mutation.Record do
   end
 
   @doc """
-  Records the answer the given batch got, in the caller's transaction, and returns :ok.
+  Records the answer the given batch got, with each NUL spelled as U+FFFD, in the caller's
+  transaction, and returns :ok.
   """
   @spec complete!(String.t(), non_neg_integer, map) :: :ok
   def complete!(replica_id, seq, result) do
@@ -72,7 +73,7 @@ defmodule Hologram.Mutation.Record do
     # Answering a batch that was never claimed is a broken invariant rather than something a
     # caller can be told - the claim and the answer are two halves of one transaction.
     {:ok, %Postgrex.Result{num_rows: 1}} =
-      Connection.query(statement, [replica_id, seq, result])
+      Connection.query(statement, [replica_id, seq, without_nul(result)])
 
     :ok
   end
@@ -155,12 +156,12 @@ defmodule Hologram.Mutation.Record do
   refused batch do not collide, nor do two batches under one number.
   """
   @spec refuse!(String.t(), non_neg_integer, String.t(), String.t(), String.t(), map, map) :: :ok
-  def refuse!(replica_id, seq, batch_id, actor_id, model_digest, envelope, answer) do
+  def refuse!(replica_id, seq, batch_id, actor_id, data_model_digest, envelope, answer) do
     # Outside any transaction by intent: the refusal already took the batch's transaction back, if
     # it got as far as having one, and this is the one statement that outlives it.
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."mutation"
-      ("replica_id", "seq", "batch_id", "actor_id", "model_digest", "envelope", "result")
+      ("replica_id", "seq", "batch_id", "actor_id", "data_model_digest", "envelope", "result")
     VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT DO NOTHING
     """
@@ -170,7 +171,7 @@ defmodule Hologram.Mutation.Record do
       seq,
       Codec.encode(batch_id, :id),
       Codec.encode(actor_id, :id),
-      model_digest,
+      data_model_digest,
       without_nul(envelope),
       answer
     ]
@@ -181,8 +182,10 @@ defmodule Hologram.Mutation.Record do
   end
 
   # A jsonb column can't hold a NUL in any string, and a batch carrying one is among those refused,
-  # so the kept copy spells each NUL as U+FFFD. Keys too: jsonb refuses a NUL in a key the same way.
-  # Two keys differing only there would become one, and only keys the parser ignores can.
+  # so the kept copy spells each NUL as U+FFFD. So does an answer, which can name a value an older
+  # build's write sent that no current write carries, so nothing checked it. Keys too: jsonb refuses
+  # a NUL in a key the same way. Two keys differing only there would become one, and only keys the
+  # parser ignores can.
   #
   # The host app picks the JSON decoder, and one can hand back a struct, like a Decimal for a float.
   # A struct is left for the driver's JSON encoder, which is what spells it.

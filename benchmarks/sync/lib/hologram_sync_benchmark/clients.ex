@@ -45,14 +45,14 @@ defmodule HologramSyncBenchmark.Clients do
 
   @doc """
   Returns the options every client of a step greeting with the given page shares, with the
-  server's model digest and protocol version read from the server node, since the driver never
+  server's data model digest and protocol version read from the server node, since the driver never
   boots Hologram. Each client adds its own `:cookie_path`.
   """
   @spec base_opts(Peer.t(), String.t()) :: keyword
   def base_opts(peer, page) do
     [
       base_url: Peer.base_url(peer),
-      model_digest: Peer.rpc(peer, Hologram.Entity.Model, :digest, []),
+      data_model_digest: Peer.rpc(peer, Hologram.Entity.Model, :digest, []),
       page: page,
       protocol_version: Peer.rpc(peer, Hologram.Sync.Frame, :protocol_version, [])
     ]

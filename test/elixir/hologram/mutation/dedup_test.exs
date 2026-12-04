@@ -35,7 +35,7 @@ defmodule Hologram.Mutation.DedupTest do
       "batch_id" => Keyword.get(opts, :batch_id, Entity.generate_id()),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
-      "model_digest" => Model.digest(),
+      "data_model_digest" => Model.digest(),
       "seq" => Keyword.get(opts, :seq, 1),
       # A batch of no writes: what is under test is the claim rather than anything the writes do, so
       # nothing here needs an entity table.

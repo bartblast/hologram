@@ -19,7 +19,9 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  @protocol_version 5
+  # Stays 1 until the data layer's first release, whatever changes in the messages before it. After
+  # the release, it goes up with each change that makes old and new messages incompatible.
+  @protocol_version 1
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
@@ -112,12 +114,12 @@ defmodule Hologram.Sync.Frame do
   (see `Hologram.Sync.Cursor`): the rest is the server's business, so its shape can change without
   the protocol changing.
 
-  The model digest is stamped once for the frame rather than once per delta, and it is the digest
-  of the model the server runs. Every value in the frame was read from the rows as they stand, so a
-  frame's deltas are always of one model - the server's, or, for a client built against an older
-  one, that client's, translated through its lens (see `Hologram.Sync.Lens`). Such a client tells
-  from the digest that the server runs another model than its own, and loads its next page afresh
-  rather than running the new build's page code over its own runtime and store.
+  The data model digest is stamped once for the frame rather than once per delta, and it is the
+  digest of the data model the server runs. Every value in the frame was read from the rows as they
+  stand, so a frame's deltas are always of one model - the server's, or, for a client built against
+  an older one, that client's, translated through its lens (see `Hologram.Sync.Lens`). Such a client
+  tells from the digest that the server runs another model than its own, and loads its next page
+  afresh rather than running the new build's page code over its own runtime and store.
 
   The deltas travel grouped op -> type, with the payload alone as the delta: a whole row for a
   put (its id is one of its attributes), the changed attributes plus the id for a patch or an
@@ -167,9 +169,9 @@ defmodule Hologram.Sync.Frame do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
+      data_model_digest: Model.digest(),
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
-      model_digest: Model.digest(),
       protocol_version: @protocol_version,
       sync_tokens_digest: sync_tokens_digest
     }
@@ -226,8 +228,8 @@ defmodule Hologram.Sync.Frame do
       |> scope_payload()
       |> Map.merge(%{
         cursor: cursor,
+        data_model_digest: Model.digest(),
         final_seq: Codec.encode_wire(final_seq, :integer),
-        model_digest: Model.digest(),
         protocol_version: @protocol_version,
         sync_tokens_digest: sync_tokens_digest
       })
@@ -354,7 +356,7 @@ defmodule Hologram.Sync.Frame do
   it is told that nothing will be synced to it, not told to restart. A client that threw its page
   away over this would be throwing away what someone was doing to fix a mismatch they did not
   cause. A client of an older model is served through a lens where one can be built (see
-  `Hologram.Sync.Lens`), so this goes to one only when its model changed in a way renaming can't give
+  `Hologram.Sync.Lens`), so this goes to one only when its model changed in a way a lens can't give
   back, the history doesn't know its model, it reads a type this build doesn't sync or doesn't
   say which it reads, or it syncs a type lazily this build syncs whole or the other way round (see
   `Hologram.Sync.Handshake.check/1`).

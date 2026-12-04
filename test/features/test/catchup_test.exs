@@ -50,8 +50,8 @@ defmodule HologramFeatureTests.CatchupTest do
   end
 
   defp assert_caught_up(session, attempts_left) do
-    case Sessions.list() do
-      [{pid, _user_id}] ->
+    case Enum.map(Sessions.list(), &elem(&1, 0)) do
+      [pid] ->
         assert :sys.get_state(pid).drop_salt != nil
 
         session

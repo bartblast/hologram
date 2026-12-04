@@ -29,7 +29,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
     # Stood in the cache as folding to the running model, as a consistent release's files do.
     recorded = %{"20260101000000" => "h1", "20260102000000" => Model.digest()}
-    history = %{History.build(recorded, migrations) | model_digest: Model.digest()}
+    history = %{History.build(recorded, migrations) | data_model_digest: Model.digest()}
     :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
 
     at_point = Model.fold(Model.empty(), @create)
@@ -59,7 +59,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
     history = %{
       History.build(%{}, migrations)
-      | model_digest: Model.digest(),
+      | data_model_digest: Model.digest(),
         positions: %{
           "h1" => ["20260102000000"],
           "h2" => ["20260102000000", "20260101000000"]
@@ -72,7 +72,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
     assert History.steps_since("h2") == :unknown
   end
 
-  test "answers the running model's digest as current, without reading the history" do
+  test "answers the running data model's digest as current, without reading the history" do
     assert History.steps_since(Model.digest()) == :current
     assert :persistent_term.get({History, :history, Model.digest()}, nil) == nil
   end
@@ -89,9 +89,28 @@ defmodule Hologram.Migration.History.StepsSinceTest do
       model
     )
 
-    model_digest = Model.digest(model)
+    data_model_digest = Model.digest(model)
 
     assert History.read(Model.digest()) == :error
-    assert History.steps_since(model_digest) == :unknown
+    assert History.steps_since(data_model_digest) == :unknown
+  end
+
+  # An empty model is what the suite's release folds to, so the history is read for its digest.
+  test "reads the recorded versions and digests as text, leading zeros included" do
+    applied_at = ~U[2026-08-13 09:15:22.000000Z]
+    data_model_digest = Model.digest(Model.empty())
+
+    Migrator.record_applied(
+      %{version: "00000000000001", ops: []},
+      applied_at,
+      "0.5.0",
+      Model.empty()
+    )
+
+    assert {:ok, history} = History.read(data_model_digest)
+
+    assert history.recorded == %{"00000000000001" => data_model_digest}
+    assert history.applied == %{"00000000000001" => applied_at}
+    assert History.positions(history, data_model_digest) == {:ok, ["00000000000001"]}
   end
 end

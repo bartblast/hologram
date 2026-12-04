@@ -90,8 +90,8 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   defp edited?(row, migration, hologram_version) do
-    recorded_source = row.source
-    source = Map.get(migration, :source)
+    recorded_source = row.source_code
+    source = Map.get(migration, :source_code)
     sources? = recorded_source != nil and source != nil
 
     cond do
@@ -107,7 +107,7 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
-  # Only an Elixir backfill has a name to take out.
+  # Only an Elixir fn, of a backfill or an old_clients_get, has a name to take out.
   defp function_backfill?(ops), do: unname_functions(ops) != ops
 
   defp ignored_attribute?({:@, _meta, [{name, _name_meta, [_value]}]}) do
@@ -124,7 +124,8 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
-  # The migrations of one run share their time.
+  # Rows recorded by hand or under a coarse clock can share a time, so one with a file at the same
+  # time counts as applied since.
   defp report_missing(row, rows_with_file, newest_version) do
     applied_since? =
       Enum.any?(rows_with_file, &(DateTime.compare(&1.applied_at, row.applied_at) != :lt))
@@ -143,7 +144,7 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   # The module follows its file's name and the app's namespace, and the function's own name is the
-  # position of the backfill in the file.
+  # position of the fn in the file.
   defp unname_functions(%Value{term: {:function, _module, _name, args}} = value) do
     %{value | term: {:function, args}}
   end

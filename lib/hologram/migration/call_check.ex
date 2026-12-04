@@ -757,8 +757,9 @@ defmodule Hologram.Migration.CallCheck do
 
   defp allowed?({:struct, migration, _line}, migration), do: true
 
-  # The data form of a computed backfill, which `backfill:` writes into the op. It has no
-  # functions the migration calls, and the pinned code in its fields is walked like any other.
+  # The data form of a computed value, which `backfill:` and `old_clients_get:` write into the op.
+  # It has no functions the migration calls, and the pinned code in its fields is walked like any
+  # other.
   defp allowed?({:struct, Value, _line}, _migration), do: true
 
   defp allowed?({:struct, module, _line}, _migration) do

@@ -246,6 +246,14 @@ defmodule Hologram.DB.QueryRunner do
   # column holds.
   defp decode_embedded_value(value, :float) when is_integer(value), do: value * 1.0
 
+  # JSON has no number for NaN and the infinities, so they arrive as text - read back as the atoms
+  # the driver gives for them.
+  defp decode_embedded_value("NaN", :float), do: :NaN
+
+  defp decode_embedded_value("Infinity", :float), do: :inf
+
+  defp decode_embedded_value("-Infinity", :float), do: :"-inf"
+
   # jsonb spells a uuid column in the 8-4-4-4-12 form, where the column path reads an id's 22
   # base62 characters - read back as the column holds it. A :uuid stays as jsonb spells it.
   defp decode_embedded_value(value, :id) do

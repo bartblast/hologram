@@ -26,6 +26,9 @@ defmodule Hologram.Mutation.Translation do
   alias Hologram.Mutation.Translation.BatchRows
   alias Hologram.Mutation.Translation.Cast
   alias Hologram.Mutation.Translation.Fill
+  alias Hologram.Mutation.Translation.Moved
+  alias Hologram.Mutation.Translation.Unchanged
+  alias Hologram.Reflection
 
   # The ops of a write that is dropped when what it acts on is gone.
   @dropped_ops ["cancel", "delete"]
@@ -42,22 +45,39 @@ defmodule Hologram.Mutation.Translation do
 
   @grant_label Codec.encode_enum_value(RoleGrant)
 
+  # Sets the ids of the rows a create backfill makes for old writes apart from every other derived id.
+  # Fixed for good, as a translation run again has to make the same ones.
+  @made_namespace <<0x42, 0xD1, 0xE8, 0xF0, 0xE9, 0xB2, 0x44, 0x76, 0x8D, 0xB9, 0x10, 0xB7, 0x37,
+                    0x48, 0x4F, 0x79>>
+
   # Keyed by the index of the write as the batch spelled it, written as a string, the way every
-  # answer keys its writes.
+  # answer keys its writes, but for what is keyed by a rewritten write's own index.
   @type info :: %{
           leads: %{non_neg_integer => non_neg_integer},
           filled: %{String.t() => list(String.t())},
           holds: %{String.t() => %{String.t() => list(String.t())}},
           left_out: %{String.t() => %{String.t() => any}},
+          made: %{non_neg_integer => %{String.t() => String.t()}},
+          made_for: %{
+            non_neg_integer => %{
+              field: String.t(),
+              place: non_neg_integer,
+              sent: %{String.t() => non_neg_integer}
+            }
+          },
+          moved: %{String.t() => %{String.t() => list(String.t())}},
           names: %{String.t() => %{String.t() => String.t()}},
-          positions: list(non_neg_integer)
+          positions: list(non_neg_integer),
+          unchanged: %{String.t() => list(String.t())},
+          unwritten: %{String.t() => %{String.t() => any}}
         }
 
   @doc """
   Returns the given batch, as the request decoded it, rewritten along the given steps, with what
   the answer needs to speak of it in the batch's own terms:
 
-  - `positions` - the index each rewritten write had in the batch as it arrived, in order
+  - `positions` - the index each rewritten write had in the batch as it arrived, in the order of the
+    rewritten writes, which isn't always the order they arrived in
   - `leads` - for a call whose leading write no current write can be, the index its first
     rewritten write has, mapped to the index the call started at in the batch as it arrived, which
     a refusal of the call is answered under
@@ -69,11 +89,35 @@ defmodule Hologram.Mutation.Translation do
   - `holds` - per write a fill gave a field, each of its fields under its current name, mapped to the
     fields the write sent that it holds or was made from, spelled as it spelled them, without those a
     link of the write holds, as a link is never kept out by a newer edit
+  - `made` - per rewritten write making a row a create backfill made, or updating the row a value moved
+    to, by its own index, each of its fields made from a single field of the write it came of, mapped to
+    the name that write spelled it by
+  - `made_for` - per rewritten write making a row for an update of a row at rest, by its own index, the
+    update's index as `place`, the reference `field` it sets, which was nil when the batch was rewritten,
+    and as `sent` the fields of the row made from something the batch sent, or naming another row made,
+    each mapped to the index the last write that sent it had in the batch as it arrived. Of a row made for
+    another made one, the update the other was made for
+  - `moved` - per rewritten write updating the row a value moved to, or a link of that row, by its own
+    index as a string, each of its fields, or the relationship, mapped to the fields the write it came of
+    sent that it holds, spelled as it spelled them
   - `left_out` - per write as it arrived, the fields and values it carried that no current write
     can, spelled as it spelled them, its amounts under `"$deltas"`, and for a link added to a
     relationship deleted since, the target under the relationship, or what the write set the
     reference to under its field when the relationship was widened before. A nil a create sent is
     not one
+  - `unchanged` - per update as it arrived, the fields it sent back as the tab was given them, spelled
+    as it spelled them
+  - `unwritten` - per write as it arrived, what it sent that loses no value but writes nothing either,
+    spelled as `left_out` spells it: a nil set over nil in a reference widened since, one in a
+    reference a row was made for, by the update or one before it, and the target of a link removed
+    from a relationship deleted since
+
+  A value an update sends back unchanged is taken out before anything else, so it's neither cast nor
+  checked, and nothing is filled for it (see `Hologram.Mutation.Translation.Unchanged`). A fill some
+  other field of the row calls for still reads it where the row at rest doesn't have the field any
+  more, as a merge of two fields reads the one left as it was. The `unchanged` of an earlier
+  translation of the batch can be given, and is taken out as it is then, since the rows may have
+  changed.
 
   A write left with nothing to write is dropped, and so is a delete or a cancel of a type deleted
   since, or a revocation of a role deleted since. Any other write of a deleted type, or grant of a
@@ -97,6 +141,46 @@ defmodule Hologram.Mutation.Translation do
   field no write may set any more is still read by the later fills, and leaves the write after the
   walk, with no report of its own.
 
+  A create backfill of a relationship added since, or made required since, makes the row of the target
+  it made for each row at rest: a create not carrying the reference, or carrying nil when only nils are
+  filled, becomes the create of the target, made from its values, and the write with the reference set
+  to it, both at the same index, and the target is checked by its own create rule for the acting user.
+  An optional reference makes none when every value it would be given is nil. The walk goes on over the
+  target like over any other create. The id of the target is derived from the batch's, the write's
+  index and the relationship, so a batch rewritten again makes the same one.
+
+  An update's value of a member deleted since goes to the row it lives in now, when what old clients get
+  for the member is a path through to-ones and the steps, or the ones before them, moved the value there
+  unchanged (see `Hologram.Mutation.Translation.Moved`). It becomes an update of that row, right before
+  the write and at its index, with the write's stamp and the revision the value is based on, and is
+  checked and merged like any other write of the row. Its row is the one the reference names once the
+  batch's writes so far are made. The value is left out when there is none, the acting user may not read
+  it, or the reference was changed after the write.
+
+  With such a reference nil at rest, and set by no write of the batch, an update carrying a value of
+  it that isn't nil makes the row instead, as a create would, and sets the reference to it. Any other value
+  of the row that can't be read is nil.
+
+  A target missing a member the running model requires isn't made, and neither is one of a row the batch
+  itself deletes: the write lands without the reference, and what would have gone to the target is left
+  out, unless the reference is required. A create whose target can't be whole answers
+  `{:rejected, index, :unfillable}` then, and one the batch deletes has its target made.
+
+  The row naming the other comes after it. When each names the other, one whose reference is optional
+  is created without it, which an update right after the creates sets.
+
+  When a fill has a write name a row the batch creates only later, that create moves ahead of it, with
+  those of the rows it names itself, and theirs, and the role grants sent before it that name no row
+  still to be created. Every other write keeps its place. When creates await each other, one whose
+  reference is optional is made without it, which a later write of the batch sets, or else an update
+  added once both rows are there. When every such reference is required, the batch answers
+  `{:rejected, index, :unfillable}`.
+
+  A create a later write of the batch points at another row makes no target. It's created pointing at
+  that row when the row is there by then, and without the reference otherwise. One whose reference is
+  unique still makes its target, as the batch may first have to take the row from another one, and so
+  does one requiring a reference to a row the batch creates only later.
+
   A fill reads a row the batch makes or changes, the write's own included, as the whole batch leaves
   it, and one the batch deletes as gone. Any other row is read as it is at rest. A row at rest other
   than the write's own, one the batch changes included, is read only when the given acting user, nil
@@ -117,22 +201,33 @@ defmodule Hologram.Mutation.Translation do
   one the later fills of the write can't read either, whatever an update's row holds of it at rest,
   until a later step gives the field a value or deletes it.
 
-  The rewritten batch keeps the batch's own model digest. Anything malformed left in it is passed
-  through as it is, for the parse to refuse. What the rewriting takes out or drops is not parsed, and
-  a `same_call` marker is judged by the rewritten batch: one after a dropped write is taken off, and
-  one on an edge after a create can join the create's link.
+  The rewritten batch keeps the batch's own data model digest. Anything malformed left in it is
+  passed through as it is, for the parse to refuse. What the rewriting takes out or drops is not
+  parsed, and a `same_call` marker is judged by the rewritten batch: one after a dropped write is
+  taken off, and one on an edge after a create can join the create's link.
+
+  The steps of the history before the batch's point are asked for only when they can matter.
   """
-  @spec translate(map, list(History.step()), Entity.id() | nil) ::
+  @spec translate(
+          map,
+          list(History.step()),
+          Entity.id() | nil,
+          %{String.t() => list(String.t())} | nil,
+          (-> list(History.step()))
+        ) ::
           {:ok, map, info}
           | {:rejected, non_neg_integer,
              :deleted_role | :deleted_type | :unfillable | %{atom => list}}
-  def translate(raw, steps, actor_id) do
+  def translate(raw, steps, actor_id, unchanged \\ nil, earlier_steps \\ fn -> [] end) do
     case Map.get(raw, "writes") do
-      entries when is_list(entries) ->
+      sent when is_list(sent) ->
+        unchanged = unchanged || Unchanged.find(raw, actor_id)
+        entries = take_unchanged(sent, unchanged)
         call_starts = call_starts(entries)
 
         walked = %{
           actor_id: actor_id,
+          batch_id: raw["batch_id"],
           chunk: nil,
           chunk_typed: MapSet.new(),
           current: current_model(steps),
@@ -141,28 +236,37 @@ defmodule Hologram.Mutation.Translation do
           holds: %{},
           later: steps,
           left_out: %{},
+          made: MapSet.new(),
+          moves: moves(entries, steps, earlier_steps),
           originals: List.to_tuple(entries),
           read: %{},
           refused: nil,
+          relocated: MapSet.new(),
           renamed: %{},
+          step: -1,
           taken_read: %{},
           uncast: %{},
+          unchanged: unchanged,
           unfillable: %{},
           unfilled: %{},
+          unwritten: %{},
           widened: MapSet.new(),
           writes: Enum.with_index(entries)
         }
 
         walked =
           steps
-          |> Enum.reduce(walked, fn step, acc ->
-            step(step, enter_chunk(%{acc | later: tl(acc.later)}, step))
+          |> Enum.reduce(make_rows_before(walked, steps), fn step, acc ->
+            step(step, enter_chunk(%{acc | later: tl(acc.later), step: acc.step + 1}, step))
           end)
           |> take_withheld_fills()
           |> leave_out_withheld(steps)
+          |> drop_partial_rows()
           |> leave_out_unheld()
+          |> put_refused()
+          |> order_writes(call_starts)
 
-        case refused(walked) do
+        case walked.refused do
           {index, reason} ->
             {:rejected, elem(call_starts, index), reason}
 
@@ -171,15 +275,73 @@ defmodule Hologram.Mutation.Translation do
 
             {writes, leads} = open_calls(walked, call_starts)
 
-            {:ok, Map.put(raw, "writes", Enum.map(writes, &elem(&1, 0))),
+            {:ok, Map.put(raw, "writes", Enum.map(writes, &written/1)),
              info(%{walked | writes: writes}, leads)}
         end
 
       _not_a_list ->
         {:ok, raw,
-         %{filled: %{}, holds: %{}, leads: %{}, left_out: %{}, names: %{}, positions: []}}
+         %{
+           filled: %{},
+           holds: %{},
+           leads: %{},
+           left_out: %{},
+           made: %{},
+           made_for: %{},
+           moved: %{},
+           names: %{},
+           positions: [],
+           unchanged: %{},
+           unwritten: %{}
+         }}
     end
   end
+
+  # Only an update's value is moved.
+  defp moves(entries, steps, earlier_steps) do
+    if Enum.any?(entries, &match?(%{"op" => "update"}, &1)),
+      do: Moved.find(steps, earlier_steps),
+      else: Moved.none()
+  end
+
+  # What is taken out stays beside the write through the walk, for the fills to read, under a key no
+  # decoded request has.
+  defp take_unchanged(entries, unchanged) when unchanged == %{}, do: entries
+
+  defp take_unchanged(entries, unchanged) do
+    entries
+    |> Enum.with_index()
+    |> Enum.map(fn {entry, index} ->
+      names = Map.get(unchanged, Integer.to_string(index), [])
+
+      case entry do
+        %{"op" => "update", "data" => %{} = data} -> take_unchanged(entry, data, names)
+        _not_an_update -> entry
+      end
+    end)
+  end
+
+  defp take_unchanged(entry, data, names) do
+    values = Map.take(data, names)
+
+    if values == %{} do
+      entry
+    else
+      values
+      |> Map.keys()
+      |> Enum.reduce(entry, fn name, acc ->
+        acc
+        |> drop_was(name)
+        |> drop_revision(name)
+      end)
+      |> Map.put("data", Map.drop(data, names))
+      |> Map.put(:unchanged, values)
+    end
+  end
+
+  defp written({%{} = entry, _index}), do: Map.delete(entry, :unchanged)
+
+  defp written({malformed, _index}), do: malformed
 
   defp current_model([]), do: nil
 
@@ -211,9 +373,15 @@ defmodule Hologram.Mutation.Translation do
     |> List.to_tuple()
   end
 
+  # The index in the batch as it arrived of the write with the given key, for one that came of another
+  # that of the other.
+  defp arrival({kind, source, _name, _which}) when kind in [:made, :moved], do: arrival(source)
+
+  defp arrival(index), do: index
+
   defp info(walked, leads) do
     names =
-      for {entry, index} <- walked.writes,
+      for {entry, index} when is_integer(index) <- walked.writes,
           renamed = Map.get(walked.renamed, type_label(entry), %{}),
           renamed != %{},
           into: %{},
@@ -224,17 +392,155 @@ defmodule Hologram.Mutation.Translation do
       holds: held_fields(walked),
       leads: leads,
       left_out: walked.left_out,
+      made: made_names(walked),
+      made_for: made_for(walked),
+      moved: moved_names(walked),
       names: names,
-      positions: Enum.map(walked.writes, &elem(&1, 1))
+      positions: Enum.map(walked.writes, fn {_entry, index} -> arrival(index) end),
+      unchanged: walked.unchanged,
+      unwritten: walked.unwritten
     }
   end
 
+  defp made_names(walked) do
+    for {{entry, key}, place} when is_tuple(key) <- Enum.with_index(walked.writes),
+        into: %{},
+        do: {place, made_names(walked, entry, key)}
+  end
+
+  # Only an update whose reference was nil at rest makes a row (see `make_updated_rows/4`). One of a row the
+  # batch makes has none at rest.
+  defp made_for(walked) do
+    writes = Enum.with_index(walked.writes)
+
+    made =
+      for {{%{"op" => "create"}, {:made, _source, _name, _nth}}, _place} = write <- writes,
+          do: write
+
+    if made == [], do: %{}, else: made_for(walked, writes, made)
+  end
+
+  defp made_for(walked, writes, made) do
+    made_ids = for {{%{"id" => id}, _key}, _place} <- made, into: MapSet.new(), do: id
+
+    created =
+      for {{%{"op" => "create"} = entry, _key}, _place} <- writes,
+          into: MapSet.new(),
+          do: row(entry)
+
+    updates =
+      writes
+      |> Enum.filter(fn {{entry, _key}, _place} ->
+        match?(%{"op" => "update"}, entry) and row(entry) not in created
+      end)
+      |> Enum.group_by(fn {{_entry, key}, _place} -> key end)
+
+    ids = for {{%{"id" => id}, key}, _place} <- made, into: %{}, do: {key, id}
+
+    for {{entry, key}, place} <- made,
+        {update_place, field} <- [setting_update(updates, ids, key, entry["id"])],
+        into: %{},
+        do:
+          {place,
+           %{field: field, place: update_place, sent: sent_fields(walked, {entry, key}, made_ids)}}
+  end
+
+  # The row can hold what other writes of the batch sent too (see `put_shared/4`).
+  defp sent_fields(walked, {%{"data" => data}, key}, made_ids) do
+    held =
+      for {field, names} <- Map.get(walked.holds, key, %{}),
+          is_map_key(data, field),
+          Enum.any?(names),
+          into: %{},
+          do: {field, last_sent(names, key)}
+
+    for {field, value} <- data, value in made_ids, into: held, do: {field, arrival(key)}
+  end
+
+  defp last_sent(names, key) do
+    names
+    |> Enum.map(fn
+      {index, _name} -> index
+      _name -> arrival(key)
+    end)
+    |> Enum.max()
+  end
+
+  # The place of the update the row with the given key and id was made for, with the field it names the row
+  # by, or nil when there is none. The updates are given by their keys, and so are the ids of the rows made.
+  defp setting_update(updates, ids, {:made, source, _name, _nth}, id) do
+    named =
+      for {{%{"data" => %{} = data}, _key}, place} <- Map.get(updates, source, []),
+          {field, ^id} <- data,
+          do: {place, field}
+
+    case {named, ids} do
+      {[found | _others], _ids} -> found
+      {[], %{^source => source_id}} -> setting_update(updates, ids, source, source_id)
+      _none -> nil
+    end
+  end
+
+  # A link of a row a value moved to is named by the reference field the value was sent under.
+  defp made_names(walked, %{"op" => op, "relationship" => name}, key) when op in @edge_ops do
+    for [sent] <- [made_from(walked, key, {:links, name})], into: %{}, do: {name, sent}
+  end
+
+  # A reference is refused under its relationship's name, and a write spells both alike. A field of that
+  # name comes first.
+  defp made_names(walked, entry, key) do
+    fields =
+      for {field, _value} <- entry["data"],
+          [sent] <- [made_from(walked, key, field)],
+          into: %{},
+          do: {field, sent}
+
+    for {field, sent} <- fields,
+        name = relationship_name(field),
+        name != field and not is_map_key(entry["data"], name),
+        into: fields,
+        do: {name, relationship_name(sent)}
+  end
+
+  defp moved_names(walked) do
+    for {{entry, {:moved, _source, _label, _id} = key}, place} <- Enum.with_index(walked.writes),
+        into: %{} do
+      names =
+        for {name, field} <- moved_fields(entry), into: %{} do
+          sources = made_from(walked, key, field)
+
+          {name, Enum.sort(sources)}
+        end
+
+      {Integer.to_string(place), names}
+    end
+  end
+
+  defp moved_fields(%{"op" => op, "relationship" => name}) when op in @edge_ops,
+    do: [{name, {:links, name}}]
+
+  defp moved_fields(%{"data" => data}),
+    do: Enum.map(data, fn {field, _value} -> {field, field} end)
+
+  defp relationship_name(field), do: String.replace_suffix(field, "_id", "")
+
+  # The names of the write's fields the given field of a row made for it, or of the row a value of it
+  # moved to, was made from.
+  defp made_from(walked, key, field) do
+    walked.holds
+    |> Map.get(key, %{})
+    |> Map.get(field, [])
+    |> Enum.filter(&is_binary/1)
+  end
+
+  # A create whose reference is set by an update has its fields in both, at one index.
   defp filled_fields(walked) do
-    for {%{"data" => %{} = data}, index} <- walked.writes,
+    for {%{"data" => %{} = data}, index} when is_integer(index) <- walked.writes,
         fields = filled_names(walked, index, data),
         fields != [],
-        into: %{},
-        do: {Integer.to_string(index), fields}
+        reduce: %{} do
+      acc -> Map.update(acc, Integer.to_string(index), fields, &Enum.sort(fields ++ &1))
+    end
   end
 
   defp filled_names(walked, index, data) do
@@ -247,23 +553,25 @@ defmodule Hologram.Mutation.Translation do
   defp held_fields(walked) do
     links = linked_holds(walked)
 
-    for {%{"data" => %{} = data} = entry, index} <- walked.writes,
+    for {%{"data" => %{} = data} = entry, index} when is_integer(index) <- walked.writes,
         is_map_key(walked.holds, index),
-        into: %{} do
-      linked = Map.get(links, index, MapSet.new())
+        reduce: %{} do
+      acc ->
+        linked = Map.get(links, index, MapSet.new())
 
-      held =
-        Map.new(data, fn {field, _value} ->
-          names =
-            walked
-            |> holds_of(index, type_label(entry), field)
-            |> MapSet.difference(linked)
-            |> Enum.sort()
+        held =
+          Map.new(data, fn {field, _value} ->
+            names =
+              walked
+              |> holds_of(index, type_label(entry), field)
+              |> MapSet.difference(linked)
+              |> Enum.filter(&is_binary/1)
+              |> Enum.sort()
 
-          {field, names}
-        end)
+            {field, names}
+          end)
 
-      {Integer.to_string(index), held}
+        Map.update(acc, Integer.to_string(index), held, &Map.merge(&1, held))
     end
   end
 
@@ -280,14 +588,14 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # What the write sent that the field holds: its own value, when it sent one, and what a fill made it
-  # from.
+  # from. A write that came of another sent nothing of its own.
   defp holds_of(walked, index, label, field) do
     made_from =
       walked.holds
       |> Map.get(index, %{})
       |> Map.get(field, MapSet.new())
 
-    if filled?(walked, index, field),
+    if is_tuple(index) or filled?(walked, index, field),
       do: made_from,
       else: MapSet.put(made_from, spelled(walked, label, field_name(field)))
   end
@@ -343,18 +651,21 @@ defmodule Hologram.Mutation.Translation do
     )
   end
 
-  # A value is spelled by its label, which only a write's values carry.
-  defp step({%{op: :rename_enum_value} = op, _pre_model, _post_model, _chunk_model}, walked) do
+  # A value is spelled by its label, which only a write's values carry. One spelled as the new label
+  # before the rename is a deleted value, which the write can't save as the renamed one.
+  defp step({%{op: :rename_enum_value} = op, pre_model, _post_model, _chunk_model}, walked) do
     attribute = Atom.to_string(op.attribute)
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
+    label = Codec.encode_enum_value(op.entity)
 
-    update_writes(walked, Codec.encode_enum_value(op.entity), fn
-      %{"data" => %{^attribute => ^from} = data} = entry ->
-        Map.put(entry, "data", Map.put(data, attribute, to))
+    {_name, :enum, opts} =
+      List.keyfind!(pre_model.entities[op.entity].attributes, op.attribute, 0)
 
-      entry ->
-        entry
+    walked
+    |> refuse_deleted_value(label, attribute, to, opts[:values])
+    |> update_writes(label, fn entry ->
+      Enum.reduce(["data", :unchanged], entry, &relabel_value(&2, &1, attribute, {from, to}))
     end)
   end
 
@@ -388,16 +699,17 @@ defmodule Hologram.Mutation.Translation do
 
   # A field gone leaves every write of its type, and what a write set it to goes with the answer.
   # So does what the write called it: a field of the same name added later is another field.
-  defp step({%{op: :delete_attribute} = op, _pre_model, _post_model, _chunk_model}, walked) do
+  defp step({%{op: :delete_attribute} = op, _pre_model, post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
     field = Atom.to_string(op.name)
 
     walked
+    |> move_values(label, field, post_model)
     |> update_walked(label, &take_field(&1, &2, label, field))
     |> forget_renamed(label, [field])
   end
 
-  defp step({%{op: :delete_relationship} = op, pre_model, _post_model, _chunk_model}, walked) do
+  defp step({%{op: :delete_relationship} = op, pre_model, post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
     name = Atom.to_string(op.name)
 
@@ -409,6 +721,7 @@ defmodule Hologram.Mutation.Translation do
       field = "#{name}_id"
 
       walked
+      |> move_values(label, field, post_model)
       |> update_walked(label, &take_reference(&1, &2, label, field))
       |> forget_renamed(label, [name, field])
     end
@@ -539,16 +852,31 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  # What went as a fill had read it is left out after all when no field filled from it is left.
+  # What went as a fill had read it is left out after all when no field filled from it is left, in the
+  # write or in one that came of it.
   defp leave_out_unheld(walked) do
+    keys = for {_entry, key} when is_tuple(key) <- walked.writes, do: key
+    keys_by_index = Enum.group_by(keys, &arrival/1)
+
+    # What a row made for an earlier write holds of a later one (see `put_shared/4`).
+    shared =
+      for {_entry, key} <- walked.writes,
+          {_field, names} <- Map.get(walked.holds, key, %{}),
+          {_index, _name} = name <- names,
+          into: MapSet.new(),
+          do: name
+
     Enum.reduce(walked.taken_read, walked, fn {index, values}, acc ->
       held =
-        acc.holds
-        |> Map.get(index, %{})
-        |> Map.values()
+        [index | Map.get(keys_by_index, index, [])]
+        |> Enum.flat_map(&Map.values(Map.get(acc.holds, &1, %{})))
         |> Enum.reduce(MapSet.new(), &MapSet.union/2)
 
-      put_left_out(acc, index, Map.reject(values, fn {name, _value} -> name in held end))
+      put_left_out(
+        acc,
+        index,
+        Map.reject(values, fn {name, _value} -> name in held or {index, name} in shared end)
+      )
     end)
   end
 
@@ -574,10 +902,33 @@ defmodule Hologram.Mutation.Translation do
     %{walked | writes: writes}
   end
 
+  # The field a value moved to is one its client never knew of.
+  defp leave_out_withheld(
+         {%{"data" => %{} = data} = entry, {:moved, _source, _label, _id}} = write,
+         walked,
+         models
+       ) do
+    label = type_label(entry)
+
+    case Map.fetch(models.current_types, label) do
+      {:ok, entity_type} ->
+        data
+        |> Map.keys()
+        |> Enum.filter(&Fill.withheld?(models.current, entity_type, &1))
+        |> Enum.reduce({write, walked}, fn field, {write, acc} ->
+          take_reference(write, acc, label, field)
+        end)
+
+      :error ->
+        {write, walked}
+    end
+  end
+
   defp leave_out_withheld({entry, index} = write, walked, models) do
     label = type_label(entry)
 
-    with true <- is_map(entry),
+    # What a row made for a write holds, the write never sent.
+    with true <- is_map(entry) and is_integer(index),
          {:ok, entity_type} <- Map.fetch(models.current_types, label),
          {:ok, point_type} <-
            Map.fetch(models.point_types, type_label(elem(walked.originals, index))) do
@@ -645,18 +996,27 @@ defmodule Hologram.Mutation.Translation do
     end)
   end
 
-  # An update the walk took every value and amount from writes nothing, and is dropped - what it
-  # carried goes with the answer, or is written by the edges that came of it. One whose previous
-  # targets aren't all those of references it set is left for the parse to refuse.
+  # An update every value and amount was taken from writes nothing, and is dropped - what it carried
+  # goes with the answer, or is written by the edges that came of it. One whose previous targets
+  # aren't all those of references it set is left for the parse to refuse, and so is one with a call
+  # marker.
   defp drop_emptied(walked) do
     writes =
       Enum.reject(walked.writes, fn {entry, index} ->
-        is_map(entry) and entry["op"] == "update" and
-          (Map.has_key?(walked.left_out, Integer.to_string(index)) or index in walked.widened) and
+        is_map(entry) and entry["op"] == "update" and not call_marker?(entry) and
+          (is_tuple(index) or taken_from?(walked, index)) and
           Enum.all?(["data", "deltas", "was"], &empty_part?(entry[&1]))
       end)
 
     %{walked | writes: writes}
+  end
+
+  defp taken_from?(walked, index) do
+    position = Integer.to_string(index)
+
+    Map.has_key?(walked.left_out, position) or Map.has_key?(walked.unchanged, position) or
+      Map.has_key?(walked.unwritten, position) or index in walked.widened or
+      index in walked.relocated
   end
 
   defp empty_part?(nil), do: true
@@ -666,21 +1026,25 @@ defmodule Hologram.Mutation.Translation do
   defp empty_part?(_malformed), do: false
 
   # A call whose leading write was dropped is led by the first of its writes left, which the
-  # envelope admits only unmarked. A refusal of the call is still answered under the place the
-  # call started at.
+  # envelope admits only unmarked. Only an edge joins a call, so any other write keeps its marker, for
+  # the parse to refuse. A refusal of the call is still answered under the place the call started at.
+  # The update a value moved to is a call of its own, with its links.
   defp open_calls(walked, call_starts) do
     {writes, {leads, _previous_call}} =
       walked.writes
       |> Enum.with_index()
       |> Enum.map_reduce({%{}, nil}, fn {{entry, index}, place}, {leads, previous_call} ->
-        call = elem(call_starts, index)
+        call =
+          if match?({:moved, _source, _label, _id}, index),
+            do: index,
+            else: elem(call_starts, arrival(index))
 
         cond do
           not same_call?(entry) or call == previous_call ->
             {{entry, index}, {leads, call}}
 
           call != index ->
-            {{Map.delete(entry, "same_call"), index}, {Map.put(leads, place, call), call}}
+            {{lead_call(entry), index}, {Map.put(leads, place, call), call}}
 
           # An edge of an update dropped since, which led the call itself.
           index in walked.widened ->
@@ -694,6 +1058,14 @@ defmodule Hologram.Mutation.Translation do
     {writes, leads}
   end
 
+  defp lead_call(%{"op" => op} = entry) when op in @edge_ops, do: Map.delete(entry, "same_call")
+
+  defp lead_call(entry), do: entry
+
+  # An update with a marker, true or malformed, is no write a client sends, so it's left for the parse to
+  # refuse.
+  defp call_marker?(entry), do: entry["same_call"] != nil
+
   defp same_call?(%{"same_call" => true}), do: true
 
   defp same_call?(_entry), do: false
@@ -701,7 +1073,9 @@ defmodule Hologram.Mutation.Translation do
   # The writes the given function names a reason for are taken out of the batch: a delete, a
   # revocation or a cancel of what is gone has nothing left to act on, and is dropped, and any other
   # refuses the batch. The walk goes on, so the refusal named is that of the first write the batch
-  # sent, as the parse names the first write it refuses, whichever step it is refused at.
+  # sent, as the parse names the first write it refuses, whichever step it is refused at. A row made for
+  # a write, or that a value of one moved to, is gone with its type like the rows at rest, and refuses
+  # nothing.
   defp remove_writes(walked, reason_of) do
     reason_of = fn entry -> if is_map(entry), do: reason_of.(entry) end
 
@@ -709,7 +1083,8 @@ defmodule Hologram.Mutation.Translation do
       Enum.find_value(walked.writes, fn {entry, index} ->
         reason = reason_of.(entry)
 
-        if reason != nil and entry["op"] not in @dropped_ops, do: {index, reason}
+        if reason != nil and is_integer(index) and entry["op"] not in @dropped_ops,
+          do: {index, reason}
       end)
 
     %{
@@ -721,20 +1096,27 @@ defmodule Hologram.Mutation.Translation do
 
   # The first write the batch is refused for. One a fill couldn't give a required field is judged
   # when the walk ends, as a later fill can give it the field, and so is one holding a value no cast
-  # took.
-  defp refused(walked) do
-    walked
-    |> first_unfillable()
-    |> first_refused(walked.refused)
-    |> first_refused(first_uncast(walked))
+  # took. The writes are still in the order they arrived in.
+  defp put_refused(walked) do
+    refused =
+      walked
+      |> first_unfillable()
+      |> first_refused(walked.refused)
+      |> first_refused(first_uncast(walked))
+
+    %{walked | refused: refused}
   end
 
   defp first_unfillable(walked) do
     Enum.find_value(walked.writes, fn {_entry, index} ->
-      unfillable = Map.get(walked.unfillable, index, MapSet.new())
-
-      if MapSet.size(unfillable) > 0, do: {index, :unfillable}
+      if unfillable?(walked, index), do: {arrival(index), :unfillable}
     end)
+  end
+
+  defp unfillable?(walked, index) do
+    walked.unfillable
+    |> Map.get(index, MapSet.new())
+    |> Enum.any?()
   end
 
   defp first_refused({index, _reason} = earlier, {later_index, _later_reason})
@@ -774,6 +1156,7 @@ defmodule Hologram.Mutation.Translation do
   # A value the cast refuses stays as the write sent it, so a later op can still take it, and the
   # write's violations wait for the end of the walk.
   defp cast_write({entry, index}, walked, {field, spelled}, from, to_type) do
+    entry = cast_unchanged(entry, field, from, to_type)
     {cast, cast_violations} = cast_value(entry, field, from, to_type)
 
     counter_violations =
@@ -786,10 +1169,7 @@ defmodule Hologram.Mutation.Translation do
         {{cast, index}, put_chunk_typed(walked, index, cast, field)}
 
       violations ->
-        uncast = Map.get(walked.uncast, index, %{})
-        uncast = Map.put(uncast, field, {spelled, violations})
-
-        {{entry, index}, %{walked | uncast: Map.put(walked.uncast, index, uncast)}}
+        {{entry, index}, put_uncast(walked, index, field, {spelled, violations})}
     end
   end
 
@@ -799,10 +1179,24 @@ defmodule Hologram.Mutation.Translation do
       %{"data" => %{^field => value}} when value != nil ->
         %{walked | chunk_typed: MapSet.put(walked.chunk_typed, {index, field})}
 
+      %{unchanged: %{^field => value}} when value != nil ->
+        %{walked | chunk_typed: MapSet.put(walked.chunk_typed, {index, field})}
+
       _no_value ->
         walked
     end
   end
+
+  # One the cast refuses is written by no one, so it only can't be read any more.
+  defp cast_unchanged(%{unchanged: values} = entry, field, {from_type, from_opts}, to_type)
+       when is_map_key(values, field) and from_type != to_type do
+    case Cast.value(values[field], from_type, to_type, from_opts) do
+      {:ok, cast} -> %{entry | unchanged: Map.put(values, field, cast)}
+      :error -> %{entry | unchanged: Map.delete(values, field)}
+    end
+  end
+
+  defp cast_unchanged(entry, _field, _from, _to_type), do: entry
 
   defp cast_value(entry, _field, {type, _opts}, type), do: {entry, []}
 
@@ -816,6 +1210,35 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
+  defp refuse_deleted_value(walked, label, field, value, values) do
+    spelled = spelled(walked, label, field)
+
+    {writes, walked} =
+      Enum.map_reduce(walked.writes, walked, fn {entry, index} = write, acc ->
+        cond do
+          not is_map(entry) or type_label(entry) != label or uncast?(acc, index, field) ->
+            {write, acc}
+
+          match?(%{"data" => %{^field => ^value}}, entry) ->
+            {write, put_uncast(acc, index, field, {spelled, [{:values, values}]})}
+
+          match?(%{unchanged: %{^field => ^value}}, entry) ->
+            {{%{entry | unchanged: Map.delete(entry.unchanged, field)}, index}, acc}
+
+          true ->
+            {write, acc}
+        end
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  defp put_uncast(walked, index, field, refused) do
+    fields = Map.get(walked.uncast, index, %{})
+
+    %{walked | uncast: Map.put(walked.uncast, index, Map.put(fields, field, refused))}
+  end
+
   defp uncast?(walked, index, field) do
     walked.uncast
     |> Map.get(index, %{})
@@ -823,14 +1246,15 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # The first write left in the batch holding a value no cast took, with its violations under the
-  # names the write spelled them by - each an op's own, so its atom exists.
+  # names the write spelled them by - each an op's own, so its atom exists. A field of a row made for
+  # the write is named by the one it was made from, and by itself when that's none or several.
   defp first_uncast(walked) do
     Enum.find_value(walked.writes, fn {_entry, index} ->
       case Map.fetch(walked.uncast, index) do
         {:ok, fields} when fields != %{} ->
-          {index,
-           Map.new(fields, fn {_field, {spelled, violations}} ->
-             {String.to_existing_atom(spelled), violations}
+          {arrival(index),
+           Map.new(fields, fn {field, {spelled, violations}} ->
+             {String.to_existing_atom(uncast_name(walked, index, field, spelled)), violations}
            end)}
 
         _none ->
@@ -839,41 +1263,958 @@ defmodule Hologram.Mutation.Translation do
     end)
   end
 
+  defp uncast_name(walked, key, field, _spelled) when is_tuple(key) do
+    case made_from(walked, key, field) do
+      [sent] -> sent
+      _none_or_several -> field
+    end
+  end
+
+  defp uncast_name(_walked, _index, _field, spelled), do: spelled
+
   defp fill_writes(walked, step), do: fill_writes(walked, step, walked)
 
   # What the fill reads of the batch is spelled as it was before the op.
-  defp fill_writes(walked, {op, pre_model, _post_model, _chunk_model} = step, before) do
-    case Fill.of(step) do
+  defp fill_writes(walked, {op, _pre_model, _post_model, _chunk_model} = step, before) do
+    label = Codec.encode_enum_value(op.entity)
+
+    case Fill.of(step) || Fill.created(step) do
       nil ->
         walked
 
-      fill ->
-        context = %{
-          actor_id: walked.actor_id,
-          batch: batch_rows(before, fill),
-          current: walked.current,
-          entity: op.entity,
-          hidden: before.hidden,
-          index: nil,
-          later: walked.later,
-          model: pre_model,
-          unreadable: MapSet.new()
-        }
+      %{columns: _columns} = created ->
+        context = fill_context(walked, step, before, batch_rows(before))
+        sources = Map.get(walked.moves.creates, walked.step, [])
 
-        update_walked(
+        walked
+        |> make_rows(label, created, context)
+        |> make_updated_rows(label, {created, sources}, context)
+
+      fill ->
+        context = fill_context(walked, step, before, batch_rows(before, fill))
+
+        update_walked(walked, label, &fill_write(&1, &2, fill, context))
+    end
+  end
+
+  defp fill_context(walked, {op, pre_model, _post_model, _chunk_model}, before, batch_rows) do
+    %{
+      actor_id: walked.actor_id,
+      batch: batch_rows,
+      current: walked.current,
+      entity: op.entity,
+      hidden: before.hidden,
+      index: nil,
+      later: walked.later,
+      model: pre_model,
+      unreadable: MapSet.new()
+    }
+  end
+
+  # The creates of the given type are made the rows the create backfill makes, each right before the one
+  # it's made for, where a later step finds it like any other write (see `order_writes/2`).
+  defp make_rows(walked, label, created, context) do
+    {writes, walked} =
+      Enum.flat_map_reduce(walked.writes, walked, fn {entry, _key} = write, acc ->
+        if is_map(entry) and entry["op"] == "create" and type_label(entry) == label,
+          do: make_row(write, acc, created, context),
+          else: {[write], acc}
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  # An update makes one too, when it carries a value of one of the given fields, whose values moved to the
+  # row, and its own row has none. Several updates of a row make one, which the others then update.
+  defp make_updated_rows(walked, _label, {_created, []}, _context), do: walked
+
+  defp make_updated_rows(walked, label, {created, sources}, context) do
+    {writes, {walked, _rows}} =
+      Enum.flat_map_reduce(walked.writes, {walked, MapSet.new()}, fn {entry, key} = write,
+                                                                     {acc, rows} ->
+        if is_map(entry) and type_label(entry) == label and row(entry) not in rows and
+             makes_row?(write, created, sources, context) do
+          context = %{
+            context
+            | batch: drop_older_values(context.batch, write, sources, created.reference, context),
+              index: key,
+              unreadable: unreadable(acc, write)
+          }
+
+          {made, acc} = make_row(write, acc, created, entry["data"], context)
+
+          {made, put_made_row({acc, rows}, made, write, created.reference)}
+        else
+          {write, acc} = take_nil_reference(write, {acc, rows}, label, created.reference)
+
+          {[write], {acc, rows}}
+        end
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  # The row is made without the values typed before the reference was last cleared, which went with the
+  # clearing, as if their updates had come in a batch of their own.
+  defp drop_older_values(batch, {entry, key}, sources, reference, context) do
+    life = BatchRows.of_write(batch, type_label(entry), entry["id"], key)
+
+    older =
+      for {%{"op" => "update", "data" => %{} = data} = other, other_key, _unreadable} <-
+            Enum.take_while(life.changes, &(elem(&1, 1) != key)),
+          Enum.any?(sources, &is_map_key(data, &1)),
+          not Moved.unset?({other, other_key}, reference, context),
+          do: other_key
+
+    changes = [row(entry), Access.all(), :changes, Access.filter(&(elem(&1, 1) in older))]
+
+    update_in(batch, changes, fn {other, other_key, unreadable} ->
+      {Map.update!(other, "data", &Map.drop(&1, sources)), other_key, unreadable}
+    end)
+  end
+
+  defp put_made_row({walked, rows}, [_made, _filled], {entry, _key} = write, reference),
+    do: {put_unwritten_nil(walked, write, reference), MapSet.put(rows, row(entry))}
+
+  defp put_made_row(acc, _none_made, _write, _reference), do: acc
+
+  defp makes_row?(
+         {%{"op" => "update", "data" => %{} = data} = entry, _key} = write,
+         created,
+         sources,
+         context
+       ) do
+    not call_marker?(entry) and Enum.any?(sources, &(data[&1] != nil)) and
+      Moved.unset?(write, created.reference, context)
+  end
+
+  defp makes_row?(_write, _created, _sources, _context), do: false
+
+  # A nil the update sent in the reference gives way to the row made, and filed by the browser it would
+  # stand against it, having the same stamp.
+  defp put_unwritten_nil(walked, {entry, index}, reference) when is_integer(index) do
+    if match?({:ok, nil}, Map.fetch(entry["data"], reference.field)),
+      do:
+        put_unwritten_clear(
           walked,
-          Codec.encode_enum_value(op.entity),
-          &fill_write(&1, &2, fill, context)
-        )
+          index,
+          spelled(walked, type_label(entry), reference.field),
+          [],
+          nil
+        ),
+      else: walked
+  end
+
+  defp put_unwritten_nil(walked, _write, _reference), do: walked
+
+  # A form sends every field each time it's saved, so the updates after the one a row was made for have the
+  # nil too, which would take the row away again. No write of the batch pointed theirs at a row, or none
+  # would be made, so none of the nils is a change.
+  defp take_nil_reference(
+         {%{"op" => "update", "data" => %{} = data} = entry, key} = write,
+         {walked, rows},
+         label,
+         %{field: field} = reference
+       )
+       when is_map_key(data, field) and :erlang.map_get(field, data) == nil do
+    if type_label(entry) == label and row(entry) in rows do
+      taken =
+        entry
+        |> drop_was(field)
+        |> Map.put("data", Map.delete(data, field))
+        |> drop_revision(field)
+
+      {{taken, key},
+       walked
+       |> put_unwritten_nil(write, reference)
+       |> forget_field(key, field)}
+    else
+      {write, walked}
+    end
+  end
+
+  defp take_nil_reference(write, {walked, _rows}, _label, _reference), do: {write, walked}
+
+  # The rows of a create backfill the batch's client knew of already. It made its own, so only an update
+  # makes one.
+  defp make_rows_before(walked, []), do: walked
+
+  defp make_rows_before(walked, [step | _later]) do
+    Enum.reduce(walked.moves.before, walked, fn made, acc ->
+      context =
+        acc
+        |> fill_context(step, acc, batch_rows(acc))
+        |> Map.merge(%{client_knew?: true, entity: made.entity})
+
+      label = Codec.encode_enum_value(made.entity)
+
+      make_updated_rows(acc, label, {made.created, made.sources}, context)
+    end)
+  end
+
+  defp make_row({entry, key} = write, walked, %{reference: reference} = created, context) do
+    context = %{context | index: key, unreadable: unreadable(walked, write)}
+    data = fill_data(entry, reference, context)
+
+    if data == nil or unneeded_row?(entry, reference, context) do
+      {[write], walked}
+    else
+      case later_reference(entry, created, context) do
+        :none ->
+          make_row(write, walked, created, data, context)
+
+        :unset ->
+          {[write], walked}
+
+        {:set, id} ->
+          {filled, walked} = put_reference(write, walked, reference.field, data, id)
+
+          {[filled], walked}
+      end
+    end
+  end
+
+  defp make_row({entry, key} = write, walked, %{reference: reference} = created, data, context) do
+    made_key = made_key(walked, key, reference.member)
+
+    case made_values(write, walked, made_key, created, context) do
+      :none ->
+        {[write], walked}
+
+      :unreadable ->
+        {[write], put_unfilled(walked, key, reference.field)}
+
+      {values, read, walked} ->
+        id = made_id(walked.batch_id, made_key)
+
+        made =
+          entry
+          |> Map.take(["stamp"])
+          |> Map.merge(%{
+            "data" => values,
+            "id" => id,
+            "op" => "create",
+            "type" => Codec.encode_enum_value(created.target)
+          })
+
+        {filled, walked} =
+          walked
+          |> Map.update!(:made, &MapSet.put(&1, made_key))
+          |> put_read_names(arrival(key), read)
+          |> then(&put_reference(write, &1, reference.field, data, id))
+
+        {[{made, made_key}, filled], walked}
+    end
+  end
+
+  defp put_reference({_entry, key} = write, walked, field, data, id) do
+    walked =
+      walked
+      |> forget_hidden(key, field)
+      |> forget_unfilled(key, field)
+      |> release(key, field)
+
+    put_value(write, walked, field, data, id)
+  end
+
+  # What becomes of the reference of a created row a later write of the batch points at another, which
+  # needs no other made then. It can name that row from the start unless the batch makes it only after,
+  # and is left to the later write then, when it's optional. A unique reference has its row made, as the
+  # batch may have to take the other one from a third first.
+  defp later_reference(entry, %{reference: reference, target: target}, context) do
+    life = BatchRows.of_write(context.batch, type_label(entry), entry["id"], context.index)
+
+    with false <- Fill.unique?(reference, context),
+         {:ok, id} when is_binary(id) <- BatchRows.fetch_set(life, reference.field) do
+      pointed = BatchRows.last(context.batch, Codec.encode_enum_value(target), id)
+
+      cond do
+        pointed.base == :rest or made_before?(pointed, context.index) -> {:set, id}
+        Fill.required?(reference, context) -> :none
+        true -> :unset
+      end
+    else
+      _none -> :none
+    end
+  end
+
+  defp made_before?(%{changes: [{_create, key, _unreadable} | _later]}, other),
+    do: arrival(key) < arrival(other)
+
+  # A row the batch itself deletes leaves nothing to point at the target, which would stand alone, or
+  # stand in the delete's way when it's the one pointing.
+  defp unneeded_row?(entry, reference, context) do
+    life = BatchRows.of_write(context.batch, type_label(entry), entry["id"], context.index)
+
+    life.gone and not Fill.required?(reference, context)
+  end
+
+  # A relationship added, deleted and added again has made a row under the name before.
+  defp made_key(walked, source, member) do
+    name = Atom.to_string(member)
+
+    0
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(&{:made, source, name, &1})
+    |> Enum.find(&(&1 not in walked.made))
+  end
+
+  # The values the create backfill gives the row, with the names of the write's fields they were made
+  # from. With an optional reference, no row is made when every value given is nil, and whether one
+  # would be can't be known when no value is, but one couldn't be read. An update makes one for the values
+  # it carries, whatever else can't be read.
+  defp made_values({%{"op" => op} = entry, _key} = write, walked, made_key, created, context) do
+    start = %{given: MapSet.new(), read: MapSet.new(), values: %{}, walked: walked}
+
+    made =
+      Enum.reduce(created.columns, start, fn %{fill: fill, given: given?} = column, acc ->
+        case column_value(column, entry, context) do
+          {:ok, value, fields, hidden?} ->
+            held = held_by(walked, write, fill, fields, context)
+            withheld? = withheld_fill?(fill, context)
+
+            acc
+            |> put_made_value({made_key, fill.field, given?}, {value, hidden?, withheld?}, held)
+            |> Map.update!(:walked, &put_shared_reads(&1, write, {made_key, fill}, context))
+
+          _unreadable when op == "update" ->
+            put_unread_value(acc, made_key, fill, context)
+
+          failed ->
+            %{
+              acc
+              | given: MapSet.put(acc.given, :unreadable),
+                walked: put_failed_fill(acc.walked, made_key, failed, fill, context)
+            }
+        end
+      end)
+
+    cond do
+      not created.optional or true in made.given -> {made.values, made.read, made.walked}
+      :unreadable in made.given -> :unreadable
+      true -> :none
+    end
+  end
+
+  # An enum value the column has no label for is as good as unread, so the write's field isn't held by the row.
+  defp column_value(%{fill: fill, labels: labels}, entry, context) do
+    case Fill.value(fill, entry, context) do
+      {:ok, value, fields, hidden?} when is_map_key(labels, value) ->
+        if label = labels[value], do: {:ok, label, fields, hidden?}, else: :unreadable
+
+      result ->
+        result
+    end
+  end
+
+  # A nil would keep the row from being made where its type requires a value, which the declared default
+  # gives when there is one.
+  defp put_unread_value(acc, made_key, fill, context) do
+    if Fill.defaulted?(fill, context) do
+      %{acc | walked: put_unfilled(acc.walked, made_key, fill.field)}
+    else
+      %{
+        acc
+        | values: Map.put(acc.values, fill.field, nil),
+          walked: put_filled(acc.walked, made_key, fill.field)
+      }
+    end
+  end
+
+  defp put_made_value(acc, {made_key, field, given?}, {value, hidden?, withheld?}, held) do
+    %{
+      given: if(given?, do: MapSet.put(acc.given, value != nil), else: acc.given),
+      read: if(withheld?, do: acc.read, else: MapSet.union(acc.read, held)),
+      values: Map.put(acc.values, field, value),
+      walked:
+        acc.walked
+        |> put_filled(made_key, field)
+        |> put_hidden(made_key, field, hidden?)
+        |> put_held(made_key, field, held)
+    }
+  end
+
+  # A fill reads the last values the batch gives the row, so the field made holds what the row's other
+  # writes sent of them too, and what's filled from it before their values move has that from it.
+  defp put_shared_reads(walked, {entry, key}, {made_key, fill}, context) do
+    label = type_label(entry)
+    life = BatchRows.of_write(context.batch, label, entry["id"], key)
+
+    for field <- Fill.read_fields(fill, context),
+        {%{"data" => %{^field => _value}}, other, _unreadable} <- life.changes,
+        other != key,
+        reduce: walked do
+      acc ->
+        names =
+          acc
+          |> holds_of(other, label, field)
+          |> Enum.filter(&is_binary/1)
+
+        put_shared(acc, made_key, fill.field, {arrival(other), names})
+    end
+  end
+
+  # The batch's own id is an entity id, or the parse refuses the batch.
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp made_id(batch_id, key) do
+    <<time_low_and_mid::48, _version::4, time_high::12, _variant::2, rest::62, _tail::binary>> =
+      :crypto.hash(:sha, @made_namespace <> inspect(batch_id) <> made_path(key))
+
+    Codec.decode(<<time_low_and_mid::48, 5::4, time_high::12, 2::2, rest::62>>, :id)
+  end
+
+  defp made_path({:made, source, name, nth}), do: "#{made_path(source)}\n#{name}\n#{nth}"
+
+  defp made_path({:moved, source, label, id}), do: "#{made_path(source)}\nmoved\n#{label}\n#{id}"
+
+  defp made_path(index), do: "\n#{index}"
+
+  # A row made for a write that a member the running model requires has no value of, or the fill of one
+  # couldn't give it, isn't made after all. What names it goes with it, so a write whose required
+  # reference it was is refused, and a row made whose required reference it was isn't made either.
+  defp drop_partial_rows(walked) do
+    types = if MapSet.size(walked.made) > 0, do: types_by_label(walked.current), else: %{}
+
+    partial =
+      for {%{"op" => "create"} = entry, {:made, _source, _name, _nth} = key} <- walked.writes,
+          partial_row?(walked, entry, key, types),
+          into: MapSet.new(),
+          do: key
+
+    if MapSet.size(partial) == 0 do
+      walked
+    else
+      {dropped, kept} =
+        Enum.split_with(walked.writes, fn {_entry, key} -> made_of?(key, partial) end)
+
+      ids = for {%{"op" => "create", "id" => id}, _key} <- dropped, into: MapSet.new(), do: id
+
+      {writes, walked} =
+        kept
+        |> Enum.reject(fn {entry, key} ->
+          is_map(entry) and
+            (entry["target_id"] in ids or (is_tuple(key) and entry["id"] in ids))
+        end)
+        |> Enum.map_reduce(walked, &take_references(&1, &2, ids, types))
+
+      drop_partial_rows(%{walked | writes: writes})
+    end
+  end
+
+  # Whether the key is of one of the given rows, or of a write that came of one.
+  defp made_of?({_kind, source, _name, _which} = key, keys),
+    do: key in keys or made_of?(source, keys)
+
+  defp made_of?(_index, _keys), do: false
+
+  defp partial_row?(walked, entry, key, types) do
+    entity_type = Map.fetch!(types, type_label(entry))
+
+    unfillable?(walked, key) or
+      walked.current
+      |> required_fields(entity_type)
+      |> Enum.any?(fn {field, default} ->
+        case entry["data"] do
+          %{^field => value} -> value == nil
+          _not_given -> default == nil
+        end
+      end)
+  end
+
+  # The fields a create of the type has to give a value, each with its declared default, without those
+  # the framework writes.
+  defp required_fields(_model, nil), do: []
+
+  defp required_fields(model, entity_type) do
+    entry = Map.fetch!(model.entities, entity_type)
+
+    attributes = for {name, _type, opts} <- entry.attributes, do: {Atom.to_string(name), opts}
+
+    references =
+      for {name, type, opts} <- entry.relationships, not is_list(type), do: {"#{name}_id", opts}
+
+    for {field, opts} <- attributes ++ references,
+        opts[:optional] != true,
+        not (field in @framework_owned and Reflection.job?(entity_type)),
+        do: {field, opts[:default]}
+  end
+
+  defp take_references({%{"data" => %{} = data} = entry, key}, walked, ids, types) do
+    gone = for {field, value} <- data, value in ids, do: field
+
+    walked =
+      Enum.reduce(gone, walked, fn field, acc ->
+        taken = forget_field(acc, key, field)
+
+        if {field, nil} in required_fields(acc.current, types[type_label(entry)]),
+          do: put_member(taken, :unfillable, key, field),
+          else: taken
+      end)
+
+    taken = Enum.reduce(gone, entry, &drop_was(&2, &1))
+
+    {{Map.put(taken, "data", Map.drop(data, gone)), key}, walked}
+  end
+
+  defp take_references(write, walked, _ids, _types), do: {write, walked}
+
+  defp order_writes(%{current: nil} = walked, _call_starts), do: walked
+
+  defp order_writes(walked, call_starts) do
+    types = types_by_label(walked.current)
+
+    walked
+    |> order_made_rows(types)
+    |> move_awaited_creates(call_starts, types)
+  end
+
+  # A create names only rows that are there, so of a write and the rows made for it, each comes after the
+  # ones it names, and the write's links after all of them.
+  defp order_made_rows(walked, types) do
+    if MapSet.size(walked.made) == 0 do
+      walked
+    else
+      {writes, walked} =
+        walked.writes
+        |> Enum.chunk_by(fn {_entry, key} -> arrival(key) end)
+        |> Enum.flat_map_reduce(walked, &order_made_rows(&1, &2, types))
+
+      %{walked | writes: writes}
+    end
+  end
+
+  defp order_made_rows([write], walked, _types), do: {[write], walked}
+
+  defp order_made_rows(writes, walked, types) do
+    if Enum.any?(writes, &match?({_entry, {:made, _source, _name, _nth}}, &1)) do
+      {creates, others} = Enum.split_with(writes, fn {entry, _key} -> entry["op"] == "create" end)
+      {ordered, updates, walked} = order_creates(creates, {[], []}, walked, types)
+
+      {ordered ++ updates ++ others, walked}
+    else
+      {writes, walked}
+    end
+  end
+
+  defp order_creates([], {ordered, updates}, walked, _types),
+    do: {Enum.reverse(ordered), Enum.reverse(updates), walked}
+
+  defp order_creates(creates, {ordered, updates}, walked, types) do
+    case Enum.find(creates, &(references_among(&1, creates, walked, types) == [])) do
+      nil ->
+        {creates, added, walked} = break_cycle(creates, walked, types)
+
+        order_creates(creates, {ordered, added ++ updates}, walked, types)
+
+      write ->
+        order_creates(List.delete(creates, write), {[write | ordered], updates}, walked, types)
+    end
+  end
+
+  # The references of the given create to the others of the given ones.
+  defp references_among({%{"id" => id}, _key} = write, creates, walked, types) do
+    ids = for {%{"id" => other_id}, _key} <- creates, other_id != id, do: other_id
+
+    write
+    |> references(walked, types)
+    |> Enum.filter(fn %{row: {_label, named}} -> named in ids end)
+  end
+
+  defp references_among(_malformed, _creates, _walked, _types), do: []
+
+  # Each create left names another one left, so one is made without its reference, set by an update once
+  # the row it names is there, or by a later write of the batch the update would beat. With every reference
+  # required, no client could make the rows either.
+  defp break_cycle(creates, walked, types) do
+    optional =
+      for write <- Enum.reverse(creates),
+          %{required: false} = reference <- references_among(write, creates, walked, types),
+          do: {write, reference.field}
+
+    case optional do
+      [{write, field} | _others] ->
+        {created, update} = split_create(write, [field], [field])
+        updates = if left_to_later?(walked, write, field), do: [], else: [update]
+
+        {replace(creates, write, created), updates, walked}
+
+      [] ->
+        [{_entry, key} | others] = creates
+
+        {others, [], refuse_unfillable(walked, key)}
+    end
+  end
+
+  # Whether a later write of the created row sets the given field too, and would lose to an update setting
+  # it right after the create.
+  defp left_to_later?(walked, {entry, key}, field) do
+    update_stamp = next_stamp(entry["stamp"])
+
+    life =
+      walked
+      |> batch_rows()
+      |> BatchRows.of_write(type_label(entry), entry["id"], key)
+
+    Enum.any?(life.changes, fn
+      {%{"data" => %{^field => _value}} = change, change_key, _unreadable} ->
+        change_key != key and change["stamp"] <= update_stamp
+
+      _other_fields ->
+        false
+    end)
+  end
+
+  # The given create without the given fields, and an update setting those of them to set. The update is
+  # stamped right above its create, or it would lose to it.
+  defp split_create({entry, key}, fields, to_set) do
+    update = %{
+      "data" => Map.take(entry["data"], to_set),
+      "id" => entry["id"],
+      "op" => "update",
+      "stamp" => next_stamp(entry["stamp"]),
+      "type" => entry["type"]
+    }
+
+    {{Map.update!(entry, "data", &Map.drop(&1, fields)), key}, {update, key}}
+  end
+
+  defp next_stamp(stamp) when is_integer(stamp), do: stamp + 1
+
+  defp next_stamp(malformed), do: malformed
+
+  defp replace(writes, write, replacement),
+    do: Enum.map(writes, &if(&1 == write, do: replacement, else: &1))
+
+  defp refuse_unfillable(walked, key),
+    do: %{walked | refused: first_refused({arrival(key), :unfillable}, walked.refused)}
+
+  # A fill can have a write name a row the batch creates only later. That create moves ahead of the write,
+  # with the creates of the rows it names itself, and theirs. Every other write stays in the order it was
+  # sent, as one moved along could change what a create it passes is checked against.
+  defp move_awaited_creates(walked, call_starts, types) do
+    calls =
+      walked.writes
+      |> join_calls(call_starts)
+      |> Enum.map(fn call -> {call, Enum.flat_map(call, &references(&1, walked, types))} end)
+      |> Enum.with_index()
+
+    indexed = for {call, index} <- calls, write <- call_writes(call), do: {write, index}
+
+    order = %{
+      calls: Map.new(calls, fn {call, index} -> {index, call} end),
+      grants: for({{%{"op" => "create", "type" => @grant_label}, _key}, i} <- indexed, do: i),
+      lives: lives(indexed),
+      ordered: [],
+      placed: %{},
+      sets: sets(indexed),
+      updates: %{}
+    }
+
+    placed =
+      Enum.reduce_while(calls, {:ok, order}, fn {_call, index}, {:ok, acc} ->
+        continue_placed(place(index, [], acc))
+      end)
+
+    case placed do
+      {:ok, order} -> %{walked | writes: Enum.reverse(order.ordered)}
+      {:unfillable, key} -> refuse_unfillable(walked, key)
+    end
+  end
+
+  defp call_writes({writes, _references}), do: writes
+
+  defp row(entry), do: {type_label(entry), entry["id"]}
+
+  # For each row, whether the calls placed so far leave it created, with its creates and deletes not placed
+  # yet, in order.
+  defp lives(indexed) do
+    indexed
+    |> Enum.filter(&match?({{%{"op" => op}, _key}, _index} when op in ["create", "delete"], &1))
+    |> Enum.group_by(
+      fn {{entry, _key}, _index} -> row(entry) end,
+      fn {{entry, _key}, index} -> {entry["op"], index} end
+    )
+    |> Map.new(fn {row, changes} -> {row, {false, changes}} end)
+  end
+
+  # For each field of a row, the calls with the updates setting it, each with the update's stamp.
+  defp sets(indexed) do
+    sets =
+      for {{%{"data" => %{} = data, "op" => "update"} = entry, _key}, index} <- indexed,
+          {field, _value} <- data,
+          do: {{row(entry), field}, {index, entry["stamp"]}}
+
+    Enum.group_by(sets, &elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp continue_placed({:ok, _order} = placed), do: {:cont, placed}
+
+  defp continue_placed(stopped), do: {:halt, stopped}
+
+  # Puts the call of the given index next, after the creates it awaits. The callers are the calls awaiting
+  # it, the nearest first, each with the create it awaits and its references to that one's row. A call cut
+  # from what it awaits starts over, as what was put for it since may not have to move.
+  defp place(index, _callers, order) when is_map_key(order.placed, index), do: {:ok, order}
+
+  defp place(index, callers, order) do
+    {_writes, references} = order.calls[index]
+
+    placed =
+      references
+      |> Enum.group_by(&awaited_create(&1, index, order))
+      |> Map.delete(nil)
+      |> Enum.sort()
+      |> Enum.reduce_while({:ok, order}, fn {awaited, named}, {:ok, acc} ->
+        continue_placed(place_awaited(awaited, [{index, awaited, named} | callers], acc))
+      end)
+
+    case placed do
+      {:ok, order} ->
+        order =
+          order
+          |> put_grants(index)
+          |> put_call(index)
+
+        {:ok, order}
+
+      {:cut, ^index, %{calls: calls, updates: updates}} ->
+        place(index, callers, %{order | calls: calls, updates: updates})
+
+      stopped ->
+        stopped
+    end
+  end
+
+  # A sender's own reference moves no create, but one that moves itself has the rows it names created
+  # before.
+  defp awaited_create(reference, index, order) do
+    case not_created_yet(reference.row, order) do
+      ^index -> nil
+      create when reference.filled or create < index -> create
+      _none -> nil
+    end
+  end
+
+  # The create a row waits for, unless the batch deletes the row first.
+  defp not_created_yet(row, order) do
+    case order.lives do
+      %{^row => {false, [{"create", index} | _later]}} -> index
+      _there -> nil
+    end
+  end
+
+  # When creates await each other, one is made without its reference, which an update sets once both rows
+  # are there. One a fill gave is taken before one the sender gave, and that of the create sent first
+  # before the others, which keeps the order where it can be kept.
+  defp place_awaited(awaited, callers, order) do
+    case Enum.split_while(callers, fn {index, _awaited, _named} -> index != awaited end) do
+      {_callers, []} ->
+        place(awaited, callers, order)
+
+      {nearer, [first | _farther]} ->
+        cycle = [first | Enum.reverse(nearer)]
+
+        optional =
+          Enum.reject(cycle, fn {_index, _awaited, named} -> Enum.any?(named, & &1.required) end)
+
+        filled =
+          Enum.find(optional, fn {_index, _awaited, named} -> Enum.any?(named, & &1.filled) end)
+
+        case filled || List.first(optional) do
+          nil ->
+            {index, _awaited, _named} = Enum.min_by(cycle, &elem(&1, 0))
+            {[{_entry, key} | _followers], _references} = order.calls[index]
+
+            {:unfillable, key}
+
+          {index, awaited, named} ->
+            {:cut, index, cut(order, index, awaited, named)}
+        end
+    end
+  end
+
+  # A field a later write of the batch sets is left to it when the update would beat it, unless the row is
+  # deleted before and made again. Any other one is set, as the writes in between can need it.
+  defp cut(order, index, awaited, named) do
+    {[{entry, _key} = write | followers], references} = order.calls[index]
+
+    fields = Enum.map(named, & &1.field)
+    to_set = Enum.reject(fields, &beats_later?(order, entry, &1, index))
+
+    {created, update} = split_create(write, fields, to_set)
+
+    updates =
+      for {create, other} <- [{index, awaited}, {awaited, index}],
+          to_set != [],
+          reduce: order.updates do
+        acc -> Map.update(acc, create, [{other, update}], &[{other, update} | &1])
+      end
+
+    %{
+      order
+      | calls: Map.put(order.calls, index, {[created | followers], references -- named}),
+        updates: updates
+    }
+  end
+
+  defp beats_later?(order, entry, field, index) do
+    row = row(entry)
+    update_stamp = next_stamp(entry["stamp"])
+    {_created?, changes} = order.lives[row]
+
+    deleted =
+      Enum.find_value(changes, fn {op, change} -> op == "delete" and change > index and change end)
+
+    order.sets
+    |> Map.get({row, field}, [])
+    |> Enum.any?(fn {set, stamp} ->
+      set > index and (deleted == nil or set < deleted) and stamp <= update_stamp
+    end)
+  end
+
+  # The role grants sent before a create that moves go along, as it may need the role, unless the grant
+  # names a row not created yet or is deleted before the create.
+  defp put_grants(order, index) do
+    order.grants
+    |> Enum.take_while(&(&1 < index))
+    |> Enum.filter(fn grant ->
+      {[{entry, _key} | _followers], references} = order.calls[grant]
+      {_created?, changes} = order.lives[row(entry)]
+
+      Enum.all?(references, &(not_created_yet(&1.row, order) == nil)) and
+        match?([{"create", ^grant} | _later], changes) and
+        not match?([_create, {_op, next} | _later] when next < index, changes)
+    end)
+    |> Enum.reduce(order, &put_call(&2, &1))
+  end
+
+  defp put_call(order, index) do
+    {writes, _references} = order.calls[index]
+
+    # An update goes after the last of the two creates it waits for.
+    updates =
+      for {other, update} <- Map.get(order.updates, index, []),
+          is_map_key(order.placed, other),
+          do: update
+
+    %{
+      order
+      | grants: :ordsets.del_element(index, order.grants),
+        lives: Enum.reduce(writes, order.lives, &put_life/2),
+        ordered: updates ++ Enum.reverse(writes, order.ordered),
+        placed: Map.put(order.placed, index, true)
+    }
+  end
+
+  defp put_life({%{"op" => op} = entry, _key}, lives) when op in ["create", "delete"] do
+    Map.update!(lives, row(entry), fn {_created?, [_change | later]} ->
+      {op == "create", later}
+    end)
+  end
+
+  defp put_life(_write, lives), do: lives
+
+  # Creates lead calls of their own, as only a broken client has one follow another write.
+  defp join_calls(writes, call_starts) do
+    writes
+    |> Enum.reduce([], fn {entry, key} = write, calls ->
+      start = elem(call_starts, arrival(key))
+      joins? = same_call?(entry) and entry["op"] != "create"
+
+      case calls do
+        [{^start, call} | earlier] when joins? ->
+          [{start, [write | call]} | earlier]
+
+        _another_call ->
+          [{start, [write]} | calls]
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.map(fn {_start, call} -> Enum.reverse(call) end)
+  end
+
+  # The references of a write to rows, each with the field holding it, whether the running model requires
+  # it and whether a fill gave it.
+  defp references({%{"type" => @grant_label, "data" => %{} = data}, _key}, _walked, types) do
+    users =
+      for {label, entity_type} <- types,
+          Reflection.user_entity?(entity_type),
+          do: {label, "user_id"}
+
+    for {label, field} <- [{data["entity_type"], "entity_id"} | users],
+        id = data[field],
+        do: %{field: field, filled: false, required: true, row: {label, id}}
+  end
+
+  defp references({%{"op" => op, "relationship" => name} = edge, key}, walked, types)
+       when op in @edge_ops do
+    for {relationship, [target], _opts} <- current_relationships(walked, types, edge),
+        Atom.to_string(relationship) == name do
+      %{
+        field: name,
+        filled:
+          op == "add_relationship" and
+            not sent_reference?(walked, key, edge, name, edge["target_id"]),
+        required: true,
+        row: {Codec.encode_enum_value(target), edge["target_id"]}
+      }
+    end
+  end
+
+  defp references({%{"data" => %{} = data} = entry, key}, walked, types) do
+    for {name, type, opts} <- current_relationships(walked, types, entry),
+        not is_list(type),
+        field = "#{name}_id",
+        id = data[field] do
+      %{
+        field: field,
+        filled: not sent_reference?(walked, key, entry, field, id),
+        required: opts[:optional] != true,
+        row: {Codec.encode_enum_value(type), id}
+      }
+    end
+  end
+
+  defp references(_naming_none, _walked, _types), do: []
+
+  defp current_relationships(walked, types, entry) do
+    case Map.fetch(types, type_label(entry)) do
+      {:ok, entity_type} -> walked.current.entities[entity_type].relationships
+      :error -> []
+    end
+  end
+
+  # An edge the batch sent is one of its own writes, and one a reference widened since became holds what
+  # that was set to. The removal of a link names a target that is there already.
+  defp sent_reference?(
+         walked,
+         {:moved, _source, _label, _row_id} = key,
+         %{"op" => op},
+         field,
+         _id
+       ) do
+    held = if op in @edge_ops, do: {:links, field}, else: field
+
+    # A reference moved from another row is the sender's, unless a fill took its place.
+    not filled?(walked, key, held)
+  end
+
+  defp sent_reference?(walked, key, entry, field, id) do
+    spelled = spelled(walked, type_label(entry), field)
+
+    case original(walked, key) do
+      %{"op" => op} when op in @edge_ops -> true
+      %{"data" => %{^spelled => ^id}} -> true
+      _given -> false
     end
   end
 
   # Only a computed fill reads the batch.
   defp batch_rows(_walked, %{backfill: {:constant, _value}}), do: BatchRows.new([], & &1)
 
-  defp batch_rows(walked, _fill) do
-    BatchRows.new(walked.writes, &unreadable(walked, &1))
-  end
+  defp batch_rows(walked, _fill), do: batch_rows(walked)
+
+  defp batch_rows(walked), do: BatchRows.new(walked.writes, &unreadable(walked, &1))
 
   defp fill_write({entry, index} = write, walked, fill, context) do
     context = %{context | index: index, unreadable: unreadable(walked, write)}
@@ -891,33 +2232,74 @@ defmodule Hologram.Mutation.Translation do
         end
 
       _not_to_fill ->
-        {write, walked}
+        fill_unchanged(write, walked, fill, context)
+    end
+  end
+
+  # A field made from one the write sent back unchanged is as unchanged. It's kept with those, for the
+  # fills after it to read once it's gone, and lands nowhere. A nil that should have been filled and
+  # couldn't be is forgotten, or the fills after it would take it for the field's value.
+  defp fill_unchanged({entry, index} = write, walked, fill, context) do
+    with %{unchanged: %{} = values} <- entry,
+         true <- fills_unchanged?(entry, fill, context) do
+      case Fill.value(fill, entry, context) do
+        {:ok, value, _read, hidden?} ->
+          filled = %{entry | unchanged: Map.put(values, fill.field, value)}
+
+          {{filled, index}, put_hidden(walked, index, {:unchanged, fill.field}, hidden?)}
+
+        _failed ->
+          {{%{entry | unchanged: Map.delete(values, fill.field)}, index}, walked}
+      end
+    else
+      _not_to_fill -> {write, walked}
+    end
+  end
+
+  defp fills_unchanged?(%{unchanged: values} = entry, fill, context) do
+    cond do
+      Map.has_key?(entry["data"] || %{}, fill.field) -> false
+      fill.nulls_only -> Map.fetch(values, fill.field) == {:ok, nil}
+      true -> Fill.reads_gone_field?(fill, %{entry | "data" => values}, context)
     end
   end
 
   defp put_fill({entry, index}, walked, {fill, data, value, read}, context) do
     label = type_label(entry)
+    made = made_holds(walked, {entry, index}, fill, context)
 
-    filled = Map.put(entry, "data", Map.put(data, fill.field, value))
-
-    walked =
+    held =
       walked
       |> put_hold(index, label, fill.field, read)
+      |> put_held(index, fill.field, made)
       |> put_chunk_default(index, fill)
       |> forget_unfilled(index, fill.field)
 
     # What a fill of a field no write may set any more read isn't in what lands.
-    read = if withheld_fill?(fill, context), do: [], else: read
+    landed =
+      if withheld_fill?(fill, context) do
+        held
+      else
+        held
+        |> put_read(index, label, read)
+        |> put_read_names(arrival(index), made)
+      end
 
-    # A field the write didn't send under its name has nothing of the write's to answer with if
-    # it goes later. One it sent still is based on the revision the write knew.
-    if sent?(walked, index, data, fill.field) do
-      {{filled, index}, put_read(walked, index, label, read)}
+    put_value({entry, index}, landed, fill.field, data, value)
+  end
+
+  # A field the write didn't send under its name has nothing of the write's to answer with if it goes
+  # later. One it sent still is based on the revision the write knew.
+  defp put_value({entry, index}, walked, field, data, value) do
+    filled = Map.put(entry, "data", Map.put(data, field, value))
+
+    if sent?(walked, index, data, field) do
+      {{filled, index}, walked}
     else
-      {{drop_revision(filled, fill.field), index},
+      {{drop_revision(filled, field), index},
        walked
-       |> put_filled(index, fill.field)
-       |> put_read(index, label, [fill.field | read])}
+       |> put_filled(index, field)
+       |> put_read(index, type_label(entry), [field])}
     end
   end
 
@@ -1029,6 +2411,44 @@ defmodule Hologram.Mutation.Translation do
     put_in(walked.holds[index], Map.put(walked.holds[index] || %{}, field, held))
   end
 
+  # What a fill of the given write holds of what the write sent.
+  defp held_by(walked, {entry, key} = write, fill, read, context) do
+    Enum.reduce(read, made_holds(walked, write, fill, context), fn name, acc ->
+      MapSet.union(acc, holds_of(walked, key, type_label(entry), name))
+    end)
+  end
+
+  # What a fill reading another row holds of what its write sent: a write and the rows made for it are of
+  # one write, so what one of them has of it, a fill of another can read there.
+  defp made_holds(walked, {entry, key}, fill, context) do
+    related =
+      if MapSet.size(walked.made) == 0,
+        do: [],
+        else: Fill.related_reads(fill, entry["id"], context)
+
+    if related == [] do
+      MapSet.new()
+    else
+      for {%{"op" => "create", "id" => id} = other_entry, other} <- walked.writes,
+          other != key and arrival(other) == arrival(key),
+          {label, ^id, field} <- related,
+          label == type_label(other_entry),
+          name <- holds_of(walked, other, label, field),
+          into: MapSet.new(),
+          do: name
+    end
+  end
+
+  defp put_held(walked, key, field, held) do
+    if MapSet.size(held) == 0 do
+      walked
+    else
+      holds = Map.get(walked.holds, key, %{})
+
+      put_in(walked.holds[key], Map.update(holds, field, held, &MapSet.union(&1, held)))
+    end
+  end
+
   defp release(%{holds: holds} = walked, index, field) when is_map_key(holds, index) do
     update_in(walked.holds[index], &Map.delete(&1, field))
   end
@@ -1079,6 +2499,7 @@ defmodule Hologram.Mutation.Translation do
     walked
     |> forget_filled(index, field)
     |> forget_hidden(index, field)
+    |> forget_hidden(index, {:unchanged, field})
     |> forget_chunk_typed(index, field)
     |> forget_uncast(index, field)
     |> forget_unfilled(index, field)
@@ -1111,6 +2532,7 @@ defmodule Hologram.Mutation.Translation do
     walked
     |> move_member(:filled, index, from, to)
     |> move_member(:hidden, index, from, to)
+    |> move_member(:hidden, index, {:unchanged, from}, {:unchanged, to})
     |> move_member(:unfilled, index, from, to)
     |> move_member(:unfillable, index, from, to)
     |> move_key(:holds, index, from, to)
@@ -1150,9 +2572,12 @@ defmodule Hologram.Mutation.Translation do
   defp put_read(walked, _index, _label, []), do: walked
 
   defp put_read(walked, index, label, fields) do
-    spelled = MapSet.new(fields, &spelled(walked, label, &1))
+    put_read_names(walked, index, MapSet.new(fields, &spelled(walked, label, &1)))
+  end
 
-    %{walked | read: Map.update(walked.read, index, spelled, &MapSet.union(&1, spelled))}
+  # The fields of a write a fill read, by the names the write sent them under.
+  defp put_read_names(walked, index, names) do
+    %{walked | read: Map.update(walked.read, index, names, &MapSet.union(&1, names))}
   end
 
   defp attribute_member(model, entity_type, name) do
@@ -1168,6 +2593,231 @@ defmodule Hologram.Mutation.Translation do
   defp grant_data(%{"type" => @grant_label, "data" => %{} = data}), do: data
 
   defp grant_data(_entry), do: %{}
+
+  # The updates' values of a field the step deletes go to the rows they live in now (see `Moved`), before
+  # the field leaves the writes.
+  defp move_values(walked, label, field, post_model) do
+    case Map.fetch(walked.moves.deletes, walked.step) do
+      {:ok, route} ->
+        context = %{
+          actor_id: walked.actor_id,
+          current: walked.current,
+          later: walked.later,
+          model: post_model
+        }
+
+        last_values = last_values(walked, {label, field}, route, post_model)
+
+        {writes, moved} =
+          Enum.reduce(
+            walked.writes,
+            {[], walked},
+            &move_write_value(&1, &2, {label, field, route, last_values}, context)
+          )
+
+        %{moved | writes: Enum.reverse(writes)}
+
+      :error ->
+        walked
+    end
+  end
+
+  # The last value of the field the batch gives the row of each write of the type, by the write's key, as
+  # a fill spells it. The field it moved to has the same type.
+  defp last_values(walked, {label, field}, route, model) do
+    type = field_type(model, route.target, route.field)
+
+    for {{^label, _id}, lives} <- batch_rows(walked),
+        life <- lives,
+        {:ok, last_value} <- [BatchRows.fetch_set(life, field)],
+        {_entry, key, _unreadable} <- life.changes,
+        into: %{},
+        do: {key, {:ok, filled_spelling(last_value, type)}}
+  end
+
+  # A reference is no attribute.
+  defp field_type(model, entity_type, field) do
+    Enum.find_value(model.entities[entity_type].attributes, :id, fn {name, type, _opts} ->
+      if Atom.to_string(name) == field, do: type
+    end)
+  end
+
+  # A browser sends the float 2.0 as 2, which a fill gives as 2.0.
+  defp filled_spelling(value, type) do
+    case Codec.decode_wire(value, type) do
+      {:ok, decoded} -> Codec.encode_wire(decoded, type)
+      :error -> value
+    end
+  end
+
+  defp move_write_value(
+         {entry, _key} = write,
+         {done, walked},
+         {label, field, route, last_values},
+         context
+       ) do
+    with true <- is_map(entry) and type_label(entry) == label,
+         true <- movable?(write, walked, field),
+         {:ok, id} <- Moved.target(write, done, route, context) do
+      move_value(write, {done, walked}, {field, route, last_values}, id)
+    else
+      _not_moved -> {[write | done], walked}
+    end
+  end
+
+  # A value a fill gave is one to move when it holds something the write sent, and no other row may tell of
+  # a hidden one.
+  defp movable?({%{"op" => "update", "data" => %{} = data} = entry, key}, walked, field)
+       when is_map_key(data, field) do
+    not call_marker?(entry) and field not in Map.get(walked.hidden, key, MapSet.new()) and
+      walked
+      |> holds_of(key, type_label(entry), field)
+      |> Enum.any?()
+  end
+
+  defp movable?(_write, _walked, _field), do: false
+
+  # The writes done are the last one first. A row the write made itself takes the value, unless it was made
+  # from it. One made for an earlier write was made from the last value of the batch, so it needs none of
+  # those before that one either, which could only be refused.
+  defp move_value({entry, key} = write, {done, walked}, {field, route, last_values}, id) do
+    label = Codec.encode_enum_value(route.target)
+    held = holds_of(walked, key, type_label(entry), field)
+    made = Enum.find(done, &made_for?(&1, {label, id}, arrival(key)))
+    made_before = made_with(done, {label, id}, route.field, last_values[key])
+
+    {put_done, put_walked} =
+      cond do
+        made != nil and holds?(walked, made, route.field, held) ->
+          {done, walked}
+
+        made_before != nil ->
+          {done, put_shared(walked, made_before, route.field, {arrival(key), held})}
+
+        true ->
+          target =
+            made || moved_before(done, key, label, id) || moved_update(entry, key, label, id)
+
+          put_moved(target, write, {done, walked}, {field, route.field}, held)
+      end
+
+    moved =
+      put_walked
+      |> put_read_names(arrival(key), held)
+      |> Map.update!(:relocated, &MapSet.put(&1, key))
+
+    {[write | put_done], moved}
+  end
+
+  defp made_for?({%{"op" => "create", "type" => label, "id" => id}, key}, {label, id}, index)
+       when is_tuple(key),
+       do: arrival(key) == index
+
+  defp made_for?(_write, _row, _index), do: false
+
+  # The key of the row the batch makes with the last value it has for the field, when no other write sets
+  # the field so far.
+  defp made_with(done, {label, id}, field, last_value) do
+    setting =
+      for {%{"data" => %{^field => value}, "id" => ^id, "type" => ^label} = entry, key} <- done,
+          do: {entry["op"], key, {:ok, value}}
+
+    case setting do
+      [{"create", key, ^last_value}] when is_tuple(key) -> key
+      _set_otherwise -> nil
+    end
+  end
+
+  # The row made for an earlier write holds what the given one sent too, as long as it's made and has the
+  # field, so the names are kept with the field, beside those of the write it was made for.
+  defp put_shared(walked, made_key, field, {index, names}),
+    do: put_held(walked, made_key, field, MapSet.new(names, &{index, &1}))
+
+  # The links of a widened reference share the key of the update they came of.
+  defp moved_before(done, key, label, id) do
+    Enum.find(done, &match?({%{"op" => "update"}, {:moved, ^key, ^label, ^id}}, &1))
+  end
+
+  defp holds?(walked, {_entry, key}, field, names) do
+    MapSet.subset?(names, MapSet.new(made_from(walked, key, field)))
+  end
+
+  defp moved_update(entry, key, label, id) do
+    update =
+      entry
+      |> Map.take(["op", "stamp"])
+      |> Map.merge(%{"data" => %{}, "id" => id, "type" => label})
+
+    {update, {:moved, key, label, id}}
+  end
+
+  # Puts the value the write has under the one field under the other in the target, which is put last among
+  # the writes done when it isn't one of them.
+  defp put_moved({target, target_key} = write, {entry, key}, {done, walked}, {from, to}, held) do
+    put = {put_moved_value(target, entry, from, to), target_key}
+
+    done =
+      case Enum.find_index(done, &(&1 == write)) do
+        nil -> [put | done]
+        place -> List.replace_at(done, place, put)
+      end
+
+    walked =
+      walked
+      |> forget_unfilled(target_key, to)
+      |> put_held(target_key, to, held)
+      |> then(&if target["op"] == "create", do: put_filled(&1, target_key, to), else: &1)
+      |> copy_uncast(key, from, target_key, to)
+
+    {done, walked}
+  end
+
+  # A row made for the write has no value the moved one is based on.
+  defp put_moved_value(%{"op" => "create"} = target, entry, from, to),
+    do: put_in(target["data"][to], entry["data"][from])
+
+  defp put_moved_value(target, entry, from, to) do
+    target
+    |> put_part("data", to, entry["data"][from])
+    |> put_moved_revision(entry, from, to)
+    |> put_moved_was(entry, from, to)
+  end
+
+  defp put_moved_revision(target, entry, from, to) do
+    case entry do
+      %{"based_on" => %{^from => revision}} -> put_part(target, "based_on", to, revision)
+      _based_on_none -> target
+    end
+  end
+
+  defp put_moved_was(target, entry, from, to) do
+    case entry do
+      %{"was" => %{^from => target_id}} when target_id == nil or is_binary(target_id) ->
+        put_part(target, "was", to, target_id)
+
+      _not_named ->
+        target
+    end
+  end
+
+  defp put_part(entry, part, field, value),
+    do: Map.update(entry, part, %{field => value}, &Map.put(&1, field, value))
+
+  # A value no cast took is as wrong in the other row.
+  defp copy_uncast(walked, key, from, target_key, to) do
+    case walked.uncast do
+      %{^key => %{^from => violations}} ->
+        uncast =
+          walked.uncast
+          |> Map.get(target_key, %{})
+          |> Map.put(to, violations)
+
+        put_in(walked.uncast[target_key], uncast)
+
+      _cast ->
+        walked
+    end
+  end
 
   # A reference leaves with the target it was before the write.
   defp take_reference({entry, index}, walked, label, field),
@@ -1192,7 +2842,7 @@ defmodule Hologram.Mutation.Translation do
   # goes with the answer, as the write sent it.
   defp take_field({entry, index}, walked, label, field) do
     spelled = spelled(walked, label, field)
-    original = elem(walked.originals, index)
+    original = original(walked, index)
 
     left_out =
       Enum.reduce(["data", "deltas"], %{}, fn part, acc ->
@@ -1203,7 +2853,7 @@ defmodule Hologram.Mutation.Translation do
       end)
 
     taken =
-      Enum.reduce(["data", "deltas", "based_on"], entry, fn part, acc ->
+      Enum.reduce(["data", "deltas", "based_on", :unchanged], entry, fn part, acc ->
         case Map.get(acc, part) do
           fields when is_map(fields) -> Map.put(acc, part, Map.delete(fields, field))
           _absent -> acc
@@ -1225,6 +2875,11 @@ defmodule Hologram.Mutation.Translation do
 
     {{taken, index}, walked}
   end
+
+  # The write as the batch sent it, which one that came of another has none of.
+  defp original(_walked, key) when is_tuple(key), do: %{}
+
+  defp original(walked, index), do: elem(walked.originals, index)
 
   # A value that went as a fill had read it, for `leave_out_unheld/1` to judge at the end of the walk.
   defp put_taken_read(walked, _index, values) when values == %{}, do: walked
@@ -1283,14 +2938,22 @@ defmodule Hologram.Mutation.Translation do
   # An edge the write itself is sends its own target, left out whether a fill read it or not. A
   # reference a fill read goes as `take_field/4` takes one.
   defp put_taken_edge(walked, %{"relationship" => name} = entry, index, spelled) do
-    original = elem(walked.originals, index)
+    original = original(walked, index)
     target = sent_target(entry, original, spelled)
     read = Map.get(walked.read, index, MapSet.new())
 
     cond do
-      original["op"] in @edge_ops or spelled not in read -> put_left_out(walked, index, target)
-      filled?(walked, index, {:links, name}) -> walked
-      true -> put_taken_read(walked, index, target)
+      original["op"] == "delete_relationship" ->
+        put_unwritten(walked, index, %{spelled => original["target_id"]})
+
+      original["op"] in @edge_ops or spelled not in read ->
+        put_left_out(walked, index, target)
+
+      filled?(walked, index, {:links, name}) ->
+        walked
+
+      true ->
+        put_taken_read(walked, index, target)
     end
   end
 
@@ -1350,6 +3013,7 @@ defmodule Hologram.Mutation.Translation do
           walked
           |> move_field_at(index, field, links)
           |> put_widened(entry, index)
+          |> put_unwritten_clear(index, spelled(walked, label, field), edges, links)
 
         {[{taken, index} | Enum.map(edges, &{&1, index})], walked}
     end
@@ -1407,9 +3071,9 @@ defmodule Hologram.Mutation.Translation do
     }
   end
 
-  # An update marked same_call is no write a client sends, and isn't dropped for its edges.
+  # An update isn't dropped for its edges when the parse has its marker to refuse.
   defp put_widened(walked, entry, index) do
-    if same_call?(entry),
+    if call_marker?(entry),
       do: walked,
       else: %{walked | widened: MapSet.put(walked.widened, index)}
   end
@@ -1427,7 +3091,9 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # A nil a create sent is no value lost, as the row held none: a browser sends one for every field
-  # it was given no value of.
+  # it was given no value of. A write that came of another sent nothing.
+  defp put_left_out(walked, key, _values) when is_tuple(key), do: walked
+
   defp put_left_out(walked, index, values) do
     case elem(walked.originals, index) do
       %{"op" => "create"} ->
@@ -1437,6 +3103,37 @@ defmodule Hologram.Mutation.Translation do
         put_values(walked, index, values)
     end
   end
+
+  defp put_unwritten(walked, index, values) do
+    position = Integer.to_string(index)
+
+    %{
+      walked
+      | unwritten: Map.update(walked.unwritten, position, values, &Map.merge(&1, values))
+    }
+  end
+
+  # An update setting a reference becomes no edge only when it sets nil over nil.
+  defp put_unwritten_clear(walked, {:moved, _source, _label, _id} = key, _spelled, [], links) do
+    index = arrival(key)
+
+    case original(walked, index) do
+      %{"data" => %{} = data} ->
+        put_unwritten(walked, index, Map.take(data, made_from(walked, key, links)))
+
+      _not_sent ->
+        walked
+    end
+  end
+
+  defp put_unwritten_clear(walked, index, spelled, [], _links) do
+    case original(walked, index) do
+      %{"data" => %{^spelled => sent}} -> put_unwritten(walked, index, %{spelled => sent})
+      _not_sent -> walked
+    end
+  end
+
+  defp put_unwritten_clear(walked, _index, _spelled, _edges, _links), do: walked
 
   defp put_values(walked, _index, values) when values == %{}, do: walked
 
@@ -1526,8 +3223,18 @@ defmodule Hologram.Mutation.Translation do
 
   defp rename_edge(entry, _from, _to), do: entry
 
+  defp relabel_value(entry, part, attribute, {from, to}) do
+    case entry do
+      %{^part => %{^attribute => ^from} = values} ->
+        Map.put(entry, part, Map.put(values, attribute, to))
+
+      _another_value ->
+        entry
+    end
+  end
+
   defp rename_field(entry, from, to) do
-    Enum.reduce(["data", "deltas", "based_on", "was"], entry, fn part, acc ->
+    Enum.reduce(["data", "deltas", "based_on", "was", :unchanged], entry, fn part, acc ->
       case Map.get(acc, part) do
         fields when is_map(fields) -> Map.put(acc, part, rename_key(fields, from, to))
         _absent -> acc

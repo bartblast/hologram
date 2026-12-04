@@ -1366,6 +1366,10 @@ defmodule Hologram.EntityTest do
     test "follows a to-many" do
       assert path_target(Module28, [:labels, :messages]) == Module28
     end
+
+    test "follows the rows of a type pointing at a row, and a relationship from them" do
+      assert path_target(Module26, [{Module28, :channel}, :labels]) == Module29
+    end
   end
 
   # The taken policy is the shared fixture rather than an inline module: this file imports
@@ -1434,6 +1438,10 @@ defmodule Hologram.EntityTest do
 
     test "a single inverse's target" do
       assert related_type(Module26, :topic) == Module27
+    end
+
+    test "the type of the rows pointing at a row, with the name of its to-one" do
+      assert related_type(Module26, {Module28, :channel}) == Module28
     end
   end
 

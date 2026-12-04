@@ -26,7 +26,6 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Value.FillCheck
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
-  alias Hologram.Migration.Value.SQL
   alias Hologram.Reflection
 
   # The ops the boot applies when the database holds an object under a name the current naming
@@ -115,7 +114,7 @@ defmodule Hologram.Migrator do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    MapSet.new(rows, fn [version] -> version end)
+    MapSet.new(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   @doc """
@@ -136,8 +135,8 @@ defmodule Hologram.Migrator do
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
   renderer refuses is refused with no file applied.
 
-  The managed-object registry is deliberately left alone - it is schema reconciliation's
-  record of what it created, and a migration-managed database has no use for it.
+  The registry of reconciled schema objects is deliberately left alone - it is schema
+  reconciliation's record of what it created, and a migration-managed database has no use for it.
   """
   @spec apply_pending(list(%{atom => any}), %{atom => any}, %{atom => any}) :: %{atom => any}
   def apply_pending(migrations, pre_model, context) do
@@ -346,36 +345,37 @@ defmodule Hologram.Migrator do
 
   @doc """
   Records the given migration as applied at the given time by the given Hologram version, under
-  the digest of the given model, the one it produces, in the caller's transaction. The model is
+  the digest of the given data model, the one it produces, in the caller's transaction. The model is
   recorded with it (see `Hologram.DB.ModelHistory`).
 
   The row keeps the migration's ops, and the text of its file when the migration carries it, so what
-  ran here stays readable after the file is edited or removed.
+  ran here stays readable after the file is edited or removed. Its seq is the next one, so a caller
+  holding the migration lock records the order the files ran in.
 
-  The digest is of the model as it stands at that point in the history rather than of the
+  The digest is of the data model as it stands at that point in the history rather than of the
   current one, so each row pairs a position in the chain with the model shape reached there -
   which is what lets a row written under an older model be traced back to the migration that
   produced it.
   """
   @spec record_applied(%{atom => any}, DateTime.t(), String.t(), %{atom => any}) :: :ok
   def record_applied(migration, timestamp, hologram_version, post_model) do
-    model_digest = Model.digest(post_model)
+    data_model_digest = Model.digest(post_model)
 
-    ModelHistory.record_model(model_digest, post_model, hologram_version)
+    ModelHistory.record_model(data_model_digest, post_model, hologram_version)
 
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."migration"
-      ("version", "applied_at", "model_digest", "ops", "source", "hologram_version")
-    VALUES ($1, $2, $3, $4::text::jsonb, $5, $6)
+      ("version", "applied_at", "hologram_version", "source_code", "ops", "data_model_digest")
+    VALUES ($1, $2, $3, $4, $5::text::jsonb, $6)
     """
 
     params = [
-      migration.version,
+      ModelHistory.encode_version(migration.version),
       timestamp,
-      model_digest,
+      hologram_version,
+      Map.get(migration, :source_code),
       TermCodec.encode(migration.ops),
-      Map.get(migration, :source),
-      hologram_version
+      ModelHistory.encode_digest(data_model_digest)
     ]
 
     {:ok, _result} = Connection.query(statement, params)
@@ -480,10 +480,9 @@ defmodule Hologram.Migrator do
   the drift check come last, and then the given model is recorded (see
   `Hologram.DB.ModelHistory`), also when no file was pending.
 
-  The context carries the guard facts (:otp_app, :env) and what each applied migration's row
-  records (:hologram_version, which the models are recorded under too, and :timestamp), and may
-  carry :system_upgrades, steps in place of
-  Hologram.DB.SchemaReconciler.system_schema_upgrades/0's (see system_schema_version/1), and
+  The context carries the guard facts (:otp_app, :env) and the :hologram_version each applied
+  migration's row and the models are recorded under, and may carry :system_upgrades, steps in place
+  of Hologram.DB.SchemaReconciler.system_schema_upgrades/0's (see system_schema_version/1), and
   :grant_id_page_size, how many grants a re-derivation of their ids reads at a time, both for tests
   only.
   """
@@ -708,14 +707,13 @@ defmodule Hologram.Migrator do
 
   # The rows are asked about before any is written. What they hold is read back after, as for any
   # computed fill, with their sort and search keys written in the same pass. Both tables are
-  # written, the source table only in the rows that get one - see drop_removed_indexes/3.
+  # written, the source table only in the rows that get one or whose link keeps a time - see
+  # drop_removed_indexes/3.
   defp apply_op(%{op: :create_rows} = op, later_ops) do
-    before_write = fn source_ids, rows ->
-      drop_removed_indexes(op.table, {:link, op.column, source_ids}, later_ops)
-      drop_removed_indexes(op.entry.table, {:insert, op, rows}, later_ops)
-    end
+    before_insert = &drop_removed_indexes(op.entry.table, {:insert, op, &1}, later_ops)
+    before_link = &drop_removed_indexes(op.table, {:link, op.column, &1}, later_ops)
 
-    if RowCreate.run!(op, before_write: before_write) > 0 do
+    if RowCreate.run!(op, before_insert: before_insert, before_link: before_link) > 0 do
       FillCheck.create_filled_ids!()
       RowCreate.keep_filled_ids!()
 
@@ -774,9 +772,7 @@ defmodule Hologram.Migrator do
   defp apply_op(%{op: :fill_column} = op, later_ops) do
     drop_removed_indexes(op.table, :update, later_ops)
 
-    {_fragment, _joins, params} = op.sql
-
-    FillCheck.query_fill!(op, SQL.fill_statement(op.table, op.column, op.sql), params)
+    FillCheck.fill!(op)
 
     if op.required, do: check_filled!(op)
 
@@ -917,7 +913,12 @@ defmodule Hologram.Migrator do
     # The model's row goes in under the locks of the file's DDL, unlike the reconciler's: no node
     # writes under the model of a pending file, since a node records its model before it serves, so
     # no writer holds the row.
-    record_applied(migration, context.timestamp, context.hologram_version, render.post_model)
+    record_applied(
+      migration,
+      DateTime.utc_now(:microsecond),
+      context.hologram_version,
+      render.post_model
+    )
 
     :applied
   end
@@ -1723,8 +1724,7 @@ defmodule Hologram.Migrator do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      timestamp: DateTime.utc_now(:microsecond)
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
     }
   end
 

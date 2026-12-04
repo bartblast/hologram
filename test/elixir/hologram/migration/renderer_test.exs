@@ -476,6 +476,25 @@ defmodule Hologram.Migration.RendererTest do
       refute Enum.any?(transactional, &(&1.op == :alter_column))
     end
 
+    test "renders the times of the given values for the link of a row an optional to-one skips",
+         %{pre_model: pre_model} do
+      ops = address_ops([extract([street: {:name, [:street]}], optional: true)])
+      create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
+
+      assert create_op.skipped_times == [
+               ~s|COALESCE(("$r0"."$revisions"->>'street')::int8, | <>
+                 ~s|(EXTRACT(EPOCH FROM "$r0"."created_at") * 1000000)::int8)|
+             ]
+    end
+
+    test "renders no times for the link of a required to-one, which skips no row",
+         %{pre_model: pre_model} do
+      ops = address_ops([extract(street: {:name, [:street]})])
+      create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
+
+      assert create_op.skipped_times == []
+    end
+
     test "gives a to-one no rules, whatever its op declares", %{pre_model: pre_model} do
       resident = %{
         op: :add_relationship,
@@ -2188,6 +2207,75 @@ defmodule Hologram.Migration.RendererTest do
 
       assert %{transactional: [%{op: :add_column, backfill: "none"} | _rest]} =
                render([op], pre_model)
+    end
+  end
+
+  describe "render/2, old_clients_get" do
+    test "gives the statements each op gives without it" do
+      pre_model =
+        model(%{
+          MyApp.Comment => %{attributes: [{:text, :string, []}]},
+          MyApp.Task => %{
+            attributes: [
+              {:notes, :string, []},
+              {:status, :enum, [values: [:done, :todo]]},
+              {:title, :string, []}
+            ],
+            relationships: [
+              {:creator, MyApp.Comment, []},
+              {:owner, MyApp.Comment, []},
+              {:tags, [MyApp.Comment], []}
+            ]
+          }
+        })
+
+      task_op = fn kind, fields -> Map.merge(%{op: kind, entity: MyApp.Task, line: 3}, fields) end
+
+      for {op, key, value} <- [
+            {task_op.(:add_enum_value, %{attribute: :status, value: :in_review, opts: []}), :opts,
+             :todo},
+            {task_op.(:delete_attribute, %{name: :title}), :opts,
+             %Value{term: {:name, [:notes]}}},
+            {task_op.(:delete_relationship, %{name: :owner}), :opts,
+             %Value{term: {:name, [:creator_id]}}},
+            {task_op.(:delete_relationship, %{name: :tags}), :opts, []},
+            {task_op.(:modify_attribute, %{name: :notes, changes: [optional: true]}), :changes,
+             %Value{term: {:name, [:title]}}},
+            {task_op.(:modify_relationship, %{name: :creator, changes: [optional: true]}),
+             :changes, %Value{term: {:name, [:owner_id]}}},
+            {%{op: :delete_entity, entity: MyApp.Comment, line: 3}, :opts, []}
+          ] do
+        pre_model =
+          if op.op == :delete_entity,
+            do: put_in(pre_model.entities[MyApp.Task].relationships, []),
+            else: pre_model
+
+        with_option =
+          Map.update(op, key, [old_clients_get: value], &[{:old_clients_get, value} | &1])
+
+        bare = render([op], pre_model)
+
+        assert bare != render([], pre_model)
+        assert render([with_option], pre_model) == bare
+      end
+    end
+
+    test "refuses a value old clients can't be given" do
+      pre_model = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      op = %{
+        op: :delete_attribute,
+        entity: MyApp.Task,
+        name: :title,
+        opts: [old_clients_get: 5],
+        line: 3
+      }
+
+      expected_msg =
+        "the old_clients_get of :title on MyApp.Task (line 3) holds 5, which isn't a value of " <>
+          "type :string"
+
+      assert_error Hologram.CompileError, expected_msg, fn -> render([op], pre_model) end
     end
   end
 

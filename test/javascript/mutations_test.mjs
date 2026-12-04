@@ -68,7 +68,7 @@ describe("Mutations", () => {
 
       globalThis.Hologram = {
         csrfToken: "test-csrf-token-123",
-        sync: {modelDigest: "test-model-digest"},
+        sync: {dataModelDigest: "test-data-model-digest"},
       };
 
       Replica.adopt({id: "test-replica-id", token: "test-replica-token"});
@@ -120,8 +120,8 @@ describe("Mutations", () => {
       assert.deepStrictEqual(JSON.parse(sentBody()), {
         actor_user_id: "i42",
         batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
+        data_model_digest: "test-data-model-digest",
         instance_id: "test-instance-id",
-        model_digest: "test-model-digest",
         replica_id: "test-replica-id",
         replica_token: "test-replica-token",
         seq: 7,
@@ -129,17 +129,17 @@ describe("Mutations", () => {
       });
     });
 
-    it("sends a batch under the given model digest and pair", async () => {
+    it("sends a batch under the given data model digest and pair", async () => {
       responding({dropped: {}, status: "confirmed"});
 
       await Mutations.send(batch, {
-        modelDigest: "old-model-digest",
+        dataModelDigest: "old-data-model-digest",
         replica: {id: "old-replica-id", token: "old-replica-token"},
       });
 
       const body = JSON.parse(sentBody());
 
-      assert.equal(body.model_digest, "old-model-digest");
+      assert.equal(body.data_model_digest, "old-data-model-digest");
       assert.equal(body.replica_id, "old-replica-id");
       assert.equal(body.replica_token, "old-replica-token");
       assert.equal(body.batch_id, batch.id);
@@ -147,19 +147,19 @@ describe("Mutations", () => {
       assert.deepStrictEqual(body.writes, batch.writes);
     });
 
-    it("sends under the pair in use when given only a model digest", async () => {
+    it("sends under the pair in use when given only a data model digest", async () => {
       responding({dropped: {}, status: "confirmed"});
 
-      await Mutations.send(batch, {modelDigest: "old-model-digest"});
+      await Mutations.send(batch, {dataModelDigest: "old-data-model-digest"});
 
       const body = JSON.parse(sentBody());
 
-      assert.equal(body.model_digest, "old-model-digest");
+      assert.equal(body.data_model_digest, "old-data-model-digest");
       assert.equal(body.replica_id, "test-replica-id");
       assert.equal(body.replica_token, "test-replica-token");
     });
 
-    it("sends under the current model digest when given only a pair", async () => {
+    it("sends under the current data model digest when given only a pair", async () => {
       responding({dropped: {}, status: "confirmed"});
 
       await Mutations.send(batch, {
@@ -168,7 +168,7 @@ describe("Mutations", () => {
 
       const body = JSON.parse(sentBody());
 
-      assert.equal(body.model_digest, "test-model-digest");
+      assert.equal(body.data_model_digest, "test-data-model-digest");
       assert.equal(body.replica_id, "old-replica-id");
       assert.equal(body.replica_token, "old-replica-token");
     });

@@ -120,6 +120,17 @@ defmodule Hologram.Migration.Value.FillCheck do
   end
 
   @doc """
+  Fills every row of the given `fill_column` op's column with its expression, storing the newest of the
+  op's times as the column's revision, and returns :ok.
+  """
+  @spec fill!(%{atom => any}) :: :ok
+  def fill!(op) do
+    {_fragment, _joins, params} = op.sql
+
+    query_fill!(op, SQL.fill_statement(op.table, op.column, op.sql, times: op.times), params)
+  end
+
+  @doc """
   Fills the rows holding NULL in the given `fill_column` op's column with its expression, keeping
   their ids until drop_filled_ids!/0, for the current transaction at most. One statement does both,
   since nothing tells a filled row from the others afterwards. It isn't paged, since a term reading
@@ -134,6 +145,8 @@ defmodule Hologram.Migration.Value.FillCheck do
 
     create_filled_ids!()
 
+    # The column keeps its revision. With that of what the nil is filled from, an older edit of the
+    # column's own field would lose to it, though nobody changed that field since.
     update = SQL.fill_statement(op.table, op.column, op.sql, nulls_only: true, returning: true)
 
     statement =

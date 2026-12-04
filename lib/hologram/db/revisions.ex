@@ -8,6 +8,15 @@ defmodule Hologram.DB.Revisions do
   # The rule has an Elixir form, effective/3, and an SQL one, stored_sql/2, which have to agree.
 
   @doc """
+  Returns the SQL of a row's created_at as a revision, given what qualifies the row's columns.
+  """
+  @spec created_sql(String.t()) :: String.t()
+  def created_sql(qualifier \\ "") do
+    # EXTRACT returns numeric, so the microseconds are exact.
+    ~s|(EXTRACT(EPOCH FROM #{qualifier}"created_at") * 1000000)::int8|
+  end
+
+  @doc """
   Returns the revision of each settable column among the given ones, as `{column, revision}` pairs,
   given the row's stored revisions and its created_at.
 
@@ -39,8 +48,6 @@ defmodule Hologram.DB.Revisions do
   """
   @spec stored_sql(String.t(), String.t()) :: String.t()
   def stored_sql(key_sql, qualifier \\ "") do
-    # EXTRACT returns numeric, so the microseconds are exact.
-    ~s|COALESCE((#{qualifier}"$revisions"->>#{key_sql})::int8, | <>
-      ~s|(EXTRACT(EPOCH FROM #{qualifier}"created_at") * 1000000)::int8)|
+    ~s|COALESCE((#{qualifier}"$revisions"->>#{key_sql})::int8, #{created_sql(qualifier)})|
   end
 end

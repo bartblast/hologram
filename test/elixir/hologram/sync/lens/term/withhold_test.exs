@@ -20,6 +20,7 @@ defmodule Hologram.Sync.Lens.Term.WithholdTest do
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40, as: Team
   alias Hologram.Test.Fixtures.Entity.Module41, as: Note
+  alias Hologram.Test.Fixtures.Entity.Module63, as: LazyOrder
   alias Hologram.Test.Fixtures.Role.Module1, as: GlobalRole
 
   @add_high %{op: :add_enum_value, entity: Item, attribute: :priority, value: :high, opts: []}
@@ -172,6 +173,42 @@ defmodule Hologram.Sync.Lens.Term.WithholdTest do
       assert read(RoleGrant, ops) == servable
       assert read(count(RoleGrant), ops) == count
     end
+  end
+
+  test "reads the same rows holding nil as the tab can be told about" do
+    parent =
+      %{status: :paid, title: "a"}
+      |> LazyOrder.new()
+      |> DB.create!()
+
+    %{parent_id: parent.id, status: :paid, title: "b"}
+    |> LazyOrder.new()
+    |> DB.create!()
+
+    origin = %{
+      kind: :relationship,
+      opts: [],
+      required?: true,
+      stand_in: {:reference, :parent_id},
+      type: LazyOrder
+    }
+
+    built = lens!([%{op: :add_role, entity: LazyOrder, name: :viewer, opts: []}])
+    lens = put_in(built.types[LazyOrder].given, %{origin: origin})
+
+    rows =
+      lens
+      |> withhold(Stage.normalize(LazyOrder))
+      |> QueryRunner.run(DB.mapping())
+
+    assert [%{title: "b"}] = rows
+
+    servable =
+      LazyOrder
+      |> read([])
+      |> Enum.filter(&Lens.servable?(lens, &1))
+
+    assert servable == rows
   end
 
   test "judges the set a quantifier reads whole, and sends it without the rows kept back" do

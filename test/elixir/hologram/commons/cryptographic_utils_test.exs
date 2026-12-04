@@ -50,4 +50,42 @@ defmodule Hologram.Commons.CryptographicUtilsTest do
       assert_raise FunctionClauseError, fn -> short_hmac("key", "Hologram", 33) end
     end
   end
+
+  describe "sign_token/3" do
+    setup do
+      [
+        data: {"my_id", {:user, 123}, :my_channel},
+        key_base: String.duplicate("k", 64),
+        salt: "my salt"
+      ]
+    end
+
+    test "gives a token Phoenix.Token.verify/4 reads", %{
+      data: data,
+      key_base: key_base,
+      salt: salt
+    } do
+      token = sign_token(key_base, salt, data)
+
+      assert Phoenix.Token.verify(key_base, salt, token) == {:ok, data}
+    end
+
+    # sign_token/3 copies the form of the tokens plug_crypto writes, so this fails when that changes.
+    test "gives the same token as Phoenix.Token.sign/4", %{
+      data: data,
+      key_base: key_base,
+      salt: salt
+    } do
+      token = sign_token(key_base, salt, data)
+
+      [_protected, message, _signature] = String.split(token, ".")
+
+      {^data, signed_at_ms, _max_age} =
+        message
+        |> Base.url_decode64!(padding: false)
+        |> :erlang.binary_to_term([:safe])
+
+      assert Phoenix.Token.sign(key_base, salt, data, signed_at: signed_at_ms / 1000) == token
+    end
+  end
 end

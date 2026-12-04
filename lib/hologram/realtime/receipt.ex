@@ -1,6 +1,8 @@
 defmodule Hologram.Realtime.Receipt do
   @moduledoc false
 
+  alias Hologram.Commons.CryptographicUtils
+
   defstruct [:channel, :cid, :created_at, :instance_id, :user_id]
 
   @type t :: %__MODULE__{
@@ -62,6 +64,6 @@ defmodule Hologram.Realtime.Receipt do
     payload =
       {receipt.instance_id, receipt.user_id, receipt.channel, receipt.cid, receipt.created_at}
 
-    Phoenix.Token.sign(Hologram.secret_key_base(), @salt, payload)
+    CryptographicUtils.sign_token(Hologram.secret_key_base(), @salt, payload)
   end
 end

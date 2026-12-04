@@ -47,10 +47,10 @@ defmodule Hologram.Migration.HistoryTest do
   defp fold(files), do: Enum.reduce(files, Model.empty(), &Model.fold(&2, &1))
 
   describe "steps_since/2" do
-    test "answers the running model's digest as current" do
+    test "answers the running data model's digest as current" do
       history = history()
 
-      assert steps_since(history.model_digest, history) == :current
+      assert steps_since(history.data_model_digest, history) == :current
     end
 
     test "answers a digest naming no point as unknown" do
@@ -187,6 +187,37 @@ defmodule Hologram.Migration.HistoryTest do
 
       assert steps_since("h1", %{history | migrations: List.delete_at(history.migrations, 2)}) ==
                :unknown
+    end
+  end
+
+  describe "steps_before/2" do
+    test "returns each op up to the latest point of the digest with the models around it" do
+      [create, add] = @create
+      created = fold([[create]])
+      added = fold([@create])
+      renamed = fold([@create, [@to_score]])
+
+      steps = [
+        {create, Model.empty(), created, added},
+        {add, created, added, added},
+        {@to_score, added, renamed, renamed}
+      ]
+
+      assert steps_before("h2", history()) == steps
+
+      renamed_back = fold([@create, [@to_score], [@to_points]])
+
+      assert steps_before("h1", history()) ==
+               Enum.concat(steps, [{@to_points, renamed, renamed_back, renamed_back}])
+    end
+
+    test "returns no steps for a digest naming no point, or one that can't be placed" do
+      history = history()
+
+      assert steps_before("made-up", history) == []
+
+      assert steps_before("h1", %{history | migrations: List.delete_at(history.migrations, 2)}) ==
+               []
     end
   end
 end

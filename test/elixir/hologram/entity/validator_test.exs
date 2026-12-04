@@ -1350,6 +1350,19 @@ defmodule Hologram.Entity.ValidatorTest do
       end
     end
 
+    test "rejects the old_clients_get option on an attribute" do
+      expected_msg =
+        "unknown option :old_clients_get for attribute :title in Hologram.Entity.ValidatorTest.InlineEntityFixture208 - valid attribute options are: :default, :format, :in, :length, :max, :max_length, :min, :min_length, :optional, :server_only, :unique, :values"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture208 do
+          use Hologram.Entity
+
+          attribute :title, :string, old_clients_get: nil
+        end
+      end
+    end
+
     test "rejects unknown attribute option" do
       expected_msg =
         "unknown option :require for attribute :title in Hologram.Entity.ValidatorTest.InlineEntityFixture10 - valid attribute options are: :default, :format, :in, :length, :max, :max_length, :min, :min_length, :optional, :server_only, :unique, :values"
@@ -3549,6 +3562,19 @@ defmodule Hologram.Entity.ValidatorTest do
       end
     end
 
+    test "rejects the old_clients_get option on a relationship" do
+      expected_msg =
+        "unknown option :old_clients_get for relationship :owner in Hologram.Entity.ValidatorTest.InlineEntityFixture209 - valid relationship options are: :inverse, :optional, :sort, :unique"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture209 do
+          use Hologram.Entity
+
+          relationship :owner, Module1, old_clients_get: nil
+        end
+      end
+    end
+
     test "rejects unknown relationship option" do
       expected_msg =
         "unknown option :default for relationship :owner in Hologram.Entity.ValidatorTest.InlineEntityFixture12 - valid relationship options are: :inverse, :optional, :sort, :unique"
@@ -3710,6 +3736,19 @@ defmodule Hologram.Entity.ValidatorTest do
           use Hologram.Entity
 
           role :admin, scope: :global
+        end
+      end
+    end
+
+    test "rejects the old_clients_get option on a role" do
+      expected_msg =
+        "unknown option :old_clients_get for role :owner in Hologram.Entity.ValidatorTest.InlineEntityFixture210 - valid role options are: :extends, :granted_to"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture210 do
+          use Hologram.Entity
+
+          role :owner, old_clients_get: nil
         end
       end
     end
@@ -4068,10 +4107,10 @@ defmodule Hologram.Entity.ValidatorTest do
       line = __ENV__.line + 14
 
       expected_msg =
-        "#{location(line)}invalid unique [kind, actor] in Hologram.Entity.ValidatorTest.InlineEntityFixture204 - :actor is managed by the framework"
+        "#{location(line)}invalid unique [kind, actor] in Hologram.Entity.ValidatorTest.InlineEntityFixture143 - :actor is managed by the framework"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        defmodule InlineEntityFixture204 do
+        defmodule InlineEntityFixture143 do
           use Hologram.Job
 
           attribute :kind, :string

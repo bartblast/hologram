@@ -317,7 +317,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
   end
 
-  describe "create/1" do
+  describe "create/2" do
     test "stores one serial as both of the row's sequence numbers" do
       {:ok, created_entity} = create(Module2.new(a: true, c: "some text"))
 
@@ -543,6 +543,36 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert created_entity.__meta__.revisions == %{a: stamp, b: stamp, c: stamp}
       assert reloaded_entity.__meta__.revisions == %{a: stamp, b: stamp, c: stamp}
+    end
+
+    test "stores the given revisions in place of the stamp" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> Map.put(:__meta__, %Metadata{stamp: 5_000})
+        |> create(%{b: 7})
+
+      assert created_entity.__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
+      assert get(Module2, created_entity.id).__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
+
+      assert [%{revisions: %{"a" => 5_000, "b" => 7, "c" => 5_000}}] = oplog_effects()
+    end
+
+    test "lists only the given revisions that differ from the stamp" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> Map.put(:__meta__, %Metadata{stamp: 5_000})
+        |> create(%{b: 7, c: 5_000})
+
+      assert {:ok, %{rows: [[%{"b" => 7} = listed]]}} =
+               Connection.query(
+                 ~s|SELECT "$revisions" FROM "hologram_data"."#{Mapper.table_name(Module2)}" | <>
+                   ~s|WHERE "id" = $1|,
+                 [Codec.encode(created_entity.id, :id)]
+               )
+
+      assert map_size(listed) == 1
     end
 
     test "stamps the row from the moment its writer made it" do

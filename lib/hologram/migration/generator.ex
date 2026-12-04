@@ -3,10 +3,13 @@ defmodule Hologram.Migration.Generator do
 
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
+  alias Hologram.Job
   alias Hologram.Migration
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
   alias Hologram.Migration.ShadowVerifier
+  alias Hologram.Reflection
+  alias Hologram.Sync.Lens.StandIn
 
   @indent "  "
 
@@ -19,6 +22,13 @@ defmodule Hologram.Migration.Generator do
   # belonging to it, so a block would file it under the type it points at, or under nil
   # when the designation is being removed.
   @flat_entity_ops [:delete_entity, :designate_user_entity, :rename_entity]
+
+  @kept_tabs "tabs opened before the deploy keep working"
+
+  @old_tabs "Tabs opened before the deploy"
+
+  # An applied migration is frozen, so the option can't be added to it.
+  @before_apply "before the migration is applied"
 
   @doc """
   Writes the migration module taking the given migration history to the given model, and
@@ -67,17 +77,27 @@ defmodule Hologram.Migration.Generator do
   does - then the blocks creating entity types, so a relationship never sits above the type it
   targets, then the other entity blocks, each group in alphabetical order, then the flat ops. The blocks
   asking for a fill come last, each below the types its suggested backfills create rows of and
-  above the ones they read. The default
+  above the ones they read. A question about a delete stands where its op would, and what the plan
+  notes about tabs opened before the deploy stands above the op it's about. The default
   formatting writes the vocabulary parens-free, as a project importing Hologram's formatter
   config formats it; the generate task formats with the project's own config, so a fresh
   file is what the project's mix format would write.
   """
   @spec render(%{atom => any}, module, (String.t() -> String.t())) :: String.t()
   def render(plan, module, format \\ &format/1) do
+    {delete_questions, questions} = Enum.split_with(plan.questions, &(&1.kind == :delete))
+    noted = Map.get(plan, :old_tab_lines, %{})
+
+    # What is written for the ops that aren't written as they are.
+    statements =
+      noted
+      |> Map.new(fn {op, lines} -> {op, render_noted(op, lines)} end)
+      |> Map.merge(Map.new(delete_questions, &{&1.op, render_question(&1, [])}))
+
     sections =
-      plan
+      %{plan | questions: questions}
       |> group_sections()
-      |> Enum.map(&render_section/1)
+      |> Enum.map(&render_section(&1, statements))
 
     body = Enum.join(sections, "\n\n")
 
@@ -100,23 +120,29 @@ defmodule Hologram.Migration.Generator do
   # grows a counterpart - it is reserved vocabulary with no implementation yet, so naming
   # it here would point at an op the loader rejects. Adding it waits on the lens payload
   # that says where the value travels and what happens when several rows converge on one.
-  defp api_entries(:attributes) do
-    [
-      "rename_attribute :old, :new             - the column is renamed, its data kept",
-      "delete_attribute :name                  - the column and its data are dropped",
-      "add_attribute :name, :type, opts        - a new column, empty for existing rows"
-    ]
+  defp api_entries(%{kind: :attributes} = question) do
+    Enum.concat([
+      [
+        "rename_attribute :old, :new             - the column is renamed, its data kept",
+        "delete_attribute :name                  - the column and its data are dropped"
+      ],
+      old_value_entries(question),
+      ["add_attribute :name, :type, opts        - a new column, empty for existing rows"]
+    ])
   end
 
-  defp api_entries(:entities) do
-    [
-      "rename_entity MyApp.Old, MyApp.New      - the table is renamed, its rows kept",
-      "delete_entity MyApp.Old                 - the table and its rows are dropped",
-      "create_entity MyApp.New do ... end      - a new table"
-    ]
+  defp api_entries(%{kind: :entities} = question) do
+    Enum.concat([
+      [
+        "rename_entity MyApp.Old, MyApp.New      - the table is renamed, its rows kept",
+        "delete_entity MyApp.Old                 - the table and its rows are dropped"
+      ],
+      old_value_entries(question),
+      ["create_entity MyApp.New do ... end      - a new table"]
+    ])
   end
 
-  defp api_entries(:enum_values) do
+  defp api_entries(%{kind: :enum_values}) do
     [
       "rename_enum_value :attr, :old, :new     - the rows holding it follow the label",
       "delete_enum_value :attr, :value         - refused while rows still hold it",
@@ -124,15 +150,18 @@ defmodule Hologram.Migration.Generator do
     ]
   end
 
-  defp api_entries(:relationships) do
-    [
-      "rename_relationship :old, :new          - the reference is renamed, its data kept",
-      "delete_relationship :name               - the reference and its data are dropped",
-      "add_relationship :name, Target, opts    - a new reference, empty for existing rows"
-    ]
+  defp api_entries(%{kind: :relationships} = question) do
+    Enum.concat([
+      [
+        "rename_relationship :old, :new          - the reference is renamed, its data kept",
+        "delete_relationship :name               - the reference and its data are dropped"
+      ],
+      old_value_entries(question),
+      ["add_relationship :name, Target, opts    - a new reference, empty for existing rows"]
+    ])
   end
 
-  defp api_entries(:roles) do
+  defp api_entries(%{kind: :roles}) do
     [
       "rename_role :old, :new                  - existing grants follow the label",
       "delete_role :name                       - the grants of that role die with it",
@@ -159,6 +188,28 @@ defmodule Hologram.Migration.Generator do
     end)
   end
 
+  defp delete_entries(%{op: op, old_clients_get: values}) do
+    call = render_op(op)
+
+    entries =
+      Enum.map(values, fn value ->
+        "#{call}, old_clients_get: #{old_value(op.op, value)}  - those tabs keep working " <>
+          old_value_outcome(op.op, value)
+      end)
+
+    Enum.concat(entries, ["#{call}  - those tabs ask the user to reload"])
+  end
+
+  defp delete_fact(%{op: %{op: :delete_entity, entity: entity_type}}) do
+    "RESOLVE: #{inspect(entity_type)} disappeared from the entity types, and tabs opened before " <>
+      "the deploy still run code that reads it."
+  end
+
+  defp delete_fact(%{op: op}) do
+    "RESOLVE: #{inspect(op.name)} disappeared from #{inspect(op.entity)}, and tabs opened before " <>
+      "the deploy still run code that reads it."
+  end
+
   defp designation_summary(%{to: nil}), do: "the user entity designation is being removed"
 
   defp designation_summary(question) do
@@ -175,6 +226,17 @@ defmodule Hologram.Migration.Generator do
     ]
   end
 
+  # The ops a question asks for that can leave old tabs without something.
+  defp asked_ops(%{kind: :enum_values} = question),
+    do: [%{op: :add_enum_value, entity: question.entity, attribute: question.attribute}]
+
+  defp asked_ops(%{kind: :fill} = question) do
+    for {kind, name, changes} <- question.members,
+        do: %{op: kind, entity: question.entity, name: name, changes: changes}
+  end
+
+  defp asked_ops(_question), do: []
+
   defp block_op?(op) do
     Map.has_key?(op, :entity) and op.op not in @flat_entity_ops
   end
@@ -187,6 +249,13 @@ defmodule Hologram.Migration.Generator do
   defp created?(ops), do: Enum.any?(ops, &(&1.op == :create_entity))
 
   defp entity_of(op), do: Map.get(op, :entity)
+
+  defp framework_change?(%{entity: entity_type} = op) do
+    Reflection.job?(entity_type) and
+      (op[:attribute] || op[:name]) in Job.framework_field_names()
+  end
+
+  defp framework_change?(_op), do: false
 
   defp freeing_ops(questions) do
     for %{kind: kind} = question when kind in [:fill, :move] <- questions,
@@ -293,7 +362,11 @@ defmodule Hologram.Migration.Generator do
 
   defp generate_file(migrations, current_model, timestamp, opts) do
     replayed = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
-    plan = Diff.diff(replayed, current_model)
+
+    plan =
+      replayed
+      |> Diff.diff(current_model)
+      |> note_old_tabs(replayed, current_model)
 
     if plan.ops == [] and plan.questions == [] do
       :nothing_to_do
@@ -576,6 +649,42 @@ defmodule Hologram.Migration.Generator do
     end)
   end
 
+  # Puts what old tabs miss beside the ops it's about, and in the questions asking for such an op.
+  # One note covers all the values a file adds to an enum. A changed user entity designation makes
+  # the tabs reload whatever the ops say, and a job's framework fields aren't the app's to answer for.
+  defp note_old_tabs(plan, replayed, current_model) do
+    if Diff.designation_changes?(replayed, current_model) do
+      plan
+    else
+      models = {replayed, current_model}
+
+      op_lines =
+        for op <- Enum.uniq_by(plan.ops, &noted_change/1),
+            not framework_change?(op),
+            [_line | _lines] = lines <- [old_tab_lines(op, models)],
+            into: %{},
+            do: {op, lines}
+
+      questions = Enum.map(plan.questions, &put_old_tab_lines(&1, models))
+
+      Map.merge(plan, %{questions: questions, old_tab_lines: op_lines})
+    end
+  end
+
+  defp noted_change(%{op: :add_enum_value} = op), do: {op.entity, op.attribute}
+
+  defp noted_change(op), do: op
+
+  defp put_old_tab_lines(question, models) do
+    lines =
+      question
+      |> asked_ops()
+      |> Enum.reject(&framework_change?/1)
+      |> Enum.flat_map(&old_tab_lines(&1, models))
+
+    Map.put(question, :old_tab_lines, lines)
+  end
+
   defp put_order_lines(question, above, below) do
     lines =
       question
@@ -836,6 +945,16 @@ defmodule Hologram.Migration.Generator do
       reraise error, __STACKTRACE__
   end
 
+  defp member(model, op, name) do
+    entry = model.entities[op.entity]
+
+    List.keyfind!(entry.attributes ++ entry.relationships, name, 0)
+  end
+
+  defp missing_none_line(name) do
+    "#{@old_tabs} expect a value in #{inspect(name)}, so rows with none are missing there."
+  end
+
   # The module name is new by construction - it holds the version just minted - and is made
   # once per generated file, by a developer's task run, never from a request.
   # sobelow_skip ["DOS.ModuleConcat"]
@@ -894,9 +1013,164 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
+  # What tabs opened before the deploy miss because of the given op, or a question's member given as
+  # one, and how old_clients_get: changes it. None when they miss nothing, and none when the option
+  # can't help. The cases are the ones `Hologram.Sync.Lens` serves those tabs by.
+  defp old_tab_lines(%{op: :add_enum_value} = op, {replayed, current_model}) do
+    members = Enum.map([replayed, current_model], &member(&1, op, op.attribute))
+
+    if Enum.all?(members, &sent?/1) do
+      [old_values, new_values] =
+        Enum.map(members, fn {_name, _type, opts} -> Keyword.get(opts, :values, []) end)
+
+      # The option takes a value the enum still has where the add is written.
+      place =
+        if Enum.any?(old_values, &(&1 in new_values)),
+          do: "",
+          else: ", and write it above the delete_enum_value of that value"
+
+      [
+        "#{@old_tabs} don't know the values added to #{inspect(op.attribute)}, so rows holding " <>
+          "one are missing there.",
+        "To show those rows with an older value, give add_enum_value " <>
+          "old_clients_get: :older_value #{@before_apply}#{place}."
+      ]
+    else
+      []
+    end
+  end
+
+  defp old_tab_lines(%{op: kind, changes: changes} = op, {replayed, _current_model} = models)
+       when kind in [:modify_attribute, :modify_relationship] do
+    {_name, type, _opts} = old_member = member(replayed, op, op.name)
+
+    cond do
+      not sent?(old_member) or changes[:server_only] == true or is_list(type) ->
+        []
+
+      Keyword.has_key?(changes, :type) ->
+        type_change_lines(op, old_member, models)
+
+      true ->
+        turned_optional_lines(op)
+    end
+  end
+
+  defp old_tab_lines(_op, _models), do: []
+
+  defp old_tab_note(question), do: Map.get(question, :old_tab_lines, [])
+
+  # What the option says: the place a suggested backfill moves the values to, or a value to write.
+  defp old_value(_kind, {:path, _names} = path), do: move_value(path)
+
+  defp old_value(_kind, {:most_common, target, link, name}) do
+    "fn id -> #{inspect(target)} |> filter(#{link}_id == ^id) |> most_common(#{name}) end"
+  end
+
+  defp old_value(kind, :value)
+       when kind in [:delete_relationship, :modify_relationship, :relationships],
+       do: "<entity or id>"
+
+  defp old_value(_kind, :value), do: "<value or expression>"
+
+  defp old_value(_kind, value), do: inspect(value)
+
+  # What the deletes of a rename question can take, with the members whose values a suggested
+  # backfill moves spelled out, and the types when it's not for all of them.
+  defp old_value_entries(%{kind: :entities, deleted: deleted, old_clients_get: types}) do
+    names =
+      if length(types) == length(deleted),
+        do: ["MyApp.Old"],
+        else: Enum.map(types, fn {entity_type, _values} -> inspect(entity_type) end)
+
+    Enum.map(
+      names,
+      &"delete_entity #{&1}, old_clients_get: []  - the same, but #{@kept_tabs} and see none"
+    )
+  end
+
+  defp old_value_entries(%{old_clients_get: members, kind: kind}) do
+    verb = if kind == :attributes, do: "delete_attribute", else: "delete_relationship"
+
+    moved_entries =
+      for {name, values} <- members, value <- values, is_tuple(value) do
+        {"#{inspect(name)}, old_clients_get: #{old_value(kind, value)}",
+         "and read it where its values move, once the line moving them is above, with the rows " <>
+           "that have none there hidden from them if it was required" <> read_back_limits(value)}
+      end
+
+    values = Enum.flat_map(members, &elem(&1, 1))
+
+    entries =
+      for {value, outcome} <- [
+            {:value,
+             "and get this, a constant or an expression over the row's other fields, with the rows " <>
+               "it has no value for hidden from them if it was required"},
+            {nil, "and see it as empty, for a member that was optional"},
+            {[], "and see none, for a to-many"}
+          ],
+          value in values,
+          do: {":name, old_clients_get: #{old_value(kind, value)}", outcome}
+
+    for {args, outcome} <- moved_entries ++ entries,
+        do: "#{verb} #{args}  - the same, but #{@kept_tabs} #{outcome}"
+  end
+
+  defp old_value_entries(_question), do: []
+
+  # The only deleted type the option isn't for is the user entity type.
+  defp old_value_note(%{kind: :entities, deleted: deleted, old_clients_get: types}) do
+    note = "After a delete without old_clients_get, those tabs ask the user to reload."
+
+    case deleted -- Enum.map(types, &elem(&1, 0)) do
+      [] ->
+        [note]
+
+      [user_entity] ->
+        [
+          note,
+          "After a delete of #{inspect(user_entity)}, the user entity type, they ask for it too, " <>
+            "whatever the other deletes have."
+        ]
+    end
+  end
+
+  defp old_value_note(%{old_clients_get: _members}),
+    do: ["After a delete without old_clients_get, those tabs ask the user to reload."]
+
+  defp old_value_note(_question), do: []
+
+  defp old_value_outcome(_kind, :value) do
+    "and get this, a constant or an expression over the row's other fields, those added above " <>
+      "this line included, with the rows it has no value for hidden from them if it was required"
+  end
+
+  defp old_value_outcome(_kind, nil) do
+    "and see it as empty, to pick only when the old code can't misread empty as meaning something"
+  end
+
+  defp old_value_outcome(:delete_entity, []),
+    do: "and see none, and what they save to it is refused"
+
+  defp old_value_outcome(_kind, []), do: "and see none, and what they add to it is left out"
+
+  defp old_value_outcome(_kind, moved) do
+    "and read it where a line above moves its values, when you write that line, with the rows " <>
+      "that have none there hidden from them if it was required" <> read_back_limits(moved)
+  end
+
   defp plural_verb([_one]), do: "is"
 
   defp plural_verb(_many), do: "are"
+
+  # What reading the moved values from the rows pointing at this one takes, and what it doesn't give:
+  # an old save follows them only through a to-one.
+  defp read_back_limits({:most_common, target, link, _name}) do
+    ", right only when no other #{inspect(target)} rows have their #{link} set, and what those " <>
+      "tabs save to it is left out"
+  end
+
+  defp read_back_limits(_path), do: ""
 
   defp render_args(args) do
     Enum.map_join(args, ", ", &inspect/1)
@@ -1041,6 +1315,13 @@ defmodule Hologram.Migration.Generator do
     )
   end
 
+  defp render_noted(op, lines) do
+    lines
+    |> Enum.map(&"# #{&1}")
+    |> Enum.concat([render_op(op)])
+    |> Enum.join("\n")
+  end
+
   defp render_opts([]), do: ""
 
   defp render_opts(opts) do
@@ -1065,6 +1346,21 @@ defmodule Hologram.Migration.Generator do
   # The draft form: the detected facts, the op API that expresses them, what looks
   # likely - and the resolve! line the human deletes once the ops are written. No
   # resolution is ever emitted as code: the lazy path must not be the destructive one.
+  defp render_question(%{kind: :delete} = question, _ops) do
+    api_lines =
+      question
+      |> delete_entries()
+      |> Enum.map(&"  #{&1}")
+
+    render_comment_block(
+      [
+        delete_fact(question),
+        "Write the op with one of these, then delete the resolve! line. API:"
+      ] ++ api_lines,
+      question
+    )
+  end
+
   defp render_question(%{kind: :fill} = question, _ops) do
     write_line =
       case question.members do
@@ -1086,6 +1382,7 @@ defmodule Hologram.Migration.Generator do
     render_comment_block(
       fact_lines ++
         api_lines ++
+        old_tab_note(question) ++
         freeing_note(question) ++
         answers_note(question) ++
         cycle_note(question) ++
@@ -1136,7 +1433,7 @@ defmodule Hologram.Migration.Generator do
     ]
 
     api_lines =
-      question.kind
+      question
       |> api_entries()
       |> Enum.map(&"  #{&1}")
 
@@ -1151,6 +1448,8 @@ defmodule Hologram.Migration.Generator do
     render_comment_block(
       fact_lines ++
         api_lines ++
+        old_value_note(question) ++
+        old_tab_note(question) ++
         hint_lines ++
         move_lines ++
         place_note(question) ++
@@ -1261,6 +1560,17 @@ defmodule Hologram.Migration.Generator do
     |> Enum.join("\n")
   end
 
+  defp render_resolve_op(%{kind: :delete, op: op} = question) do
+    payload =
+      case op do
+        %{op: :delete_attribute, name: name} -> [attribute: name]
+        %{op: :delete_entity, entity: entity_type} -> [entity: entity_type]
+        %{op: :delete_relationship, name: name} -> [relationship: name]
+      end
+
+    render_call("resolve!", [question.kind], payload)
+  end
+
   defp render_resolve_op(%{kind: :fill} = question) do
     render_call("resolve!", [question.kind], attributes: question.attributes)
   end
@@ -1299,7 +1609,7 @@ defmodule Hologram.Migration.Generator do
   # below the answers that can take away a member whose column one takes, with the ops freeing
   # such a column right above them. An op a move question's answer replaces comes right below the
   # fills, above the deletes of what the answer reads.
-  defp render_section({:block, entity_type, ops, questions}) do
+  defp render_section({:block, entity_type, ops, questions}, statements) do
     {creations, member_ops} = Enum.split_with(ops, &(&1.op == :create_entity))
     {key_deletes, other_ops} = Enum.split_with(member_ops, &(&1.op == :delete_unique))
     freed = freeing_ops(questions)
@@ -1315,14 +1625,14 @@ defmodule Hologram.Migration.Generator do
       [
         Enum.map(key_deletes, &"#{@indent}#{render_op(&1)}"),
         Enum.map(other_questions, &indent(render_question(&1, freeing_ops ++ later_ops))),
-        Enum.map(freeing_ops, &"#{@indent}#{render_op(&1)}"),
+        Enum.map(freeing_ops, &indent(render_statement(&1, statements))),
         Enum.map(fills, fn fill ->
           fill
           |> Map.put(:answers_above, answers_above?)
           |> render_question(later_ops)
           |> indent()
         end),
-        Enum.map(later_ops, &"#{@indent}#{render_op(&1)}")
+        Enum.map(later_ops, &indent(render_statement(&1, statements)))
       ]
       |> Enum.concat()
       |> Enum.join("\n")
@@ -1330,9 +1640,18 @@ defmodule Hologram.Migration.Generator do
     "#{verb} #{inspect(entity_type)} do\n#{body}\nend"
   end
 
-  defp render_section({:flat, op}), do: render_op(op)
+  defp render_section({:flat, op}, statements), do: render_statement(op, statements)
 
-  defp render_section({:question, question}), do: render_question(question, [])
+  defp render_section({:question, question}, _statements), do: render_question(question, [])
+
+  # A delete the plan asks about is written as its question, and an op it notes something about
+  # below the note.
+  defp render_statement(op, statements) do
+    case statements do
+      %{^op => statement} -> statement
+      _statements -> render_op(op)
+    end
+  end
 
   defp rename_verb(:attributes), do: "rename_attribute"
 
@@ -1341,6 +1660,9 @@ defmodule Hologram.Migration.Generator do
   defp rename_verb(:relationships), do: "rename_relationship"
 
   defp rename_verb(:roles), do: "rename_role"
+
+  # No client is sent a server_only attribute.
+  defp sent?({_name, _type, opts}), do: opts[:server_only] != true
 
   # A beam stripped of its compile info names no source, and no directory holds it.
   defp source_dir(module) do
@@ -1416,6 +1738,89 @@ defmodule Hologram.Migration.Generator do
       ]
   end
 
+  defp turned_optional_lines(%{op: kind, name: name, changes: changes}) do
+    if changes[:optional] == true do
+      [
+        missing_none_line(name),
+        "To show one there, give #{kind} old_clients_get: #{old_value(kind, :value)} " <>
+          "#{@before_apply}."
+      ]
+    else
+      []
+    end
+  end
+
+  # A to-one pointing at another type makes those tabs reload whatever the option says. One whose
+  # type disappeared as the other appeared can point at the same type, renamed.
+  defp type_change_lines(
+         %{op: :modify_relationship, changes: changes} = op,
+         {_name, type, _opts} = old_member,
+         {replayed, current_model}
+       ) do
+    [target] = List.wrap(changes[:type])
+
+    cond do
+      target == type ->
+        widened_lines(op, old_member)
+
+      is_map_key(current_model.entities, type) or is_map_key(replayed.entities, target) ->
+        []
+
+      true ->
+        lines =
+          if is_list(changes[:type]),
+            do: widened_lines(op, old_member),
+            else: turned_optional_lines(op)
+
+        if lines == [],
+          do: [],
+          else: ["If #{inspect(target)} is #{inspect(type)} renamed:" | lines]
+    end
+  end
+
+  defp type_change_lines(%{name: name, changes: changes}, {_name, type, opts}, _models) do
+    value = "old_clients_get: #{old_value(:modify_attribute, :value)}"
+    option = "give the type change of #{inspect(name)} #{value} #{@before_apply}"
+    read = "#{@old_tabs} read #{inspect(name)} as #{inspect(type)}"
+    turned_optional? = changes[:optional] == true
+
+    missing =
+      if opts[:optional] == true,
+        do: "",
+        else: " Rows it has no value for are missing there then."
+
+    case StandIn.cast_back(changes[:type], type) do
+      :exact when turned_optional? ->
+        # Beside a type change the option would stand for the value of every row.
+        [
+          missing_none_line(name),
+          "To show one there, write optional: true as an op of its own below the type change, " <>
+            "with #{value}, #{@before_apply}."
+        ]
+
+      :exact ->
+        []
+
+      :partial ->
+        rows =
+          if turned_optional?,
+            do: "rows with none or with a value that doesn't fit it",
+            else: "rows with a value that doesn't fit it"
+
+        [
+          "#{read}, so #{rows} are missing there.",
+          "To show another value there, in the rows whose value fits too, #{option}.#{missing}"
+        ]
+
+      :none ->
+        [
+          "#{read}, which #{inspect(changes[:type])} can't be turned back into, so they ask the " <>
+            "user to reload.",
+          "To keep them working with another value, #{option}.#{missing}"
+        ]
+    end
+  end
+
   defp unmoved_outcome(opts) do
     if opts[:optional] == true,
       do: "existing rows stay empty",
@@ -1450,5 +1855,15 @@ defmodule Hologram.Migration.Generator do
 
   defp verify_finalized({:ok, path, question_count, _migration}, _migrations, _current_model) do
     {:ok, path, question_count}
+  end
+
+  defp widened_lines(%{name: name}, {_name, _type, opts}) do
+    rows = if opts[:optional] == true, do: "several", else: "several or with none"
+
+    [
+      "#{@old_tabs} read #{inspect(name)} as a to-one, so rows with #{rows} are missing there.",
+      "To show one of several there, give modify_relationship " <>
+        "old_clients_get: #{old_value(:modify_relationship, :value)} #{@before_apply}."
+    ]
   end
 end

@@ -1270,13 +1270,13 @@ defmodule Hologram.DBTest do
     end
 
     test "records the data model" do
-      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."model"))
+      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."data_model"))
 
-      {model_digest, model} = Model.identified()
+      {data_model_digest, model} = Model.identified()
 
       assert reload(Reflection.list_entities(), Reflection.list_roles()) == :ok
 
-      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(model_digest)
+      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(data_model_digest)
     end
 
     test "derives the mapping from the given modules" do

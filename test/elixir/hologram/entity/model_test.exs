@@ -320,12 +320,28 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "digest/1" do
     test "returns a lowercase hex string of the truncated SHA-256" do
-      model_digest =
+      data_model_digest =
         %{attributes: [{:title, :string, []}]}
         |> task_model()
         |> digest()
 
-      assert model_digest == "8cbee4910b4ae457982c9aaf7a5641e6"
+      assert data_model_digest == "8cbee4910b4ae457982c9aaf7a5641e6"
+    end
+
+    # Erlang stores a map with more than 32 keys in another way, and promises the same bytes for it
+    # from :deterministic only within a major version.
+    test "gives a fixed digest for a data model with more than 32 entity types" do
+      entry = %{attributes: [{:title, :string, []}], relationships: [], roles: [], uniques: []}
+
+      entities =
+        Map.new(1..40, fn number ->
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          {Module.concat(MyApp, "Entity#{number}"), entry}
+        end)
+
+      model = %{empty() | entities: entities, roles: %{}, user_entity: nil}
+
+      assert digest(model) == "52dfd8898acce9aad111bc735bb41272"
     end
 
     test "tells apart two terms differing only in the role grant store's fixed shape" do
@@ -2704,6 +2720,86 @@ defmodule Hologram.Entity.ModelTest do
 
       assert fold(empty(), ops).entities[MyApp.Task].attributes ==
                [{:code, :string, [max_length: 2]}]
+    end
+  end
+
+  describe "fold/2, old_clients_get" do
+    test "doesn't judge one, so an applied file replays whatever the rules are now" do
+      ops = [
+        %{op: :create_entity, entity: MyApp.Task, line: 1},
+        %{
+          op: :add_attribute,
+          entity: MyApp.Task,
+          name: :code,
+          type: :string,
+          opts: [],
+          line: 2
+        },
+        %{
+          op: :delete_attribute,
+          entity: MyApp.Task,
+          name: :code,
+          opts: [old_clients_get: 5],
+          line: 3
+        }
+      ]
+
+      assert fold(empty(), ops).entities[MyApp.Task].attributes == []
+    end
+
+    test "gives the model the ops give without it" do
+      task_model =
+        task_model(%{
+          attributes: [
+            {:notes, :string, []},
+            {:status, :enum, [values: [:done, :todo]]},
+            {:title, :string, []}
+          ],
+          relationships: [{:creator, MyApp.Task, []}, {:owner, MyApp.Task, []}]
+        })
+
+      pre_model =
+        put_in(task_model.entities[MyApp.Comment], task_model.entities[MyApp.Task])
+
+      ops = fn options ->
+        deletes = [
+          %{op: :delete_attribute, entity: MyApp.Task, name: :title, line: 6},
+          %{op: :delete_relationship, entity: MyApp.Task, name: :owner, line: 7},
+          %{op: :delete_entity, entity: MyApp.Comment, line: 8}
+        ]
+
+        [
+          %{
+            op: :add_enum_value,
+            entity: MyApp.Task,
+            attribute: :status,
+            value: :in_review,
+            opts: [before: :todo] ++ options,
+            line: 3
+          },
+          %{
+            op: :modify_attribute,
+            entity: MyApp.Task,
+            name: :notes,
+            changes: [optional: true] ++ options,
+            line: 4
+          },
+          %{
+            op: :modify_relationship,
+            entity: MyApp.Task,
+            name: :creator,
+            changes: [optional: true] ++ options,
+            line: 5
+          }
+          | if(options == [], do: deletes, else: Enum.map(deletes, &Map.put(&1, :opts, options)))
+        ]
+      end
+
+      bare = fold(pre_model, ops.([]))
+
+      assert bare != pre_model
+      assert fold(pre_model, ops.(old_clients_get: nil)) == bare
+      assert fold(pre_model, ops.(old_clients_get: %Value{term: {:name, [:id]}})) == bare
     end
   end
 

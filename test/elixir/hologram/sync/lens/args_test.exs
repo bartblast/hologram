@@ -310,6 +310,25 @@ defmodule Hologram.Sync.Lens.ArgsTest do
       assert current!(old_struct(Task, heading: "a"), ops) == task(title: "a")
     end
 
+    test "reads a value the tab has for an older one and one added since as the older one" do
+      add_done = %{
+        op: :add_enum_value,
+        entity: Task,
+        attribute: :status,
+        value: :done,
+        opts: [old_clients_get: :active]
+      }
+
+      card = old_struct(Task, status: :active, title: "a")
+      assert current!(card, [add_done]) == task(status: :active, title: "a")
+      assert candidates_for([:active], [add_done]) == [[:active]]
+
+      renamed_card = old_struct(Task, status: :open, title: "a")
+      ops = [@rename_open, add_done]
+      assert current!(renamed_card, ops) == task(status: :active, title: "a")
+      assert candidates_for([:open], ops) == [[:active], [:open]]
+    end
+
     test "names the entity type and the role of a grant, a role by its entity type" do
       ops = [
         @rename_project_type,

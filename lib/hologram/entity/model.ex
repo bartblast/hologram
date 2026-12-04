@@ -20,8 +20,9 @@ defmodule Hologram.Entity.Model do
   @read_opts [:sort]
 
   # One-time transition values ride the migration op, never the model: a backfill is
-  # what existing rows receive as the column arrives, not something the entity declares.
-  @transition_opts [:backfill]
+  # what existing rows receive as the column arrives, and old_clients_get is what tabs of the
+  # model before the op are sent, not something the entity declares.
+  @transition_opts [:backfill, :old_clients_get]
 
   @digest_bytes 16
 
@@ -56,7 +57,7 @@ defmodule Hologram.Entity.Model do
   """
   @spec current() :: %{atom => any}
   def current do
-    {_model_digest, model} = identified()
+    {_data_model_digest, model} = identified()
 
     model
   end
@@ -75,13 +76,13 @@ defmodule Hologram.Entity.Model do
   """
   @spec digest() :: String.t()
   def digest do
-    {model_digest, _model} = identified()
+    {data_model_digest, _model} = identified()
 
-    model_digest
+    data_model_digest
   end
 
   @doc """
-  Returns the digest identifying the given model term - a lowercase hex string of the truncated
+  Returns the digest identifying the given data model term - a lowercase hex string of the truncated
   SHA-256 of the term's deterministic external representation.
 
   Terms describing the same model share a digest, across builds and machines - the term is
@@ -94,8 +95,10 @@ defmodule Hologram.Entity.Model do
   """
   @spec digest(%{atom => any}) :: String.t()
   def digest(model) do
+    # Pins the binary format, so a new default in Erlang doesn't change the digest. A digest that
+    # changes makes every browser download its data again.
     model
-    |> :erlang.term_to_binary([:deterministic])
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
     |> CryptographicUtils.short_digest(@digest_bytes)
   end
 

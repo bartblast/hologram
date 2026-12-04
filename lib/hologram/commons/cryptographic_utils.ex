@@ -1,6 +1,12 @@
 defmodule Hologram.Commons.CryptographicUtils do
   @moduledoc false
 
+  alias Plug.Crypto.KeyGenerator
+  alias Plug.Crypto.MessageVerifier
+
+  # In seconds, the default of Phoenix.Token.sign/4.
+  @token_max_age 86_400
+
   @doc """
   Calculates the cryptographic digest of the input data using the given algorithm (such as :md5, :sha256, etc.).
   Output format can be either `:hex` (hexadecimal string) or `:binary` (binary data).
@@ -66,5 +72,21 @@ defmodule Hologram.Commons.CryptographicUtils do
     |> :crypto.mac(:sha256, key, data)
     |> binary_part(0, bytes)
     |> Base.encode16(case: :lower)
+  end
+
+  @doc """
+  Signs the given data into the same token `Phoenix.Token.sign/4` gives with its default options,
+  so `Phoenix.Token.verify/4` reads it. `Phoenix.Token.sign/4` writes the data in the default
+  binary format of the Erlang version it runs on, with no way to pin it. A server on an older
+  Erlang version may turn down such a token from a newer one, so this function pins the format.
+  """
+  @spec sign_token(String.t(), String.t(), term) :: String.t()
+  def sign_token(key_base, salt, data) do
+    key = KeyGenerator.generate(key_base, salt, cache: Plug.Crypto.Keys)
+
+    # OS time, since Phoenix.Token.verify/4 checks the token's age against it.
+    {data, System.os_time(:millisecond), @token_max_age}
+    |> :erlang.term_to_binary(minor_version: 2)
+    |> MessageVerifier.sign(key)
   end
 end

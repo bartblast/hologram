@@ -1008,17 +1008,24 @@ defmodule Hologram.Migration.Renderer do
       given_sql:
         if(created.skip_nil, do: render_created(%{created | columns: given}, op, mapping)),
       line: op.line,
+      link_added: op.op == :add_relationship,
       mapping: mapping,
       member: op.name,
       reads:
         columns
         |> Enum.flat_map(&SQL.read_tables(&1.value, op.entity, mapping))
         |> Enum.uniq(),
+      skipped_times:
+        if(created.skip_nil and op.op == :add_relationship,
+          do: SQL.render_skipped_times(created, op.entity, mapping),
+          else: []
+        ),
       sort_keys:
         columns
         |> Enum.flat_map(&SQL.sort_keys(&1.value, op.entity, mapping))
         |> Enum.uniq(),
-      sql: render_created(created, op, mapping)
+      sql: render_created(created, op, mapping),
+      times: SQL.render_created_times(created, op.entity, mapping)
     }
   end
 
@@ -1075,7 +1082,7 @@ defmodule Hologram.Migration.Renderer do
   # An Elixir fn has no SQL, so the op names what the row-by-row fill reads and writes. It can
   # return any value of an enum, so all of them count as used.
   defp fill_source(
-         %{term: {:function, module, function, args, _type}},
+         %{term: {:function, module, function, args, _type}} = value,
          op,
          mapping,
          column,
@@ -1096,7 +1103,8 @@ defmodule Hologram.Migration.Renderer do
       enum_uses: Enum.map(filled.enum_values || [], &{filled.sql_type, &1}),
       function: {module, function},
       reads: [],
-      sort_keys: []
+      sort_keys: [],
+      times: SQL.render_times(value, op.entity, mapping)
     }
   end
 
@@ -1105,7 +1113,8 @@ defmodule Hologram.Migration.Renderer do
       enum_uses: SQL.enum_uses(value, op.entity, mapping, target),
       reads: SQL.read_tables(value, op.entity, mapping),
       sort_keys: SQL.sort_keys(value, op.entity, mapping),
-      sql: SQL.render(value, op.entity, mapping, target)
+      sql: SQL.render(value, op.entity, mapping, target),
+      times: SQL.render_times(value, op.entity, mapping)
     }
   end
 

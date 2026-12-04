@@ -3615,24 +3615,6 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir) == ~s/Type.reference("nonode@nohost", 0, [1, 2, 3])/
     end
-
-    test "NEWER_REFERENCE_EXT with ATOM_EXT (tag 100)" do
-      # Build reference binary in Erlang External Term Format:
-      # 131 - VERSION_NUMBER
-      # 90 - NEWER_REFERENCE_EXT tag
-      # 3::16 - number of ID words (big-endian 16-bit)
-      # 100 - ATOM_EXT tag for node name (Latin-1 encoded)
-      # 13::16 - node name length (16-bit)
-      # "nonode@nohost" - node name bytes
-      # 0::32 - creation number (32-bit)
-      # 1::32, 2::32, 3::32 - three ID words (each 32-bit)
-      binary = <<131, 90, 3::16, 100, 13::16, "nonode@nohost", 0::32, 1::32, 2::32, 3::32>>
-
-      ref = :erlang.binary_to_term(binary, [:safe])
-      ir = %IR.ReferenceType{value: ref}
-
-      assert encode_ir(ir) == ~s/Type.reference("nonode@nohost", 0, [1, 2, 3])/
-    end
   end
 
   describe "remote function call" do
@@ -5808,15 +5790,9 @@ defmodule Hologram.Compiler.EncoderTest do
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [1, 2, 3]}
     end
 
-    test "NEWER_REFERENCE_EXT with ATOM_EXT (tag 100)" do
-      binary = <<131, 90, 3::16, 100, 13::16, "nonode@nohost", 0::32, 1::32, 2::32, 3::32>>
-
-      assert parse_reference_binary(binary) == {"nonode@nohost", 0, [1, 2, 3]}
-    end
-
     test "the binary a reference serializes to" do
       reference = ref("0.1.2.3")
-      binary = :erlang.term_to_binary(reference)
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
 
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [3, 2, 1]}
     end

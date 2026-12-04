@@ -6,12 +6,17 @@ defmodule HologramClusterTests.OldTabTest do
 
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.DB.EntityOperations
+  alias Hologram.DB.ModelHistory
   alias Hologram.Query
   alias Hologram.Sync.Carry
   alias Hologram.Test.SyncClient
   alias HologramClusterTests.Components.FirstTickets
+  alias HologramClusterTests.Entities.Address
+  alias HologramClusterTests.Entities.Guide
   alias HologramClusterTests.Entities.Item
   alias HologramClusterTests.Entities.Ticket
+  alias HologramClusterTests.Entities.Trip
 
   @page "HologramClusterTests.SyncPage"
 
@@ -22,8 +27,15 @@ defmodule HologramClusterTests.OldTabTest do
   # `status`.
   @ticket_version "20261201120000"
 
-  # A production peer applies the chain at boot, recording the model digest after each file - what
-  # a tab built at that point greets with.
+  # The point before the file that deletes Trip's `note`, with nothing for the tabs reading it.
+  @note_version "20261203120000"
+
+  # The point right after that file, and before the one that reshapes Trip and says what the tabs of
+  # this point get instead.
+  @trip_version "20261203130000"
+
+  # A production peer applies the chain at boot, recording the data model digest after each
+  # file - what a tab built at that point greets with.
   setup do
     reset_migrations_database!()
 
@@ -44,6 +56,47 @@ defmodule HologramClusterTests.OldTabTest do
     ticket.id
   end
 
+  defp create_address(peer, city) do
+    address = rpc(peer, DB, :create!, [Address.new(%{city: city})])
+
+    address.id
+  end
+
+  defp create_guide(peer, name) do
+    guide = rpc(peer, DB, :create!, [Guide.new(%{name: name})])
+
+    guide.id
+  end
+
+  defp create_trip(peer, attrs) do
+    defaults = %{
+      address_id: create_address(peer, "Ubud"),
+      area: "Bali",
+      name: "Beach week",
+      status: :draft
+    }
+
+    new_trip =
+      defaults
+      |> Map.merge(attrs)
+      |> Trip.new()
+
+    trip = rpc(peer, DB, :create!, [new_trip])
+
+    trip.id
+  end
+
+  defp update_trip(peer, id, changes), do: rpc(peer, DB, :update!, [Trip, id, changes])
+
+  defp add_guide(peer, trip_id, guide_id) do
+    rpc(peer, EntityOperations, :add_relationship, [Trip, trip_id, :guides, guide_id])
+  end
+
+  # A tab of the model before the file that reshapes Trip.
+  defp connect_trip_tab(peer) do
+    connect(peer, data_model_digest: recorded_digest(@trip_version), synced_types: [Item, Trip])
+  end
+
   # The stream is cut when the test ends, so the peer's session goes with it.
   defp connect(peer, opts) do
     client =
@@ -61,14 +114,23 @@ defmodule HologramClusterTests.OldTabTest do
 
   # The rows of the next frame that puts any of the given type.
   defp put_rows(client, entity_type) do
+    case next_deltas(client, entity_type) do
+      {%{"put_entity" => rows}, client} -> {rows, client}
+      {_deltas, client} -> put_rows(client, entity_type)
+    end
+  end
+
+  # What the next frame naming the given type says of it, per op.
+  defp next_deltas(client, entity_type) do
     {frame, client} = SyncClient.await_frame(client, "sync_deltas")
+    label = inspect(entity_type)
 
-    rows =
-      frame["data"]
-      |> Jason.decode!()
-      |> get_in(["deltas", "put_entity", inspect(entity_type)])
+    deltas =
+      for {op, %{^label => payloads}} <- Jason.decode!(frame["data"])["deltas"],
+          into: %{},
+          do: {op, payloads}
 
-    if rows, do: {rows, client}, else: put_rows(client, entity_type)
+    if deltas == %{}, do: next_deltas(client, entity_type), else: {deltas, client}
   end
 
   # The next word on a lazy query.
@@ -91,12 +153,16 @@ defmodule HologramClusterTests.OldTabTest do
     if synced["data"] =~ ~s("scope":"all"), do: client, else: drain_fill(client)
   end
 
-  defp record_digest(version, model_digest) do
+  defp record_digest(version, data_model_digest) do
     statement =
-      ~s(UPDATE "hologram_system"."migration" SET "model_digest" = $2 WHERE "version" = $1)
+      ~s(UPDATE "hologram_system"."migration" SET "data_model_digest" = $2 WHERE "version" = $1)
 
     with_migrations_db(fn ->
-      {:ok, _result} = Connection.query(statement, [version, model_digest])
+      {:ok, _result} =
+        Connection.query(statement, [
+          ModelHistory.encode_version(version),
+          ModelHistory.encode_digest(data_model_digest)
+        ])
     end)
   end
 
@@ -118,7 +184,7 @@ defmodule HologramClusterTests.OldTabTest do
     # The rows arriving at all say the tab is served: a tab told to reload gets no session.
     {rows, after_rows} =
       peer
-      |> connect(model_digest: old_digest, synced_types: [Item])
+      |> connect(data_model_digest: old_digest, synced_types: [Item])
       |> put_items()
 
     toy = toy(rows)
@@ -142,8 +208,8 @@ defmodule HologramClusterTests.OldTabTest do
     filled =
       peer
       |> connect(
+        data_model_digest: recorded_digest(@ticket_version),
         lazy_types: [Ticket],
-        model_digest: recorded_digest(@ticket_version),
         synced_types: [Item, Ticket]
       )
       |> drain_fill()
@@ -181,9 +247,10 @@ defmodule HologramClusterTests.OldTabTest do
   # so only a digest the table alone holds shows the table placing the tab.
   test "an old tab is placed by the digest the migration table records", %{peer: peer} do
     container_id = create_contained_item(peer)
-    record_digest(@old_version, "0ldfa5h10ned0ldfa5h10ned0ldfa5h1")
+    record_digest(@old_version, "fedcba9876543210fedcba9876543210")
 
-    client = connect(peer, model_digest: "0ldfa5h10ned0ldfa5h10ned0ldfa5h1", synced_types: [Item])
+    client =
+      connect(peer, data_model_digest: "fedcba9876543210fedcba9876543210", synced_types: [Item])
 
     {rows, _client} = put_items(client)
 
@@ -194,18 +261,161 @@ defmodule HologramClusterTests.OldTabTest do
     old_digest: old_digest,
     peer: peer
   } do
-    client = connect(peer, model_digest: old_digest)
+    client = connect(peer, data_model_digest: old_digest)
 
     {frame, _client} = SyncClient.await_frame(client, "sync_reload")
 
-    assert frame["data"] =~ ~s("reason":"model_digest")
+    assert frame["data"] =~ ~s("reason":"data_model_digest")
   end
 
   test "a tab of a model the history doesn't know is told to reload", %{peer: peer} do
-    client = connect(peer, model_digest: "0123456789abcdef0123456789abcdef", synced_types: [Item])
+    client =
+      connect(peer, data_model_digest: "0123456789abcdef0123456789abcdef", synced_types: [Item])
 
     {frame, _client} = SyncClient.await_frame(client, "sync_reload")
 
-    assert frame["data"] =~ ~s("reason":"model_digest")
+    assert frame["data"] =~ ~s("reason":"data_model_digest")
+  end
+
+  # A tab of the point right after the delete is served (see the describe below), so the delete alone
+  # makes this one reload.
+  test "a tab reading an attribute deleted with nothing in its place is told to reload", %{
+    peer: peer
+  } do
+    client =
+      connect(peer, data_model_digest: recorded_digest(@note_version), synced_types: [Item, Trip])
+
+    {frame, _client} = SyncClient.await_frame(client, "sync_reload")
+
+    assert frame["data"] =~ ~s("reason":"data_model_digest")
+  end
+
+  describe "an old tab of a reshaped type" do
+    test "is filled with what the migration gives it", %{peer: peer} do
+      leader_id = create_guide(peer, "Made")
+      trip_id = create_trip(peer, %{leader_id: leader_id, status: :confirmed})
+
+      {rows, after_rows} =
+        peer
+        |> connect_trip_tab()
+        |> put_rows(Trip)
+
+      assert [
+               %{
+                 "city" => "Ubud",
+                 "driver_id" => ^leader_id,
+                 "guide_id" => nil,
+                 "id" => ^trip_id,
+                 "leader_id" => ^leader_id,
+                 "status" => "booked",
+                 "title" => "Bali: Beach week"
+               } = row
+             ] = rows
+
+      for name <- ["address_id", "area", "guides", "name"] do
+        refute Map.has_key?(row, name)
+      end
+
+      filled = drain_fill(after_rows)
+
+      assert {:timeout, _client} = SyncClient.next_frame(filled, "sync_reload", 200)
+    end
+
+    test "is told of a change under the names it has", %{peer: peer} do
+      leader_id = create_guide(peer, "Made")
+      trip_id = create_trip(peer, %{})
+
+      filled =
+        peer
+        |> connect_trip_tab()
+        |> drain_fill()
+
+      update_trip(peer, trip_id, leader_id: leader_id, name: "Surf camp", status: :confirmed)
+
+      {deltas, _client} = next_deltas(filled, Trip)
+
+      assert %{
+               "patch_entity" => [
+                 %{
+                   "driver_id" => ^leader_id,
+                   "id" => ^trip_id,
+                   "leader_id" => ^leader_id,
+                   "status" => "booked",
+                   "title" => "Bali: Surf camp"
+                 } = patch
+               ]
+             } = deltas
+
+      refute Map.has_key?(patch, "name")
+    end
+
+    test "isn't sent a row while it holds an enum value with none to show for it", %{peer: peer} do
+      cancelled_id = create_trip(peer, %{name: "Cancelled", status: :cancelled})
+      shown_id = create_trip(peer, %{name: "Shown"})
+
+      {rows, after_rows} =
+        peer
+        |> connect_trip_tab()
+        |> put_rows(Trip)
+
+      assert [%{"id" => ^shown_id}] = rows
+
+      filled = drain_fill(after_rows)
+
+      update_trip(peer, shown_id, status: :cancelled)
+
+      {drop, after_drop} = next_deltas(filled, Trip)
+
+      assert drop == %{"unsync_entity" => [shown_id]}
+
+      update_trip(peer, cancelled_id, status: :booked)
+
+      {put, _client} = next_deltas(after_drop, Trip)
+
+      assert %{
+               "put_entity" => [
+                 %{"id" => ^cancelled_id, "status" => "booked", "title" => "Bali: Cancelled"}
+               ]
+             } = put
+    end
+
+    test "is told of a change of the related row an attribute moved to", %{peer: peer} do
+      address_id = create_address(peer, "Ubud")
+      trip_id = create_trip(peer, %{address_id: address_id})
+
+      filled =
+        peer
+        |> connect_trip_tab()
+        |> drain_fill()
+
+      rpc(peer, DB, :update!, [Address, address_id, [city: "Canggu"]])
+
+      {deltas, _client} = next_deltas(filled, Trip)
+
+      assert %{"patch_entity" => [%{"city" => "Canggu", "id" => ^trip_id}]} = deltas
+    end
+
+    test "is shown the only link of a widened to-one, and no row with several", %{peer: peer} do
+      first_id = create_guide(peer, "Made")
+      second_id = create_guide(peer, "Wayan")
+      trip_id = create_trip(peer, %{})
+
+      add_guide(peer, trip_id, first_id)
+
+      {rows, after_rows} =
+        peer
+        |> connect_trip_tab()
+        |> put_rows(Trip)
+
+      assert [%{"guide_id" => ^first_id, "id" => ^trip_id}] = rows
+
+      filled = drain_fill(after_rows)
+
+      add_guide(peer, trip_id, second_id)
+
+      {deltas, _client} = next_deltas(filled, Trip)
+
+      assert deltas == %{"unsync_entity" => [trip_id]}
+    end
   end
 end

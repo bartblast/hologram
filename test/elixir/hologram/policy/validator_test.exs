@@ -637,15 +637,15 @@ defmodule Hologram.Policy.ValidatorTest do
     end
 
     test "rejects user_id() in a quantifier nested in another without a user entity designation" do
-      defmodule InlinePolicyFixture129 do
+      defmodule InlinePolicyFixture143 do
         use Hologram.Entity
 
         attribute :author_id, :id
 
-        relationship :children, [Hologram.Policy.ValidatorTest.InlinePolicyFixture129],
+        relationship :children, [Hologram.Policy.ValidatorTest.InlinePolicyFixture143],
           inverse: parent
 
-        relationship :parent, Hologram.Policy.ValidatorTest.InlinePolicyFixture129, optional: true
+        relationship :parent, Hologram.Policy.ValidatorTest.InlinePolicyFixture143, optional: true
 
         allow :delete,
           when:
@@ -656,37 +656,37 @@ defmodule Hologram.Policy.ValidatorTest do
       end
 
       expected_msg =
-        "invalid predicate for allow :delete in Hologram.Policy.ValidatorTest.InlinePolicyFixture129 - it names user_id(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
+        "invalid predicate for allow :delete in Hologram.Policy.ValidatorTest.InlinePolicyFixture143 - it names user_id(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        validate_model!([InlinePolicyFixture129], [])
+        validate_model!([InlinePolicyFixture143], [])
       end
     end
 
     test "rejects user_id() in a quantifier without a user entity designation" do
-      defmodule InlinePolicyFixture131 do
+      defmodule InlinePolicyFixture144 do
         use Hologram.Entity
 
-        relationship :children, [Hologram.Policy.ValidatorTest.InlinePolicyFixture131],
+        relationship :children, [Hologram.Policy.ValidatorTest.InlinePolicyFixture144],
           inverse: parent
 
         relationship :owner, Hologram.Test.Fixtures.Entity.Module1, optional: true
 
-        relationship :parent, Hologram.Policy.ValidatorTest.InlinePolicyFixture131, optional: true
+        relationship :parent, Hologram.Policy.ValidatorTest.InlinePolicyFixture144, optional: true
 
         allow :read, when: any(child <- children, child.owner_id == user_id())
       end
 
       expected_msg =
-        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture131 - it names user_id(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
+        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture144 - it names user_id(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        validate_model!([Module1, InlinePolicyFixture131], [])
+        validate_model!([Module1, InlinePolicyFixture144], [])
       end
     end
 
     test "rejects a field-limited line naming user_id() without a user entity designation" do
-      defmodule InlinePolicyFixture132 do
+      defmodule InlinePolicyFixture145 do
         use Hologram.Entity
 
         attribute :author_id, :id
@@ -696,15 +696,15 @@ defmodule Hologram.Policy.ValidatorTest do
       end
 
       expected_msg =
-        "invalid predicate for allow :update, only: [title] in Hologram.Policy.ValidatorTest.InlinePolicyFixture132 - it names user_id(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
+        "invalid predicate for allow :update, only: [title] in Hologram.Policy.ValidatorTest.InlinePolicyFixture145 - it names user_id(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        validate_model!([InlinePolicyFixture132], [])
+        validate_model!([InlinePolicyFixture145], [])
       end
     end
 
     test "accepts a condition naming user_id() with a user entity designation" do
-      defmodule InlinePolicyFixture130 do
+      defmodule InlinePolicyFixture146 do
         use Hologram.Entity
 
         attribute :author_id, :id
@@ -712,7 +712,7 @@ defmodule Hologram.Policy.ValidatorTest do
         allow :read, when: author_id == user_id()
       end
 
-      assert validate_model!([Module14, InlinePolicyFixture130], []) == :ok
+      assert validate_model!([Module14, InlinePolicyFixture146], []) == :ok
     end
 
     test "rejects a global role module without a user entity designation" do

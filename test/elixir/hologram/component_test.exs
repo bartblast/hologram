@@ -718,7 +718,7 @@ defmodule Hologram.ComponentTest do
       {{{:module, module, _binary, _result}, _bindings}, _diagnostics} =
         Code.with_diagnostics(fn ->
           Code.eval_string("""
-          defmodule Hologram.Test.Fixtures.Component.DerivedBodyImport do
+          defmodule Hologram.Test.Fixtures.Component.DerivedBodyImportOverModuleImport do
             use Hologram.Component
 
             import Map, only: [new: 0]

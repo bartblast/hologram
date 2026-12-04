@@ -33,6 +33,76 @@ defmodule Hologram.Migration.ValueTest do
     term
   end
 
+  defp old_clients_get(expression) do
+    body = """
+    modify_entity MyApp.Trip do
+      delete_attribute :value, old_clients_get: #{expression}
+    end
+    """
+
+    [op] =
+      "20260813091522"
+      |> compile_migration(body)
+      |> then(& &1.__hologram_migration__().ops)
+
+    op.opts[:old_clients_get]
+  end
+
+  defp old_clients_get_refusal(expression) do
+    error = assert_raise Hologram.CompileError, fn -> old_clients_get(expression) end
+
+    assert error.line == 5
+
+    error.message
+  end
+
+  describe "fetch_backfill/1" do
+    test "never returns what old clients get" do
+      op = %{op: :modify_attribute, changes: [old_clients_get: "none"], line: 3}
+      filling_op = %{op | changes: [old_clients_get: "none", backfill: "filled"]}
+
+      assert Value.fetch_backfill(op) == :error
+      assert Value.fetch_backfill(filling_op) == {:ok, "filled"}
+    end
+  end
+
+  describe "fetch_old_clients_get/1" do
+    test "returns the value of each op that takes it" do
+      value = %Value{term: {:name, [:title]}}
+
+      for {kind, key} <- [
+            add_enum_value: :opts,
+            delete_attribute: :opts,
+            delete_entity: :opts,
+            delete_relationship: :opts,
+            modify_attribute: :changes,
+            modify_relationship: :changes
+          ] do
+        op = Map.put(%{op: kind, line: 3}, key, old_clients_get: value)
+
+        assert Value.fetch_old_clients_get(op) == {:ok, value}
+      end
+    end
+
+    test "returns nil and an empty list as values" do
+      for value <- [nil, []] do
+        op = %{op: :delete_attribute, opts: [old_clients_get: value], line: 3}
+
+        assert Value.fetch_old_clients_get(op) == {:ok, value}
+      end
+    end
+
+    test "returns :error for an op that doesn't say" do
+      for op <- [
+            %{op: :delete_attribute, entity: MyApp.Trip, name: :a, line: 3},
+            %{op: :modify_attribute, changes: [backfill: "filled"], line: 3},
+            %{op: :create_entity, entity: MyApp.Trip, line: 3}
+          ] do
+        assert Value.fetch_old_clients_get(op) == :error
+      end
+    end
+  end
+
   describe "fill/2" do
     setup do
       pre_model = %{
@@ -454,6 +524,45 @@ defmodule Hologram.Migration.ValueTest do
       ]
 
       assert [%{member: :city}] = Value.fills(ops, pre_model)
+    end
+  end
+
+  describe "fills/2, old_clients_get" do
+    test "returns nothing for an op that only says what old clients get" do
+      pre_model = %{
+        Model.empty()
+        | entities: %{
+            MyApp.Trip => %{
+              attributes: [{:notes, :string, []}, {:title, :string, []}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
+      }
+
+      value = %Value{term: {:name, [:title]}}
+
+      ops = [
+        %{
+          op: :modify_attribute,
+          entity: MyApp.Trip,
+          name: :notes,
+          changes: [optional: true, old_clients_get: value],
+          line: 3
+        },
+        %{
+          op: :delete_attribute,
+          entity: MyApp.Trip,
+          name: :notes,
+          opts: [old_clients_get: value],
+          line: 4
+        }
+      ]
+
+      assert Value.fills(ops, pre_model) == []
     end
   end
 
@@ -897,6 +1006,129 @@ defmodule Hologram.Migration.ValueTest do
         end
 
       assert error.message =~ "wasn't written as a backfill expression"
+    end
+  end
+
+  describe "validate_ops!/4, old_clients_get" do
+    test "passes what lowering produces" do
+      ops = [
+        %{op: :delete_attribute, opts: [old_clients_get: %Value{term: {:name, [:a]}}], line: 3},
+        %{op: :modify_attribute, changes: [old_clients_get: nil], line: 4},
+        %{op: :delete_entity, entity: MyApp.Trip, opts: [old_clients_get: []], line: 5}
+      ]
+
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+    end
+
+    for {label, term} <- [
+          {"a function the fn didn't generate", {:function, File, :rm_rf!, [:title]}},
+          {"a create", {:create, [a: {:name, [:a]}]}}
+        ],
+        {kind, key} <- [
+          add_enum_value: :opts,
+          delete_attribute: :opts,
+          delete_relationship: :opts,
+          modify_attribute: :changes,
+          modify_relationship: :changes
+        ] do
+      test "refuses #{label}, on #{kind}" do
+        value = %Value{term: unquote(Macro.escape(term))}
+
+        ops = [
+          Map.put(%{op: unquote(kind), line: 3}, unquote(key), old_clients_get: value)
+        ]
+
+        error =
+          assert_raise Hologram.CompileError, fn ->
+            Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+          end
+
+        assert error.line == 3
+
+        assert error.message =~
+                 "an old_clients_get holds a computed value that wasn't written as an " <>
+                   "old_clients_get expression - write the expression in the op"
+      end
+    end
+
+    test "follows a type the file creates through a rename" do
+      ops = [
+        %{op: :create_entity, entity: MyApp.Trip, line: 3},
+        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Journey, line: 4},
+        %{
+          op: :delete_attribute,
+          entity: MyApp.Journey,
+          name: :a,
+          opts: [old_clients_get: nil],
+          line: 5
+        }
+      ]
+
+      assert_raise Hologram.CompileError, ~r/of the MyApp.Journey this file creates/, fn ->
+        Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+      end
+    end
+
+    test "passes a type renamed to make room for one the file creates" do
+      ops = [
+        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Journey, line: 3},
+        %{op: :create_entity, entity: MyApp.Trip, line: 4},
+        %{
+          op: :delete_attribute,
+          entity: MyApp.Journey,
+          name: :a,
+          opts: [old_clients_get: nil],
+          line: 5
+        }
+      ]
+
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+    end
+  end
+
+  describe "lower/3 and read_fn/3, old_clients_get" do
+    test "keeps nil and an empty list as they are" do
+      assert old_clients_get("nil") == nil
+      assert old_clients_get("[]") == []
+    end
+
+    test "reads a query in a fn" do
+      assert %Value{args: [:id], term: {:count, _set}} =
+               old_clients_get("fn id -> MyApp.Stop |> filter(trip_id == ^id) |> count() end")
+    end
+
+    for {label, code} <- [
+          {"bare", "create(street: street)"},
+          {"nested in a word", "coalesce(create(street: street), city)"},
+          {"in a fn", "fn street -> create(street: street) end"},
+          {"in a query", "fn street -> query(create(street: street)) end"}
+        ] do
+      test "refuses a create #{label}" do
+        assert old_clients_get_refusal(unquote(code)) =~
+                 "old_clients_get takes no create, got: create(street: street) - old clients get " <>
+                   "a value read from the row, and create makes rows"
+      end
+    end
+
+    test "refuses a nil inside an expression" do
+      assert old_clients_get_refusal("coalesce(title, nil)") =~
+               "an old_clients_get expression can't hold nil - for old clients to see a member " <>
+                 "that was optional as empty, nil is the whole value: old_clients_get: nil"
+    end
+
+    test "names the option in a refusal" do
+      for {code, message} <- [
+            {"split(title, \",\")", "an old_clients_get can't store a list"},
+            {"&String.upcase/1", "an old_clients_get takes no capture"},
+            {"coalesce(title, fn a -> a end)", "a fn goes at the top of old_clients_get:,"},
+            {"fn %{a: a} -> a end", "an old_clients_get fn takes bare"},
+            {"fn title -> String.upcase(^title) end", "an Elixir old_clients_get fn"}
+          ] do
+        refusal = old_clients_get_refusal(code)
+
+        assert refusal =~ message
+        refute refusal =~ "backfill"
+      end
     end
   end
 
@@ -1402,6 +1634,8 @@ defmodule Hologram.Migration.ValueTest do
         add_attribute :value, :string, backfill: fn title -> coalesce(title, ^@fallback) end
       end
       @fallback "b"
+
+      def fallback, do: @fallback
       """
 
       [op] = compile_migration("20260813091522", body).__hologram_migration__().ops
@@ -1599,8 +1833,13 @@ defmodule Hologram.Migration.ValueTest do
             ~S[{title, _} |> match?({"a", 1})],
             ~S[{title, _} |> Kernel.match?({"a", 1})]
           ] do
-        assert %Value{term: {:coalesce, [_title, {:value, "true"}]}} =
-                 backfill("fn title -> coalesce(title, ^to_string(#{match})) end")
+        # The compiler warns that the title the pattern binds is unused.
+        {value, _diagnostics} =
+          Code.with_diagnostics(fn ->
+            backfill("fn title -> coalesce(title, ^to_string(#{match})) end")
+          end)
+
+        assert %Value{term: {:coalesce, [_title, {:value, "true"}]}} = value
       end
     end
 
@@ -1670,9 +1909,11 @@ defmodule Hologram.Migration.ValueTest do
 
     test "leaves a malformed cond in a pin to the compiler" do
       for cond_body <- ["cond do end", "cond do 1 end", "cond do [1] end"] do
-        assert_raise CompileError, fn ->
-          backfill("fn title -> coalesce(title, ^(#{cond_body})) end")
-        end
+        Code.with_diagnostics(fn ->
+          assert_raise CompileError, fn ->
+            backfill("fn title -> coalesce(title, ^(#{cond_body})) end")
+          end
+        end)
       end
     end
 
@@ -1696,11 +1937,16 @@ defmodule Hologram.Migration.ValueTest do
             ~s|fn title -> query("a" <> "b") end|,
             "fn title -> ~D[2020-01-01] end",
             "fn title -> [1] end",
-            "fn title -> %{a: 1} end",
-            "fn title -> coalesce(^@a, ^@b) end"
+            "fn title -> %{a: 1} end"
           ] do
         assert refusal(expression) =~ "write it without the fn"
       end
+
+      # The compiler warns that the attributes aren't set.
+      {message, _diagnostics} =
+        Code.with_diagnostics(fn -> refusal("fn title -> coalesce(^@a, ^@b) end") end)
+
+      assert message =~ "write it without the fn"
     end
 
     test "refuses query(...) holding only a pin" do
@@ -1972,8 +2218,13 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     test "refuses a query naming its type through an attribute" do
-      assert refusal("fn id -> @mod.Stop |> filter(trip_id == ^id) |> count() end") =~
-               "names the type it queries by its module"
+      # The compiler warns that the attribute isn't set.
+      {message, _diagnostics} =
+        Code.with_diagnostics(fn ->
+          refusal("fn id -> @mod.Stop |> filter(trip_id == ^id) |> count() end")
+        end)
+
+      assert message =~ "names the type it queries by its module"
     end
 
     test "refuses no arguments" do
@@ -1981,7 +2232,11 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     test "refuses an unpinned attribute in a query body, naming the pin" do
-      assert refusal("fn title -> coalesce(title, @fallback) end") =~ "pinned: ^@fallback"
+      # The compiler warns that the attribute isn't set.
+      {message, _diagnostics} =
+        Code.with_diagnostics(fn -> refusal("fn title -> coalesce(title, @fallback) end") end)
+
+      assert message =~ "pinned: ^@fallback"
     end
 
     test "refuses a name that isn't an argument" do
@@ -2064,6 +2319,8 @@ defmodule Hologram.Migration.ValueTest do
         add_attribute :value, :string, backfill: fn title -> coalesce(title, @fallback) end
       end
       @fallback "b"
+
+      def fallback, do: @fallback
 
       defp coalesce(left, right), do: left || right
       """
@@ -2178,6 +2435,8 @@ defmodule Hologram.Migration.ValueTest do
           add_attribute :value, :string, backfill: fn title -> title <> @suffix end
         end
         @suffix "?"
+
+        def suffix, do: @suffix
         """)
 
       assert module.__backfill_0__("a") == "a!"

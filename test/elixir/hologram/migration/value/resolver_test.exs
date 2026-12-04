@@ -728,6 +728,61 @@ defmodule Hologram.Migration.Value.ResolverTest do
     end
   end
 
+  describe "resolve!/4, old_clients_get" do
+    defp old_clients_get_refusal(term, model, target \\ attribute_target(:string)) do
+      target = Map.put(target, :option, :old_clients_get)
+
+      error =
+        assert_raise Hologram.CompileError, fn ->
+          resolve!(%Value{term: term}, model, MyApp.Trip, target)
+        end
+
+      error.message
+    end
+
+    test "refuses nil inside an expression, saying where it goes" do
+      term = {:coalesce, [{:name, [:nickname]}, {:value, nil}]}
+
+      assert old_clients_get_refusal(term, @model) ==
+               "the old_clients_get of :value on MyApp.Trip (line 9) holds nil - for old clients " <>
+                 "to see a member that was optional as empty, nil is the whole value: " <>
+                 "old_clients_get: nil"
+    end
+
+    test "names the option where a hop is both a relationship and a field" do
+      model =
+        put_in(@model.entities[MyApp.Trip].attributes, [{:owner, :string, []}])
+
+      assert old_clients_get_refusal({:name, [:owner, :name]}, model) =~
+               "rename one of them in an op above the old_clients_get"
+    end
+
+    test "names the option where an entity's name is both a relationship and a field" do
+      model =
+        put_in(@model.entities[MyApp.Trip].attributes, [{:owner, :string, []}])
+
+      target = relationship_target(MyApp.User)
+
+      assert old_clients_get_refusal({:name, [:owner]}, model, target) ==
+               "the old_clients_get of :value on MyApp.Trip (line 9) reads :owner of " <>
+                 "MyApp.Trip, which is both a relationship and a field at this op - rename one " <>
+                 "of them in an op above the old_clients_get"
+    end
+
+    test "refuses a server_only attribute, which a backfill reads" do
+      model =
+        put_in(@model.entities[MyApp.User].attributes, [{:name, :string, [server_only: true]}])
+
+      term = {:name, [:owner, :name]}
+
+      assert old_clients_get_refusal(term, model) =~
+               "reads :name of MyApp.User, which is server_only"
+
+      assert resolve!(%Value{term: term}, model, MyApp.Trip, attribute_target(:string)) ==
+               %{term: {:name, [:owner, :name], :string}, type: :string}
+    end
+  end
+
   describe "resolve!/4, <>" do
     test "resolves its operands as strings" do
       term = {:concat, [{:value, "to "}, {:name, [:destination]}]}

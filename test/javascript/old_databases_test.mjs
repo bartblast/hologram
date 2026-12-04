@@ -100,7 +100,7 @@ describe("OldDatabases", () => {
     sent = [];
 
     originalSync = globalThis.Hologram.sync;
-    globalThis.Hologram.sync = {modelDigest: "c3", protocolVersion: 7};
+    globalThis.Hologram.sync = {dataModelDigest: "c3", protocolVersion: 7};
 
     Batches.reset();
     Clock.reset();
@@ -385,7 +385,10 @@ describe("OldDatabases", () => {
       assert.equal(batch.actorUserId, "u1");
       assert.equal(batch.seq, 1);
       assert.deepStrictEqual(batch.writes, record("b1", 1).writes);
-      assert.deepStrictEqual(origin, {modelDigest: "a1", replica: OLD_PAIR});
+      assert.deepStrictEqual(origin, {
+        dataModelDigest: "a1",
+        replica: OLD_PAIR,
+      });
     });
 
     it("sends one batch at a time", async () => {
@@ -420,7 +423,7 @@ describe("OldDatabases", () => {
       assert.deepStrictEqual(sent, ["b2", "b1"]);
 
       assert.deepStrictEqual(sendStub.firstCall.args[1], {
-        modelDigest: "b2",
+        dataModelDigest: "b2",
         replica: OTHER_PAIR,
       });
     });
@@ -799,7 +802,7 @@ describe("OldDatabases", () => {
       const [batch] = Batches.rejected;
 
       assert.equal(batch.id, "b1");
-      assert.equal(batch.modelDigest, "a1");
+      assert.equal(batch.dataModelDigest, "a1");
       assert.deepStrictEqual(batch.reason, Type.atom("not_found"));
       assert.equal(batch.state, "rejected");
       assert.equal(batch.write, 0);
@@ -1450,7 +1453,7 @@ describe("OldDatabases", () => {
       assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
 
       assert.deepStrictEqual(sendStub.firstCall.args[1], {
-        modelDigest: "a1",
+        dataModelDigest: "a1",
         replica: SPARE,
       });
 

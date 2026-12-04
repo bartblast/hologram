@@ -1,14 +1,15 @@
 defmodule Hologram.Migration.History do
   @moduledoc false
 
-  # Where a model digest sits in the migration history, and what the history holds at that point:
-  # the model a bundle built there read, and the ops every migration file after it applied. Read
-  # from the migration table and the release's migration files, and kept for the running model, so
-  # the lens serving an old tab (see `Hologram.Sync.Lens`) and the translation of an old tab's
+  # Where a data model digest sits in the migration history, and what the history holds at that
+  # point: the model a bundle built there read, and the ops every migration file after it applied.
+  # Read from the migration table and the release's migration files, and kept for the running model,
+  # so the lens serving an old tab (see `Hologram.Sync.Lens`) and the translation of an old tab's
   # writes place a digest the same way.
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Migration.History.Names
   alias Hologram.Migration.Loader
@@ -16,8 +17,8 @@ defmodule Hologram.Migration.History do
 
   @type t :: %{
           applied: %{String.t() => DateTime.t()},
+          data_model_digest: String.t(),
           migrations: list(%{atom => any}),
-          model_digest: String.t(),
           positions: %{String.t() => list(String.t())},
           recorded: %{String.t() => String.t()}
         }
@@ -36,8 +37,8 @@ defmodule Hologram.Migration.History do
   @lock_ms 100
 
   @doc """
-  Returns the history built from every version the migration table records with its model digest,
-  the release's migrations as `Hologram.Migration.Loader.list!/0` gives them, and when each
+  Returns the history built from every version the migration table records with its data model
+  digest, the release's migrations as `Hologram.Migration.Loader.list!/0` gives them, and when each
   recorded version was applied.
 
   Each version stands for the digest the table records for it, and for the digest this Hologram
@@ -47,8 +48,8 @@ defmodule Hologram.Migration.History do
   another way still can't be placed. A digest can stand for several versions - a rename and back, or
   two attributes swapping names - each listed, the latest first.
 
-  The history also holds the digest of the model all the files fold to, which is the running model's
-  when the release is consistent.
+  The history also holds the digest of the data model all the files fold to, which is the running
+  model's when the release is consistent.
   """
   @spec build(
           %{String.t() => String.t()},
@@ -66,22 +67,23 @@ defmodule Hologram.Migration.History do
     positions =
       recorded
       |> Enum.concat(computed)
-      |> Enum.group_by(fn {_version, model_digest} -> model_digest end, fn {version, _digest} ->
-        version
-      end)
-      |> Map.new(fn {model_digest, versions} ->
+      |> Enum.group_by(
+        fn {_version, data_model_digest} -> data_model_digest end,
+        fn {version, _digest} -> version end
+      )
+      |> Map.new(fn {data_model_digest, versions} ->
         latest_first =
           versions
           |> Enum.uniq()
           |> Enum.sort(:desc)
 
-        {model_digest, latest_first}
+        {data_model_digest, latest_first}
       end)
 
     %{
       applied: applied,
+      data_model_digest: Model.digest(model),
       migrations: migrations,
-      model_digest: Model.digest(model),
       positions: positions,
       recorded: recorded
     }
@@ -89,8 +91,8 @@ defmodule Hologram.Migration.History do
 
   @doc """
   Returns the history of the running model, or `:error` when the release's files fold to another
-  model, or hold a draft no fold takes. The current model's digest is given by the caller, so an
-  answer it works out with it is checked against the same model.
+  model, or hold a draft no fold takes. The current data model's digest is given by the caller, so
+  an answer it works out with it is checked against the same model.
 
   Once a history leading to the running model is read, it is kept for that model. It is read by one
   process at a time, so a wave of old tabs after a deploy reads the table once. A history leading
@@ -100,10 +102,10 @@ defmodule Hologram.Migration.History do
   def read(current_digest) do
     # A history whose files fold to another model than the running one - a dev node between a
     # model edit and the migration generated for it - places a digest at a point it may not hold,
-    # so it places none. Not kept: the files can change while the model digest stays.
+    # so it places none. Not kept: the files can change while the data model digest stays.
     cached({__MODULE__, :history, current_digest}, current_digest, fn ->
       case read_history() do
-        {:ok, %{model_digest: ^current_digest} = history} -> {:keep, {:ok, history}}
+        {:ok, %{data_model_digest: ^current_digest} = history} -> {:keep, {:ok, history}}
         {:ok, _other_model} -> {:pass, :error}
         :error -> {:pass, :error}
       end
@@ -115,7 +117,7 @@ defmodule Hologram.Migration.History do
   when it names no point of it.
   """
   @spec positions(t, String.t()) :: {:ok, list(String.t())} | :error
-  def positions(history, model_digest), do: Map.fetch(history.positions, model_digest)
+  def positions(history, data_model_digest), do: Map.fetch(history.positions, data_model_digest)
 
   @doc """
   Returns the model a bundle built at the given version read, and the migrations after it, or
@@ -167,15 +169,15 @@ defmodule Hologram.Migration.History do
   op.
   """
   @spec steps_since(String.t()) :: :current | :unknown | {:ok, list(step)}
-  def steps_since(model_digest) do
+  def steps_since(data_model_digest) do
     current_digest = Model.digest()
 
-    if model_digest == current_digest do
+    if data_model_digest == current_digest do
       :current
     else
       case read(current_digest) do
         {:ok, history} ->
-          since(model_digest, history, &cached_point(current_digest, &1, history))
+          since(data_model_digest, history, &cached_point(current_digest, &1, history))
 
         :error ->
           :unknown
@@ -185,19 +187,51 @@ defmodule Hologram.Migration.History do
 
   @doc """
   Returns what `steps_since/1` answers for the given digest, given the history (see `build/3`),
-  whose model digest stands for the running model's.
+  whose data model digest stands for the running model's.
   """
   @spec steps_since(String.t(), t) :: :current | :unknown | {:ok, list(step)}
-  def steps_since(model_digest, %{model_digest: model_digest}), do: :current
+  def steps_since(data_model_digest, %{data_model_digest: data_model_digest}), do: :current
 
-  def steps_since(model_digest, history) do
-    since(model_digest, history, &point(&1, history))
+  def steps_since(data_model_digest, history) do
+    since(data_model_digest, history, &point(&1, history))
+  end
+
+  @doc """
+  Returns the steps from an empty model to the point of the migration history the given digest names, the
+  latest it stands for, as `steps_since/1` gives the later ones. Returns no steps for a digest that names no
+  point the history can place.
+  """
+  @spec steps_before(String.t()) :: list(step)
+  def steps_before(data_model_digest) do
+    case read(Model.digest()) do
+      {:ok, history} -> steps_before(data_model_digest, history)
+      :error -> []
+    end
+  end
+
+  @doc """
+  Returns what `steps_before/1` answers for the given digest, given the history (see `build/3`).
+  """
+  @spec steps_before(String.t(), t) :: list(step)
+  def steps_before(data_model_digest, history) do
+    with {:ok, [latest | _earlier]} <- positions(history, data_model_digest),
+         {:ok, _model, _later} <- model_at(latest, history) do
+      {steps, _model} =
+        history.migrations
+        |> Enum.filter(&(&1.version <= latest))
+        |> chunks()
+        |> Enum.flat_map_reduce(Model.empty(), &chunk_steps/2)
+
+      steps
+    else
+      :error -> []
+    end
   end
 
   @doc """
   Returns the answer kept under the given key, working it out with the given function when nothing
   is kept: `{:keep, answer}` keeps it for good, `{:pass, answer}` shares it for a moment. The key's
-  third element is the current model's digest, which a kept answer is kept for.
+  third element is the current data model's digest, which a kept answer is kept for.
 
   Worked out by one process at a time: the others look again every few milliseconds, so a wave of
   old tabs reconnecting after a deploy works it out once and finds the answer as soon as it is
@@ -233,8 +267,8 @@ defmodule Hologram.Migration.History do
     :ok
   end
 
-  defp since(model_digest, history, point_at) do
-    with {:ok, versions} <- positions(history, model_digest),
+  defp since(data_model_digest, history, point_at) do
+    with {:ok, versions} <- positions(history, data_model_digest),
          {:ok, model, chunks} <- point_at.(versions) do
       {steps, _model} = Enum.flat_map_reduce(chunks, model, &chunk_steps/2)
 
@@ -268,14 +302,15 @@ defmodule Hologram.Migration.History do
   defp point([latest | earlier], history) do
     with {:ok, model, later} <- model_at(latest, history),
          true <- Enum.all?(earlier, &agrees?(&1, latest, history)) do
-      chunks =
-        for migration <- later, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops
-
-      {:ok, model, chunks}
+      {:ok, model, chunks(later)}
     else
       _unplaced -> :error
     end
   end
+
+  # The ops of the given migrations, by the chunk each is rendered in.
+  defp chunks(migrations),
+    do: for(migration <- migrations, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops)
 
   # Whether every name of the model at the earlier point still stands for the same at the latest.
   defp agrees?(earlier, latest, history) do
@@ -432,7 +467,9 @@ defmodule Hologram.Migration.History do
     end) or Model.digest(model) == Map.get(history.recorded, version)
   end
 
-  # Files applied in one run share a time, and run in version order.
+  # Each file has its own time, and the files of one run are applied in version order. Rows recorded
+  # by hand or under a coarse clock can share a time, and count as in order. A clock set back between
+  # two files makes them look out of order, and the digests are compared then (see model_at?/4).
   defp in_order?(other, version, applied) do
     with %DateTime{} = other_at <- Map.get(applied, other),
          %DateTime{} = version_at <- Map.get(applied, version) do
@@ -454,15 +491,22 @@ defmodule Hologram.Migration.History do
 
   defp read_history do
     statement =
-      ~s(SELECT "version", "model_digest", "applied_at" FROM "#{Mapper.system_schema()}"."migration")
+      ~s(SELECT "version", "data_model_digest", "applied_at" FROM "#{Mapper.system_schema()}"."migration")
 
     # A read the database fails raises: the stream ends and the browser greets again, where an
     # answer of `:error` would tell it never to expect sync from this page. A read the pool turns
     # away ends it quietly (see `Hologram.Realtime.SSE.check_handshake/1`).
     case Connection.query(statement) do
       {:ok, %Postgrex.Result{rows: rows}} ->
-        recorded = Map.new(rows, fn [version, model_digest, _at] -> {version, model_digest} end)
-        applied = Map.new(rows, fn [version, _model_digest, at] -> {version, at} end)
+        recorded =
+          Map.new(rows, fn [version, digest, _at] ->
+            {ModelHistory.decode_version(version), ModelHistory.decode_digest(digest)}
+          end)
+
+        applied =
+          Map.new(rows, fn [version, _digest, at] ->
+            {ModelHistory.decode_version(version), at}
+          end)
 
         {:ok, uncapped(fn -> build(recorded, Loader.list!(), applied) end)}
 

@@ -14,6 +14,7 @@ defmodule Hologram.Migration.Value.RowFill do
   alias Hologram.Migration.Value.Check
   alias Hologram.Migration.Value.FillCheck
   alias Hologram.Migration.Value.Resolver
+  alias Hologram.Migration.Value.SQL
 
   @page_size 1000
 
@@ -23,7 +24,9 @@ defmodule Hologram.Migration.Value.RowFill do
   @doc """
   Fills the given `fill_column` op's column by calling its function on each row, or on each row
   holding NULL when it fills only those, whose ids it keeps for FillCheck. A row the function gives
-  nil is left NULL. Returns how many rows it wrote.
+  nil is left NULL. Either way the column's revision is the newest of the fields the function takes,
+  unless it fills only the NULLs, which leaves the revision alone, see FillCheck. Returns how many rows
+  it gave a value.
 
   Raises, naming the row when it can tell which one, on a raise in the function, on a result that
   isn't of the column's type or that its unique index can't carry, and on a key it repeats or an
@@ -104,7 +107,7 @@ defmodule Hologram.Migration.Value.RowFill do
 
     case call!(op, id, args) do
       nil ->
-        nil
+        {id, nil, nil}
 
       result ->
         value = Value.normalize_constant(result, op.column_type)
@@ -186,17 +189,25 @@ defmodule Hologram.Migration.Value.RowFill do
 
   defp spell_type(%{fill_target: target}), do: "the id of a #{inspect(target)}"
 
+  # The times the column's revision is made of. The function reads only the row, so they need no joins.
+  defp stored_times(%{nulls_only: true}), do: []
+
+  defp stored_times(%{times: {times, ""}}), do: times
+
   defp table(op), do: ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(op.table)})
 
   defp walk_pages(op, read, write, page_size, after_id, count) do
     {:ok, %{rows: rows}} = Connection.query(read, [after_id, page_size])
 
-    filled =
+    {filled, emptied} =
       rows
       |> Enum.map(&fill_row(&1, op))
-      |> Enum.reject(&is_nil/1)
+      |> Enum.split_with(fn {_id, value, _encoded} -> value != nil end)
 
     write_page(op, write, filled)
+
+    # The column holds NULL there already, so this stores only when that came to be.
+    if stored_times(op) != [], do: write_page(op, write, emptied)
 
     new_count = count + length(filled)
 
@@ -270,8 +281,11 @@ defmodule Hologram.Migration.Value.RowFill do
 
   # sobelow_skip ["SQL.Query"]
   defp write_statement(op, array_type, value) do
-    ~s|UPDATE #{table(op)} AS "$t" SET #{quoted(op.column)} = #{value} | <>
-      ~s|FROM unnest($1::uuid[], $2::#{array_type}[]) AS "$v"(id, value) | <>
-      ~s|WHERE "$t"."id" = "$v".id|
+    row = ~s("$r0")
+
+    ~s|UPDATE #{table(op)} AS #{row} SET #{quoted(op.column)} = #{value}| <>
+      SQL.set_revision_sql(row, op.column, stored_times(op)) <>
+      ~s| FROM unnest($1::uuid[], $2::#{array_type}[]) AS "$v"(id, value) | <>
+      ~s|WHERE #{row}."id" = "$v".id|
   end
 end
