@@ -777,6 +777,39 @@ defmodule Hologram.Sync.Lens do
   def old_attribute(lens, entity_type, name), do: old_member(lens, entity_type, :attributes, name)
 
   @doc """
+  Returns the values the tab has for the given enum attribute of the given entity type, in its order,
+  each with the current values that go out as it. The attribute is one the tab has. A value deleted
+  since has none, and is there only when the attribute is `reordered?/3`, since its place isn't known
+  otherwise.
+  """
+  @spec old_enum_order(t, module, atom) :: list({atom, list(atom)})
+  def old_enum_order(lens, entity_type, attribute) do
+    {_name, :enum, opts} = List.keyfind!(entity_type.__attributes__(), attribute, 0)
+    values = Keyword.fetch!(opts, :values)
+
+    merged =
+      lens
+      |> type_entry(entity_type)
+      |> merged_values(attribute)
+
+    old_values =
+      case lens.reordered do
+        %{^entity_type => %{^attribute => old_values}} ->
+          old_values
+
+        _not_reordered ->
+          for value <- values -- merged,
+              old_value = old_enum_value(lens, entity_type, attribute, value),
+              old_value != @new,
+              do: old_value
+      end
+
+    current_values = Enum.group_by(values, &old_enum_value(lens, entity_type, attribute, &1))
+
+    Enum.map(old_values, &{&1, Map.get(current_values, &1, [])})
+  end
+
+  @doc """
   Returns what the tab calls the given value of the given enum attribute of the given entity type,
   or the new-since marker - for a value added since that no older one stands in for, or a value of an
   attribute or a type added since. Several values can have one name (see `shared_enum_names?/3`).

@@ -57,6 +57,7 @@ defmodule Hologram.Sync.Lens.OldTermTest do
     attribute :due_on, :date, optional: true
     attribute :estimate, :float, optional: true
     attribute :position, :integer
+    attribute :priority, :enum, values: [:low, :medium, :high, :urgent], optional: true
     attribute :remind_at, :time, optional: true
     attribute :starred, :boolean
     attribute :status, :enum, values: [:done, :open], optional: true
@@ -72,6 +73,15 @@ defmodule Hologram.Sync.Lens.OldTermTest do
 
     allow :read
   end
+
+  # The tab has `:urgent` as `:high`.
+  @add_urgent %{
+    op: :add_enum_value,
+    entity: Task,
+    attribute: :priority,
+    value: :urgent,
+    opts: [old_clients_get: :high]
+  }
 
   # What the tab calls things the tests rename. Only names are read, so the modules need not exist.
   @board MyApp.Board
@@ -170,6 +180,16 @@ defmodule Hologram.Sync.Lens.OldTermTest do
 
   defp card_term(clauses), do: %Query{entity: @card, filter: clauses, sort: @by_id}
 
+  # The current clause for the given one on the tab's tasks, or `:error`.
+  defp current_clause(clause, lens) do
+    term = %Query{entity: Task, filter: [clause], sort: @by_id}
+
+    with {:ok, ^term} <- answer(term, lens),
+         {:ok, %Query{entity: Task, filter: [current_clause], sort: @by_id}} <-
+           to_current(lens, term),
+         do: current_clause
+  end
+
   defp given_lens do
     lens = lens!(@renames)
 
@@ -181,10 +201,21 @@ defmodule Hologram.Sync.Lens.OldTermTest do
     Lens.resolve(%{lens | types: types}, [Label, Project, Subtask, Task])
   end
 
-  defp lens!(ops) do
-    {:ok, lens} = Lens.build(Model.empty(), ops)
+  defp lens!(ops, model \\ Model.empty()) do
+    {:ok, lens} = Lens.build(model, ops)
 
     Lens.resolve(lens, [Label, Module39, Project, RoleGrant, Subtask, Task])
+  end
+
+  defp prioritized_model(values) do
+    definitions = %{
+      attributes: [{:priority, :enum, [optional: true, values: values]}],
+      relationships: [],
+      roles: [],
+      uniques: []
+    }
+
+    %{Model.empty() | entities: %{Task => definitions}}
   end
 
   # Whether a query with the given clause on the tab's cards is read back as it is.
@@ -194,11 +225,29 @@ defmodule Hologram.Sync.Lens.OldTermTest do
     answer(term, lens) == {:ok, term}
   end
 
+  # The lens of a tab with the order urgent, high, medium and low.
+  defp reordered_lens(ops \\ []) do
+    reorder = %{
+      op: :reorder_enum_values,
+      entity: Task,
+      attribute: :priority,
+      values: [:low, :medium, :high, :urgent]
+    }
+
+    lens!([reorder | ops], prioritized_model([:urgent, :high, :medium, :low]))
+  end
+
   defp refuses_clause?(clause, lens) do
     [clause]
     |> card_term()
     |> answer(lens) == :error
   end
+
+  # The order of the values in a list says nothing.
+  defp sorted_operand({name, operator, operand}) when is_list(operand),
+    do: {name, operator, Enum.sort(operand)}
+
+  defp sorted_operand(clause), do: clause
 
   describe "read/2 - values" do
     test "reads a value of every type" do
@@ -812,6 +861,372 @@ defmodule Hologram.Sync.Lens.OldTermTest do
       assert refuses_clause?({:any, {[:parent], []}}, lens)
       assert refuses_clause?({[:watchers, :name], :==, "a"}, lens)
       assert answer(%{card_term([]) | sort: [parent_id: :asc, id: :asc]}, lens) == :error
+    end
+  end
+
+  describe "to_current/2" do
+    test "puts every name in the current ones" do
+      lens = lens!(@renames)
+
+      old_term = %Query{
+        entity: @card,
+        filter: [
+          {:name, :==, "a"},
+          {:board_id, :==, @project_id},
+          {:state, :==, :closed},
+          {:state, :in, [nil, :closed]},
+          {:rank, :<, {:attribute, :estimate}},
+          {[:board, :name], :contains, "b"},
+          {:or, [[{:name, :==, "c"}], [{:rank, :>, 3}]]},
+          {:any,
+           {[:tags],
+            [{:name, :==, "d"}, {:name, :!=, {:attribute, {:outer, 1, [:board, :name]}}}]}}
+        ],
+        include: %{
+          board: %Query{entity: @board, include: %{caption: nil}},
+          tags: %Query{entity: Label, sort: [name: :desc, id: :asc], take: 5}
+        },
+        skip: 2,
+        sort: [state: :asc, name: :desc, id: :asc],
+        take: 10
+      }
+
+      current_term =
+        Stage.normalize(%Query{
+          entity: Task,
+          filter: [
+            {:title, :==, "a"},
+            {:project_id, :==, @project_id},
+            {:status, :==, :done},
+            {:status, :in, [nil, :done]},
+            {:position, :<, {:attribute, :estimate}},
+            {[:project, :title], :contains, "b"},
+            {:or, [[{:title, :==, "c"}], [{:position, :>, 3}]]},
+            {:any,
+             {[:labels],
+              [{:text, :==, "d"}, {:text, :!=, {:attribute, {:outer, 1, [:project, :title]}}}]}}
+          ],
+          include: %{
+            labels: %Query{entity: Label, sort: [text: :desc, id: :asc], take: 5},
+            project: %Query{entity: Project, include: %{caption: nil}}
+          },
+          skip: 2,
+          sort: [status: :asc, title: :desc, id: :asc],
+          take: 10
+        })
+
+      assert to_current(lens, old_term) == {:ok, current_term}
+    end
+
+    test "gives the term itself when nothing it names has changed" do
+      for query <- [
+            filter(Task, status == :open and starred == true),
+            filter(Task, status in [:open, :done] and priority > :low),
+            filter(Project, any(task <- tasks, task.stage == :open and task.title != title)),
+            Task
+            |> filter(any(label <- labels, any(task <- label.tasks, task.title == title)))
+            |> include(project)
+            |> sort(priority)
+            |> take(3),
+            count(RoleGrant)
+          ] do
+        term = Stage.normalize(query)
+
+        assert to_current(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "puts a grant's type and role in the current names" do
+      lens =
+        lens!([
+          %{op: :rename_entity, from: @card, to: Module39},
+          %{op: :rename_role, from: MyApp.Roles.Admin, to: GlobalRole}
+        ])
+
+      old_term = %Query{
+        entity: RoleGrant,
+        filter: [{:entity_type, :==, @card}, {:role, :in, [nil, MyApp.Roles.Admin]}],
+        sort: @by_id
+      }
+
+      assert {:ok, current_term} = to_current(lens, old_term)
+
+      assert Enum.sort(current_term.filter) ==
+               Enum.sort([{:entity_type, :==, Module39}, {:role, :in, [nil, GlobalRole]}])
+    end
+
+    test "matches no grant by a name the model no longer has" do
+      old_term = %Query{entity: RoleGrant, filter: [{:role, :==, "gone"}], sort: @by_id}
+
+      assert {:ok, %Query{filter: [{:role, :in, []}]}} = to_current(lens!([]), old_term)
+    end
+  end
+
+  describe "to_current/2 - enum values" do
+    test "takes a value for every one that goes out as it" do
+      lens = lens!([@add_urgent])
+
+      for {clause, current_clause} <- [
+            {{:priority, :==, :high}, {:priority, :in, [:high, :urgent]}},
+            {{:priority, :!=, :high}, {:priority, :not_in, [:high, :urgent]}},
+            {{:priority, :==, :low}, {:priority, :in, [:low]}},
+            {{:priority, :in, [:high, :low]}, {:priority, :in, [:high, :low, :urgent]}},
+            {{:priority, :in, [nil, :high]}, {:priority, :in, [nil, :high, :urgent]}},
+            {{:priority, :not_in, [nil, :low]}, {:priority, :not_in, [nil, :low]}},
+            {{:priority, :==, nil}, {:priority, :==, nil}},
+            {{:priority, :!=, nil}, {:priority, :!=, nil}},
+            {{:priority, :<, :high}, {:priority, :in, [:low, :medium]}},
+            {{:priority, :<=, :high}, {:priority, :in, [:high, :low, :medium, :urgent]}},
+            {{:priority, :>, :medium}, {:priority, :in, [:high, :urgent]}},
+            {{:priority, :>=, :medium}, {:priority, :in, [:high, :medium, :urgent]}},
+            {{:priority, :>, :high}, {:priority, :in, []}}
+          ] do
+        assert sorted_operand(current_clause(clause, lens)) == sorted_operand(current_clause)
+      end
+    end
+
+    test "compares values put in another order by the tab's" do
+      lens = reordered_lens()
+
+      for {clause, current_clause} <- [
+            {{:priority, :==, :high}, {:priority, :==, :high}},
+            {{:priority, :!=, :high}, {:priority, :!=, :high}},
+            {{:priority, :not_in, [:high, :low]}, {:priority, :not_in, [:high, :low]}},
+            {{:priority, :==, nil}, {:priority, :==, nil}},
+            {{:priority, :<, :medium}, {:priority, :in, [:high, :urgent]}},
+            {{:priority, :<=, :medium}, {:priority, :in, [:high, :medium, :urgent]}},
+            {{:priority, :>, :medium}, {:priority, :in, [:low]}},
+            {{:priority, :>=, :medium}, {:priority, :in, [:low, :medium]}}
+          ] do
+        assert sorted_operand(current_clause(clause, lens)) == sorted_operand(current_clause)
+      end
+    end
+
+    test "takes a value repeated in a list once" do
+      lens = lens!([])
+
+      grants = %Query{
+        entity: RoleGrant,
+        filter: [{:role, :in, [:owner, :owner, nil, nil]}],
+        sort: @by_id
+      }
+
+      assert {:ok, %Query{filter: [grant_clause]}} = to_current(lens, grants)
+      assert sorted_operand(grant_clause) == {:role, :in, [nil, :owner]}
+
+      clause = current_clause({:priority, :in, [:low, :low, nil, nil]}, lens)
+
+      assert sorted_operand(clause) == {:priority, :in, [:low, nil]}
+    end
+
+    test "rewrites a clause at any depth" do
+      lens = lens!([@add_urgent])
+      old = {:priority, :==, :high}
+      current = {:priority, :in, [:high, :urgent]}
+
+      assert current_clause({:or, [[old], [{:title, :==, "a"}]]}, lens) ==
+               {:or, [[current], [{:title, :==, "a"}]]}
+
+      assert current_clause({:any, {[:labels, :tasks], [old]}}, lens) ==
+               {:any, {[:labels, :tasks], [current]}}
+
+      assert current_clause(
+               {:none, {[:labels], [{{:outer, 1, :priority}, :==, :high}]}},
+               lens
+             ) == {:none, {[:labels], [{{:outer, 1, :priority}, :in, [:high, :urgent]}]}}
+
+      old_term = %Query{entity: Subtask, filter: [{[:task, :priority], :==, :high}], sort: @by_id}
+
+      assert to_current(lens, old_term) ==
+               {:ok, %{old_term | filter: [{[:task, :priority], :in, [:high, :urgent]}]}}
+    end
+
+    test "sorts by the tab's order" do
+      shared = lens!([@add_urgent])
+      sort = [priority: :desc, title: :asc, id: :asc]
+      term = %Query{entity: Task, sort: sort}
+
+      assert {:ok, %Query{sort: shared_sort}} = to_current(shared, term)
+
+      assert shared_sort == [
+               {{:ranked, :priority, [[:low], [:medium], [:high, :urgent]]}, :desc},
+               {:title, :asc},
+               {:id, :asc}
+             ]
+
+      ranked = {:ranked, :priority, [[:urgent], [:high], [:medium], [:low]]}
+
+      assert {:ok, %Query{sort: [{^ranked, :desc}, {:title, :asc}, {:id, :asc}]}} =
+               to_current(reordered_lens(), term)
+
+      including = %Query{
+        entity: Label,
+        include: %{tasks: term},
+        sort: @by_id
+      }
+
+      assert {:ok, %Query{include: %{tasks: %Query{sort: [{^ranked, :desc} | _others]}}}} =
+               to_current(reordered_lens(), including)
+    end
+
+    test "matches no row by a value deleted since" do
+      delete = %{op: :delete_enum_value, entity: Task, attribute: :priority, value: :none}
+
+      for lens <- [lens!([delete]), lens!([delete, @add_urgent])] do
+        assert current_clause({:priority, :==, "none"}, lens) == {:priority, :in, []}
+        assert current_clause({:priority, :!=, "none"}, lens) == {:priority, :not_in, []}
+        assert current_clause({:priority, :in, [nil, "none"]}, lens) == {:priority, :in, [nil]}
+
+        assert current_clause({:priority, :not_in, [:low, "none"]}, lens) ==
+                 {:priority, :not_in, [:low]}
+
+        assert current_clause({:priority, :<, "none"}, lens) == :error
+      end
+    end
+
+    test "orders by a value deleted since when the values were put in another order too" do
+      model = prioritized_model([:urgent, :high, :none, :medium, :low])
+
+      ops = [
+        %{
+          op: :reorder_enum_values,
+          entity: Task,
+          attribute: :priority,
+          values: [:none, :low, :medium, :high, :urgent]
+        },
+        %{op: :delete_enum_value, entity: Task, attribute: :priority, value: :none}
+      ]
+
+      lens = lens!(ops, model)
+
+      assert sorted_operand(current_clause({:priority, :<, "none"}, lens)) ==
+               {:priority, :in, [:high, :urgent]}
+
+      assert current_clause({:priority, :<, "unknown"}, lens) == :error
+
+      assert {:ok, %Query{sort: [{{:ranked, :priority, ranks}, :asc}, {:id, :asc}]}} =
+               to_current(lens, %Query{entity: Task, sort: [priority: :asc, id: :asc]})
+
+      assert ranks == [[:urgent], [:high], [], [:medium], [:low]]
+    end
+
+    test "goes through two migrations in a row" do
+      first = [
+        %{
+          op: :reorder_enum_values,
+          entity: Task,
+          attribute: :level,
+          values: [:low, :medium, :top]
+        },
+        %{op: :rename_enum_value, entity: Task, attribute: :level, from: :top, to: :high}
+      ]
+
+      second = [
+        %{op: :rename_attribute, entity: Task, from: :level, to: :priority},
+        @add_urgent
+      ]
+
+      definitions = %{
+        attributes: [{:level, :enum, [optional: true, values: [:top, :medium, :low]]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      lens = lens!(first ++ second, %{Model.empty() | entities: %{Task => definitions}})
+
+      assert sorted_operand(current_clause({:level, :<=, :medium}, lens)) ==
+               {:priority, :in, [:high, :medium, :urgent]}
+
+      assert sorted_operand(current_clause({:level, :==, :top}, lens)) ==
+               {:priority, :in, [:high, :urgent]}
+
+      assert {:ok, %Query{sort: [{ranked, :asc}, {:id, :asc}]}} =
+               to_current(lens, %Query{entity: Task, sort: [level: :asc, id: :asc]})
+
+      assert ranked == {:ranked, :priority, [[:high, :urgent], [:medium], [:low]]}
+    end
+
+    test "refuses what an enum isn't compared with" do
+      for lens <- [lens!([]), lens!([@add_urgent]), reordered_lens()],
+          clause <- [
+            {:priority, :<, nil},
+            {:priority, :==, 5},
+            {:priority, :in, [:low, 5]},
+            {:priority, :contains, :low},
+            {:priority, :contains, "unknown"}
+          ] do
+        assert current_clause(clause, lens) == :error, inspect(clause)
+      end
+    end
+  end
+
+  describe "to_current/2 - refused terms" do
+    test "refuses a member given to the tab wherever it's named" do
+      lens = given_lens()
+
+      for clause <- [
+            {:category, :==, :bug},
+            {:rank, :<, {:attribute, :points}},
+            {[:parent, :name], :==, "a"},
+            {:any, {[:watchers], []}},
+            {:or, [[{:done, :==, true}], [{:name, :==, "a"}]]},
+            {:any, {[:tags], [{{:outer, 1, :done}, :==, true}]}}
+          ] do
+        assert to_current(lens, card_term([clause])) == :error, inspect(clause)
+      end
+
+      for changes <- [
+            %{sort: [points: :asc, id: :asc]},
+            %{include: %{parent: %Query{entity: @board}}}
+          ] do
+        term = struct!(%Query{entity: @card, sort: @by_id}, changes)
+
+        assert to_current(lens, term) == :error
+      end
+
+      assert {:ok, %Query{entity: Task}} = to_current(lens, card_term([{:name, :==, "a"}]))
+    end
+
+    test "refuses what the tab and the current model may not mean the same by" do
+      for {lens, clause} <- [
+            {lens!([@add_urgent]), {:priority, :==, {:attribute, {:outer, 1, :priority}}}},
+            {reordered_lens(), {:priority, :<, {:attribute, {:outer, 1, :priority}}}}
+          ] do
+        quantified = {:any, {[:labels, :tasks], [clause]}}
+
+        assert current_clause(quantified, lens) == :error
+        assert {:any, _source} = current_clause(quantified, lens!([]))
+      end
+    end
+
+    test "refuses what no query of an app's can have" do
+      for clause <- [
+            {:starred, :<, true},
+            {:title, :==, 5},
+            {:title, :<, nil},
+            {:position, :contains, 1},
+            {:title, :==, {:attribute, :position}},
+            {:title, :==, {:attribute, :title}}
+          ] do
+        assert current_clause(clause, lens!([])) == :error, inspect(clause)
+      end
+    end
+
+    test "judges what an include has as it does the term" do
+      for {filter, sort} <- [
+            {[{:title, :==, 5}], @by_id},
+            {[{:title, :<, nil}], @by_id}
+          ] do
+        term = %Query{
+          entity: Label,
+          include: %{tasks: %Query{entity: Task, filter: filter, sort: sort}},
+          sort: @by_id
+        }
+
+        assert answer(term, lens!([])) == {:ok, term}
+        assert to_current(lens!([]), term) == :error
+      end
     end
   end
 end

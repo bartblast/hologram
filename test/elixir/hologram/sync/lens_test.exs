@@ -12,6 +12,7 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Lens.StandIn
   alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Entity.Module17
   alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module34
@@ -2033,6 +2034,59 @@ defmodule Hologram.Sync.LensTest do
       assert current_role(lens, @stop, :owner) == :owner
       assert current_role(lens, nil, @staff) == @admin
       assert current_role(lens, nil, :owner) == :owner
+    end
+  end
+
+  describe "old_enum_order/3" do
+    defp enum_op(kind, fields), do: Enum.into(fields, %{op: kind, entity: Module17, line: 3})
+
+    defp order_of_priority(ops, old_values \\ [:low, :medium, :high]) do
+      definitions = %{
+        attributes: [{:priority, :enum, [optional: true, values: old_values]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      ops
+      |> lens!(%{@model | entities: %{Module17 => definitions}})
+      |> old_enum_order(Module17, :priority)
+    end
+
+    test "gives the declared order, without the values new since" do
+      assert order_of_priority([]) == [low: [:low], medium: [:medium], high: [:high]]
+
+      ops = [
+        enum_op(:add_enum_value, attribute: :priority, opts: [before: :high], value: :medium),
+        enum_op(:rename_enum_value, attribute: :priority, from: :top, to: :high)
+      ]
+
+      assert order_of_priority(ops, [:low, :top]) == [low: [:low], top: [:high]]
+    end
+
+    test "has a value that goes out as an older one with that one" do
+      ops = [
+        enum_op(:add_enum_value,
+          attribute: :priority,
+          opts: [before: :medium, old_clients_get: :high],
+          value: :low
+        )
+      ]
+
+      assert order_of_priority(ops, [:medium, :high]) == [medium: [:medium], high: [:low, :high]]
+    end
+
+    test "gives the tab's order of reordered values, with the ones deleted since" do
+      ops = [
+        enum_op(:reorder_enum_values,
+          attribute: :priority,
+          values: [:low, :none, :medium, :high]
+        ),
+        enum_op(:delete_enum_value, attribute: :priority, value: :none)
+      ]
+
+      assert order_of_priority(ops, [:high, :none, :medium, :low]) ==
+               [high: [:high], none: [], medium: [:medium], low: [:low]]
     end
   end
 
