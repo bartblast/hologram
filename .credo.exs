@@ -5,7 +5,15 @@
       files: %{
         # You can give explicit globs or simply directories.
         # In the latter case `**/*.{ex,exs}` will be used.
-        included: ["*.{ex,exs}", "benchmarks/", "config/", "lib/", "priv/", "test/"],
+        included: [
+          "*.{ex,exs}",
+          "benchmarks/",
+          "config/",
+          "lib/",
+          "priv/",
+          "scripts/credo/",
+          "test/"
+        ],
         excluded: [
           ~r"/_build/",
           ~r"/deps/",
@@ -23,6 +31,7 @@
           "test/umbrella/"
         ]
       },
+      requires: ["scripts/credo/"],
       strict: true,
       checks: %{
         enabled: [
@@ -123,7 +132,8 @@
           {Credo.Check.Warning.UnusedRegexOperation, []},
           {Credo.Check.Warning.UnusedStringOperation, []},
           {Credo.Check.Warning.UnusedTupleOperation, []},
-          {Credo.Check.Warning.WrongTestFileExtension, []}
+          {Credo.Check.Warning.WrongTestFileExtension, []},
+          {Hologram.Credo.PinnedBinaryFormat, files: %{included: ["lib/"]}}
         ],
         disabled: [
           {Credo.Check.Design.TagTODO, []},
