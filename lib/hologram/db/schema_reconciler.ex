@@ -1132,6 +1132,7 @@ defmodule Hologram.DB.SchemaReconciler do
       # `Hologram.DB.Oplog.rotate_sync_tokens_digest/1`). Hologram can't always tell whether writes
       # were lost, so it's also renewed when none were. A clean restart keeps it, and so does
       # restoring a physical backup of a cleanly stopped server, which starts with no recovery.
+      # Refreshing the view below by hand is what changes the digest then.
       #
       # Unlogged for what that does to it: PostgreSQL empties it after recovery from a crash, and a
       # promoted standby holds it empty. Seeded here, so a first round has nothing to write.
