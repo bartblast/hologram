@@ -14,7 +14,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   with the project's formatter.
 
   The task's behavior follows the state of the migration history: nothing to do when
-  the history already produces the model, a new file when it does not, and a refusal
+  the history already produces the data model, a new file when it does not, and a refusal
   while a draft still holds unanswered questions - those are answered by editing the
   draft, writing the ops that express what happened and deleting the resolve! line. A draft
   compiles only in dev and test builds - any other build refuses it, so it is answered
