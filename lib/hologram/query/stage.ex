@@ -325,6 +325,18 @@ defmodule Hologram.Query.Stage do
     %{term | cardinality: :one}
   end
 
+  # Returns the names the given filter clauses compare by order - with <, <=, > or >= - on both sides
+  # of each comparison, resolved through the given prefixes, as predicate_references/2 resolves names.
+  @doc false
+  @spec ordered_references(list(Query.clause()), list(list(atom))) ::
+          list({list(atom), atom | Query.placeholder()})
+  def ordered_references(clauses, prefixes) do
+    clauses
+    |> resolved_triples(prefixes)
+    |> Enum.filter(fn {_name, operator, _value} -> operator in @ordering_operators end)
+    |> triple_references()
+  end
+
   @doc false
   @spec paginate(module | Query.t(), keyword) :: Query.t()
   def paginate(query, opts) do
@@ -420,10 +432,7 @@ defmodule Hologram.Query.Stage do
   def predicate_references(clauses, prefixes) do
     clauses
     |> resolved_triples(prefixes)
-    |> Enum.flat_map(fn
-      {name, _operator, {:attribute, other}} -> [reference(name), reference(other)]
-      {name, _operator, _value} -> [reference(name)]
-    end)
+    |> triple_references()
   end
 
   # Returns the clauses the given data-form predicates build for a row of the given type - what a
@@ -2064,6 +2073,14 @@ defmodule Hologram.Query.Stage do
         message:
           "#{inspect(query)} is not an entity type module or a query term - a query starts from a module with the \"use Hologram.Entity\" directive"
     end
+  end
+
+  # The names predicate triples compare, as predicate_references/1 returns them.
+  defp triple_references(triples) do
+    Enum.flat_map(triples, fn
+      {name, _operator, {:attribute, other}} -> [reference(name), reference(other)]
+      {name, _operator, _value} -> [reference(name)]
+    end)
   end
 
   # The actor leaf carries the acting user's entity id, so it compares only against names
