@@ -2385,7 +2385,7 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnceWithExactly(applying, rows, {
         insertOnly: true,
-        logId: null,
+        syncTokensDigest: null,
       });
 
       assert.equal(LocalDatabase.actorEntityId, "u1");
@@ -2410,22 +2410,22 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
     });
 
-    it("notes the point the page's render read at, with the log it is in and its node's rebuild seq", () => {
+    it("notes the point the page's render read at, with its digest of the sync tokens and its node's rebuild seq", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
         actorUserId: null,
-        syncLogId: "log-1",
         syncPoint: "42",
         syncRebuildSeq: 3,
         syncRows: {},
+        syncTokensDigest: "digest-1",
       });
 
-      sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 3);
+      sinon.assert.calledOnceWithExactly(noting, "42", "digest-1", 3);
       sinon.assert.callOrder(noting, applying);
     });
 
-    it("notes no point and no log for a page that carried none", () => {
+    it("notes no point and no digest of the sync tokens for a page that carried none", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
@@ -2455,15 +2455,15 @@ describe("DataLayer", () => {
           actorUserId: "u1",
           syncCountTypes: {[key]: ["MyApp.Task"]},
           syncCounts: {[key]: 3},
-          syncLogId: "log-1",
           syncPoint: "42",
           syncRebuildSeq,
           syncRows: rows,
+          syncTokensDigest: "digest-1",
         });
       };
 
-      const rebuilt = "12.7.1700000000000000.log-1.p0.t0.2";
-      const neverRebuilt = "12.7.1700000000000000.log-1.p0.t0";
+      const rebuilt = "12.7.1700000000000000.digest-1.p0.t0.2";
+      const neverRebuilt = "12.7.1700000000000000.digest-1.p0.t0";
 
       for (const [name, seq] of [
         ["lower than the held place's", 1],
@@ -2496,7 +2496,7 @@ describe("DataLayer", () => {
 
           sinon.assert.calledOnceWithExactly(applying, rows, {
             insertOnly: true,
-            logId: "log-1",
+            syncTokensDigest: "digest-1",
           });
 
           assert.deepStrictEqual(LocalDatabase.syncCounts, {[key]: 3});
@@ -2512,7 +2512,6 @@ describe("DataLayer", () => {
       const mount = () =>
         DataLayer.ingestMountData({
           actorUserId: null,
-          syncLogId: "log-1",
           syncPoint: "42",
           syncRebuildSeq: 1,
           syncRows: {
@@ -2521,6 +2520,7 @@ describe("DataLayer", () => {
               [TASK]: [{id: "t_held"}, {id: "t_page", server_updated_seq: 5}],
             },
           },
+          syncTokensDigest: "digest-1",
         });
 
       const refilled = () =>
@@ -2595,7 +2595,7 @@ describe("DataLayer", () => {
       });
 
       it("keep their numbers in a tab that holds a place", () => {
-        SyncStream.syncCursor = "12.7.1700000000000000.log-1.p0.t0.1";
+        SyncStream.syncCursor = "12.7.1700000000000000.digest-1.p0.t0.1";
 
         mount();
 
@@ -2604,7 +2604,7 @@ describe("DataLayer", () => {
       });
     });
 
-    describe("the log the page names", () => {
+    describe("the digest of the sync tokens the page names", () => {
       const TASK = "MyApp.Task";
 
       const row = (id) => ({
@@ -2614,11 +2614,11 @@ describe("DataLayer", () => {
         server_updated_seq: null,
       });
 
-      const mount = (id, logId) =>
+      const mount = (id, syncTokensDigest) =>
         DataLayer.ingestMountData({
           actorUserId: null,
-          syncLogId: logId,
           syncRows: {put_entity: {[TASK]: [row(id)]}},
+          syncTokensDigest: syncTokensDigest,
         });
 
       beforeEach(() => {
@@ -2654,10 +2654,10 @@ describe("DataLayer", () => {
         shown: {server_created_seq: shown},
       });
 
-      it("is entered at boot, before the page's rows are filed", () => {
-        mount("t1", "log-1");
+      it("is adopted at boot, before the page's rows are filed", () => {
+        mount("t1", "digest-1");
 
-        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
         assert.deepStrictEqual(
           LocalDatabase.waitingNumbers(TASK, "t1"),
@@ -2665,55 +2665,55 @@ describe("DataLayer", () => {
         );
       });
 
-      it("is entered by a page that carried no rows", () => {
+      it("is adopted by a page that carried no rows", () => {
         DataLayer.ingestMountData({
           actorUserId: null,
-          syncLogId: "log-1",
           syncRows: {},
+          syncTokensDigest: "digest-1",
         });
 
-        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
       });
 
-      it("forgets a point held from a log not known", () => {
+      it("forgets a point held under a digest not known", () => {
         LocalDatabase.raiseFinal(100);
 
-        mount("t1", "log-1");
+        mount("t1", "digest-1");
 
         assert.isNull(LocalDatabase.finalSeq());
         assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_created_seq);
       });
 
-      it("files the numbers of a page naming the log held", () => {
-        LocalDatabase.enterLog("log-1");
+      it("files the numbers of a page naming the digest held", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(100);
 
-        mount("t1", "log-1");
+        mount("t1", "digest-1");
 
         assert.equal(LocalDatabase.finalSeq(), 100);
         assert.equal(LocalDatabase.baseRow(TASK, "t1").server_created_seq, 60);
         assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 70);
       });
 
-      it("files no number of a page naming another log, and keeps the one held", () => {
-        LocalDatabase.enterLog("log-1");
+      it("files no number of a page naming another digest, and keeps the one held", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(100);
 
-        mount("t1", "log-2");
+        mount("t1", "digest-2");
 
-        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
         assert.equal(LocalDatabase.finalSeq(), 100);
         assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_created_seq);
         assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_updated_seq);
         assert.isNull(LocalDatabase.waitingNumbers(TASK, "t1"));
       });
 
-      it("files only the shown numbers of a page naming no log", () => {
-        LocalDatabase.enterLog("log-1");
+      it("files only the shown numbers of a page naming no digest", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
 
         mount("t1", null);
 
-        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
         assert.deepStrictEqual(
           LocalDatabase.waitingNumbers(TASK, "t1"),
@@ -2721,10 +2721,10 @@ describe("DataLayer", () => {
         );
       });
 
-      it("takes the numbers as they come when no log is known on either side", () => {
+      it("takes the numbers as they come when no digest is known on either side", () => {
         mount("t1", undefined);
 
-        assert.isNull(LocalDatabase.logId());
+        assert.isNull(LocalDatabase.syncTokensDigest());
 
         assert.deepStrictEqual(
           LocalDatabase.waitingNumbers(TASK, "t1"),
@@ -2733,10 +2733,10 @@ describe("DataLayer", () => {
       });
 
       it("is the first page's when a second page names another", () => {
-        mount("t1", "log-1");
-        mount("t2", "log-2");
+        mount("t1", "digest-1");
+        mount("t2", "digest-2");
 
-        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
         assert.deepStrictEqual(
           LocalDatabase.waitingNumbers(TASK, "t1"),
@@ -2748,7 +2748,7 @@ describe("DataLayer", () => {
 
       it("drops an earlier page's hidden numbers when that one named none", () => {
         mount("t1", null);
-        mount("t2", "log-1");
+        mount("t2", "digest-1");
 
         assert.deepStrictEqual(
           LocalDatabase.waitingNumbers(TASK, "t1"),
@@ -2761,9 +2761,9 @@ describe("DataLayer", () => {
         );
       });
 
-      // The follow's reset would clear a log entered before it.
-      it("is entered after the reset that follows the page's user", () => {
-        LocalDatabase.enterLog("log-1");
+      // The follow's reset would clear a digest adopted before it.
+      it("is adopted after the reset that follows the page's user", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.actorUserId = "u1";
         DataLayer.isStoreRestored = true;
 
@@ -2774,15 +2774,15 @@ describe("DataLayer", () => {
         try {
           DataLayer.ingestMountData({
             actorUserId: "u2",
-            syncLogId: "log-2",
             syncRows: {put_entity: {[TASK]: [row("t1")]}},
+            syncTokensDigest: "digest-2",
           });
         } finally {
           DataLayer.isStoreRestored = false;
           SyncStream.awaitingIdentity = false;
         }
 
-        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
 
         assert.deepStrictEqual(
           LocalDatabase.waitingNumbers(TASK, "t1"),
@@ -3470,7 +3470,7 @@ describe("DataLayer", () => {
 
         sinon.assert.calledOnceWithExactly(applying, userRow, {
           insertOnly: true,
-          logId: null,
+          syncTokensDigest: null,
         });
       });
 
@@ -3484,7 +3484,7 @@ describe("DataLayer", () => {
 
           try {
             followToSecondUser({
-              logId: "log-1",
+              syncTokensDigest: "digest-1",
               userRow: {put_entity: {[TASK]: [{id: "entity-2"}]}},
             });
 
@@ -3500,7 +3500,7 @@ describe("DataLayer", () => {
         });
       }
 
-      describe("the log the user row's message names", () => {
+      describe("the digest of the sync tokens the user row's message names", () => {
         const userRow = {
           put_entity: {
             [TASK]: [
@@ -3520,13 +3520,13 @@ describe("DataLayer", () => {
           shown: {server_created_seq: 60},
         });
 
-        it("is entered, and the row keeps its hidden numbers under it", () => {
-          followToSecondUser({logId: "log-1", userRow});
+        it("is adopted, and the row keeps its hidden numbers under it", () => {
+          followToSecondUser({syncTokensDigest: "digest-1", userRow});
 
-          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
-          // A page naming the same log.
-          LocalDatabase.enterLog("log-1");
+          // A page naming the same digest.
+          LocalDatabase.adoptSyncTokensDigest("digest-1");
 
           assert.deepStrictEqual(
             LocalDatabase.waitingNumbers(TASK, "entity-2"),
@@ -3534,13 +3534,13 @@ describe("DataLayer", () => {
           );
         });
 
-        it("is entered in place of the log held for the previous user", () => {
-          LocalDatabase.enterLog("log-1");
+        it("is adopted in place of the digest held for the previous user", () => {
+          LocalDatabase.adoptSyncTokensDigest("digest-1");
           LocalDatabase.raiseFinal(100);
 
-          followToSecondUser({logId: "log-2", userRow});
+          followToSecondUser({syncTokensDigest: "digest-2", userRow});
 
-          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
           assert.isNull(LocalDatabase.finalSeq());
 
           assert.deepStrictEqual(
@@ -3549,18 +3549,18 @@ describe("DataLayer", () => {
           );
         });
 
-        it("is not entered without a row", () => {
-          followToSecondUser({logId: "log-1"});
+        it("is not adopted without a row", () => {
+          followToSecondUser({syncTokensDigest: "digest-1"});
 
-          assert.isNull(LocalDatabase.logId());
+          assert.isNull(LocalDatabase.syncTokensDigest());
         });
 
-        it("is read as a page's naming no log when it is null", () => {
-          followToSecondUser({logId: null, userRow});
+        it("is read as a page's naming no digest when it is null", () => {
+          followToSecondUser({syncTokensDigest: null, userRow});
 
-          assert.isNull(LocalDatabase.logId());
+          assert.isNull(LocalDatabase.syncTokensDigest());
 
-          LocalDatabase.enterLog("log-1");
+          LocalDatabase.adoptSyncTokensDigest("digest-1");
 
           assert.deepStrictEqual(
             LocalDatabase.waitingNumbers(TASK, "entity-2"),
@@ -3581,14 +3581,14 @@ describe("DataLayer", () => {
           );
 
         followToSecondUser({userRow});
-        LocalDatabase.noteCarriedPoint("100", "log-1");
+        LocalDatabase.noteCarriedPoint("100", "digest-1");
 
         LocalDatabase.restore(
           [{facts: {}, id: "entity-2", row: stored, type: "MyApp.User"}],
           null,
-          "50.7.1700000000000000.log-1.p0.t0",
+          "50.7.1700000000000000.digest-1.p0.t0",
           true,
-          "log-1",
+          "digest-1",
         );
 
         assert.deepStrictEqual(
@@ -4309,12 +4309,12 @@ describe("DataLayer", () => {
         DataLayer.ingestMountData({
           actorUserId: "u2",
           identityPeriod: IdentityTracker.period,
-          syncLogId: "log-1",
           syncPoint: "42",
           syncRows: {},
+          syncTokensDigest: "digest-1",
         });
 
-        sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 0);
+        sinon.assert.calledOnceWithExactly(noting, "42", "digest-1", 0);
         sinon.assert.callOrder(resetting, noting);
       });
 
@@ -4456,7 +4456,7 @@ describe("DataLayer", () => {
       actorEntityId: "entity-2",
       actorUserId: "u2",
       identityTag: "2.tag-2",
-      logId: "log-1",
+      syncTokensDigest: "digest-1",
       userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
     };
 
@@ -4538,14 +4538,14 @@ describe("DataLayer", () => {
       assert.isNull(LocalDatabase.getRow(TASK, "t1"));
     });
 
-    it("takes in the new user's own row, under the log the reply names", () => {
+    it("takes in the new user's own row, under the digest of the sync tokens the reply names", () => {
       DataLayer.followReplyIdentity(identity);
 
-      assert.equal(LocalDatabase.logId(), "log-1");
+      assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
       sinon.assert.calledOnceWithExactly(applying, identity.userRow, {
         insertOnly: true,
-        logId: "log-1",
+        syncTokensDigest: "digest-1",
       });
     });
 
@@ -6279,8 +6279,8 @@ describe("DataLayer", () => {
         putMeta(transaction, {
           actorUserId: "u1",
           clock: 0,
-          cursor: "12.7.1700000000000000.log-1.p0.t0",
-          logId: "log-1",
+          cursor: "12.7.1700000000000000.digest-1.p0.t0",
+          syncTokensDigest: "digest-1",
           "replica:u1": {id: "replica-1", token: "token-1"},
           seq: 0,
         });
@@ -6308,9 +6308,9 @@ describe("DataLayer", () => {
       DataLayer.ingestMountData({
         actorUserId: "u1",
         identityPeriod: IdentityTracker.period,
-        syncLogId: "log-1",
         syncPoint: "20",
         syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
+        syncTokensDigest: "digest-1",
       });
 
       assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "the page's");
@@ -6320,19 +6320,19 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "stored");
     });
 
-    // The stored place isn't past the page's point either way, and compares with it only in its own
-    // log.
-    for (const [kept, logId] of [
-      ["the page's", "log-1"],
-      ["the stored", "log-2"],
+    // The stored place isn't past the page's point either way, and compares with it only under
+    // the same digest of the sync tokens.
+    for (const [kept, syncTokensDigest] of [
+      ["the page's", "digest-1"],
+      ["the stored", "digest-2"],
     ]) {
-      it(`keeps ${kept} copy over a store of ${logId}, leading from it with a page of log-1`, async () => {
+      it(`keeps ${kept} copy over a store of ${syncTokensDigest}, leading from it with a page of digest-1`, async () => {
         await writeStore((transaction) => {
           putMeta(transaction, {
             actorUserId: "u1",
             clock: 0,
-            cursor: `12.7.1700000000000000.${logId}.p0.t0`,
-            logId,
+            cursor: `12.7.1700000000000000.${syncTokensDigest}.p0.t0`,
+            syncTokensDigest,
             "replica:u1": {id: "replica-1", token: "token-1"},
             seq: 0,
           });
@@ -6355,9 +6355,9 @@ describe("DataLayer", () => {
         DataLayer.ingestMountData({
           actorUserId: "u1",
           identityPeriod: IdentityTracker.period,
-          syncLogId: "log-1",
           syncPoint: "20",
           syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
+          syncTokensDigest: "digest-1",
         });
 
         DataLayer.restore();
@@ -6374,7 +6374,7 @@ describe("DataLayer", () => {
         putMeta(transaction, {
           actorUserId: "u2",
           clock: 0,
-          cursor: "10.7.1700000000000000.log-1.p0.t0",
+          cursor: "10.7.1700000000000000.digest-1.p0.t0",
           "replica:u2": {id: "replica-2", token: "token-2"},
           seq: 6,
         }),
@@ -6399,7 +6399,9 @@ describe("DataLayer", () => {
         const [filed] = Batches.pending;
 
         await writeStore((transaction) => {
-          putMeta(transaction, {cursor: "12.7.1700000000000000.log-1.p0.t0"});
+          putMeta(transaction, {
+            cursor: "12.7.1700000000000000.digest-1.p0.t0",
+          });
 
           transaction
             .objectStore("queue")

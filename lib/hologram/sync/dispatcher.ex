@@ -80,32 +80,34 @@ defmodule Hologram.Sync.Dispatcher do
   one the dispatcher still reads, just no sooner than `:poll_interval_ms` after a write. That's 5
   seconds unless the option says otherwise, which only tests do.
 
-  `:on_loss` is called when the server may have lost commits this dispatcher read: the log's id
-  moved off the one its place is in (see `Hologram.DB.Oplog.log_id/0`), or the limit lost the
-  entry it stood on (see `Hologram.Sync.FinalLimit.losses/1`) or came out below the place. It runs
-  after the read edge is cleared and the log given a new id, and before the dispatcher reads on
-  from the next final limit. The serials above what the server kept go to other saves, which a
-  session dated past them would pass over, so whoever starts the sessions has them stopped here.
-  It is optional, and does nothing unless given.
+  `:on_loss` is called when the server may have lost commits this dispatcher read: the digest of the
+  sync tokens is no longer the one its place was taken under (see
+  `Hologram.DB.Oplog.sync_tokens_digest/0`), or the limit lost the entry it stood on (see
+  `Hologram.Sync.FinalLimit.losses/1`) or came out below the place. It runs after the read edge is
+  cleared and the digest changed, and before the dispatcher reads on from the next final limit. The
+  serials above what the server kept go to other saves, which a session dated past them would pass
+  over, so whoever starts the sessions has them stopped here. It is optional, and does nothing
+  unless given.
 
-  `:rotate_log_id` gives the log a new id once a loss is found under the one it has,
-  `Hologram.DB.Oplog.rotate_log_id/1` unless given. Tests give their own to have it fail.
+  `:rotate_sync_tokens_digest` changes the digest of the sync tokens once a loss is found under the
+  one read last, `Hologram.DB.Oplog.rotate_sync_tokens_digest/1` unless given. Tests give their own
+  to have it fail.
 
   `:read_edge` names a `Hologram.Sync.ReadEdge` process keeping how far the log has been read,
   which is what a dispatcher put there before this one started resumes from - a restart that began
   at the edge as it stands would skip the effects the last one was reading. It is optional: without
   one the edge lives in this process alone, and dies with it.
 
-  `:publish` is called with the seq every number at or below which is final, and the id of the log
-  it was worked out in (see `Hologram.DB.Oplog.log_id/0`), each time the place moves or the id is
-  first known, so that queries can tell a final number from one a running save may yet be ordered
-  below (see `Hologram.Sync.FinalSeq`). A round that moves the limit publishes it before the
-  handler is called, so a session joining too late to be in the round's list reads it as it joins.
-  A dispatcher resuming publishes its place or the limit published before it, whichever is higher,
-  with the id remembered beside the place, so a restart in the middle of a round never lowers it.
-  It is called with 0 and nil when the dispatcher starts with nowhere to resume from and once a
-  loss is found. It is optional, and does nothing unless given: only the node's own dispatcher
-  publishes.
+  `:publish` is called with the seq every number at or below which is final, and the digest of the
+  sync tokens it was worked out under (see `Hologram.DB.Oplog.sync_tokens_digest/0`), each time the
+  place moves or the digest is first known, so that queries can tell a final number from one a
+  running save may yet be ordered below (see `Hologram.Sync.FinalSeq`). A round that moves the limit
+  publishes it before the handler is called, so a session joining too late to be in the round's list
+  reads it as it joins. A dispatcher resuming publishes its place or the limit published before it,
+  whichever is higher, with the digest remembered beside the place, so a restart in the middle of a
+  round never lowers it. It is called with 0 and nil when the dispatcher starts with nowhere to
+  resume from and once a loss is found. It is optional, and does nothing unless given: only the
+  node's own dispatcher publishes.
 
   `:published` reads the limit last published on this node, which a dispatcher resuming publishes
   again when it is above its place. It is optional, and reads 0 unless given.
@@ -143,22 +145,23 @@ defmodule Hologram.Sync.Dispatcher do
       on_loss: Keyword.get(opts, :on_loss, fn -> :ok end),
       poll_interval_ms: Keyword.get(opts, :poll_interval_ms, @default_poll_interval_ms),
       prepared_since: nil,
-      publish: Keyword.get(opts, :publish, fn _seq, _log_id -> :ok end),
+      publish: Keyword.get(opts, :publish, fn _seq, _sync_tokens_digest -> :ok end),
       published: Keyword.get(opts, :published, fn -> 0 end),
-      # The log id last published with the seq.
-      published_log_id: nil,
       # The seq last published, which nothing short of a loss publishes below.
       published_seq: 0,
-      # The id of the log the place is in, taken from the first round's run when the place isn't
-      # resumed (see `Hologram.DB.Oplog.log_id/0`).
-      log_id: nil,
-      # The id a loss was found under while giving the log a new one failed, which every round
-      # tries again before it reads anything (see `recover_from_loss/2`).
+      # The digest of the sync tokens last published with the seq.
+      published_sync_tokens_digest: nil,
+      # The digest of the sync tokens the place was taken under, read from the first round's run
+      # when the place isn't resumed (see `Hologram.DB.Oplog.sync_tokens_digest/0`).
+      sync_tokens_digest: nil,
+      # The digest of the sync tokens a loss was found under while changing it failed, which every
+      # round tries again before it reads anything (see `recover_from_loss/2`).
       pending_rotation: nil,
       read_edge: Keyword.get(opts, :read_edge),
       recheck_interval_ms: Keyword.get(opts, :recheck_interval_ms, @default_recheck_interval_ms),
       recheck_scheduled: false,
-      rotate_log_id: Keyword.get(opts, :rotate_log_id, &Oplog.rotate_log_id/1),
+      rotate_sync_tokens_digest:
+        Keyword.get(opts, :rotate_sync_tokens_digest, &Oplog.rotate_sync_tokens_digest/1),
       # The highest seq sent, at or above the place, and the seqs between them not sent, as
       # `{first, last}` ranges in order (see `Hologram.DB.Oplog.read_unsent/2`).
       sent_through: nil,
@@ -178,13 +181,14 @@ defmodule Hologram.Sync.Dispatcher do
     # but the process being spawned. Nothing can be read before it: a continue runs ahead of every
     # message, including the poll just scheduled - so the round run here notes where the log stood
     # at the start, and no append can slip in below it in the meantime.
-    {cursor, log_id} = if state.cursor, do: {state.cursor, nil}, else: remembered(state.read_edge)
+    {cursor, sync_tokens_digest} =
+      if state.cursor, do: {state.cursor, nil}, else: remembered(state.read_edge)
 
     # A place resumed was final when it was put, and stays final unless a loss is found, which
     # publishes 0. So does a limit a round published before it put the place and then crashed: a
-    # loss clears the edge before it publishes 0, so a place resumed is from the same log. Nothing
-    # to resume from leaves no number final until the first round's limit.
-    resumed = publish_resumed(%{state | cursor: cursor, log_id: log_id})
+    # loss clears the edge before it publishes 0, so no loss was found since a place resumed was
+    # put. Nothing to resume from leaves no number final until the first round's limit.
+    resumed = publish_resumed(%{state | cursor: cursor, sync_tokens_digest: sync_tokens_digest})
 
     {:noreply, resume(resumed)}
   end
@@ -228,30 +232,31 @@ defmodule Hologram.Sync.Dispatcher do
       {:error, state}
   end
 
-  # The server may have lost commits this dispatcher read when the run names another log id than
-  # the place's: a crash, a promoted standby or a restored dump changed it, or another node found a
-  # loss and rotated it. That holds across a restart, which resumes with the id it read under. The
-  # id already moved, so nothing rotates it. Under the same id, the server lost commits when the
-  # limit lost the entry it stood on, or came out below the place read up to, and the id moves here.
+  # The server may have lost commits this dispatcher read when the run names another digest of the
+  # sync tokens than the place's: a crash, a promoted standby or a restored dump changed it, or
+  # another node found a loss and rotated it. That holds across a restart, which resumes with the
+  # digest it read under. The digest already changed, so nothing rotates it. Under the same digest,
+  # the server lost commits when the limit lost the entry it stood on, or came out below the place
+  # read up to, and the digest is rotated here.
   #
   # Pruning has to keep the entry the limit stands on and the log's newest entry, or a limit losing
   # its entry or coming out below the place would read as a loss and send every client everything.
   defp check_loss(state, before) do
-    run_log_id = run_log_id(state.limit)
-    log_id = state.log_id || run_log_id
+    run_sync_tokens_digest = run_sync_tokens_digest(state.limit)
+    sync_tokens_digest = state.sync_tokens_digest || run_sync_tokens_digest
 
     cond do
-      run_log_id && log_id != run_log_id ->
+      run_sync_tokens_digest && sync_tokens_digest != run_sync_tokens_digest ->
         recover_from_loss(state, nil)
 
       FinalLimit.losses(state.limit) > FinalLimit.losses(before) ->
-        recover_from_loss(state, log_id)
+        recover_from_loss(state, sync_tokens_digest)
 
       below?(FinalLimit.place(state.limit), state.cursor) ->
-        recover_from_loss(state, log_id)
+        recover_from_loss(state, sync_tokens_digest)
 
       true ->
-        %{state | log_id: log_id}
+        %{state | sync_tokens_digest: sync_tokens_digest}
     end
   end
 
@@ -259,15 +264,16 @@ defmodule Hologram.Sync.Dispatcher do
 
   defp below?(_place, _cursor), do: false
 
-  defp dispatch(%{pending_rotation: log_id} = state) when is_binary(log_id) do
+  defp dispatch(%{pending_rotation: sync_tokens_digest} = state)
+       when is_binary(sync_tokens_digest) do
     finish_recovery(state)
   end
 
   # A round that couldn't work out the limit reads nothing: the database it would read is as likely
   # out of reach. Nor does one that couldn't date the log, which may come from a run that lost what
   # was sent (see `Hologram.Sync.FinalLimit.counted?/1`), and the round after finds out. Nor does
-  # one that found a loss and couldn't give the log a new id: its sessions are still running, under
-  # a place the server may have lost.
+  # one that found a loss and couldn't change the digest of the sync tokens: its sessions are still
+  # running, under a place the server may have lost.
   defp dispatch(state) do
     case advance_limit(state) do
       {:ok, advanced} ->
@@ -296,28 +302,37 @@ defmodule Hologram.Sync.Dispatcher do
     end
   end
 
-  # The id moves before the sessions are stopped, since their clients come straight back and must
-  # find it moved. One that fails to move stops nothing and resets nothing: the edge stays cleared,
-  # and every round tries the id again before anything else, since the round that found the loss
-  # may not find it again - saves passing the place hide a limit that came out below it. The
-  # dispatcher then begins again from nothing, as one with nowhere to resume from does, so the next
-  # edge is put with the id read in the round that works it out, and wakes itself to run that
-  # round.
+  # The digest of the sync tokens changes before the sessions are stopped, since their clients come
+  # straight back and must find it changed. Failing to change it stops nothing and resets nothing:
+  # the edge stays cleared, and every round tries to change it again before anything else, since the
+  # round that found the loss may not find it again - saves passing the place hide a limit that came
+  # out below it. The dispatcher then begins again from nothing, as one with nowhere to resume from
+  # does, so the next edge is put with the digest read in the round that works it out, and wakes
+  # itself to run that round.
   defp finish_recovery(%{pending_rotation: nil} = state) do
     send(self(), :wake)
     state.on_loss.()
     if state.read_edge, do: ReadEdge.recovered(state.read_edge)
 
-    %{state | cursor: nil, limit: FinalLimit.new(), log_id: nil, sent_through: nil, unsent: []}
+    %{
+      state
+      | cursor: nil,
+        limit: FinalLimit.new(),
+        sent_through: nil,
+        sync_tokens_digest: nil,
+        unsent: []
+    }
   end
 
   defp finish_recovery(state) do
-    state.rotate_log_id.(state.pending_rotation)
+    state.rotate_sync_tokens_digest.(state.pending_rotation)
 
     finish_recovery(%{state | pending_rotation: nil})
   rescue
     error in [DBConnection.ConnectionError, MatchError, Postgrex.Error] ->
-      Logger.debug("Hologram: the log wasn't given a new id: " <> Exception.message(error))
+      Logger.debug(
+        "Hologram: the digest of the sync tokens wasn't changed: " <> Exception.message(error)
+      )
 
       state
   end
@@ -343,7 +358,7 @@ defmodule Hologram.Sync.Dispatcher do
   # one that crashed is gone, and its replacement resuming at the edge would leave every session on
   # this node holding a place past effects none of them was sent.
   defp move_to(state, place) do
-    if state.read_edge, do: ReadEdge.put(state.read_edge, {place, state.log_id})
+    if state.read_edge, do: ReadEdge.put(state.read_edge, {place, state.sync_tokens_digest})
 
     {seq, _tx, _at} = place
 
@@ -436,45 +451,53 @@ defmodule Hologram.Sync.Dispatcher do
   #
   # The recovery is noted with the edge cleared, and only finishing it takes the note away: one this
   # process dies in the middle of is finished by the dispatcher replacing it (see `resume/1`).
-  defp recover_from_loss(state, rotated_log_id) do
-    if state.read_edge, do: ReadEdge.lose(state.read_edge, rotated_log_id)
+  defp recover_from_loss(state, rotated_sync_tokens_digest) do
+    if state.read_edge, do: ReadEdge.lose(state.read_edge, rotated_sync_tokens_digest)
 
     # Whatever was read may be lost, so no number reads as final until a new limit is worked out.
     cleared = publish_none(state)
 
-    finish_recovery(%{cleared | pending_rotation: rotated_log_id})
+    finish_recovery(%{cleared | pending_rotation: rotated_sync_tokens_digest})
   end
 
-  # A dispatcher that died recovering from a loss left the edge cleared and the rest owed: the log
-  # may still need its new id, and the sessions still run under places the server may have lost.
-  # Nothing is read until that is done, as in the process that found the loss.
+  # A dispatcher that died recovering from a loss left the edge cleared and the rest owed: the
+  # digest of the sync tokens may still need to change, and the sessions still run under places the
+  # server may have lost. Nothing is read until that is done, as in the process that found the loss.
   defp resume(%{cursor: nil, read_edge: read_edge} = state) when read_edge != nil do
     case ReadEdge.recovery(read_edge) do
-      {:recovering, log_id} -> finish_recovery(%{state | pending_rotation: log_id})
-      nil -> dispatch(state)
+      {:recovering, sync_tokens_digest} ->
+        finish_recovery(%{state | pending_rotation: sync_tokens_digest})
+
+      nil ->
+        dispatch(state)
     end
   end
 
   defp resume(state), do: dispatch(state)
 
-  defp publish(state, seq, log_id) do
-    state.publish.(seq, log_id)
+  defp publish(state, seq, sync_tokens_digest) do
+    state.publish.(seq, sync_tokens_digest)
 
-    %{state | published_log_id: log_id, published_seq: seq}
+    %{state | published_seq: seq, published_sync_tokens_digest: sync_tokens_digest}
   end
 
-  # A seq at or below the one last published is final already, so only a higher one is published:
-  # a round without a limit yet, as one resumed has, keeps its place, which can be below the limit
-  # published before it. The first publish under an id goes out even when the seq isn't higher, as
-  # for an empty log, whose limit is 0, so that the id goes out.
+  # A seq at or below the one last published is final already, so only a higher one is published: a
+  # round without a limit yet, as one resumed has, keeps its place, which can be below the limit
+  # published before it. The first publish under a digest goes out even when the seq isn't higher,
+  # as for an empty log, whose limit is 0, so that the digest goes out.
   defp publish_above(
-         %{log_id: log_id, published_log_id: log_id, published_seq: published_seq} = state,
+         %{
+           published_seq: published_seq,
+           published_sync_tokens_digest: sync_tokens_digest,
+           sync_tokens_digest: sync_tokens_digest
+         } = state,
          seq
        )
        when seq <= published_seq,
        do: state
 
-  defp publish_above(state, seq), do: publish(state, max(seq, state.published_seq), state.log_id)
+  defp publish_above(state, seq),
+    do: publish(state, max(seq, state.published_seq), state.sync_tokens_digest)
 
   defp publish_none(state), do: publish(state, 0, nil)
 
@@ -484,17 +507,17 @@ defmodule Hologram.Sync.Dispatcher do
   defp publish_resumed(%{cursor: nil} = state), do: publish_none(state)
 
   defp publish_resumed(%{cursor: {seq, _tx, _at}} = state) do
-    publish(state, max(seq, state.published.()), state.log_id)
+    publish(state, max(seq, state.published.()), state.sync_tokens_digest)
   end
 
   defp remembered(nil), do: {nil, nil}
 
   defp remembered(read_edge), do: ReadEdge.get(read_edge) || {nil, nil}
 
-  defp run_log_id(limit) do
+  defp run_sync_tokens_digest(limit) do
     case FinalLimit.run(limit) do
       nil -> nil
-      run -> Oplog.run_log_id(run)
+      run -> Oplog.run_sync_tokens_digest(run)
     end
   end
 

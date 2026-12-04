@@ -2348,7 +2348,7 @@ describe("SyncStream", () => {
       actor_entity_id: "entity-2",
       actor_user_id: "u2",
       identity_tag: "2.tag-2",
-      log_id: "log-1",
+      sync_tokens_digest: "digest-1",
       user_row: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
     };
 
@@ -2382,7 +2382,7 @@ describe("SyncStream", () => {
         actorEntityId: "entity-2",
         actorUserId: "u2",
         identityTag: "2.tag-2",
-        logId: "log-1",
+        syncTokensDigest: "digest-1",
         userRow: frame.user_row,
       });
     });
@@ -2753,7 +2753,7 @@ describe("SyncStream", () => {
         data: JSON.stringify({protocol_version: 1, reason}),
       });
 
-    it("presents the lazy rows again, whose numbers can be another log's now", () => {
+    it("presents the lazy rows again, whose numbers can be of another digest of the sync tokens now", () => {
       const presenting = sinon.stub(LazyQueries, "presentAll");
       const forgetting = sinon.spy(LocalDatabase, "forgetFinal");
 
@@ -2827,7 +2827,7 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
     });
 
-    it("keeps the final point through a refill of the same log", () => {
+    it("keeps the final point through a refill under the same digest of the sync tokens", () => {
       LocalDatabase.raiseFinal(10);
 
       eventSource.listeners.sync_resync({data: envelope("gap_too_large")});
@@ -3414,12 +3414,12 @@ describe("SyncStream", () => {
       assert.isNull(created(TASK, "t1"));
     });
 
-    describe("naming its log", () => {
+    describe("naming its digest of the sync tokens", () => {
       const waiting = (type, id) => LocalDatabase.waitingNumbers(type, id);
 
-      // A row of the log held, with a number filed and one that waits.
-      const holdFromFirstLog = () => {
-        LocalDatabase.enterLog("log-1");
+      // A row under the digest held, with a number filed and one that waits.
+      const holdUnderFirstDigest = () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(1000);
 
         LocalDatabase.putRow(
@@ -3432,8 +3432,8 @@ describe("SyncStream", () => {
       };
 
       for (const reason of ["policy_digest", "gap_too_large"]) {
-        it(`shows no number and drops the held ones when a refill comes from another log (${reason})`, () => {
-          holdFromFirstLog();
+        it(`shows no number and drops the held ones when a refill names another digest (${reason})`, () => {
+          holdUnderFirstDigest();
 
           SyncStream.receiveFrame("sync_resync", {reason});
 
@@ -3441,10 +3441,10 @@ describe("SyncStream", () => {
 
           SyncStream.receiveFrame("sync_deltas", {
             ...chunk(TASK, [row("t2", 5)]),
-            log_id: "log-2",
+            sync_tokens_digest: "digest-2",
           });
 
-          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
           assert.isNull(LocalDatabase.finalSeq());
           assert.isNull(created(TASK, "t1"));
           assert.isNull(waiting(TASK, "t1"));
@@ -3452,21 +3452,21 @@ describe("SyncStream", () => {
 
           SyncStream.receiveFrame("synced", {
             ...typeMarker(TASK, 10),
-            log_id: "log-2",
+            sync_tokens_digest: "digest-2",
           });
 
           assert.equal(created(TASK, "t2"), 5);
         });
       }
 
-      it("keeps the point and the numbers when a refill comes from the same log", () => {
-        holdFromFirstLog();
+      it("keeps the point and the numbers when a refill names the same digest", () => {
+        holdUnderFirstDigest();
 
         SyncStream.receiveFrame("sync_resync", {reason: "gap_too_large"});
 
         SyncStream.receiveFrame("sync_deltas", {
           ...chunk(TASK, [row("t2", 5)]),
-          log_id: "log-1",
+          sync_tokens_digest: "digest-1",
         });
 
         assert.equal(LocalDatabase.finalSeq(), 1000);
@@ -3475,7 +3475,7 @@ describe("SyncStream", () => {
         assert.equal(created(TASK, "t2"), 5);
       });
 
-      it("keeps restored numbers when the stream goes on in the stored log", () => {
+      it("keeps restored numbers when the stream goes on under the stored digest", () => {
         LocalDatabase.restore(
           [
             {
@@ -3489,12 +3489,12 @@ describe("SyncStream", () => {
           10,
           "Nzc4LjA",
           true,
-          "log-1",
+          "digest-1",
         );
 
         SyncStream.receiveFrame("sync_deltas", {
           ...chunk(TASK, [row("t2", 12)]),
-          log_id: "log-1",
+          sync_tokens_digest: "digest-1",
         });
 
         assert.equal(LocalDatabase.finalSeq(), 10);
@@ -3506,12 +3506,12 @@ describe("SyncStream", () => {
         ["sync_deltas", chunk(TASK, [row("t2", 5)])],
         ["synced", allMarker(null)],
       ]) {
-        it(`keeps the log, the point and the numbers for a frame naming no log (${event})`, () => {
-          holdFromFirstLog();
+        it(`keeps the digest, the point and the numbers for a frame naming no digest (${event})`, () => {
+          holdUnderFirstDigest();
 
           SyncStream.receiveFrame(event, frame);
 
-          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
           assert.equal(LocalDatabase.finalSeq(), 1000);
           assert.equal(created(TASK, "t1"), 900);
           assert.equal(waiting(TASK, "t1").numbers.server_updated_seq, 1005);
@@ -3519,24 +3519,24 @@ describe("SyncStream", () => {
       }
 
       for (const reason of ["retention", "cursor"]) {
-        it(`enters the log a refill names after the held one was forgotten (${reason})`, () => {
-          holdFromFirstLog();
+        it(`adopts the digest a refill names after the held one was forgotten (${reason})`, () => {
+          holdUnderFirstDigest();
 
           SyncStream.receiveFrame("sync_resync", {reason});
 
           SyncStream.receiveFrame("sync_deltas", {
             ...chunk(TASK, [row("t2", 5)]),
-            log_id: "log-2",
+            sync_tokens_digest: "digest-2",
           });
 
           assert.isNull(created(TASK, "t1"));
 
           SyncStream.receiveFrame("synced", {
             ...typeMarker(TASK, 10),
-            log_id: "log-2",
+            sync_tokens_digest: "digest-2",
           });
 
-          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
           assert.equal(created(TASK, "t2"), 5);
         });
       }
@@ -3545,48 +3545,54 @@ describe("SyncStream", () => {
         ["sync_deltas", chunk(TASK, [row("t2", 5)])],
         ["synced", allMarker(10)],
       ]) {
-        it(`enters the log before the frame is stored (${event})`, () => {
-          LocalDatabase.enterLog("log-1");
+        it(`adopts the digest before the frame is stored (${event})`, () => {
+          LocalDatabase.adoptSyncTokensDigest("digest-1");
 
           const held = [];
 
           sinon
             .stub(Durability, "persistFrame")
-            .callsFake(() => held.push(LocalDatabase.logId()));
+            .callsFake(() => held.push(LocalDatabase.syncTokensDigest()));
 
           eventSource.listeners[event]({
             data: JSON.stringify({
               ...frame,
-              log_id: "log-2",
               protocol_version: 1,
+              sync_tokens_digest: "digest-2",
             }),
           });
 
-          assert.deepStrictEqual(held, ["log-2"]);
+          assert.deepStrictEqual(held, ["digest-2"]);
         });
       }
 
-      it("forgets the point and the numbers of another log in a tab that follows", () => {
-        holdFromFirstLog();
+      it("forgets the point and the numbers taken under another digest in a tab that follows", () => {
+        holdUnderFirstDigest();
 
         Tabs.receive({
           event: "sync_deltas",
-          frame: {...chunk(TASK, [row("t2", 5)]), log_id: "log-2"},
+          frame: {
+            ...chunk(TASK, [row("t2", 5)]),
+            sync_tokens_digest: "digest-2",
+          },
           kind: "frame",
         });
 
-        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
         assert.isNull(LocalDatabase.finalSeq());
         assert.isNull(created(TASK, "t1"));
         assert.isNull(created(TASK, "t2"));
       });
 
-      it("takes the point of a marker naming another log in place of the one held", () => {
-        holdFromFirstLog();
+      it("takes the point of a marker naming another digest in place of the one held", () => {
+        holdUnderFirstDigest();
 
-        SyncStream.receiveFrame("synced", {...allMarker(60), log_id: "log-2"});
+        SyncStream.receiveFrame("synced", {
+          ...allMarker(60),
+          sync_tokens_digest: "digest-2",
+        });
 
-        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
         assert.equal(LocalDatabase.finalSeq(), 60);
         assert.isNull(created(TASK, "t1"));
         assert.isNull(waiting(TASK, "t1"));

@@ -836,7 +836,7 @@ export default class DataLayer {
       LocalDatabase.actorUserId = mountData.actorUserId;
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
 
-      const logId = mountData.syncLogId ?? null;
+      const syncTokensDigest = mountData.syncTokensDigest ?? null;
       const rebuildSeq = mountData.syncRebuildSeq ?? 0;
 
       // A page of a node behind the rebuild this tab did can have been rendered by the code the
@@ -850,24 +850,25 @@ export default class DataLayer {
       }
 
       // After the follow above, whose reset would clear it: the store read judges the page's rows
-      // by the point its render read at, the log it is in and the rebuild its node knew (see
-      // LocalDatabase.restore).
+      // by the point its render read at, the digest of the sync tokens it was worked out under and
+      // the rebuild its node knew (see LocalDatabase.restore).
       LocalDatabase.noteCarriedPoint(
         mountData.syncPoint ?? null,
-        logId,
+        syncTokensDigest,
         rebuildSeq,
       );
 
-      // Only while no log is known. A page can be of an older log than the one the tab holds, so a
-      // known log is never left on its word: its rows go in without their numbers. With no log
-      // known, the log entered can be an older page's, and entering another one later forgets it.
-      if (LocalDatabase.logId() === null) {
-        LocalDatabase.enterLog(logId);
+      // Only while no digest of the sync tokens is known. A page can name an older digest than the
+      // one the tab holds, so a known one is never replaced on its word: its rows go in without
+      // their numbers. With none known, the one adopted can be an older page's, and adopting
+      // another one later forgets it.
+      if (LocalDatabase.syncTokensDigest() === null) {
+        LocalDatabase.adoptSyncTokensDigest(syncTokensDigest);
       }
 
       const filed = Deltas.apply(mountData.syncRows, {
         insertOnly: true,
-        logId,
+        syncTokensDigest,
       });
 
       if (SyncStream.syncCursor === null) {
@@ -925,14 +926,15 @@ export default class DataLayer {
   // since two groups of one user on builds that differ only in protocol version or storage layout
   // would each send under it from their own counter.
   //
-  // `logId` is the log the numbers of `userRow` belong to, or null when they come from no log.
+  // `syncTokensDigest` is the digest of the sync tokens the numbers of `userRow` were taken under,
+  // or null when they were taken under none.
   //
   // `heldSync` is whether the stream the tab is leaving held a sync session, which a tab that ends
   // up following has to close (see #moveGroup).
   //
   // Answers whether the tab moved to another user.
   static followIdentity(
-    {actorEntityId, actorUserId, identityTag, logId = null, userRow},
+    {actorEntityId, actorUserId, identityTag, syncTokensDigest = null, userRow},
     {heldSync = SyncStream.heldSync} = {},
   ) {
     // This stream's server side has moved to an identity this tab can't take for the latest, so
@@ -975,13 +977,15 @@ export default class DataLayer {
 
       // The user row is read outside any render, so no page's point vouches for it, a page's that
       // mounts before the store is read included (see LocalDatabase.restore). Its numbers are read
-      // by the log its message named, as a page's are (see ingestMountData), and the reset above
-      // left no log known.
+      // by the digest of the sync tokens its message named, as a page's are (see ingestMountData),
+      // and the reset above left none known.
       if (userRow) {
-        LocalDatabase.enterLog(logId);
+        LocalDatabase.adoptSyncTokensDigest(syncTokensDigest);
 
         // The tab gives up its place below.
-        $.#markFiledRefilled(Deltas.apply(userRow, {insertOnly: true, logId}));
+        $.#markFiledRefilled(
+          Deltas.apply(userRow, {insertOnly: true, syncTokensDigest}),
+        );
 
         LocalDatabase.noteCarriedPoint(null, null);
       }

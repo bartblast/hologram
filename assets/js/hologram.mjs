@@ -1685,10 +1685,10 @@ export default class Hologram {
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
       syncLazyKeys: bootData.syncLazyKeys,
-      syncLogId: bootData.syncLogId,
       syncPoint: bootData.syncPoint,
       syncRebuildSeq: bootData.syncRebuildSeq,
       syncRows: bootData.syncRows,
+      syncTokensDigest: bootData.syncTokensDigest,
     };
   }
 
@@ -3036,11 +3036,12 @@ export default class Hologram {
 
   // The data layer's part of the mount data, for a document whose first mount restores a snapshot
   // and so reads no mount data. It belongs to the document rather than to the state: who the
-  // document was rendered for, the rows its render read, the point it read them at with the log the
-  // point is of, and the rebuild its node knew. A new document's database starts with none of them,
-  // so without them the restored page would act as nobody - its queries and checks answered for an
-  // anonymous session, its writes made by nobody, and its stored rows cleared as somebody else's -
-  // and read none of the rows the server just sent.
+  // document was rendered for, the rows its render read, the point it read them at with the digest
+  // of the sync tokens the point was worked out under, and the rebuild its node knew. A new
+  // document's database starts with none of them, so without them the restored page would act as
+  // nobody - its queries and checks answered for an anonymous session, its writes made by nobody,
+  // and its stored rows cleared as somebody else's - and read none of the rows the server just
+  // sent.
   static #ingestBootData() {
     Hologram.dataLayer?.ingestMountData({
       actorEntityId: $.#bootData.actorEntityId,
@@ -3049,10 +3050,10 @@ export default class Hologram {
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
       syncLazyKeys: $.#bootData.syncLazyKeys,
-      syncLogId: $.#bootData.syncLogId,
       syncPoint: $.#bootData.syncPoint,
       syncRebuildSeq: $.#bootData.syncRebuildSeq,
       syncRows: $.#bootData.syncRows,
+      syncTokensDigest: $.#bootData.syncTokensDigest,
     });
 
     // The data layer's boot may have read the actor through the whole mount data, which only a
@@ -3330,9 +3331,9 @@ export default class Hologram {
 
       // After the mount, so that the rows the page itself carried are already in. Of a row both
       // hold, the stored record stays, unless the tab leads from the stored place and that place
-      // isn't past the point the page's render read at, in the same log (see
-      // LocalDatabase.restore). Before the connect, so the stream is greeted with the place this
-      // browser had already been brought up to rather than with nothing.
+      // isn't past the point the page's render read at, under the same digest of the sync tokens
+      // (see LocalDatabase.restore). Before the connect, so the stream is greeted with the place
+      // this browser had already been brought up to rather than with nothing.
       Hologram.dataLayer?.restore();
 
       // SSE must open AFTER `#mountPage()` because the handshake payload
@@ -3595,10 +3596,10 @@ export default class Hologram {
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
       syncLazyKeys: payload.syncLazyKeys,
-      syncLogId: payload.syncLogId,
       syncPoint: payload.syncPoint,
       syncRebuildSeq: payload.syncRebuildSeq,
       syncRows: payload.syncRows,
+      syncTokensDigest: payload.syncTokensDigest,
     };
 
     $.#serverError = payload.serverError ?? null;

@@ -54,8 +54,9 @@ export default class Mutations {
   // Answers what became of a batch sent to the server, in one of three shapes:
   //
   //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
-  //                                          kept the ones standing in their place, with the log
-  //                                          their numbers come from as log_id, when it is known
+  //                                          kept the ones standing in their place, with the
+  //                                          digest of the sync tokens their numbers were taken
+  //                                          under as sync_tokens_digest, when it is known
   //   {status: "rejected", write, reason}  - refused; reason is a serialized term
   //   {status: "failed", httpStatus}       - no verdict at all, so the batch is still pending
   //

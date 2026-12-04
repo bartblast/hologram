@@ -204,51 +204,51 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
-  describe "log_id/0" do
+  describe "sync_tokens_digest/0" do
     # The test database was claimed when the suite started, so both sync tokens are there.
-    test "returns the id of the log as 32 hex digits" do
-      assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
+    test "returns the digest as 32 hex digits" do
+      assert sync_tokens_digest() =~ ~r/\A[0-9a-f]{32}\z/
     end
 
-    test "returns the same id on every read" do
-      assert log_id() == log_id()
+    test "returns the same digest on every read" do
+      assert sync_tokens_digest() == sync_tokens_digest()
     end
 
     # A crash and a promoted standby leave the token's table empty, and the row put back holds a new
     # one.
-    test "returns another id once the sync token renewed on write loss is renewed" do
-      log_id = log_id()
+    test "returns another digest once the sync token renewed on write loss is renewed" do
+      sync_tokens_digest = sync_tokens_digest()
 
       {:ok, _result} =
         Connection.query(
           ~s|UPDATE "hologram_system"."sync_token_renewed_on_write_loss" SET "value" = gen_random_uuid()|
         )
 
-      refute log_id() == log_id
+      refute sync_tokens_digest() == sync_tokens_digest
     end
 
     # A restore runs the view's query again, since a dump carries the query and not the row.
-    test "returns another id once the sync token renewed on a dump restore is renewed" do
-      log_id = log_id()
+    test "returns another digest once the sync token renewed on a dump restore is renewed" do
+      sync_tokens_digest = sync_tokens_digest()
 
       {:ok, _result} =
         Connection.query(
           ~s|REFRESH MATERIALIZED VIEW "hologram_system"."sync_token_renewed_on_dump_restore"|
         )
 
-      refute log_id() == log_id
+      refute sync_tokens_digest() == sync_tokens_digest
     end
 
     test "returns nil while the sync token renewed on write loss is missing" do
       {:ok, _result} =
         Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
 
-      assert log_id() == nil
+      assert sync_tokens_digest() == nil
     end
 
     test "raises the error of a pool that turns the read away" do
       assert_raise DBConnection.ConnectionError, fn ->
-        run_on_refusing_pool(fn -> log_id() end)
+        run_on_refusing_pool(fn -> sync_tokens_digest() end)
       end
     end
   end
@@ -286,15 +286,15 @@ defmodule Hologram.DB.OplogTest do
 
       assert populate_sync_token_renewed_on_dump_restore() == :ok
 
-      assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
+      assert sync_tokens_digest() =~ ~r/\A[0-9a-f]{32}\z/
     end
 
     test "leaves a filled view as it is" do
-      log_id = log_id()
+      sync_tokens_digest = sync_tokens_digest()
 
       assert populate_sync_token_renewed_on_dump_restore() == :ok
 
-      assert log_id() == log_id
+      assert sync_tokens_digest() == sync_tokens_digest
     end
 
     # Two nodes starting together would otherwise both find the view empty, and the second filling
@@ -318,43 +318,43 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
-  describe "rotate_log_id/1" do
-    test "gives the log a new id" do
-      log_id = log_id()
+  describe "rotate_sync_tokens_digest/1" do
+    test "changes the digest" do
+      sync_tokens_digest = sync_tokens_digest()
 
-      assert rotate_log_id(log_id) == :ok
+      assert rotate_sync_tokens_digest(sync_tokens_digest) == :ok
 
-      assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
-      refute log_id() == log_id
+      assert sync_tokens_digest() =~ ~r/\A[0-9a-f]{32}\z/
+      refute sync_tokens_digest() == sync_tokens_digest
     end
 
-    test "leaves an id that has moved already" do
-      log_id = log_id()
-      :ok = rotate_log_id(log_id)
-      rotated = log_id()
+    test "leaves a digest that has changed already" do
+      sync_tokens_digest = sync_tokens_digest()
+      :ok = rotate_sync_tokens_digest(sync_tokens_digest)
+      rotated = sync_tokens_digest()
 
-      assert rotate_log_id(log_id) == :ok
+      assert rotate_sync_tokens_digest(sync_tokens_digest) == :ok
 
-      assert log_id() == rotated
+      assert sync_tokens_digest() == rotated
     end
 
     test "leaves a missing sync token missing" do
-      log_id = log_id()
+      sync_tokens_digest = sync_tokens_digest()
 
       {:ok, _result} =
         Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
 
-      assert rotate_log_id(log_id) == :ok
+      assert rotate_sync_tokens_digest(sync_tokens_digest) == :ok
 
-      assert log_id() == nil
+      assert sync_tokens_digest() == nil
     end
   end
 
-  describe "run_log_id/1" do
-    test "returns the log id a run was read under" do
+  describe "run_sync_tokens_digest/1" do
+    test "returns the digest of the sync tokens a run was read under" do
       {_high, _running, run} = serials_in_flight()
 
-      assert run_log_id(run) == log_id()
+      assert run_sync_tokens_digest(run) == sync_tokens_digest()
     end
   end
 

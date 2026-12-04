@@ -1139,7 +1139,7 @@ export default class Batches {
         dropped: answer.dropped,
         fillPending:
           SyncStream.syncCursor === null && !LocalDatabase.isAllSynced(),
-        logId: answer.log_id,
+        syncTokensDigest: answer.sync_tokens_digest,
       });
     } else {
       Batches.#reject(batch, answer);

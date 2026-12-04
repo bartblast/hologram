@@ -13,7 +13,7 @@ defmodule Hologram.Sync.CatchupTest do
   @entity_id "02y1zRviSAYGVwSyzxs4q7"
   @policy_digest "0123456789abcdef0123456789abcdef"
   @types_digest "00112233445566778899aabbccddeeff"
-  @other_log_id "ffeeddccbbaa99887766554433221100"
+  @other_sync_tokens_digest "ffeeddccbbaa99887766554433221100"
 
   defp cursor(
          place,
@@ -21,7 +21,7 @@ defmodule Hologram.Sync.CatchupTest do
          types_digest \\ @types_digest,
          rebuild_seq \\ 0
        ) do
-    Cursor.encode(place, Oplog.log_id(), policy_digest, types_digest, rebuild_seq)
+    Cursor.encode(place, Oplog.sync_tokens_digest(), policy_digest, types_digest, rebuild_seq)
   end
 
   defp places(rows) do
@@ -120,10 +120,10 @@ defmodule Hologram.Sync.CatchupTest do
 
     # A dropped database claimed again starts its serials over, so the same place names other
     # entries there.
-    test "sends everything again to a client placed in another log" do
+    test "sends everything again to a client placed under another digest of the sync tokens" do
       place = seed(200)
 
-      cursor = Cursor.encode(place, @other_log_id, @policy_digest, @types_digest, 0)
+      cursor = Cursor.encode(place, @other_sync_tokens_digest, @policy_digest, @types_digest, 0)
 
       assert check(cursor, @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end
@@ -266,7 +266,8 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again to a client whose place no row could carry" do
       seed(200)
 
-      forged = "99999999999999999999999.0.0.#{Oplog.log_id()}.#{@policy_digest}.#{@types_digest}"
+      forged =
+        "99999999999999999999999.0.0.#{Oplog.sync_tokens_digest()}.#{@policy_digest}.#{@types_digest}"
 
       assert gap(forged, nil, @policy_digest, @types_digest, 0) == {:full_resync, :cursor}
     end
@@ -312,10 +313,10 @@ defmodule Hologram.Sync.CatchupTest do
       assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :policy_digest}
     end
 
-    test "sends everything again to a client placed in another log" do
+    test "sends everything again to a client placed under another digest of the sync tokens" do
       place = seed(200)
 
-      cursor = Cursor.encode(place, @other_log_id, @policy_digest, @types_digest, 0)
+      cursor = Cursor.encode(place, @other_sync_tokens_digest, @policy_digest, @types_digest, 0)
 
       assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :retention}
     end

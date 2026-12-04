@@ -16,7 +16,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
   @types_digest "00112233445566778899aabbccddeeff"
 
   defp cursor(place) do
-    Cursor.encode(place, Oplog.log_id(), @policy_digest, @types_digest, 0)
+    Cursor.encode(place, Oplog.sync_tokens_digest(), @policy_digest, @types_digest, 0)
   end
 
   defp seed(tx) do

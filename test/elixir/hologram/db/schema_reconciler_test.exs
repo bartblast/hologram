@@ -598,16 +598,16 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     # The serials start over, so a cursor from the dropped database would read as a place in the new
     # log.
-    test "gives a database dropped and claimed again another log id" do
-      log_id = Oplog.log_id()
+    test "gives a database dropped and claimed again another digest of the sync tokens" do
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       drop_hologram_schemas()
       assert ensure_managed!(@context) == :claimed
 
-      claimed_log_id = Oplog.log_id()
+      claimed_sync_tokens_digest = Oplog.sync_tokens_digest()
 
-      assert claimed_log_id =~ ~r/\A[0-9a-f]{32}\z/
-      refute claimed_log_id == log_id
+      assert claimed_sync_tokens_digest =~ ~r/\A[0-9a-f]{32}\z/
+      refute claimed_sync_tokens_digest == sync_tokens_digest
     end
 
     test "gives the marker table the columns the guard and the local database rebuilds need" do

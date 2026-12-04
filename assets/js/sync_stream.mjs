@@ -235,7 +235,7 @@ export default class SyncStream {
         actorEntityId: frame.actor_entity_id,
         actorUserId: frame.actor_user_id,
         identityTag: frame.identity_tag,
-        logId: frame.log_id,
+        syncTokensDigest: frame.sync_tokens_digest,
         userRow: frame.user_row,
       });
 
@@ -471,10 +471,10 @@ export default class SyncStream {
   static receiveFrame(event, frame) {
     switch (event) {
       case "sync_deltas": {
-        // Before the rows are filed, so none of them is judged by a point of another log. Whatever
-        // another log said is forgotten here, for whichever reason the server started over. A frame
-        // naming no log enters none.
-        LocalDatabase.enterLog(frame.log_id);
+        // Before the rows are filed, so none of them is judged by a point taken under another
+        // digest of the sync tokens. Whatever was said under another digest is forgotten here, for
+        // whichever reason the server started over. A frame naming no digest has none adopted.
+        LocalDatabase.adoptSyncTokensDigest(frame.sync_tokens_digest);
 
         $.noteServedModel(frame.model_digest);
 
@@ -566,11 +566,12 @@ export default class SyncStream {
           LocalDatabase.beginRefill({hadPlace: $.syncCursor !== null});
 
           // A refill keeps how far the numbers are final, since the rows below the point stay held
-          // until its markers say which go - unless the log they came from is gone, or the place
-          // naming it can't be read: a log claimed again numbers its saves from the start. A refill
-          // of any other reason that turns out to come from another log says so with its first
-          // frame (see LocalDatabase.enterLog). A rebuild forgets the point too, since the point or
-          // a number below it can be among what went wrong, and a held number or point would be
+          // until its markers say which go - unless the digest of the sync tokens they were taken
+          // under is no longer the server's, or the place naming it can't be read: under another
+          // digest the server may give the same numbers to other saves. A refill of any other
+          // reason that turns out to come under another digest says so with its first frame (see
+          // LocalDatabase.adoptSyncTokensDigest). A rebuild forgets the point too, since the point
+          // or a number below it can be among what went wrong, and a held number or point would be
           // kept over the one the refill sends.
           if (
             frame.reason === "retention" ||
@@ -629,7 +630,7 @@ export default class SyncStream {
       // front of an old node.
       case "synced": {
         // Before the point the marker names is taken, as for a deltas frame.
-        LocalDatabase.enterLog(frame.log_id);
+        LocalDatabase.adoptSyncTokensDigest(frame.sync_tokens_digest);
 
         $.noteServedModel(frame.model_digest);
 

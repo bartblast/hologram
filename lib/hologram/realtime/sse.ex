@@ -712,7 +712,7 @@ defmodule Hologram.Realtime.SSE do
   # client that's filled again, or whose cursor can't be read and so will be, has done the node's.
   defp start_rebuild_seq(resumed_cursor, node_seq) do
     case Cursor.decode(resumed_cursor) do
-      {:ok, _place, _log_id, _policy_digest, _types_digest, rebuild_seq} ->
+      {:ok, _place, _sync_tokens_digest, _policy_digest, _types_digest, rebuild_seq} ->
         max(rebuild_seq, node_seq)
 
       :error ->
@@ -1587,10 +1587,11 @@ defmodule Hologram.Realtime.SSE do
   defp tell_identity(conn, user_id, identity_tag) do
     id = System.unique_integer([:positive, :monotonic])
 
-    {user_rows, log_id} =
+    {user_rows, sync_tokens_digest} =
       Renderer.try_session_user_rows(user_id, fn -> of_current_model?(conn) end)
 
-    chunk_data = Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows, log_id)
+    chunk_data =
+      Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows, sync_tokens_digest)
 
     case Plug.Conn.chunk(conn, chunk_data) do
       {:ok, conn} -> {:cont, conn}

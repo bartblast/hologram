@@ -1,24 +1,25 @@
 defmodule Hologram.Sync.Cursor do
   @moduledoc false
 
-  # Where a client got to in the oplog, in which log, under which rules, with which entity types
-  # synced and after which rebuild of its local database, as a string it stores and hands back,
-  # reading only the seq at its front and the rebuild it names. The place is an entry's seq, with
-  # its transaction and the time it was written, which tell it from another entry given the same
-  # seq after the server lost the first's commit. The log id tells this log from one a dropped
-  # database was claimed again with, whose serials start over. The rules ride along because a
-  # deploy can change them without moving a row: what a client holds at a place is what those
-  # rules let it see, not what the current ones do. The types ride along for the same reason - a
-  # deploy that starts syncing a type moves no row of it, and a client filled before holds none.
-  # So does the number of the last rebuild the client did (see `Hologram.Sync.Rebuild`): starting
-  # one moves no row either. It's the last field, left out for a client that did none, so a
-  # database that never had a rebuild hands out the cursors it did before there were any. Opaque
-  # by convention, not by secrecy: what a place is made of can change without the protocol
-  # changing because the client interprets nothing in one but its seq and its rebuild, not because
-  # it could not. Nothing here hides the place or depends on its being hidden. The client reads
-  # the seq at the front to tell whether the place it stored is past the point a page's render
-  # read at, and the rebuild to tell whether the page was rendered before it (see
-  # LocalDatabase.restore), so the seq stays the first field and the rebuild the seventh.
+  # Where a client got to in the oplog, under which digest of the sync tokens, under which rules,
+  # with which entity types synced and after which rebuild of its local database, as a string it
+  # stores and hands back, reading only the seq at its front and the rebuild it names. The place
+  # is an entry's seq, with its transaction and the time it was written, which tell it from
+  # another entry given the same seq after the server lost the first's commit. The digest of the
+  # sync tokens tells the log the place is in from the one a dropped database was claimed again
+  # with, whose serials start over. The rules ride along because a deploy can change them without
+  # moving a row: what a client holds at a place is what those rules let it see, not what the
+  # current ones do. The types ride along for the same reason - a deploy that starts syncing a
+  # type moves no row of it, and a client filled before holds none. So does the number of the last
+  # rebuild the client did (see `Hologram.Sync.Rebuild`): starting one moves no row either. It's
+  # the last field, left out for a client that did none, so a database that never had a rebuild
+  # hands out the cursors it did before there were any. Opaque by convention, not by secrecy: what
+  # a place is made of can change without the protocol changing because the client interprets
+  # nothing in one but its seq and its rebuild, not because it could not. Nothing here hides the
+  # place or depends on its being hidden. The client reads the seq at the front to tell whether
+  # the place it stored is past the point a page's render read at, and the rebuild to tell whether
+  # the page was rendered before it (see LocalDatabase.restore), so the seq stays the first field
+  # and the rebuild the seventh.
   #
   # Decoding treats it as what it is - a string a client sends - so it is parsed rather than
   # trusted. A forged one costs nothing: replaying from the wrong place reads rows that are
@@ -42,45 +43,45 @@ defmodule Hologram.Sync.Cursor do
   @max_tx 18_446_744_073_709_551_615
 
   @doc """
-  Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`) in the log with the
-  given id (see `Hologram.DB.Oplog.log_id/0`), under the rules with the given policy digest
-  (see `Hologram.Policy.cursor_digest/0`) - the rules the rows a client holds there were judged by -
-  and with the given types digest (see `types_digest/4`), naming the entity types sync sends and the
-  model the rows were read under - and with the given number of the last rebuild the client did
-  (see `Hologram.Sync.Rebuild.seq/0`), 0 for none. A place is only worth resuming from under the
-  rules that decided what it holds, with the types it was filled with, under the model it was
-  filled under.
+  Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`), taken under the given
+  digest of the sync tokens (see `Hologram.DB.Oplog.sync_tokens_digest/0`), under the rules with the
+  given policy digest (see `Hologram.Policy.cursor_digest/0`) - the rules the rows a client holds
+  there were judged by - and with the given types digest (see `types_digest/4`), naming the entity
+  types sync sends and the model the rows were read under - and with the given number of the last
+  rebuild the client did (see `Hologram.Sync.Rebuild.seq/0`), 0 for none. A place is only worth
+  resuming from under the rules that decided what it holds, with the types it was filled with, under
+  the model it was filled under.
   """
   @spec encode(Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer) :: String.t()
-  def encode({seq, tx, inserted_at}, log_id, policy_digest, types_digest, rebuild_seq)
-      when is_binary(log_id) do
-    cursor = "#{seq}.#{tx}.#{inserted_at}.#{log_id}.#{policy_digest}.#{types_digest}"
+  def encode({seq, tx, inserted_at}, sync_tokens_digest, policy_digest, types_digest, rebuild_seq)
+      when is_binary(sync_tokens_digest) do
+    cursor = "#{seq}.#{tx}.#{inserted_at}.#{sync_tokens_digest}.#{policy_digest}.#{types_digest}"
 
     if rebuild_seq == 0, do: cursor, else: "#{cursor}.#{rebuild_seq}"
   end
 
   @doc """
-  Returns the place the given cursor names, the id of the log it is in, the policy digest it was
-  judged under, the types digest it was filled with and the number of the last rebuild its client
-  did, 0 when it names none, or `:error` for one this build cannot read - which includes a place no
-  row of the log could carry, since the columns it would be compared against have ceilings and an
-  Elixir integer does not, and a cursor naming no log, no rules or no types, as one written before
-  cursors named them does.
+  Returns the place the given cursor names, the digest of the sync tokens it was taken under, the
+  policy digest it was judged under, the types digest it was filled with and the number of the last
+  rebuild its client did, 0 when it names none, or `:error` for one this build cannot read - which
+  includes a place no row of the log could carry, since the columns it would be compared against
+  have ceilings and an Elixir integer does not, and a cursor naming no digest of the sync tokens, no
+  rules or no types, as one written before cursors named them does.
   """
   @spec decode(term) ::
           {:ok, Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer} | :error
   def decode(cursor) when is_binary(cursor) do
-    with [seq, tx, inserted_at, log_id, policy_digest, types_digest | rest] <-
+    with [seq, tx, inserted_at, sync_tokens_digest, policy_digest, types_digest | rest] <-
            String.split(cursor, "."),
          {seq, ""} <- Integer.parse(seq),
          {tx, ""} <- Integer.parse(tx),
          {inserted_at, ""} <- Integer.parse(inserted_at),
          true <- in_range?(seq, @max_bigint) and in_range?(tx, @max_tx),
          true <- in_range?(inserted_at, @max_bigint),
-         true <- String.match?(log_id, ~r/\A[0-9a-f]{32}\z/),
+         true <- String.match?(sync_tokens_digest, ~r/\A[0-9a-f]{32}\z/),
          true <- hex?(policy_digest) and hex?(types_digest),
          {:ok, rebuild_seq} <- decode_rebuild_seq(rest) do
-      {:ok, {seq, tx, inserted_at}, log_id, policy_digest, types_digest, rebuild_seq}
+      {:ok, {seq, tx, inserted_at}, sync_tokens_digest, policy_digest, types_digest, rebuild_seq}
     else
       _unreadable -> :error
     end

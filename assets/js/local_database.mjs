@@ -44,8 +44,9 @@ const WAITING = "$waiting";
 // The numbers that place a row in the server's order, which a row holds only once they are final.
 const SEQUENCE_FIELDS = ["server_created_seq", "server_updated_seq"];
 
-// What the point the carried rows were rendered at is once no single one can be told, because a page
-// came without a readable one or without its log, or pages came from different logs.
+// What the point the carried rows were rendered at is once no single one can be told, because a
+// page came without a readable one or without its digest of the sync tokens, or pages came with
+// different digests.
 const UNKNOWN = Symbol("unknown");
 
 export default class LocalDatabase {
@@ -90,20 +91,22 @@ export default class LocalDatabase {
   // type -> relationship -> source id -> Set of target ids
   static #actorUserId = null;
 
-  // The id of the log the point below is in. It can be another than the log held (see #logId), which
-  // a page of another log doesn't move (see DataLayer.ingestMountData).
-  static #carriedLogId = null;
-
   // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
   // the final limit their renders read under (see Hologram.Template.Renderer). UNKNOWN once any of
-  // them came without a readable one or named no log, or two of them named different logs, and null
-  // while none was noted. The lowest, since `restore` judges every held row by one comparison and
-  // the oldest render is the one that can be behind. Points of different logs have no order.
+  // them came without a readable one or named no digest of the sync tokens, or two of them named
+  // different ones, and null while none was noted. The lowest, since `restore` judges every held
+  // row by one comparison and the oldest render is the one that can be behind. Points worked out
+  // under different digests have no order.
   static #carriedPoint = null;
 
   // The lowest rebuild seq the pages noted with the point above were rendered under (see
   // Hologram.Sync.Rebuild), and null while none was noted. The lowest for the same reason.
   static #carriedRebuildSeq = null;
+
+  // The digest of the sync tokens the point above was worked out under. It can be another than the
+  // one held (see #syncTokensDigest), which a page naming another doesn't change (see
+  // DataLayer.ingestMountData).
+  static #carriedSyncTokensDigest = null;
 
   static #facts = {};
 
@@ -174,12 +177,12 @@ export default class LocalDatabase {
   static #liveCounts = new Map();
 
   // The rows of lazy types held since before a refill (see #carried), which are presented to the
-  // session with no number. The log their numbers come from can be another one by now, and an equal
-  // number there would have the session take an old row for the current one. So can a row's values
-  // be wrong under the number that is current, when the refill is a rebuild (see
-  // Hologram.Sync.Rebuild). A row a page brought that can have been rendered before the rebuild this
-  // client did, or is to do, is one of them for the same reason: the fill never sends a lazy type, so
-  // only the session takes such a row away.
+  // session with no number. Their numbers can have been taken under another digest of the sync
+  // tokens than the current one, and an equal number under that one would have the session take an
+  // old row for the current one. So can a row's values be wrong under the number that is current,
+  // when the refill is a rebuild (see Hologram.Sync.Rebuild). A row a page brought that can have
+  // been rendered before the rebuild this client did, or is to do, is one of them for the same
+  // reason: the fill never sends a lazy type, so only the session takes such a row away.
   static #refilled = new Set();
 
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
@@ -209,7 +212,7 @@ export default class LocalDatabase {
   // How far every number the client holds is final: it holds every row it may read whose number is
   // at or below it, so a row numbered above it can still be followed by one numbered below, which
   // would sort ahead of it. The highest the server told, whichever node told it - each works out
-  // its own - until the log the numbers come from is another (see `forgetFinal`).
+  // its own - until the digest of the sync tokens changes (see `forgetFinal`).
   static #finalSeq = null;
 
   // type -> number: how far a fill's marker made the numbers of its type final, while the fill
@@ -220,10 +223,11 @@ export default class LocalDatabase {
   // #dropTypeFinals).
   static #typeFinalSeqs = {};
 
-  // The id of the log the final points and the numbers the rows hold come from, or null while it
-  // isn't known. A number compares only with a point of its own log: each log numbers its saves
-  // from the start. Moved in one place (see enterLog).
-  static #logId = null;
+  // The digest of the sync tokens the final points and the numbers the rows hold were taken under,
+  // or null while it isn't known. A number compares only with a point taken under the same digest:
+  // under another one the server may give the same numbers to other saves. Changed in one place
+  // (see adoptSyncTokensDigest).
+  static #syncTokensDigest = null;
 
   // type -> id -> {numbers: {field: number}, shown?: {field: number}, own: boolean} - each number
   // a row came with above the final point, or a page's render hid from a row it carried (see
@@ -689,12 +693,12 @@ export default class LocalDatabase {
   // version, a number of which filed under them would pass comparisons their own fails, and the
   // stream brings their own.
   //
-  // The log id is the one the page named, or the message a user row came with (see
-  // DataLayer.followIdentity). The numbers of another log than the one held say nothing here, so
-  // the row keeps neither kind, and a row the stream sends comes with its own. Nor do the hidden
-  // numbers of a page naming no log, while one is held. Its shown ones stay, since a page naming no
-  // log shows numbers only in a test sandbox, where every number is final.
-  static carryNumbers(type, row, logId = null) {
+  // The digest of the sync tokens is the one the page named, or the message a user row came with
+  // (see DataLayer.followIdentity). The numbers taken under another digest than the one held say
+  // nothing here, so the row keeps neither kind, and a row the stream sends comes with its own. Nor
+  // do the hidden numbers of a page naming no digest, while one is held. Its shown ones stay, since
+  // a page naming no digest shows numbers only in a test sandbox, where every number is final.
+  static carryNumbers(type, row, syncTokensDigest = null) {
     const filed = Object.assign({}, row);
 
     delete filed[OWN];
@@ -704,7 +708,10 @@ export default class LocalDatabase {
       return filed;
     }
 
-    if (logId !== null && logId !== LocalDatabase.#logId) {
+    if (
+      syncTokensDigest !== null &&
+      syncTokensDigest !== LocalDatabase.#syncTokensDigest
+    ) {
       return LocalDatabase.#withoutNumbers(filed);
     }
 
@@ -721,7 +728,7 @@ export default class LocalDatabase {
       LocalDatabase.#show(type, row.id, field, row[field]);
     }
 
-    if (logId === LocalDatabase.#logId) {
+    if (syncTokensDigest === LocalDatabase.#syncTokensDigest) {
       LocalDatabase.#holdHidden(type, row.id, row[WAITING] ?? {}, filed);
     }
 
@@ -730,28 +737,30 @@ export default class LocalDatabase {
     return filed;
   }
 
-  // Makes the given log the one the final points and the numbers the rows hold come from. What
-  // another log said is forgotten (see forgetFinal), and so is a point held from a log not known.
+  // Makes the given digest of the sync tokens the one the final points and the numbers the rows
+  // hold were taken under. What was said under another digest is forgotten (see forgetFinal), and
+  // so is a point held while no digest was known.
   //
-  // With no log known and no point held, only the numbers waiting beside the rows go, and the own
-  // flags with them: they came from a log not known, so a point of this one can't say whether they
-  // are final. The numbers held as shown stay, whatever brought them. Keeping a page's is safe,
-  // since a page naming no log shows numbers only in a test sandbox, where every number is final.
-  // The same goes for a user row. A stored record's come once the log stored with them is entered
-  // (see restore and Tabs.#takeStore), and that doesn't vouch for the ones of a store naming no log.
+  // With no digest known and no point held, only the numbers waiting beside the rows go, and the
+  // own flags with them: they were taken under a digest not known, so a point taken under this one
+  // can't say whether they are final. The numbers held as shown stay, whatever brought them.
+  // Keeping a page's is safe, since a page naming no digest shows numbers only in a test sandbox,
+  // where every number is final. The same goes for a user row. A stored record's come once the
+  // digest stored with them is adopted (see restore and Tabs.#takeStore), and that doesn't vouch
+  // for the ones of a store naming no digest.
   //
-  // Null or undefined names no log, so it enters nothing.
-  static enterLog(logId) {
+  // Null or undefined names no digest, so nothing is adopted.
+  static adoptSyncTokensDigest(syncTokensDigest) {
     if (
-      logId === null ||
-      logId === undefined ||
-      logId === LocalDatabase.#logId
+      syncTokensDigest === null ||
+      syncTokensDigest === undefined ||
+      syncTokensDigest === LocalDatabase.#syncTokensDigest
     ) {
       return;
     }
 
     if (
-      LocalDatabase.#logId === null &&
+      LocalDatabase.#syncTokensDigest === null &&
       LocalDatabase.#finalSeq === null &&
       Object.keys(LocalDatabase.#typeFinalSeqs).length === 0
     ) {
@@ -760,7 +769,7 @@ export default class LocalDatabase {
       LocalDatabase.forgetFinal();
     }
 
-    LocalDatabase.#logId = logId;
+    LocalDatabase.#syncTokensDigest = syncTokensDigest;
   }
 
   // How far the numbers the client holds are final, or null when it was told nothing yet.
@@ -768,16 +777,17 @@ export default class LocalDatabase {
     return LocalDatabase.#finalSeq;
   }
 
-  // Forgets which log the numbers come from, how far they are final, the numbers waiting for it and
-  // the numbers the rows hold: the log they came from is gone, and a log claimed again numbers its
-  // saves from the start, so none of them says anything about the numbers that follow. A row kept
-  // its number in place of one that waits, and a stored waiting number is taken up only over an
-  // older one, so a number of the lost log left in a row would stay there past the refill. A wrong
-  // number or point would stay the same way, so a rebuild forgets them too. Each row goes on a copy,
-  // since readers hold the rows they were handed.
+  // Forgets the digest of the sync tokens, how far the numbers are final, the numbers waiting for
+  // it and the numbers the rows hold: the digest they were taken under is no longer the server's,
+  // and under another one the server may give the same numbers to other saves, so none of them says
+  // anything about the numbers that follow. A row kept its number in place of one that waits, and a
+  // stored waiting number is taken up only over an older one, so a number taken under the old
+  // digest left in a row would stay there past the refill. A wrong number or point would stay the
+  // same way, so a rebuild forgets them too. Each row goes on a copy, since readers hold the rows
+  // they were handed.
   static forgetFinal() {
     LocalDatabase.#finalSeq = null;
-    LocalDatabase.#logId = null;
+    LocalDatabase.#syncTokensDigest = null;
     LocalDatabase.#dropTypeFinals();
     LocalDatabase.#waiting = {};
 
@@ -820,13 +830,16 @@ export default class LocalDatabase {
   }
 
   // The given row an answer to a batch carried as the base files it (see holdNumbers), with its
-  // numbers only where the answer named the log held here, `logId`, or neither is known. The numbers
-  // of another log say nothing here, and a reading of them as this log's could call one final. A row
-  // the stream sends comes with its own.
-  static holdAnsweredNumbers(type, row, logId) {
+  // numbers only where the answer named the digest of the sync tokens held here,
+  // `syncTokensDigest`, or neither is known. The numbers taken under another digest say nothing
+  // here, and reading them as taken under this one could call one final. A row the stream sends
+  // comes with its own.
+  static holdAnsweredNumbers(type, row, syncTokensDigest) {
     return LocalDatabase.holdNumbers(
       type,
-      logId === LocalDatabase.#logId ? row : LocalDatabase.#withoutNumbers(row),
+      syncTokensDigest === LocalDatabase.#syncTokensDigest
+        ? row
+        : LocalDatabase.#withoutNumbers(row),
     );
   }
 
@@ -1030,9 +1043,9 @@ export default class LocalDatabase {
     return [...LocalDatabase.#lazyTypes()];
   }
 
-  // The id of the log the numbers held come from, or null while it isn't known.
-  static logId() {
-    return LocalDatabase.#logId;
+  // The digest of the sync tokens the numbers held were taken under, or null while it isn't known.
+  static syncTokensDigest() {
+    return LocalDatabase.#syncTokensDigest;
   }
 
   static isAllSynced() {
@@ -1376,11 +1389,11 @@ export default class LocalDatabase {
   }
 
   // Notes the point a page's render read at, as the server sent it: a string of digits, which can
-  // be past what a JavaScript Number holds, the id of the log it is in, and the rebuild seq of the
-  // node that rendered it, 0 for a page naming none. Any other point or log, none included, leaves
-  // the point unknown until the next restore or reset, and so does a page of another log than one
-  // noted before it.
-  static noteCarriedPoint(point, logId, rebuildSeq = 0) {
+  // be past what a JavaScript Number holds, the digest of the sync tokens it was worked out under,
+  // and the rebuild seq of the node that rendered it, 0 for a page naming none. Any other point or
+  // digest, none included, leaves the point unknown until the next restore or reset, and so does a
+  // page naming another digest than one noted before it.
+  static noteCarriedPoint(point, syncTokensDigest, rebuildSeq = 0) {
     if (LocalDatabase.#carriedPoint === UNKNOWN) {
       return;
     }
@@ -1390,8 +1403,8 @@ export default class LocalDatabase {
     if (
       typeof point !== "string" ||
       !/^\d+$/.test(point) ||
-      typeof logId !== "string" ||
-      (!isFirst && logId !== LocalDatabase.#carriedLogId)
+      typeof syncTokensDigest !== "string" ||
+      (!isFirst && syncTokensDigest !== LocalDatabase.#carriedSyncTokensDigest)
     ) {
       LocalDatabase.#carriedPoint = UNKNOWN;
       return;
@@ -1400,8 +1413,8 @@ export default class LocalDatabase {
     const noted = BigInt(point);
 
     if (isFirst || noted < LocalDatabase.#carriedPoint) {
-      LocalDatabase.#carriedLogId = logId;
       LocalDatabase.#carriedPoint = noted;
+      LocalDatabase.#carriedSyncTokensDigest = syncTokensDigest;
     }
 
     if (isFirst || rebuildSeq < LocalDatabase.#carriedRebuildSeq) {
@@ -1419,10 +1432,11 @@ export default class LocalDatabase {
 
   // Fills the database with what a previous page load left in durable storage, given with the final
   // point and the place written down with it, whether this tab leads from that place (see
-  // Tabs.leadsFromStore), and the log the stored numbers come from.
+  // Tabs.leadsFromStore), and the digest of the sync tokens the stored numbers were taken under.
   //
-  // That log is entered before any stored row or point is taken, so the stored numbers are read by
-  // their own log's point, and those of rows a page of another log brought go (see enterLog).
+  // That digest is adopted before any stored row or point is taken, so the stored numbers are read
+  // by the point taken under their own digest, and those of rows a page naming another digest
+  // brought go (see adoptSyncTokensDigest).
   //
   // A row only the store holds is filed as stored. A row held already is one a page carried, and
   // which of the two copies stays depends on what the tab is told after this. A copy is safe to
@@ -1445,12 +1459,12 @@ export default class LocalDatabase {
   // So a tab that leads from the stored place takes the stored record of a held row whole - values,
   // numbers and every stored set - when the store is past the page: the place's seq, which leads
   // the cursor (see Hologram.Sync.Cursor), is above the lowest noted point, either side can't be
-  // read, nothing was noted, or the two aren't known to be of the same log. Any other tab always
-  // does. A set the page stated and the store has none for stays. The user row a follow files is
-  // read outside any render, so the follow notes it as unknown (see DataLayer.followIdentity).
-  // Keeping the store is always safe, keeping the page isn't. The stored copy can be older than the
-  // page's when the render also saw saves the store doesn't hold yet, and the screen shows its
-  // values until the stream or the leader's frames bring them.
+  // read, nothing was noted, or the two aren't known to be taken under the same digest of the sync
+  // tokens. Any other tab always does. A set the page stated and the store has none for stays. The
+  // user row a follow files is read outside any render, so the follow notes it as unknown (see
+  // DataLayer.followIdentity). Keeping the store is always safe, keeping the page isn't. The stored
+  // copy can be older than the page's when the render also saw saves the store doesn't hold yet,
+  // and the screen shows its values until the stream or the leader's frames bring them.
   //
   // It also takes the stored record when the place's rebuild seq is above the lowest one noted (see
   // rebuildSeqOf), whatever the points say. The page can have been rendered by the code the rebuild
@@ -1487,15 +1501,16 @@ export default class LocalDatabase {
     finalSeq = null,
     cursor = null,
     leadsFromStore = false,
-    logId = null,
+    syncTokensDigest = null,
   ) {
-    const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor, logId);
+    const ahead =
+      !leadsFromStore || LocalDatabase.#isStoreAhead(cursor, syncTokensDigest);
     const rebuiltSince = LocalDatabase.#isRebuiltSincePages(cursor);
 
-    LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#carriedRebuildSeq = null;
-    LocalDatabase.enterLog(logId);
+    LocalDatabase.#carriedSyncTokensDigest = null;
+    LocalDatabase.adoptSyncTokensDigest(syncTokensDigest);
     LocalDatabase.raiseFinal(finalSeq);
 
     for (const record of records) {
@@ -1663,12 +1678,12 @@ export default class LocalDatabase {
   }
 
   // Takes up the final point the store holds, in place of the one held: the rows held from now on
-  // are the store's, and its point is the one written down with them. Its log is entered before
-  // this, when the store names one (see Tabs.#takeStore). A row only a page carried stays, and a
-  // number of its filed under a higher point than the store's moves back beside it as shown, so a
-  // number in a row is still final by that point. It is one the row held itself, so it is no newer
-  // than the row's values, and it goes again when a stored row without it replaces the row (see
-  // putStored).
+  // are the store's, and its point is the one written down with them. Its digest of the sync tokens
+  // is adopted before this, when the store names one (see Tabs.#takeStore). A row only a page
+  // carried stays, and a number of its filed under a higher point than the store's moves back
+  // beside it as shown, so a number in a row is still final by that point. It is one the row held
+  // itself, so it is no newer than the row's values, and it goes again when a stored row without it
+  // replaces the row (see putStored).
   static takeStoredFinal(finalSeq) {
     LocalDatabase.#finalSeq = finalSeq ?? null;
     LocalDatabase.#dropTypeFinals();
@@ -1715,13 +1730,12 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedTypes = new Set();
     LocalDatabase.#carried = new Set();
     LocalDatabase.#answers = new Map();
-    LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#carriedRebuildSeq = null;
+    LocalDatabase.#carriedSyncTokensDigest = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#liveCounts = new Map();
-    LocalDatabase.#logId = null;
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#queries = new Map();
     LocalDatabase.#refilled = new Set();
@@ -1729,6 +1743,7 @@ export default class LocalDatabase {
     LocalDatabase.#restoredAnswers = null;
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
+    LocalDatabase.#syncTokensDigest = null;
     LocalDatabase.#syncedAll = false;
     LocalDatabase.#syncedTypes = new Set();
     LocalDatabase.#tables = {};
@@ -1745,18 +1760,18 @@ export default class LocalDatabase {
     );
   }
 
-  // Whether the given stored place, in the log with the given id, can be past the point the held
-  // rows were rendered at, which it is unless both read, both are in one log, the place's rebuild
-  // seq isn't above the one the rows were rendered under and its seq is at or below the point. A
-  // seq that isn't all digits, an empty one included, reads as unknown rather than as a number, and
-  // a store naming no log matches none.
-  static #isStoreAhead(cursor, logId) {
+  // Whether the given stored place, taken under the given digest of the sync tokens, can be past
+  // the point the held rows were rendered at, which it is unless both read, both were taken under
+  // one digest, the place's rebuild seq isn't above the one the rows were rendered under and its
+  // seq is at or below the point. A seq that isn't all digits, an empty one included, reads as
+  // unknown rather than as a number, and a store naming no digest matches none.
+  static #isStoreAhead(cursor, syncTokensDigest) {
     const point = LocalDatabase.#carriedPoint;
 
     if (
       typeof point !== "bigint" ||
       typeof cursor !== "string" ||
-      logId !== LocalDatabase.#carriedLogId
+      syncTokensDigest !== LocalDatabase.#carriedSyncTokensDigest
     ) {
       return true;
     }

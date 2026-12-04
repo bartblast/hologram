@@ -831,10 +831,11 @@ export default class Durability {
   // point a reload takes up has to hold for every row stored beside it. A point written with an
   // earlier place is lower, which holds back more numbers than it needs to and nothing else.
   //
-  // The log the rows' numbers come from goes down with every frame, one naming no place included: a
-  // tab reading the store mid-fill takes up the numbers its rows wait for, and has to know their
-  // log (see LocalDatabase.restore). It is the one the database holds, which a frame naming a log
-  // entered before its rows were filed. A frame naming none was filed under the log held then.
+  // The digest of the sync tokens the rows' numbers were taken under goes down with every frame,
+  // one naming no place included: a tab reading the store mid-fill takes up the numbers its rows
+  // wait for, and has to know the digest they were taken under (see LocalDatabase.restore). It is
+  // the one the database holds, which a frame naming a digest had adopted before its rows were
+  // filed. A frame naming none was filed under the digest held then.
   //
   // `landing`, `{appliedSeq, rowKeys}`, is what the frame says about this browser's own batches:
   // every one at or below the number was applied, so its writes naming these rows are in the
@@ -874,7 +875,7 @@ export default class Durability {
         }
       : null;
 
-    const logId = LocalDatabase.logId();
+    const syncTokensDigest = LocalDatabase.syncTokensDigest();
 
     const stores = marks === null ? [ENTITIES, META] : [ENTITIES, META, QUEUE];
     const writeId = Utils.uuidv7();
@@ -910,18 +911,19 @@ export default class Durability {
           meta.put(cursor, "cursor");
           Durability.#putOrDelete(meta, "finalSeq", finalSeq);
         } else {
-          // Not the stored final point, though, when it's another log's: a reload would read it
-          // beside the log id put below, as if it were of that log.
-          const storedLogId = meta.get("logId");
+          // Not the stored final point, though, when it was taken under another digest of the sync
+          // tokens: a reload would read it beside the one put below, as if it was taken under that
+          // one.
+          const storedSyncTokensDigest = meta.get("syncTokensDigest");
 
-          storedLogId.onsuccess = () => {
-            if ((storedLogId.result ?? null) !== logId) {
+          storedSyncTokensDigest.onsuccess = () => {
+            if ((storedSyncTokensDigest.result ?? null) !== syncTokensDigest) {
               meta.delete("finalSeq");
             }
           };
         }
 
-        Durability.#putOrDelete(meta, "logId", logId);
+        Durability.#putOrDelete(meta, "syncTokensDigest", syncTokensDigest);
       });
 
       Durability.#putClock(meta);
@@ -1193,10 +1195,10 @@ export default class Durability {
   // none changes the rows under it, and the tab that stored one can have closed before telling
   // anyone. A store holding no place has no rows to take up: they are a fill that never finished,
   // which is why a restore refuses them. Answers the stored place and write id, with every stored
-  // record, or with `records: null` when both are the given ones or there is no place - and the user
-  // the store belongs to, since one store serves every user of the browser, each in a group of their
-  // own. The records come with how far the numbers they hold are final, which is written with the
-  // place, and with the log those numbers come from.
+  // record, or with `records: null` when both are the given ones or there is no place - and the
+  // user the store belongs to, since one store serves every user of the browser, each in a group of
+  // their own. The records come with how far the numbers they hold are final, which is written with
+  // the place, and with the digest of the sync tokens those numbers were taken under.
   //
   // With the rows comes what the queue records as landed, batch by batch: a stored frame can
   // have landed a batch this tab holds unlanded, and promoted again over rows that already hold
@@ -1229,14 +1231,14 @@ export default class Durability {
         const owned = meta.get("actorUserId");
         const final = meta.get("finalSeq");
         const lazy = meta.get("lazyTypes");
-        const log = meta.get("logId");
+        const tokensDigest = meta.get("syncTokensDigest");
         const written = meta.get("write");
         const stored = meta.get("cursor");
 
         owned.onerror = () => reject(owned.error);
         final.onerror = () => reject(final.error);
         lazy.onerror = () => reject(lazy.error);
-        log.onerror = () => reject(log.error);
+        tokensDigest.onerror = () => reject(tokensDigest.error);
         written.onerror = () => reject(written.error);
         stored.onerror = () => reject(stored.error);
 
@@ -1267,7 +1269,6 @@ export default class Durability {
                     landed: landed ?? [],
                     seq,
                   })),
-                  logId: log.result ?? null,
                   owner,
                   // A store this bundle's leader hasn't written its set into yet, like one a
                   // leader of an earlier build kept, can hold rows of a type stored before it
@@ -1276,6 +1277,7 @@ export default class Durability {
                     records ?? [],
                     Durability.#turnedLazy(lazy.result ?? []),
                   ).kept,
+                  syncTokensDigest: tokensDigest.result ?? null,
                   writeId: write,
                 });
               } catch (error) {
@@ -1300,8 +1302,8 @@ export default class Durability {
   // frame ahead is harmless on its own - the rows are newer than the place this tab greets from,
   // and the server sends them again. The store can be behind too, for a tab that read it ahead and
   // leads after another tab's repair. Either way the rows memory holds are written whole, with the
-  // place they stand at and the log their numbers come from, in one transaction, and the server
-  // sends what follows that place again.
+  // place they stand at and the digest of the sync tokens their numbers were taken under, in one
+  // transaction, and the server sends what follows that place again.
   //
   // Only where they differ. Places and write ids are strings, so a place and an id both equal mean
   // the store already holds exactly what the memory does, and nothing is written - which is the
@@ -1343,7 +1345,7 @@ export default class Durability {
   // tab, or starts over from it.
   static async repair(records, cursor, finalSeq = null) {
     const held = Durability.writeId;
-    const logId = LocalDatabase.logId();
+    const syncTokensDigest = LocalDatabase.syncTokensDigest();
     const writeId = Utils.uuidv7();
 
     let startsOver = false;
@@ -1384,7 +1386,7 @@ export default class Durability {
 
             meta.put(cursor, "cursor");
             Durability.#putOrDelete(meta, "finalSeq", finalSeq);
-            Durability.#putOrDelete(meta, "logId", logId);
+            Durability.#putOrDelete(meta, "syncTokensDigest", syncTokensDigest);
             meta.put(writeId, "write");
             Durability.#putClock(meta);
 
@@ -1436,11 +1438,11 @@ export default class Durability {
   // are about to complete - refused, nothing would bring that half back.
   //
   // SYNCHRONOUS, and called after the page has mounted rather than before. After, because the rows
-  // the page itself carried go in first, and whether the tab leads from the stored place, where that
-  // place is and in which log settle which copy of a row both hold stays (see
-  // LocalDatabase.restore).
-  // Synchronous, because everything the mount leads to runs in one continuation, which is what puts
-  // this ahead of the first local write without anything having to race.
+  // the page itself carried go in first, and whether the tab leads from the stored place, where
+  // that place is and the digest of the sync tokens it was taken under settle which copy of a row
+  // both hold stays (see LocalDatabase.restore). Synchronous, because everything the mount leads to
+  // runs in one continuation, which is what puts this ahead of the first local write without
+  // anything having to race.
   //
   // Answers NOTHING when there is nothing to take up - a browser with no durable storage, and
   // every call after the first. The second matters: the runtime's page-script listener runs again
@@ -1512,7 +1514,7 @@ export default class Durability {
         loaded.finalSeq,
         loaded.cursor,
         leadsFromStore,
-        loaded.logId,
+        loaded.syncTokensDigest,
       );
     }
 
@@ -1981,12 +1983,12 @@ export default class Durability {
       cursor,
       finalSeq,
       lazyTypes,
-      logId,
       queued,
       records,
       storedPairKeys,
       storedPairs,
       seq,
+      syncTokensDigest,
       writeId,
     ] = await Promise.all([
       Durability.#request(meta.get("actorUserId")),
@@ -1995,12 +1997,12 @@ export default class Durability {
       Durability.#request(meta.get("cursor")),
       Durability.#request(meta.get("finalSeq")),
       Durability.#request(meta.get("lazyTypes")),
-      Durability.#request(meta.get("logId")),
       Durability.#request(queue.getAll()),
       Durability.#request(entities.getAll()),
       Durability.#request(meta.getAllKeys(pairKeys)),
       Durability.#request(meta.getAll(pairKeys)),
       Durability.#request(meta.get("seq")),
+      Durability.#request(meta.get("syncTokensDigest")),
       Durability.#request(meta.get("write")),
     ]);
 
@@ -2012,7 +2014,6 @@ export default class Durability {
       finalSeq: finalSeq ?? null,
       // A store from before lazy types held every type as eager.
       lazyTypes: lazyTypes ?? [],
-      logId: logId ?? null,
       queue: queued ?? [],
       records: records ?? [],
       replicas: Object.fromEntries(
@@ -2022,6 +2023,7 @@ export default class Durability {
         ]),
       ),
       seq: seq ?? 0,
+      syncTokensDigest: syncTokensDigest ?? null,
       writeId: writeId ?? null,
     };
   }
@@ -2301,7 +2303,7 @@ export default class Durability {
     transaction.objectStore(ENTITIES).clear();
     transaction.objectStore(META).delete("cursor");
     transaction.objectStore(META).delete("finalSeq");
-    transaction.objectStore(META).delete("logId");
+    transaction.objectStore(META).delete("syncTokensDigest");
     transaction.objectStore(META).delete("write");
   }
 
@@ -2358,8 +2360,9 @@ export default class Durability {
     );
   }
 
-  // A final point or a log id that isn't known - a server of a build from before it, or one
-  // forgotten since - takes away the one stored before: it says nothing about the rows stored now.
+  // A final point or a digest of the sync tokens that isn't known - a server of a build from before
+  // it, or one forgotten since - takes away the one stored before: it says nothing about the rows
+  // stored now.
   static #putOrDelete(meta, key, value) {
     if (value === null) {
       meta.delete(key);

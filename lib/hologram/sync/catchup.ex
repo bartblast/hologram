@@ -102,12 +102,12 @@ defmodule Hologram.Sync.Catchup do
   """
   @spec check(term, String.t(), String.t(), non_neg_integer) :: :ok | {:full_resync, atom}
   def check(cursor, policy_digest, types_digest, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_digest, cursor_types_digest,
-          cursor_rebuild_seq} <- decode_place(cursor),
+    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+          cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_digest, policy_digest),
          :ok <- check_types(cursor_types_digest, types_digest),
-         :ok <- check_retention(place, log_id) do
+         :ok <- check_retention(place, sync_tokens_digest) do
       limit = gap_limit()
 
       case Oplog.count_after(seq, limit + 1, Model.digest()) do
@@ -144,12 +144,12 @@ defmodule Hologram.Sync.Catchup do
           non_neg_integer
         ) :: {:ok, list(map)} | {:full_resync, atom}
   def gap(cursor, _actor_user_id, policy_digest, types_digest, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_digest, cursor_types_digest,
-          cursor_rebuild_seq} <- decode_place(cursor),
+    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+          cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_digest, policy_digest),
          :ok <- check_types(cursor_types_digest, types_digest),
-         :ok <- check_retention(place, log_id) do
+         :ok <- check_retention(place, sync_tokens_digest) do
       seq
       |> Oplog.read_after(gap_limit() + 1)
       |> check_size()
@@ -204,13 +204,14 @@ defmodule Hologram.Sync.Catchup do
 
   defp check_types(_cursor_types_digest, _types_digest), do: {:full_resync, :synced_types}
 
-  # The cursor came from a frame, so the entry it names was written, in the log it names. A log of
-  # another id is one a dropped database was claimed again with, whose serials start over. And an
-  # entry no longer there, or another one at its seq, is a place the log no longer speaks for: the
-  # entry was pruned, or the server lost its commit, and the serials above it went to other saves.
-  # The place before the first entry names none (see `Hologram.DB.Oplog.place/1`).
-  defp check_retention(place, log_id) do
-    if log_id == Oplog.log_id() and Oplog.holds_place?(place) do
+  # The cursor came from a frame, so the entry it names was written, under the digest of the sync
+  # tokens it names. Another digest than the database's is one from before a loss, or from a dropped
+  # database that was claimed again, whose serials start over. And an entry no longer there, or
+  # another one at its seq, is a place the log no longer speaks for: the entry was pruned, or the
+  # server lost its commit, and the serials above it went to other saves. The place before the first
+  # entry names none (see `Hologram.DB.Oplog.place/1`).
+  defp check_retention(place, sync_tokens_digest) do
+    if sync_tokens_digest == Oplog.sync_tokens_digest() and Oplog.holds_place?(place) do
       :ok
     else
       {:full_resync, :retention}

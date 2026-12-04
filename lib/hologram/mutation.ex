@@ -88,9 +88,10 @@ defmodule Hologram.Mutation do
   only for the user who sent it. It is the same batch whichever replica sends it again, and an
   answer recorded for another replica says so.
 
-  The answer to a batch that landed names, as `"log_id"`, the log the numbers of its rows come from,
-  unless no log is known (see `Hologram.Sync.FinalSeq.log_id/0`). It's the log known as the answer is
-  sent, so a replay names the one its rows are read under, and the record holds none.
+  The answer to a batch that landed names, as `"sync_tokens_digest"`, the digest of the sync tokens
+  the numbers of its rows were taken under, unless none is known (see
+  `Hologram.Sync.FinalSeq.sync_tokens_digest/0`). It's the one known as the answer is sent, so a
+  replay names the one its rows are read under, and the record holds none.
 
   Only tests give the `:clock_allowance_ms` option, to reach the clock allowance with a stamp close
   to the server's clock.
@@ -108,10 +109,10 @@ defmodule Hologram.Mutation do
         {:invalid, "model_digest must be a string"}
 
       raw["model_digest"] != Model.digest() ->
-        put_log_id(translate_and_apply(raw, server_struct, clock_allowance_ms))
+        put_sync_tokens_digest(translate_and_apply(raw, server_struct, clock_allowance_ms))
 
       true ->
-        put_log_id(parse_and_apply(raw, server_struct, nil, clock_allowance_ms))
+        put_sync_tokens_digest(parse_and_apply(raw, server_struct, nil, clock_allowance_ms))
     end
   end
 
@@ -893,18 +894,18 @@ defmodule Hologram.Mutation do
 
   defp put_created(verdicts, _write), do: verdicts
 
-  # Only an answer that can carry a row names the log. A row it carries is numbered by the log: one
-  # the batch reads as it runs, or a grant a replay reads again (see current_answer/3). The columns
-  # of an update or a cancel carry no numbers, and the browser takes none from the row a delete is
-  # answered with.
-  defp put_log_id({:ok, %{"status" => "confirmed"} = answer} = result) do
-    case FinalSeq.log_id() do
+  # Only an answer that can carry a row names the digest of the sync tokens. A row it carries is
+  # numbered by the log: one the batch reads as it runs, or a grant a replay reads again (see
+  # current_answer/3). The columns of an update or a cancel carry no numbers, and the browser takes
+  # none from the row a delete is answered with.
+  defp put_sync_tokens_digest({:ok, %{"status" => "confirmed"} = answer} = result) do
+    case FinalSeq.sync_tokens_digest() do
       nil -> result
-      log_id -> {:ok, Map.put(answer, "log_id", log_id)}
+      sync_tokens_digest -> {:ok, Map.put(answer, "sync_tokens_digest", sync_tokens_digest)}
     end
   end
 
-  defp put_log_id(result), do: result
+  defp put_sync_tokens_digest(result), do: result
 
   # The batch is recorded under another replica, so no frame of this one's stream will ever name it,
   # and the browser has to leave its rows to the stream. Said of this arrival only, so it is added to

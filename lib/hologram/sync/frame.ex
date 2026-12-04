@@ -133,12 +133,14 @@ defmodule Hologram.Sync.Frame do
   every row it may read numbered at or below it, so a number there tells it nothing it holds is
   missing below it, and a number above it may still be passed by a save that hasn't ended. Nil says
   nothing, as on every frame of a batch but its last, which a client cut off among them replays.
-  Each node works out its own, so a client keeps the highest it was told under one log id.
+  Each node works out its own, so a client keeps the highest it was told under one digest of the
+  sync tokens.
 
-  The log id (see `Hologram.DB.Oplog.log_id/0`) names the log the final sequence number and the
-  rows' numbers belong to, on every frame, whether or not it says how far they are final or names a
-  place. The numbers of another log may have been given out again in this one, so the number a
-  client was told under one log says nothing about the rows of another.
+  The digest of the sync tokens (see `Hologram.DB.Oplog.sync_tokens_digest/0`) is the one the final
+  sequence number and the rows' numbers were taken under, on every frame, whether or not it says how
+  far they are final or names a place. The numbers taken under another digest may have been given
+  out again under this one, so the number a client was told under one digest says nothing about the
+  rows sent under another.
 
   The applied sequence number says how far the receiving replica's own writes are reflected in
   what this frame carries: every batch it sent up to that number has been applied to the rows the
@@ -161,15 +163,15 @@ defmodule Hologram.Sync.Frame do
           non_neg_integer | nil,
           String.t() | nil
         ) :: String.t()
-  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq, log_id) do
+  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq, sync_tokens_digest) do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
-      log_id: log_id,
       model_digest: Model.digest(),
-      protocol_version: @protocol_version
+      protocol_version: @protocol_version,
+      sync_tokens_digest: sync_tokens_digest
     }
 
     "event: sync_deltas\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
@@ -205,7 +207,7 @@ defmodule Hologram.Sync.Frame do
   deltas frame's does. Past what a JavaScript number holds exactly it travels as its decimal
   text, as the rows' numbers do (see `Hologram.DB.Codec.encode_wire/2`). A fill has one for all of it, read before its first type, so a marker for
   some types says it of those, and the rows a fill sends carry none until their type's marker.
-  The log id names the log it belongs to, as a deltas frame's does.
+  The digest of the sync tokens is the one the number was taken under, as a deltas frame's is.
 
   Whether the marker names a place is about the CLIENT, not the scope. A first arrival holds a
   whole pot only once `:all` has been announced, so its types markers name none - the scope is
@@ -218,16 +220,16 @@ defmodule Hologram.Sync.Frame do
           non_neg_integer | nil,
           String.t() | nil
         ) :: String.t()
-  def encode_synced_envelope(id, scope, cursor, final_seq, log_id) do
+  def encode_synced_envelope(id, scope, cursor, final_seq, sync_tokens_digest) do
     payload =
       scope
       |> scope_payload()
       |> Map.merge(%{
         cursor: cursor,
         final_seq: Codec.encode_wire(final_seq, :integer),
-        log_id: log_id,
         model_digest: Model.digest(),
-        protocol_version: @protocol_version
+        protocol_version: @protocol_version,
+        sync_tokens_digest: sync_tokens_digest
       })
 
     "event: synced\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
@@ -316,8 +318,9 @@ defmodule Hologram.Sync.Frame do
   `Hologram.Runtime.Session.identity_tag/1`), with the user's row spelled the way a page carries its
   rows (see `Hologram.Template.Renderer.session_user_rows/1`), or nil when there's none to carry.
 
-  The log id names the log the row's numbers belong to, as a page names the one of its rows (see
-  `Hologram.Sync.FinalSeq.log_id/0`), or is nil when there's no row or its numbers come from no log.
+  The digest of the sync tokens is the one the row's numbers were taken under, as a page names the
+  one of its rows (see `Hologram.Sync.FinalSeq.sync_tokens_digest/0`), or is nil when there's no row
+  or its numbers were taken under no digest.
 
   Sent on every stream of a session whose identity changed, whether or not it syncs, so that every
   tab hears it from its own stream, whichever tab leads its group. It carries no replica pair: each
@@ -330,13 +333,13 @@ defmodule Hologram.Sync.Frame do
           map | nil,
           String.t() | nil
         ) :: String.t()
-  def encode_identity_envelope(id, user_id, identity_tag, user_rows, log_id) do
+  def encode_identity_envelope(id, user_id, identity_tag, user_rows, sync_tokens_digest) do
     payload =
       %{
         actor_entity_id: Auth.canonical_id(user_id),
         actor_user_id: Auth.owner_key(user_id),
-        log_id: log_id,
-        protocol_version: @protocol_version
+        protocol_version: @protocol_version,
+        sync_tokens_digest: sync_tokens_digest
       }
       |> maybe_put_identity_tag(identity_tag)
       |> maybe_put_user_rows(user_rows)

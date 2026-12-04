@@ -1691,8 +1691,8 @@ defmodule Hologram.Realtime.SSETest do
                "actor_entity_id" => nil,
                "actor_user_id" => "i8",
                "identity_tag" => "1.tag",
-               "log_id" => nil,
-               "protocol_version" => 5
+               "protocol_version" => 5,
+               "sync_tokens_digest" => nil
              }
     end
 
@@ -1712,7 +1712,7 @@ defmodule Hologram.Realtime.SSETest do
 
     # A raise would end the stream, and the tab would never hear of the change. This suite stands
     # up no query cache, so the read of a user's row raises.
-    test "tells the client without the user's row or a log id when reading it fails" do
+    test "tells the client without the user's row or a digest of the sync tokens when reading it fails" do
       user_id = "3rrX7lDxWDEFgiyP0LHGP9"
       conn = Plug.Conn.fetch_query_params(prepared_test_conn())
       send(self(), {:identity_changed, "session-1", user_id, "1.tag"})
@@ -1735,7 +1735,7 @@ defmodule Hologram.Realtime.SSETest do
       assert %{"actor_entity_id" => ^user_id, "identity_tag" => "1.tag"} =
                payload = Jason.decode!(data)
 
-      assert Map.fetch!(payload, "log_id") == nil
+      assert Map.fetch!(payload, "sync_tokens_digest") == nil
       refute Map.has_key?(payload, "user_row")
 
       assert log =~ "reading the session user's row failed"

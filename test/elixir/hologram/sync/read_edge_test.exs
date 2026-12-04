@@ -9,7 +9,7 @@ defmodule Hologram.Sync.ReadEdgeTest do
 
   alias Hologram.Sync.ReadEdge
 
-  @log_id "00112233445566778899aabbccddeeff"
+  @sync_tokens_digest "00112233445566778899aabbccddeeff"
 
   defp start_read_edge! do
     start_supervised!(ReadEdge)
@@ -22,27 +22,27 @@ defmodule Hologram.Sync.ReadEdgeTest do
   end
 
   describe "put/2" do
-    test "records the place the log has been read up to, in the log it is in" do
+    test "records the place the log has been read up to, with its digest of the sync tokens" do
       read_edge = start_read_edge!()
 
-      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @log_id})
+      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest})
 
-      assert get(read_edge) == {{4_216, 801, 1_700_000_000_000_000}, @log_id}
+      assert get(read_edge) == {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest}
     end
 
     test "keeps only where reading got to last" do
       read_edge = start_read_edge!()
 
-      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @log_id})
-      :ok = put(read_edge, {{4_217, 802, 1_700_000_000_000_001}, @log_id})
+      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest})
+      :ok = put(read_edge, {{4_217, 802, 1_700_000_000_000_001}, @sync_tokens_digest})
 
-      assert get(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, @log_id}
+      assert get(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, @sync_tokens_digest}
     end
 
     test "forgets the place once what was read is found lost" do
       read_edge = start_read_edge!()
 
-      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @log_id})
+      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest})
       :ok = put(read_edge, nil)
 
       assert get(read_edge) == nil
@@ -50,17 +50,17 @@ defmodule Hologram.Sync.ReadEdgeTest do
   end
 
   describe "lose/2" do
-    test "forgets the place and notes the recovery under the log id the loss was found under" do
+    test "forgets the place and notes the recovery with the digest the loss was found under" do
       read_edge = start_read_edge!()
 
-      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @log_id})
-      :ok = lose(read_edge, @log_id)
+      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest})
+      :ok = lose(read_edge, @sync_tokens_digest)
 
       assert get(read_edge) == nil
-      assert recovery(read_edge) == {:recovering, @log_id}
+      assert recovery(read_edge) == {:recovering, @sync_tokens_digest}
     end
 
-    test "notes a recovery with no id to move when the id had moved already" do
+    test "notes a recovery with no digest to change when it had changed already" do
       read_edge = start_read_edge!()
 
       :ok = lose(read_edge, nil)
@@ -73,12 +73,12 @@ defmodule Hologram.Sync.ReadEdgeTest do
     test "takes the recovery away and keeps the place put since" do
       read_edge = start_read_edge!()
 
-      :ok = lose(read_edge, @log_id)
-      :ok = put(read_edge, {{4_217, 802, 1_700_000_000_000_001}, @log_id})
+      :ok = lose(read_edge, @sync_tokens_digest)
+      :ok = put(read_edge, {{4_217, 802, 1_700_000_000_000_001}, @sync_tokens_digest})
       :ok = recovered(read_edge)
 
       assert recovery(read_edge) == nil
-      assert get(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, @log_id}
+      assert get(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, @sync_tokens_digest}
     end
   end
 

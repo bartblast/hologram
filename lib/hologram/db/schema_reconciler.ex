@@ -1125,13 +1125,13 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE INDEX "oplog_inserted_at_$idx" ON "#{system_schema}"."oplog"
       USING brin ("inserted_at")
       """,
-      # One row, which all nodes share, holding a sync token that's part of the log id (see
-      # `Hologram.DB.Oplog.log_id/0`). It's renewed when PostgreSQL may have lost writes: after a
-      # crash, on a promoted standby, after a physical backup of a running server is restored, or
-      # when Hologram finds a loss itself (see `Hologram.DB.Oplog.rotate_log_id/1`). Hologram can't
-      # always tell whether writes were lost, so it's also renewed when none were. A clean restart
-      # keeps it, and so does restoring a physical backup of a cleanly stopped server, which starts
-      # with no recovery.
+      # One row, which all nodes share, holding one of the sync tokens (see
+      # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost
+      # writes: after a crash, on a promoted standby, after a physical backup of a running server is
+      # restored, or when Hologram finds a loss itself (see
+      # `Hologram.DB.Oplog.rotate_sync_tokens_digest/1`). Hologram can't always tell whether writes
+      # were lost, so it's also renewed when none were. A clean restart keeps it, and so does
+      # restoring a physical backup of a cleanly stopped server, which starts with no recovery.
       #
       # Unlogged for what that does to it: PostgreSQL empties it after recovery from a crash, and a
       # promoted standby holds it empty. Seeded here, so a first round has nothing to write.
@@ -1147,9 +1147,9 @@ defmodule Hologram.DB.SchemaReconciler do
       """
       INSERT INTO "#{system_schema}"."sync_token_renewed_on_write_loss" DEFAULT VALUES
       """,
-      # One row holding another sync token that's part of the log id (see
-      # `Hologram.DB.Oplog.log_id/0`). It's renewed when a dump is restored, and not by a
-      # crash or the other restores, which the one above is for.
+      # One row holding another of the sync tokens (see `Hologram.DB.Oplog.sync_tokens_digest/0`).
+      # It's renewed when a dump is restored, and not by a crash or the other restores, which the
+      # one above is for.
       #
       # A materialized view for what a dump does with it: it carries the query and not the row, and
       # the restore runs the query again.

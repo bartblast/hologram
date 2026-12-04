@@ -36,17 +36,18 @@ export default class Deltas {
   // else: a row already held is left alone, one that is filed is remembered as unconfirmed until
   // the stream delivers it, and its numbers past the final point are kept beside the row as shown
   // rather than in it (see LocalDatabase.carryNumbers). The numbers its render hid are held back
-  // like a stream row's. A row held already takes none of them. `logId` beside it is the log the
-  // page named, which says which of its numbers count here. The user row a follow files goes in the
-  // same way, under the log its message named.
+  // like a stream row's. A row held already takes none of them. `syncTokensDigest` beside it is the
+  // digest of the sync tokens the page named, which says which of its numbers count here. The user
+  // row a follow files goes in the same way, under the digest its message named.
   //
   // Left alone because what a page carries can be OLDER than what the client holds - a page
   // rendered at one moment lands after the stream delivered a later change to the same row - and
   // overwriting would put back a value nothing will correct, since the server sees nothing new to
-  // send. It loses nothing: every change to a row the client already has arrives on the stream,
-  // in order. That holds for a row filed after the store was read. One filed before it is settled
-  // by the store read, which keeps the stored copy unless the tab leads from the store and the
-  // store, in the same log, isn't past the page's render (see LocalDatabase.restore).
+  // send. It loses nothing: every change to a row the client already has arrives on the stream, in
+  // order. That holds for a row filed after the store was read. One filed before it is settled by
+  // the store read, which keeps the stored copy unless the tab leads from the store and the store,
+  // under the same digest of the sync tokens, isn't past the page's render (see
+  // LocalDatabase.restore).
   //
   // Answers the rows this frame WROTE, each keyed "<type> <id>" - what a pending write of this
   // client's is matched against to learn that the base now holds its effect.
@@ -304,7 +305,10 @@ export default class Deltas {
         return null;
       }
 
-      Deltas.#fileRow(type, LocalDatabase.carryNumbers(type, row, opts.logId));
+      Deltas.#fileRow(
+        type,
+        LocalDatabase.carryNumbers(type, row, opts.syncTokensDigest),
+      );
       LocalDatabase.markCarried(type, row.id);
 
       return row.id;

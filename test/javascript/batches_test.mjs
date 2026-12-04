@@ -4445,8 +4445,8 @@ describe("Batches", () => {
       assert.isTrue(SyncStream.scheduleRender.called);
     });
 
-    describe("the log the answer names", () => {
-      const promotedLogId = (answer) => {
+    describe("the digest of the sync tokens the answer names", () => {
+      const promotedSyncTokensDigest = (answer) => {
         const promoting = sinon.stub(Overlay, "promote");
 
         queued(3, "t1");
@@ -4456,15 +4456,18 @@ describe("Batches", () => {
           Object.assign({dropped: {}, kept: {}, status: "confirmed"}, answer),
         );
 
-        return promoting.firstCall.args[2].logId;
+        return promoting.firstCall.args[2].syncTokensDigest;
       };
 
       it("goes with the promotion", () => {
-        assert.equal(promotedLogId({log_id: "log-1"}), "log-1");
+        assert.equal(
+          promotedSyncTokensDigest({sync_tokens_digest: "digest-1"}),
+          "digest-1",
+        );
       });
 
       it("is undefined when the answer names none", () => {
-        assert.isUndefined(promotedLogId({}));
+        assert.isUndefined(promotedSyncTokensDigest({}));
       });
     });
 

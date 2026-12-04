@@ -118,7 +118,6 @@ defmodule Hologram.Template.RendererDerivedTest do
 
   @entity_2_type "Hologram.Test.Fixtures.Entity.Module2"
   @env %Renderer.Env{}
-  @log_id "0123456789abcdef0123456789abcdef"
   @page_opts [
     csrf_token: "test-csrf-token",
     initial_page?: true,
@@ -128,6 +127,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   ]
   @role_grant_type "Hologram.Auth.RoleGrant"
   @server %Server{}
+  @sync_tokens_digest "0123456789abcdef0123456789abcdef"
 
   # The boot data block of a printed document, decoded.
   defp boot_data(html) do
@@ -1877,23 +1877,23 @@ defmodule Hologram.Template.RendererDerivedTest do
       :ok
     end
 
-    test "answers the session user's row and its log to a tab of the current model" do
+    test "answers the session user's row and its digest of the sync tokens to a tab of the current model" do
       user =
         %{email: "renderer_12@example.com"}
         |> Module14.new()
         |> DB.create!()
 
-      {rows, log_id} =
-        FinalSeq.with_pinned(4_216, @log_id, fn ->
+      {rows, sync_tokens_digest} =
+        FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
           try_session_user_rows(user.id, fn -> true end)
         end)
 
       assert %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module14" => [%{}]}} = rows
       assert rows == FinalSeq.with_pinned(4_216, fn -> session_user_rows(user.id) end)
-      assert log_id == @log_id
+      assert sync_tokens_digest == @sync_tokens_digest
     end
 
-    test "answers no row or log to a tab of another model" do
+    test "answers no row or digest to a tab of another model" do
       user =
         %{email: "renderer_13@example.com"}
         |> Module14.new()
@@ -1902,16 +1902,16 @@ defmodule Hologram.Template.RendererDerivedTest do
       assert try_session_user_rows(user.id, fn -> false end) == {nil, nil}
     end
 
-    test "answers no row or log when there's no row to carry" do
+    test "answers no row or digest when there's no row to carry" do
       result =
-        FinalSeq.with_pinned(4_216, @log_id, fn ->
+        FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
           try_session_user_rows(nil, fn -> true end)
         end)
 
       assert result == {nil, nil}
     end
 
-    test "answers no row or log and logs when the read raises" do
+    test "answers no row or digest and logs when the read raises" do
       log =
         capture_log(fn ->
           assert try_session_user_rows(nil, fn -> raise "my error" end) == {nil, nil}
@@ -1920,7 +1920,7 @@ defmodule Hologram.Template.RendererDerivedTest do
       assert log =~ "reading the session user's row failed: my error"
     end
 
-    test "answers no row or log and logs when the read exits" do
+    test "answers no row or digest and logs when the read exits" do
       log =
         capture_log(fn ->
           assert try_session_user_rows(nil, fn -> exit(:my_reason) end) == {nil, nil}
@@ -1929,7 +1929,7 @@ defmodule Hologram.Template.RendererDerivedTest do
       assert log =~ "reading the session user's row failed: :my_reason"
     end
 
-    test "answers no row or log without a log while the data model is held" do
+    test "answers no row or digest without a log while the data model is held" do
       log =
         capture_log(fn ->
           assert try_session_user_rows(nil, fn -> raise StaleModelError end) == {nil, nil}

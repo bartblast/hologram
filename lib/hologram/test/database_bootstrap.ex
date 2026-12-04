@@ -70,9 +70,10 @@ defmodule Hologram.Test.DatabaseBootstrap do
   end
 
   @doc """
-  Creates the given slot or sandbox database as a copy of the given template database, with a log of
-  its own (see Hologram.DB.Oplog.log_id/0) and the mark (see mark/0), and returns the pid of a
-  connection to it, linked to the caller. While that one is open, no later run drops the database.
+  Creates the given slot or sandbox database as a copy of the given template database, with a digest
+  of the sync tokens of its own (see Hologram.DB.Oplog.sync_tokens_digest/0) and the mark (see
+  mark/0), and returns the pid of a connection to it, linked to the caller. While that one is open,
+  no later run drops the database.
 
   The caller passes the resolved database options. When the copy can't be finished, it's dropped and
   the error raised. A caller that ends meanwhile, as one that doesn't trap exits does when the
@@ -80,7 +81,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
   """
   @spec create_slot!(pid, keyword, String.t(), String.t()) :: pid
   # The template's sync token renewed on a dump restore is filled in, and a copy takes it over, so
-  # unless it's renewed every slot would give out places in one and the same log.
+  # it's renewed to have every slot give out places under a digest of its own.
   def create_slot!(maintenance_pid, database_opts, slot, template) do
     Connection.query!(
       maintenance_pid,
@@ -157,8 +158,9 @@ defmodule Hologram.Test.DatabaseBootstrap do
   end
 
   @doc """
-  Empties the database the given connection reaches, made by create_slot!/4, and gives it a log of its
-  own again. Every other client's session of the database is ended first. The sequences go on counting.
+  Empties the database the given connection reaches, made by create_slot!/4, and changes its digest
+  of the sync tokens again. Every other client's session of the database is ended first. The
+  sequences go on counting.
   """
   @spec empty_slot!(pid) :: :ok
   # One statement deletes the rows of every table, so a key that restricts deletes finds no row left
@@ -635,7 +637,8 @@ defmodule Hologram.Test.DatabaseBootstrap do
     end
   end
 
-  # Gives the database a log of its own (see Hologram.DB.Oplog.log_id/0).
+  # Gives the database a digest of the sync tokens of its own (see
+  # Hologram.DB.Oplog.sync_tokens_digest/0).
   defp renew_dump_restore_token!(connection_pid) do
     quoted_schema = Mapper.quote_identifier(Mapper.system_schema())
 

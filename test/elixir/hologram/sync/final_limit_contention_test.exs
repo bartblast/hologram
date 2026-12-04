@@ -493,7 +493,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       {:ok, _result} = Connection.query("SET DateStyle = 'German'")
 
       assert {_high, _running, ^run} = Oplog.serials_in_flight()
-      assert [_log_id, started_text] = String.split(run, "/")
+      assert [_sync_tokens_digest, started_text] = String.split(run, "/")
       assert started_text == Integer.to_string(started)
     end)
   end
@@ -508,28 +508,28 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
 
       {_high, _running, replaced} = Oplog.serials_in_flight()
 
-      assert Oplog.run_log_id(replaced) != Oplog.run_log_id(run)
+      assert Oplog.run_sync_tokens_digest(replaced) != Oplog.run_sync_tokens_digest(run)
     end)
   end
 
-  # A clean restart moves only the start time, so the run names the log id apart from it. The
-  # scratch server can't be restarted here, so this reads the two within one run.
-  test "names the run by the log id and the start time apart", %{
+  # A clean restart moves only the start time, so the run names the digest of the sync tokens apart
+  # from it. The scratch server can't be restarted here, so this reads the two within one run.
+  test "names the run by the digest of the sync tokens and the start time apart", %{
     scratch: scratch
   } do
     route(scratch, fn ->
       {_high, _running, run} = Oplog.serials_in_flight()
 
-      assert Oplog.run_log_id(run) == Oplog.log_id()
+      assert Oplog.run_sync_tokens_digest(run) == Oplog.sync_tokens_digest()
     end)
   end
 
-  # Every node finding the same loss rotates it, and the ones after the first find it moved.
-  test "rotates the log id once between nodes finding the same loss", %{
+  # Every node finding the same loss rotates it, and the ones after the first find it changed.
+  test "rotates the digest of the sync tokens once between nodes finding the same loss", %{
     scratch: scratch,
     scratch_opts: scratch_opts
   } do
-    log_id = route(scratch, &Oplog.log_id/0)
+    sync_tokens_digest = route(scratch, &Oplog.sync_tokens_digest/0)
     test_pid = self()
 
     first =
@@ -539,8 +539,8 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
         Postgrex.transaction(session, fn tx ->
           rotated =
             Connection.with_connection(tx, fn ->
-              :ok = Oplog.rotate_log_id(log_id)
-              Oplog.log_id()
+              :ok = Oplog.rotate_sync_tokens_digest(sync_tokens_digest)
+              Oplog.sync_tokens_digest()
             end)
 
           send(test_pid, {:rotated, rotated})
@@ -557,7 +557,9 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       Task.async(fn ->
         {:ok, session} = Postgrex.start_link(scratch_opts)
 
-        Connection.with_connection(session, fn -> Oplog.rotate_log_id(log_id) end)
+        Connection.with_connection(session, fn ->
+          Oplog.rotate_sync_tokens_digest(sync_tokens_digest)
+        end)
       end)
 
     :ok = wait_for_blocked_sessions(scratch_opts, 1)
@@ -566,8 +568,8 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     assert {:ok, :committed} = Task.await(first)
     assert Task.await(second) == :ok
 
-    assert route(scratch, &Oplog.log_id/0) == rotated
-    refute rotated == log_id
+    assert route(scratch, &Oplog.sync_tokens_digest/0) == rotated
+    refute rotated == sync_tokens_digest
   end
 
   test "names no run when the two reads were in different ones", %{
