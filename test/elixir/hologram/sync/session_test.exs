@@ -6752,8 +6752,8 @@ defmodule Hologram.Sync.SessionTest do
         send(session, {:live, hand_built_part(whole_types: [RelatedTrip])})
         await_live(session)
 
-        ids = for %{id: id, op: :put_entity} <- flush_deltas(), do: id
-        assert ids == if(handed_over?, do: [id], else: [])
+        ops = for %{id: told_id, op: op} <- flush_deltas(), do: {told_id, op}
+        assert ops == if(handed_over?, do: [{id, :put_entity}], else: [])
 
         GenServer.stop(session)
         flush_messages()
