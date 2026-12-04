@@ -1714,7 +1714,9 @@ defmodule Hologram.Mutation.Translation do
           else: taken
       end)
 
-    {{Map.put(entry, "data", Map.drop(data, gone)), key}, walked}
+    taken = Enum.reduce(gone, entry, &drop_was(&2, &1))
+
+    {{Map.put(taken, "data", Map.drop(data, gone)), key}, walked}
   end
 
   defp take_references(write, walked, _ids, _types), do: {write, walked}

@@ -5744,6 +5744,29 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Trip, trip.id).place_id == place.id
   end
 
+  test "saves the rest of an old update moving its to-one to nil when the row to make can't be whole" do
+    [delete_city, _delete_keeper] = delete_visit_fields()
+
+    needed = %{op: :modify_attribute, entity: Stop, name: :label, changes: [optional: false]}
+
+    stand_visits(add_stop_with_fields(), [delete_city, needed])
+
+    visit = create_visit(%{})
+
+    write =
+      visit
+      |> visit_update(%{"city" => "Moss", "stop_id" => nil, "title" => "New"})
+      |> Map.put("was", %{"stop_id" => Entity.generate_id()})
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"city" => "Moss"}}}} =
+               run(envelope([write]), server())
+    end)
+
+    assert %Visit{stop_id: nil, title: "New"} = stored_visit(visit)
+    assert DB.read(Stop) == []
+  end
+
   test "refuses no old update for a value the row made for an earlier one of its batch has already" do
     stand_place_move()
 
