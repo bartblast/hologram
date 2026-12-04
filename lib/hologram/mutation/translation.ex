@@ -2098,7 +2098,7 @@ defmodule Hologram.Mutation.Translation do
 
     %{
       order
-      | grants: List.delete(order.grants, index),
+      | grants: :ordsets.del_element(index, order.grants),
         lives: Enum.reduce(writes, order.lives, &put_life/2),
         ordered: updates ++ Enum.reverse(writes, order.ordered),
         placed: Map.put(order.placed, index, true)
