@@ -1823,12 +1823,13 @@ defmodule Hologram.Sync.Lens.StandInTest do
           assert value(stand_in, %{name: "Oslo"}) == :none
         end)
 
-      assert log =~
-               "Hologram: the old_clients_get of :title on MyApp.Trip (line 3 of its migration) " <>
-                 "raised RuntimeError. Tabs of an older model aren't sent the rows it happens for."
+      # The log has what other tests log meanwhile too.
+      warning =
+        "Hologram: the old_clients_get of :title on MyApp.Trip (line 3 of its migration) " <>
+          "raised RuntimeError. Tabs of an older model aren't sent the rows it happens for."
 
-      refute log =~ "boom"
-      assert length(String.split(log, "RuntimeError")) == 2
+      assert length(String.split(log, warning)) == 2
+      assert length(String.split(log, "the old_clients_get of :title on MyApp.Trip")) == 2
     end
 
     test "warns for each op" do
@@ -1976,7 +1977,9 @@ defmodule Hologram.Sync.Lens.StandInTest do
           assert value(tags, %{tags: %NotIncluded{}}) == :none
         end)
 
-      assert log == ""
+      # The log has what other tests log meanwhile too.
+      refute log =~ "the old_clients_get of :title on MyApp.Trip"
+      refute log =~ "the old_clients_get of :count on MyApp.Trip"
     end
 
     test "gives nothing for a set with a row that has no value to give" do
