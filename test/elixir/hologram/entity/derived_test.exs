@@ -54,6 +54,25 @@ defmodule Hologram.Entity.DerivedTest do
     end
   end
 
+  describe "deciding_sort_keys/1" do
+    test "returns the keys before the id of a query taking, skipping or picking one of the rows" do
+      sort = [a: :asc, b: :desc, id: :asc, c: :asc]
+
+      for bounds <- [%{take: 2}, %{skip: 1}, %{cardinality: :one}] do
+        term = Map.merge(%Query{entity: Module2, sort: sort}, bounds)
+
+        assert deciding_sort_keys(term) == [:a, :b]
+      end
+    end
+
+    test "returns none when the query gives all its rows" do
+      term = %Query{entity: Module2, sort: [a: :asc, id: :asc]}
+
+      assert deciding_sort_keys(term) == []
+      assert deciding_sort_keys(%{term | skip: 0}) == []
+    end
+  end
+
   describe "definition/2" do
     test "returns the definition put for the field" do
       put_definitions(%{{Module33, :tier} => {:value, :low}})
@@ -185,6 +204,84 @@ defmodule Hologram.Entity.DerivedTest do
     end
   end
 
+  describe "handed_on_fields/2" do
+    defmodule HandedProject do
+      use Hologram.Entity
+
+      attribute :status, :enum, values: [:open, :done]
+    end
+
+    defmodule HandedTask do
+      use Hologram.Entity
+
+      @statuses [:open, :done]
+
+      attribute :status, :enum, values: @statuses
+      attribute :title, :string
+      attribute :urgent, :boolean
+
+      relationship :project, HandedProject
+
+      derived :label, :string, fn title -> title <> "!" end
+
+      derived :late, :boolean, fn status -> status > :open end
+
+      derived :picked_status, :enum, [values: @statuses], fn urgent, shown_status, project ->
+        if urgent == true, do: shown_status, else: project.status
+      end
+
+      derived :project_status, :enum, [values: @statuses], fn project -> project.status end
+
+      derived :safe_status, :enum, [values: @statuses], fn urgent, status ->
+        if urgent == true, do: :open, else: status
+      end
+
+      derived :same_status, :enum, [values: @statuses], fn urgent, status, shown_status ->
+        if urgent == true, do: status, else: shown_status
+      end
+
+      derived :shown_status, :enum, [values: @statuses], fn status -> status end
+
+      derived :stage, :enum, [values: [:early, :late]], fn status ->
+        if status > :open, do: :late, else: :early
+      end
+    end
+
+    setup do
+      put_derived_definitions([HandedTask])
+    end
+
+    test "returns a stored field itself" do
+      assert handed_on_fields(HandedTask, :status) == [{HandedTask, :status}]
+    end
+
+    test "returns the field a derived one passes on, a related row's on that row's type" do
+      assert handed_on_fields(HandedTask, :shown_status) == [{HandedTask, :status}]
+      assert handed_on_fields(HandedTask, :project_status) == [{HandedProject, :status}]
+    end
+
+    test "returns the fields in both branches of an if, through another derived field too" do
+      assert handed_on_fields(HandedTask, :picked_status) == [
+               {HandedTask, :status},
+               {HandedProject, :status}
+             ]
+    end
+
+    test "returns the field in one branch of an if when the other makes up its value" do
+      assert handed_on_fields(HandedTask, :safe_status) == [{HandedTask, :status}]
+    end
+
+    test "returns each field once" do
+      assert handed_on_fields(HandedTask, :same_status) == [{HandedTask, :status}]
+    end
+
+    test "returns none for a derived field making up its values" do
+      for name <- [:label, :late, :stage] do
+        assert handed_on_fields(HandedTask, name) == []
+      end
+    end
+  end
+
   describe "if_value/3" do
     test "picks between the lowered expressions by the condition's clauses" do
       condition = {:condition, [{:score, :>, 0}]}
@@ -239,6 +336,276 @@ defmodule Hologram.Entity.DerivedTest do
       assert_error MisuseError, expected_msg, fn ->
         lower(%RowRef{owner: Module28, path: [:channel]})
       end
+    end
+  end
+
+  describe "ordered_reads/2" do
+    defmodule OrderProject do
+      use Hologram.Entity
+
+      alias Hologram.Entity.DerivedTest.OrderTask
+
+      @statuses [:open, :done]
+
+      attribute :max_status, :enum, values: @statuses
+      attribute :name, :string
+      attribute :status, :enum, values: @statuses
+
+      relationship :pinned_tasks, [OrderTask], sort: status
+      relationship :tasks, [OrderTask], inverse: project
+
+      derived :capped_count, :integer, fn tasks ->
+        tasks
+        |> sort(status)
+        |> take(2)
+        |> count()
+      end
+
+      derived :done_count, :integer, fn tasks ->
+        tasks
+        |> filter(status == :done)
+        |> count()
+      end
+
+      derived :few_staged_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> sort(stage)
+        |> take(2)
+      end
+
+      derived :first_pinned_tasks, [OrderTask], fn pinned_tasks -> take(pinned_tasks, 2) end
+
+      derived :first_task, OrderTask, fn tasks ->
+        tasks
+        |> sort(status)
+        |> one()
+      end
+
+      derived :first_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> sort(status)
+        |> take(2)
+      end
+
+      derived :held_tasks, [OrderTask], fn tasks ->
+        filter(tasks, any(step <- steps, step.status > status))
+      end
+
+      derived :including_tasks, [OrderTask], fn tasks -> include(tasks, [late, first_steps]) end
+
+      derived :late_count, :integer, fn tasks ->
+        tasks
+        |> filter(status > :open)
+        |> count()
+      end
+
+      derived :late_pinned_count, :integer, fn first_pinned_tasks ->
+        first_pinned_tasks
+        |> filter(previous_status > :open)
+        |> count()
+      end
+
+      derived :late_tasks, [OrderTask], fn tasks, max_status ->
+        filter(tasks, status > ^max_status)
+      end
+
+      derived :later_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> sort(status)
+        |> skip(1)
+      end
+
+      derived :open_tasks, [OrderTask], fn tasks ->
+        filter(tasks, status in [:open] and previous_status == nil and status != :done)
+      end
+
+      derived :picked_tasks, [OrderTask], fn tasks, name, max_status ->
+        if name == "late" do
+          filter(tasks, previous_status > ^max_status)
+        else
+          tasks
+          |> sort(status)
+          |> take(2)
+        end
+      end
+
+      derived :shown_first_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> sort(shown_status)
+        |> take(2)
+      end
+
+      derived :shown_late_tasks, [OrderTask], fn tasks -> filter(tasks, shown_status > :open) end
+
+      derived :sorted_tasks, [OrderTask], fn tasks -> sort(tasks, status) end
+
+      derived :staged_tasks, [OrderTask], fn tasks -> filter(tasks, stage > :early) end
+
+      derived :task_count, :integer, fn tasks -> count(tasks) end
+
+      derived :twice_ordered_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> filter(status > :open)
+        |> sort(status)
+        |> take(2)
+      end
+
+      derived :urgent_first_count, :integer, fn first_tasks ->
+        first_tasks
+        |> filter(urgent == true)
+        |> count()
+      end
+    end
+
+    defmodule OrderTask do
+      use Hologram.Entity
+
+      alias Hologram.Entity.DerivedTest.OrderStep
+
+      @statuses [:open, :done]
+
+      attribute :previous_status, :enum, values: @statuses, optional: true
+      attribute :status, :enum, values: @statuses
+      attribute :title, :string
+      attribute :urgent, :boolean
+
+      relationship :project, OrderProject
+      relationship :steps, [OrderStep]
+
+      derived :advanced, :boolean, fn status, previous_status -> status > previous_status end
+
+      derived :first_steps, [OrderStep], fn steps ->
+        steps
+        |> sort(status)
+        |> take(1)
+      end
+
+      derived :label, :string, fn title, status ->
+        title <> if status >= :done, do: "!", else: "?"
+      end
+
+      derived :late, :boolean, fn status -> status > :open end
+
+      derived :project_late, :boolean, fn project -> project.status > :open end
+
+      derived :shown_title, :string, fn title, status ->
+        if status < :done, do: title, else: ""
+      end
+
+      derived :shown_status, :enum, [values: @statuses], fn urgent, status, project ->
+        if urgent == true, do: status, else: project.status
+      end
+
+      derived :stage, :enum, [values: [:early, :late]], fn previous_status ->
+        if previous_status > :open, do: :late, else: :early
+      end
+    end
+
+    defmodule OrderStep do
+      use Hologram.Entity
+
+      attribute :status, :enum, values: [:open, :done]
+    end
+
+    setup do
+      put_derived_definitions([OrderProject, OrderTask])
+    end
+
+    test "returns what a query taking, skipping or picking one of the rows is sorted by" do
+      for name <- [:first_tasks, :later_tasks, :first_task] do
+        assert ordered_reads(OrderProject, name) == [{OrderTask, :status}]
+      end
+    end
+
+    test "returns the order the relationship declares when the query states none" do
+      assert ordered_reads(OrderProject, :first_pinned_tasks) == [{OrderTask, :status}]
+    end
+
+    test "returns nothing a query giving all its rows, or their count, is sorted by" do
+      assert ordered_reads(OrderProject, :sorted_tasks) == []
+      assert ordered_reads(OrderProject, :capped_count) == []
+    end
+
+    test "returns what a query's filter compares by order, a field of the owning row among it" do
+      assert ordered_reads(OrderProject, :late_tasks) == [
+               {OrderTask, :status},
+               {OrderProject, :max_status}
+             ]
+    end
+
+    test "returns what a count's filter compares by order" do
+      assert ordered_reads(OrderProject, :late_count) == [{OrderTask, :status}]
+    end
+
+    test "returns both sides of a condition" do
+      assert ordered_reads(OrderTask, :advanced) == [
+               {OrderTask, :status},
+               {OrderTask, :previous_status}
+             ]
+    end
+
+    test "returns what the condition of an if compares by order, also inside joined strings" do
+      assert ordered_reads(OrderTask, :shown_title) == [{OrderTask, :status}]
+      assert ordered_reads(OrderTask, :label) == [{OrderTask, :status}]
+    end
+
+    test "returns what a quantifier's condition compares by order, a field of the row above among it" do
+      assert ordered_reads(OrderProject, :held_tasks) == [
+               {OrderStep, :status},
+               {OrderTask, :status}
+             ]
+    end
+
+    test "returns what the queries in both branches of an if go by" do
+      assert ordered_reads(OrderProject, :picked_tasks) == [
+               {OrderTask, :previous_status},
+               {OrderProject, :max_status},
+               {OrderTask, :status}
+             ]
+    end
+
+    test "returns a field compared on the rows of a derived set on those rows' type" do
+      assert ordered_reads(OrderProject, :late_pinned_count) == [
+               {OrderTask, :previous_status},
+               {OrderTask, :status}
+             ]
+    end
+
+    test "returns a related row's field on that row's type" do
+      assert ordered_reads(OrderTask, :project_late) == [{OrderProject, :status}]
+    end
+
+    test "returns what the derived fields it reads go by" do
+      assert ordered_reads(OrderProject, :urgent_first_count) == [{OrderTask, :status}]
+    end
+
+    test "returns nothing the derived fields its rows include go by" do
+      assert ordered_reads(OrderProject, :including_tasks) == []
+    end
+
+    test "returns nothing compared another way or only counted" do
+      for name <- [:done_count, :open_tasks, :task_count] do
+        assert ordered_reads(OrderProject, name) == []
+      end
+    end
+
+    test "returns the stored fields a derived one compared or sorted by hands on" do
+      for name <- [:shown_first_tasks, :shown_late_tasks] do
+        assert ordered_reads(OrderProject, name) == [
+                 {OrderTask, :status},
+                 {OrderProject, :status}
+               ]
+      end
+    end
+
+    test "returns only what a derived field making up its values goes by itself" do
+      for name <- [:few_staged_tasks, :staged_tasks] do
+        assert ordered_reads(OrderProject, name) == [{OrderTask, :previous_status}]
+      end
+    end
+
+    test "returns each field once" do
+      assert ordered_reads(OrderProject, :twice_ordered_tasks) == [{OrderTask, :status}]
     end
   end
 
