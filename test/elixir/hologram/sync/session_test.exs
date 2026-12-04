@@ -6480,18 +6480,18 @@ defmodule Hologram.Sync.SessionTest do
 
       route([effect], seq)
 
-      {cursors, ids} =
+      {ends, ids} =
         1..2
         |> Enum.map(fn _index ->
           assert_receive {:sync_deltas, cursor, [%{data: %{city: "Bern"}, id: id}], _claim,
-                          _final_seq},
+                          final_seq},
                          1_000
 
-          {cursor, id}
+          {{cursor, final_seq}, id}
         end)
         |> Enum.unzip()
 
-      assert cursors == [nil, cursor_at(seq)]
+      assert ends == [{nil, nil}, {cursor_at(seq), seq}]
       assert Enum.sort(ids) == Enum.sort([trip.id, other_trip.id])
     end
 
