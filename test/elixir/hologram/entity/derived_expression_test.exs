@@ -1354,6 +1354,15 @@ defmodule Hologram.Entity.DerivedExpressionTest do
                "MyApp.Queries.query(Derived.field(MyApp.Channel, [:messages]))"
     end
 
+    test "takes if with another number of arguments as the module's own function" do
+      for body <- ["if(messages)", "messages |> if()", "query(if(messages))"] do
+        {_names, lowered_body, builder_call?} = lower("fn messages -> #{body} end")
+
+        assert builder_call?
+        assert {:if, _meta, [_messages]} = lowered_body
+      end
+    end
+
     test "takes query with another number of arguments as the module's own function" do
       for body <- ["query(messages, 1)", "messages |> query(1)", "query(messages |> query(1))"] do
         {_names, lowered_body, builder_call?} = lower("fn messages -> #{body} end")
