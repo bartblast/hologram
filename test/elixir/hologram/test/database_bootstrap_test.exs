@@ -458,6 +458,13 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       hold_pid = create_slot!(maintenance_pid, database_opts, slot, template)
       sync_tokens_digest = in_database(scratch_opts, slot, &Oplog.sync_tokens_digest/0)
 
+      # Unmarked, so no other run's sweep drops it once nothing is connected to it.
+      Postgrex.query!(
+        scratch,
+        "COMMENT ON DATABASE #{Mapper.quote_identifier(slot)} IS NULL",
+        []
+      )
+
       # A database anyone is connected to can't be renamed.
       Connection.stop(hold_pid)
       wait_until(fn -> session_count(scratch, slot) == 0 end, 5_000)
