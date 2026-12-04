@@ -1708,6 +1708,14 @@ defmodule Hologram.Sync.LensTest do
       assert reordered?(lens, @trip, :status)
     end
 
+    test "a value that is false takes the older one's place too" do
+      lens = lens!([add_value_as(false, :open), delete_value(:open)])
+
+      assert old_enum_value(lens, @trip, :status, false) == :open
+      assert current_enum_value(lens, @trip, :status, :open) == false
+      refute shared_enum_names?(lens, @trip, :status)
+    end
+
     test "the first of several values takes the older one's place, and the others go out as it" do
       for {first, second} <- [paused: :blocked, blocked: :paused],
           older <- [:open, first] do

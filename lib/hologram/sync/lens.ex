@@ -1470,6 +1470,7 @@ defmodule Hologram.Sync.Lens do
     entry = type_entry(lens, op.entity)
     merged = merged_values(entry, op.attribute)
     old = enum_value_name(lens, op, op.value)
+    heirs = Enum.filter(merged, &(entry.enums[op.attribute][&1] == old))
 
     cond do
       old == @new or op.value in merged ->
@@ -1477,8 +1478,8 @@ defmodule Hologram.Sync.Lens do
         |> update_enum(op.entity, op.attribute, &Map.delete(&1, op.value))
         |> update_merged(op, &List.delete(&1, op.value))
 
-      heir = Enum.find(merged, &(entry.enums[op.attribute][&1] == old)) ->
-        inherit_enum_value(lens, op, heir)
+      heirs != [] ->
+        inherit_enum_value(lens, op, hd(heirs))
 
       true ->
         lens
