@@ -12,6 +12,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Mapper
   alias Hologram.Entity
+  alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
   alias Hologram.Job
@@ -218,18 +219,21 @@ defmodule Hologram.MutationTest do
     RoleGrant.derive_id(user_id, resource.__struct__, resource.id, role)
   end
 
-  # Revokes the given grant and makes it again, with revisions well above the first one's. The wall
-  # clock alone will not do: it may not have moved between the two grants.
+  # Revokes the given grant and makes it again, a second after the first one. The wall clock alone
+  # will not do: it may not have moved between the two grants. The stored revisions stay as the second
+  # grant left them.
   defp grant_again(first_row, user, resource, role) do
     Auth.revoke_role(user, role, resource)
     Auth.grant_role(user, role, resource)
 
-    revisions =
-      Map.new(first_row.__meta__.revisions, fn {name, revision} ->
-        {to_string(name), revision + 1_000_000}
-      end)
+    {:ok, %Postgrex.Result{num_rows: 1}} =
+      Connection.query(
+        ~s|UPDATE "hologram_data"."#{Mapper.table_name(RoleGrant)}" | <>
+          ~s|SET "created_at" = $1 WHERE "id" = $2|,
+        [DateTime.add(first_row.created_at, 1, :second), Codec.encode(first_row.id, :id)]
+      )
 
-    set_revisions(RoleGrant, first_row.id, revisions)
+    :ok
   end
 
   # A grant as a browser sends it: the id derived from the grant, no claim (the parser refuses
@@ -345,6 +349,18 @@ defmodule Hologram.MutationTest do
     end
   end
 
+  # Deletes the given row and creates it again under its id, a second after the first one.
+  defp create_again(first_row) do
+    :ok = EntityOperations.delete(MutationModule1, first_row.id)
+
+    stamp = DateTime.to_unix(first_row.created_at, :microsecond) + 1_000_000
+
+    {:ok, second_row} =
+      EntityOperations.create(%{first_row | __meta__: %Metadata{stamp: stamp}})
+
+    second_row
+  end
+
   # A counter row anyone may update or delete - Module20's allow lines are bare, so its writes are
   # granted with or without an actor, which is what a delta test needs and no other fixture offers.
   defp create_counter(count) do
@@ -369,6 +385,18 @@ defmodule Hologram.MutationTest do
       |> Enum.max()
 
     max(stamp(), highest + 1)
+  end
+
+  # What the row's $revisions column holds, by column name.
+  defp stored_revisions(entity_type, id) do
+    {:ok, %Postgrex.Result{rows: [[revisions]]}} =
+      Connection.query(
+        ~s|SELECT "$revisions" FROM "hologram_data"."#{Mapper.table_name(entity_type)}" | <>
+          ~s|WHERE "id" = $1|,
+        [Codec.encode(id, :id)]
+      )
+
+    revisions
   end
 
   # What a delete of a user answers, at the given place in its batch.
@@ -1192,7 +1220,9 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => nil}}
+      assert answer["dropped"] == %{
+               "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
+             }
 
       # A dropped delete kept the WHOLE row, which is what tells a client the row is still there -
       # its own copy is already gone, and a patch for a row it does not hold is passed over.
@@ -1201,6 +1231,45 @@ defmodule Hologram.MutationTest do
       assert answer["kept"]["0"]["$revisions"]["priority"] == newer
 
       assert EntityOperations.get(MutationModule1, row.id) != nil
+    end
+
+    test "drops a delete based on a row deleted and created again since" do
+      user = create_user("recreated-stale@example.com")
+      first_row = create_authored(user, priority: 5)
+      second_row = create_again(first_row)
+
+      assert stored_revisions(MutationModule1, first_row.id) == %{}
+
+      write =
+        delete_write(MutationModule1, first_row.id,
+          based_on: based_on(first_row),
+          stamp: second_row.__meta__.revisions.priority - 1
+        )
+
+      assert {:ok, answer} = run(envelope([write]), server(user.id))
+
+      assert answer["dropped"] == %{
+               "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
+             }
+
+      assert EntityOperations.get(MutationModule1, first_row.id) != nil
+    end
+
+    test "applies a delete based on the row created again" do
+      user = create_user("recreated-current@example.com")
+      first_row = create_authored(user, priority: 5)
+      second_row = create_again(first_row)
+
+      write =
+        delete_write(MutationModule1, first_row.id,
+          based_on: based_on(second_row),
+          stamp: stamp_above(second_row)
+        )
+
+      assert {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}} =
+               run(envelope([write]), server(user.id))
+
+      assert EntityOperations.get(MutationModule1, first_row.id) == nil
     end
 
     test "withholds the row a dropped delete lost to from a user who may not read it" do
@@ -1270,7 +1339,10 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([stale, winning]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => nil}}
+      assert answer["dropped"] == %{
+               "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
+             }
+
       assert answer["kept"] == %{}
 
       assert EntityOperations.get(MutationModule1, row.id) == nil
@@ -2522,6 +2594,8 @@ defmodule Hologram.MutationTest do
 
       grant_again(first_row, user, resource, :member)
 
+      assert stored_revisions(RoleGrant, first_row.id) == %{}
+
       write =
         revocation_write(user.id, resource, :member,
           based_on: based_on(first_row),
@@ -2806,7 +2880,7 @@ defmodule Hologram.MutationTest do
       revision = job.__meta__.revisions.label
       newer = revision + 1_000_000
 
-      set_revisions(JobModule4, job.id, %{"label" => newer, "status" => revision})
+      set_revisions(JobModule4, job.id, %{"label" => newer})
 
       write =
         delete_write(JobModule4, job.id,
@@ -2816,11 +2890,35 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"label" => nil, "status" => nil}}
+      assert answer["dropped"] == %{
+               "0" => %{
+                 "actor_id" => nil,
+                 "actor_kind" => nil,
+                 "attempt" => nil,
+                 "ended_at" => nil,
+                 "error" => nil,
+                 "label" => nil,
+                 "node" => nil,
+                 "scheduled_at" => nil,
+                 "started_at" => nil,
+                 "status" => nil
+               }
+             }
+
       assert answer["kept"]["0"]["id"] == job.id
       assert answer["kept"]["0"]["label"] == "a"
       assert answer["kept"]["0"]["status"] == "queued"
-      assert answer["kept"]["0"]["$revisions"] == %{"label" => newer, "status" => revision}
+
+      assert answer["kept"]["0"]["$revisions"] == %{
+               "actor_id" => revision,
+               "actor_kind" => revision,
+               "attempt" => revision,
+               "ended_at" => revision,
+               "label" => newer,
+               "scheduled_at" => revision,
+               "started_at" => revision,
+               "status" => revision
+             }
 
       assert EntityOperations.get(JobModule4, job.id) != nil
     end

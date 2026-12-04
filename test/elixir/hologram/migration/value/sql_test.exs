@@ -361,16 +361,16 @@ defmodule Hologram.Migration.Value.SQLTest do
     @relation ~s(pg_temp."$created")
 
     setup do
-      [written: %{stamp: 7, written_at: ~U[2026-01-01 00:00:00.000000Z]}]
+      [written_at: ~U[2026-01-01 00:00:00.000000Z]]
     end
 
     test "writes each column of the row, leaving the ones not given and the companions out", %{
-      written: written
+      written_at: written_at
     } do
       rendered = {[{"street", "$1::text"}, {"owner_id", ~s("$r0"."owner_id")}], "", ["a"]}
 
       {statement, _params} =
-        insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, written_at)
 
       assert statement ==
                ~s|WITH "$new" AS MATERIALIZED (SELECT "source_id", "id", | <>
@@ -382,36 +382,25 @@ defmodule Hologram.Migration.Value.SQLTest do
                  ~s|"server_updated_at", "server_updated_seq", "updated_at", "$revisions") | <>
                  ~s|SELECT "$new"."id", $1::text, "$r0"."owner_id", $2::timestamptz, | <>
                  ~s|$2::timestamptz, "$new"."n", $2::timestamptz, "$new"."n", | <>
-                 ~s|$2::timestamptz, $3::jsonb | <>
+                 ~s|$2::timestamptz, '{}'::jsonb | <>
                  ~s|FROM "hologram_data"."my_app_trip" AS "$r0" | <>
                  ~s|JOIN "$new" ON "$new"."source_id" = "$r0"."id"|
     end
 
-    test "binds the moment and every field's revision after the values", %{written: written} do
+    test "binds the moment after the values", %{written_at: written_at} do
       rendered = {[{"street", "$1::text"}], "", ["a"]}
 
       {_statement, params} =
-        insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, written_at)
 
-      assert params == [
-               "a",
-               written.written_at,
-               %{
-                 "city" => 7,
-                 "owner_id" => 7,
-                 "rank" => 7,
-                 "state" => 7,
-                 "street" => 7,
-                 "trip_id" => 7
-               }
-             ]
+      assert params == ["a", written_at]
     end
 
-    test "puts the joins the values read through at the end", %{written: written} do
+    test "puts the joins the values read through at the end", %{written_at: written_at} do
       rendered = {[{"rank", ~s|"$a0".v|}], "LEFT JOIN x", []}
 
       {statement, _params} =
-        insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, written_at)
 
       assert String.ends_with?(statement, ~s|= "$r0"."id" LEFT JOIN x|)
     end

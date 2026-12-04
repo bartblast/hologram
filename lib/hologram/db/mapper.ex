@@ -54,8 +54,10 @@ defmodule Hologram.DB.Mapper do
 
   Every table also carries a framework-owned `$revisions` column (source :revisions, type
   :map, a jsonb object): for each settable column - the attributes and the to-one references -
-  the revision of the write that last set it, a stamp the writer authored. Never a struct
-  field: readers route it into the struct's `__meta__`.
+  that an update has set since the row was created, the revision of the write that last set it,
+  a stamp the writer authored. A settable column it doesn't list has the row's `created_at` as its
+  revision (see `Hologram.DB.Revisions`). Never a struct field: readers route the revisions of all
+  the settable columns into the struct's `__meta__`.
 
   Raises Hologram.CompileError when two declarations derive the same column name (an attribute
   named x_id collides with a to-one relationship named x).
@@ -776,9 +778,10 @@ defmodule Hologram.DB.Mapper do
     |> Enum.map(fn {name, target, _opts} -> {name, target} end)
   end
 
-  # Framework-owned, on every table: the revision each settable column was last set at. The
-  # default fills existing rows through the reconciler's add-nullable-fill-tighten path, and is
-  # never a DB DEFAULT - a row written after this reads its revisions from whoever wrote it.
+  # Framework-owned, on every table: the revision each settable column an update set was last set
+  # at. The others have the row's created_at. The default fills existing rows through the
+  # reconciler's add-nullable-fill-tighten path, and is never a DB DEFAULT - an insert gives the
+  # column itself.
   defp revisions_column do
     %{
       name: "$revisions",

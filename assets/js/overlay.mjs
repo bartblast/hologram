@@ -726,8 +726,8 @@ export default class Overlay {
   // rather than checked. A client stamps above every revision it has observed, and based_on is
   // what it observed, so a column that has not moved passes the stamp comparison by construction.
   //
-  // A column the base holds no revision for reads as revision zero: never set by anyone, so
-  // nothing can have moved past it. The same reading the server makes.
+  // A row the server stored has a revision for every column a write can set. A column the base
+  // holds no revision for is one this client received none of, and reads as revision zero.
   static #wins(row, write, field) {
     return write.stamp > Overlay.#revision(row["$revisions"], field);
   }

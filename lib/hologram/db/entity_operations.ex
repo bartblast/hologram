@@ -18,6 +18,7 @@ defmodule Hologram.DB.EntityOperations do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
+  alias Hologram.DB.Revisions
   alias Hologram.DB.SetLock
   alias Hologram.DB.SortKey
   alias Hologram.Entity
@@ -137,16 +138,18 @@ defmodule Hologram.DB.EntityOperations do
       |> Enum.split_with(fn {column, _value} -> column.source == :revisions end)
 
     fields =
-      Enum.map(field_pairs, fn {column, value} ->
+      Map.new(field_pairs, fn {column, value} ->
         {field_name(column), Codec.decode(value, column.type)}
       end)
 
-    revisions =
-      revisions_value
-      |> Codec.decode(revisions_column.type)
-      |> revisions_from_row(columns)
+    stored_revisions = Codec.decode(revisions_value, revisions_column.type)
 
-    struct!(entity_type, [{:__meta__, %Metadata{revisions: revisions}} | fields])
+    revisions =
+      columns
+      |> Revisions.effective(stored_revisions, fields.created_at)
+      |> Map.new(fn {column, revision} -> {field_name(column), revision} end)
+
+    struct!(entity_type, Map.put(fields, :__meta__, %Metadata{revisions: revisions}))
   end
 
   @doc false
@@ -371,7 +374,7 @@ defmodule Hologram.DB.EntityOperations do
           set_columns =
             set_entries
             |> Enum.map(fn {{column, _value}, _form} -> column end)
-            |> Enum.filter(&settable?/1)
+            |> Enum.filter(&Revisions.settable?/1)
 
           revisions_assignment = revisions_assignment(set_columns, stamp_placeholder)
 
@@ -878,8 +881,11 @@ defmodule Hologram.DB.EntityOperations do
 
     now = written_at(stamp)
     server_now = server_written_at(entity.__meta__.stamp, now)
-    settable_columns = Enum.filter(columns, &settable?/1)
-    revisions = Map.new(settable_columns, &{field_name(&1), stamp})
+
+    revisions =
+      columns
+      |> Enum.filter(&Revisions.settable?/1)
+      |> Map.new(&{field_name(&1), stamp})
 
     # The metadata starts over rather than carrying the caller's: what the struct was holding
     # toward this write has been spent by it, the stamp included, and an executor answers what
@@ -899,7 +905,9 @@ defmodule Hologram.DB.EntityOperations do
       columns
       |> Enum.reject(&Mapper.sequence?/1)
       |> Enum.map(fn
-        %{source: :revisions} -> Map.new(settable_columns, &{&1.name, stamp})
+        # No update has set a column yet, so each one's revision is created_at - see
+        # Hologram.DB.Revisions.
+        %{source: :revisions} -> %{}
         column -> encoded_column_value(stamped_entity, column)
       end)
 
@@ -1152,7 +1160,7 @@ defmodule Hologram.DB.EntityOperations do
                 entity_id: id,
                 data: stored_data,
                 old: old,
-                revisions: revisions_from_row(stored_revisions, set_columns),
+                revisions: Map.new(set_columns, &{field_name(&1), stored_revisions[&1.name]}),
                 seq: seq
               }
             ])
@@ -1294,9 +1302,6 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  # The stored map is keyed by COLUMN name, so it is read back through the columns rather than by
-  # making atoms of its keys. A key naming no current column belonged to a declaration that has
-  # since been dropped - it reads as nothing, the way a column never set does.
   # GREATEST is the never-decrease invariant, stated in SQL: a node whose clock runs behind
   # another's cannot lower a revision that node or a client already stored, and a lowered one
   # could equal a revision an older read still holds and so read as unmoved.
@@ -1305,7 +1310,7 @@ defmodule Hologram.DB.EntityOperations do
       Enum.map_join(set_columns, ", ", fn column ->
         literal = column_literal(column.name)
 
-        ~s|#{literal}, GREATEST($#{stamp_placeholder}::int8, COALESCE(("$revisions"->>#{literal})::int8, 0) + 1)|
+        ~s|#{literal}, GREATEST($#{stamp_placeholder}::int8, #{Revisions.stored_sql(literal)} + 1)|
       end)
 
     "\"$revisions\" = \"$revisions\" || jsonb_build_object(#{entries})"
@@ -1324,23 +1329,6 @@ defmodule Hologram.DB.EntityOperations do
         target_id: target_id
       }
     end)
-  end
-
-  defp revisions_from_row(revisions, columns) do
-    revisions
-    |> Enum.flat_map(fn {name, revision} ->
-      case Enum.find(columns, &(&1.name == name)) do
-        nil -> []
-        column -> [{field_name(column), revision}]
-      end
-    end)
-    |> Map.new()
-  end
-
-  # The columns a client can write, which is what a revision is kept for - the system ones and
-  # the derived companions are nobody's to set.
-  defp settable?(column) do
-    match?({:attribute, _name}, column.source) or match?({:relationship, _name}, column.source)
   end
 
   # The row being updated is excluded the way the unique index excludes it, so a resubmitted
