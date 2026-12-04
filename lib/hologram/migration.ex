@@ -413,6 +413,8 @@ defmodule Hologram.Migration do
     add_role: 2,
     add_unique: 1,
     create_entity_type: 1,
+    create_role: 1,
+    create_role: 2,
     delete_attribute: 1,
     delete_attribute: 2,
     delete_entity_type: 1,
@@ -468,10 +470,10 @@ defmodule Hologram.Migration do
     quote do
       import Hologram.Migration,
         only: [
-          add_role: 1,
-          add_role: 2,
           create_entity_type: 1,
           create_entity_type: 2,
+          create_role: 1,
+          create_role: 2,
           delete_entity_type: 1,
           delete_entity_type: 2,
           delete_role: 1,
@@ -584,26 +586,6 @@ defmodule Hologram.Migration do
   end
 
   @doc """
-  Records that the given global role module came into existence.
-
-  Roles of an entity type are declared inside entity type blocks - this flat form takes a role
-  module.
-  """
-  defmacro add_role(role, opts \\ []) do
-    validate_placement!(__CALLER__)
-    validate_global_role_args!([role], :add_role, __CALLER__)
-    refuse_old_clients_get!({:add_role, [], [role, opts]}, __CALLER__)
-    line = __CALLER__.line
-
-    op =
-      quote do
-        %{op: :add_role, role: unquote(role), opts: unquote(opts), line: unquote(line)}
-      end
-
-    register(op, __CALLER__)
-  end
-
-  @doc """
   Records that the given entity type came into existence.
   """
   defmacro create_entity_type(entity_type) do
@@ -644,6 +626,25 @@ defmodule Hologram.Migration do
       )
 
     register([create_op | member_ops], __CALLER__)
+  end
+
+  @doc """
+  Records that the given global role module came into existence.
+
+  A role of an entity type is added with `add_role` inside an entity type block.
+  """
+  defmacro create_role(role, opts \\ []) do
+    validate_placement!(__CALLER__)
+    validate_global_role_args!([role], :create_role, __CALLER__)
+    refuse_old_clients_get!({:create_role, [], [role, opts]}, __CALLER__)
+    line = __CALLER__.line
+
+    op =
+      quote do
+        %{op: :create_role, role: unquote(role), opts: unquote(opts), line: unquote(line)}
+      end
+
+    register(op, __CALLER__)
   end
 
   @doc """
@@ -1053,15 +1054,26 @@ defmodule Hologram.Migration do
 
   defp lower_value(value, option, caller), do: Value.lower(value, caller, option)
 
-  # Role ops with module args are global - pattern-specific, so it must precede the
+  # Role ops with module args are global - pattern-specific, so these must precede the
   # generic role clauses below (a module arg would otherwise build an op on a role of the
   # entity type).
+  defp member_op(
+         {:add_role, meta, [{:__aliases__, _alias_meta, _segments} | _rest]},
+         _entity_type,
+         caller
+       ) do
+    raise Hologram.CompileError,
+      message:
+        "add_role with a role module is not an op - a global role is created with " <>
+          "create_role, outside the entity type block (line #{statement_line(meta, caller)})"
+  end
+
   defp member_op(
          {name, meta, [{:__aliases__, _alias_meta, _segments} | _rest]},
          _entity_type,
          caller
        )
-       when name in [:add_role, :delete_role, :update_role, :rename_role] do
+       when name in [:create_role, :delete_role, :rename_role, :update_role] do
     raise Hologram.CompileError,
       message:
         "#{name} with a role module is a flat top-level statement - " <>
@@ -1154,6 +1166,10 @@ defmodule Hologram.Migration do
         line: unquote(line)
       }
     end
+  end
+
+  defp member_op({:create_role, meta, [name | _rest]}, _entity_type, caller) when is_atom(name) do
+    raise_create_role_name!(name, statement_line(meta, caller))
   end
 
   defp member_op({:delete_attribute, meta, [name]}, entity_type, caller) do
@@ -1458,6 +1474,13 @@ defmodule Hologram.Migration do
     caller.module != nil and caller.function == nil
   end
 
+  defp raise_create_role_name!(name, line) do
+    raise Hologram.CompileError,
+      message:
+        "create_role #{inspect(name)} names a role of an entity type - it is added with " <>
+          "add_role in a create_entity_type or update_entity_type block (line #{line})"
+  end
+
   # Whether a fn is a query can hang on a function defined below the op, which only
   # __before_compile__ can see, so the op holds a placeholder until then. The query reading and the
   # body ride in it, so their attributes and aliases are read where the op is written, like any
@@ -1719,6 +1742,12 @@ defmodule Hologram.Migration do
   # Expansion-time check: global role ops take role modules - a literal atom arg is a
   # role of an entity type, whose op belongs inside an entity type block. Aliases are still
   # AST here, so the two shapes are distinguishable.
+  defp validate_global_role_args!([role], :create_role, caller) do
+    if is_atom(role), do: raise_create_role_name!(role, caller.line)
+
+    :ok
+  end
+
   defp validate_global_role_args!(args, op_name, caller) do
     Enum.each(args, fn arg ->
       if is_atom(arg) do

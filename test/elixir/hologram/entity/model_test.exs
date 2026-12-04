@@ -733,9 +733,9 @@ defmodule Hologram.Entity.ModelTest do
 
     test "adds, renames, and deletes global roles" do
       ops = [
-        %{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 3},
-        %{op: :add_role, role: MyApp.Roles.Owner, opts: [extends: MyApp.Roles.Admin], line: 4},
-        %{op: :add_role, role: MyApp.Roles.Support, opts: [], line: 5},
+        %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 3},
+        %{op: :create_role, role: MyApp.Roles.Owner, opts: [extends: MyApp.Roles.Admin], line: 4},
+        %{op: :create_role, role: MyApp.Roles.Support, opts: [], line: 5},
         %{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Manager, line: 6},
         %{op: :delete_role, role: MyApp.Roles.Support, line: 7}
       ]
@@ -867,8 +867,8 @@ defmodule Hologram.Entity.ModelTest do
     test "changes a global role's extends as deltas" do
       model =
         fold(empty(), [
-          %{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 3},
-          %{op: :add_role, role: MyApp.Roles.Owner, opts: [], line: 4}
+          %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 3},
+          %{op: :create_role, role: MyApp.Roles.Owner, opts: [], line: 4}
         ])
 
       update_ops = [
@@ -2553,8 +2553,8 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "raises when adding a global role that already exists" do
-      model = fold(empty(), [%{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 3}])
-      ops = [%{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 4}]
+      model = fold(empty(), [%{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 3}])
+      ops = [%{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 4}]
 
       expected_msg = "role MyApp.Roles.Admin already exists at this point in migration history"
 
@@ -2572,8 +2572,13 @@ defmodule Hologram.Entity.ModelTest do
     test "raises when deleting a global role that other roles extend" do
       model =
         fold(empty(), [
-          %{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 3},
-          %{op: :add_role, role: MyApp.Roles.Owner, opts: [extends: MyApp.Roles.Admin], line: 4}
+          %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 3},
+          %{
+            op: :create_role,
+            role: MyApp.Roles.Owner,
+            opts: [extends: MyApp.Roles.Admin],
+            line: 4
+          }
         ])
 
       ops = [%{op: :delete_role, role: MyApp.Roles.Admin, line: 5}]

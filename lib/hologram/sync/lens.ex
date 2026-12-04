@@ -1516,7 +1516,7 @@ defmodule Hologram.Sync.Lens do
     put_member(lens, entity_type, :roles, name, @new)
   end
 
-  defp apply_op(%{op: :add_role, role: role}, lens, _old_model) do
+  defp apply_op(%{op: :create_role, role: role}, lens, _old_model) do
     %{lens | global_roles: Map.put(lens.global_roles, role, @new)}
   end
 

@@ -877,7 +877,7 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert refused?(filter(RoleGrant, role == :maintainer), added)
 
       assert refused?(filter(RoleGrant, role == GlobalRole), [
-               %{op: :add_role, role: GlobalRole, opts: []}
+               %{op: :create_role, role: GlobalRole, opts: []}
              ])
     end
 
@@ -1042,7 +1042,7 @@ defmodule Hologram.Sync.Lens.TermTest do
       ops = [
         %{op: :create_entity_type, entity: Module39},
         %{op: :add_role, entity: Module12, name: :viewer, opts: []},
-        %{op: :add_role, role: GlobalRole, opts: []}
+        %{op: :create_role, role: GlobalRole, opts: []}
       ]
 
       expected =

@@ -77,10 +77,6 @@ defmodule Hologram.Migration.Diff do
       is_map_key(replayed.entities, to)
   end
 
-  defp add_role_opts(%{extends: []}), do: []
-
-  defp add_role_opts(%{extends: extends}), do: [extends: extends]
-
   # The column a fill's op adds, or nil for a tightening, whose column is already there.
   defp added_column(%{op: :add_attribute, name: name}), do: Atom.to_string(name)
 
@@ -313,6 +309,10 @@ defmodule Hologram.Migration.Diff do
     Enum.reject([gives: gives, values_first: values_first], &match?({_note, []}, &1))
   end
 
+  defp create_role_opts(%{extends: []}), do: []
+
+  defp create_role_opts(%{extends: extends}), do: [extends: extends]
+
   defp diff_entity_members(entity_type, replayed, current) do
     old_entry = replayed.entities[entity_type]
     new_entry = current.entities[entity_type]
@@ -371,7 +371,9 @@ defmodule Hologram.Migration.Diff do
       |> Enum.filter(&Map.has_key?(current.roles, &1))
       |> Enum.sort()
 
-    add_ops = Enum.map(added, &%{op: :add_role, role: &1, opts: add_role_opts(current.roles[&1])})
+    create_ops =
+      Enum.map(added, &%{op: :create_role, role: &1, opts: create_role_opts(current.roles[&1])})
+
     delete_ops = Enum.map(deleted, &%{op: :delete_role, role: &1})
 
     update_ops =
@@ -389,12 +391,12 @@ defmodule Hologram.Migration.Diff do
         deleted: deleted,
         added: added,
         hints: pair_hint(deleted, added),
-        withheld_ops: add_ops ++ delete_ops
+        withheld_ops: create_ops ++ delete_ops
       }
 
       {update_ops, [question]}
     else
-      {add_ops ++ update_ops ++ delete_ops, []}
+      {create_ops ++ update_ops ++ delete_ops, []}
     end
   end
 

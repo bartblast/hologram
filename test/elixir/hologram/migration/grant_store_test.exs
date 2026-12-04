@@ -373,7 +373,7 @@ defmodule Hologram.Migration.GrantStoreTest do
     } do
       added =
         migration("20260813120000", [
-          %{op: :add_role, role: MyApp.Roles.Moderator, opts: [], line: 3}
+          %{op: :create_role, role: MyApp.Roles.Moderator, opts: [], line: 3}
         ])
 
       renamed =

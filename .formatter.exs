@@ -40,6 +40,8 @@ exported_locals_without_parens = [
   add_role: 2,
   add_unique: 1,
   create_entity_type: 1,
+  create_role: 1,
+  create_role: 2,
   delete_attribute: 1,
   delete_attribute: 2,
   delete_entity_type: 1,

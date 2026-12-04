@@ -37,7 +37,7 @@ defmodule Hologram.Mutation.TranslationTest do
                %{op: :add_relationship, entity: Task, name: :tags, type: [Label], opts: []},
                %{op: :add_role, entity: Task, name: :helper, opts: []},
                %{op: :add_role, entity: @old_task, name: :helper, opts: []},
-               %{op: :add_role, role: @old_role, opts: []}
+               %{op: :create_role, role: @old_role, opts: []}
              ])
 
   # The steps from the old model, each with the model before and after it, and as a chunk of its own.

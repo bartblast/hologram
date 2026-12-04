@@ -57,6 +57,12 @@ defmodule Hologram.MigrationTest do
     |> then(& &1.__hologram_migration__().ops)
   end
 
+  test "exports no add_role, which is read only in entity type blocks" do
+    macros = Hologram.Migration.__info__(:macros)
+
+    refute Keyword.has_key?(macros, :add_role)
+  end
+
   test "exports none of the old op names" do
     old_names = [
       :create_entity,
@@ -385,7 +391,7 @@ defmodule Hologram.MigrationTest do
     test "returns the flat ops of every kind" do
       module =
         compile_migration("20260813091522", """
-        add_role MyApp.Roles.Admin
+        create_role MyApp.Roles.Admin
         update_role MyApp.Roles.Admin, extends: MyApp.Roles.Member
         rename_role MyApp.Roles.Admin, MyApp.Roles.Owner
         delete_role MyApp.Roles.Guest
@@ -396,7 +402,7 @@ defmodule Hologram.MigrationTest do
         """)
 
       assert module.__hologram_migration__().ops == [
-               %{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 4},
+               %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 4},
                %{
                  op: :update_role,
                  role: MyApp.Roles.Admin,
@@ -1142,9 +1148,9 @@ defmodule Hologram.MigrationTest do
     end
 
     for call <- [
-          "add_role(MyApp.Roles.Admin)",
           "create_entity_type(MyApp.Task)",
           "create_entity_type(MyApp.Task, do: add_attribute(:title, :string))",
+          "create_role(MyApp.Roles.Admin)",
           "delete_entity_type(MyApp.Task)",
           "delete_role(MyApp.Roles.Admin)",
           "delete_role_grants()",
@@ -1168,7 +1174,7 @@ defmodule Hologram.MigrationTest do
 
     test "rejects an op in the wrong place before checking its arguments" do
       body = """
-      def in_function, do: add_role(:editor)
+      def in_function, do: create_role(:editor)
       """
 
       expected_msg =
@@ -1272,39 +1278,6 @@ defmodule Hologram.MigrationTest do
     end
   end
 
-  describe "add_role/2" do
-    test "records the op with the role module, an empty opts list by default, and the call line" do
-      [result] = ops("add_role MyApp.Roles.Admin")
-
-      assert result == %{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 4}
-    end
-
-    test "records the op with the role module, the given opts, and the call line" do
-      [result] = ops("add_role MyApp.Roles.Owner, extends: MyApp.Roles.Admin")
-
-      assert result == %{
-               op: :add_role,
-               role: MyApp.Roles.Owner,
-               opts: [extends: MyApp.Roles.Admin],
-               line: 4
-             }
-    end
-
-    test "rejects an atom arg naming a role of an entity type" do
-      body = """
-      add_role :moderator
-      """
-
-      expected_msg =
-        "add_role :moderator is an op on a role of an entity type - " <>
-          "it lives inside an update_entity_type or create_entity_type block (line 4)"
-
-      assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
-      end
-    end
-  end
-
   describe "locals_without_parens/0" do
     test "is exported by the framework formatter config" do
       {config, _binding} = Code.eval_file(".formatter.exs")
@@ -1364,6 +1337,39 @@ defmodule Hologram.MigrationTest do
 
       expected_msg =
         "app/migrations/20260813091522.ex:5: add_attribute names a field with an atom, got: title - write :title"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+  end
+
+  describe "create_role/2" do
+    test "records the op with the role module, an empty opts list by default, and the call line" do
+      [result] = ops("create_role MyApp.Roles.Admin")
+
+      assert result == %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 4}
+    end
+
+    test "records the op with the role module, the given opts, and the call line" do
+      [result] = ops("create_role MyApp.Roles.Owner, extends: MyApp.Roles.Admin")
+
+      assert result == %{
+               op: :create_role,
+               role: MyApp.Roles.Owner,
+               opts: [extends: MyApp.Roles.Admin],
+               line: 4
+             }
+    end
+
+    test "rejects an atom arg naming a role of an entity type" do
+      body = """
+      create_role :moderator
+      """
+
+      expected_msg =
+        "create_role :moderator names a role of an entity type - it is added with " <>
+          "add_role in a create_entity_type or update_entity_type block (line 4)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         compile_migration("20260813091522", body)
@@ -1754,7 +1760,7 @@ defmodule Hologram.MigrationTest do
       end
     end
 
-    for op <- [:add_role, :update_role] do
+    for op <- [:create_role, :update_role] do
       test "rejects it on a global #{op}" do
         body = "#{unquote(op)} MyApp.Roles.Admin, old_clients_get: name"
 
@@ -2205,16 +2211,55 @@ defmodule Hologram.MigrationTest do
       end
     end
 
-    test "rejects a role op with a module arg inside the block" do
+    for {op, code} <- [
+          create_role: "create_role MyApp.Roles.Admin, extends: MyApp.Roles.Member",
+          delete_role: "delete_role MyApp.Roles.Admin",
+          rename_role: "rename_role MyApp.Roles.Admin, MyApp.Roles.Owner",
+          update_role: "update_role MyApp.Roles.Admin, extends: MyApp.Roles.Member"
+        ] do
+      test "rejects #{op} with a module arg inside the block" do
+        body = """
+        update_entity_type MyApp.Task do
+          #{unquote(code)}
+        end
+        """
+
+        expected_msg =
+          "#{unquote(op)} with a role module is a flat top-level statement - " <>
+            "move it out of the entity type block (line 5)"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration("20260813091522", body)
+        end
+      end
+    end
+
+    test "rejects add_role with a module arg inside the block" do
       body = """
       update_entity_type MyApp.Task do
-        rename_role MyApp.Roles.Admin, MyApp.Roles.Owner
+        add_role MyApp.Roles.Admin
       end
       """
 
       expected_msg =
-        "rename_role with a role module is a flat top-level statement - " <>
-          "move it out of the entity type block (line 5)"
+        "add_role with a role module is not an op - a global role is created with " <>
+          "create_role, outside the entity type block (line 5)"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    test "rejects create_role with an atom arg inside the block" do
+      body = """
+      update_entity_type MyApp.Task do
+        create_role :moderator, extends: :editor
+      end
+      """
+
+      expected_msg =
+        "create_role :moderator names a role of an entity type - it is added with " <>
+          "add_role in a create_entity_type or update_entity_type block (line 5)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         compile_migration("20260813091522", body)

@@ -425,23 +425,8 @@ defmodule Hologram.Entity.Model do
     added
   end
 
-  defp apply_op(%{op: :add_role, entity: _entity} = op, model) do
+  defp apply_op(%{op: :add_role} = op, model) do
     add_member(model, op.entity, :roles, "role", {op.name, op.opts})
-  end
-
-  defp apply_op(%{op: :add_role, role: _role} = op, model) do
-    if Map.has_key?(model.roles, op.role) do
-      raise Hologram.CompileError,
-        message: "role #{inspect(op.role)} already exists at this point in migration history"
-    end
-
-    extends =
-      op.opts
-      |> Keyword.get(:extends)
-      |> List.wrap()
-      |> Enum.sort()
-
-    put_in(model, [:roles, op.role], %{extends: extends})
   end
 
   defp apply_op(%{op: :add_unique} = op, model) do
@@ -460,6 +445,21 @@ defmodule Hologram.Entity.Model do
     entry = %{attributes: [], relationships: [], roles: [], uniques: []}
 
     put_in(model, [:entities, op.entity], entry)
+  end
+
+  defp apply_op(%{op: :create_role} = op, model) do
+    if Map.has_key?(model.roles, op.role) do
+      raise Hologram.CompileError,
+        message: "role #{inspect(op.role)} already exists at this point in migration history"
+    end
+
+    extends =
+      op.opts
+      |> Keyword.get(:extends)
+      |> List.wrap()
+      |> Enum.sort()
+
+    put_in(model, [:roles, op.role], %{extends: extends})
   end
 
   defp apply_op(%{op: :delete_attribute} = op, model) do

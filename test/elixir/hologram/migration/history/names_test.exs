@@ -26,8 +26,8 @@ defmodule Hologram.Migration.History.NamesTest do
            %{op: :add_relationship, entity: Module39, name: :author, type: Module40, opts: []},
            %{op: :add_role, entity: Module39, name: :editor, opts: []},
            %{op: :add_role, entity: Module39, name: :viewer, opts: []},
-           %{op: :add_role, role: @role_1, opts: []},
-           %{op: :add_role, role: @role_2, opts: []}
+           %{op: :create_role, role: @role_1, opts: []},
+           %{op: :create_role, role: @role_2, opts: []}
          ])
 
   # The renames that swap the two names.
@@ -77,7 +77,7 @@ defmodule Hologram.Migration.History.NamesTest do
             {%{op: :delete_role, entity: Module39, name: :editor},
              %{op: :add_role, entity: Module39, name: :editor, opts: []},
              %{op: :rename_role, entity: Module39}, :editor},
-            {%{op: :delete_role, role: @role_1}, %{op: :add_role, role: @role_1, opts: []},
+            {%{op: :delete_role, role: @role_1}, %{op: :create_role, role: @role_1, opts: []},
              %{op: :rename_role}, @role_1}
           ] do
         assert kept?(@model, [delete, add, Map.merge(rename, %{from: name, to: :other})])

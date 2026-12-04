@@ -161,11 +161,20 @@ defmodule Hologram.Migration.Generator do
     ])
   end
 
-  defp api_entries(%{kind: :roles}) do
+  defp api_entries(%{kind: :roles, entity: _entity}) do
     [
       "rename_role :old, :new                     - existing grants follow the label",
       "delete_role :name                          - the grants of that role die with it",
       "add_role :name, opts                       - a new grantable role"
+    ]
+  end
+
+  # Global roles, which no entity type has.
+  defp api_entries(%{kind: :roles}) do
+    [
+      "rename_role MyApp.Old, MyApp.New           - existing grants follow the label",
+      "delete_role MyApp.Old                      - the grants of that role die with it",
+      "create_role MyApp.New, opts                - a new grantable role"
     ]
   end
 
@@ -1184,12 +1193,8 @@ defmodule Hologram.Migration.Generator do
     render_call("add_relationship", [op.name, op.type], op.opts)
   end
 
-  defp render_op(%{op: :add_role, entity: _entity} = op) do
+  defp render_op(%{op: :add_role} = op) do
     render_call("add_role", [op.name], op.opts)
-  end
-
-  defp render_op(%{op: :add_role, role: role} = op) do
-    render_call("add_role", [role], op.opts)
   end
 
   defp render_op(%{op: :add_unique} = op) do
@@ -1198,6 +1203,10 @@ defmodule Hologram.Migration.Generator do
 
   defp render_op(%{op: :create_entity_type} = op) do
     render_call("create_entity_type", [op.entity], [])
+  end
+
+  defp render_op(%{op: :create_role} = op) do
+    render_call("create_role", [op.role], op.opts)
   end
 
   defp render_op(%{op: :delete_attribute} = op) do

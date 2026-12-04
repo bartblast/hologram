@@ -4314,7 +4314,7 @@ defmodule Hologram.Migration.RendererTest do
           user_entity: UserEntity
       }
 
-      ops = [%{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 3}]
+      ops = [%{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 3}]
 
       result = render(ops, pre)
 

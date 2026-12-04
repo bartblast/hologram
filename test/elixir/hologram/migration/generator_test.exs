@@ -3531,7 +3531,7 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders global role ops as flat statements" do
       plan = %{
         ops: [
-          %{op: :add_role, role: MyApp.Roles.Support, opts: [extends: [MyApp.Roles.Admin]]},
+          %{op: :create_role, role: MyApp.Roles.Support, opts: [extends: [MyApp.Roles.Admin]]},
           %{op: :update_role, role: MyApp.Roles.Owner, changes: [extends: nil]},
           %{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Manager},
           %{op: :delete_role, role: MyApp.Roles.Legacy}
@@ -3540,7 +3540,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      add_role MyApp.Roles.Support, extends: [MyApp.Roles.Admin]
+      create_role MyApp.Roles.Support, extends: [MyApp.Roles.Admin]
 
       update_role MyApp.Roles.Owner, extends: nil
 
@@ -3978,12 +3978,42 @@ defmodule Hologram.Migration.GeneratorTest do
       expected = """
       # RESOLVE: MyApp.Roles.Moderator, MyApp.Roles.Legacy disappeared from the roles - MyApp.Roles.Maintainer appeared.
       # Write the ops that express what happened, then delete the resolve! line. API:
-      #   rename_role :old, :new                     - existing grants follow the label
-      #   delete_role :name                          - the grants of that role die with it
-      #   add_role :name, opts                       - a new grantable role
+      #   rename_role MyApp.Old, MyApp.New           - existing grants follow the label
+      #   delete_role MyApp.Old                      - the grants of that role die with it
+      #   create_role MyApp.New, opts                - a new grantable role
       resolve! :roles,
         deleted: [MyApp.Roles.Moderator, MyApp.Roles.Legacy],
         added: [MyApp.Roles.Maintainer]
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a question about the roles of an entity type with the ops of its block" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :roles,
+            entity: MyApp.Task,
+            deleted: [:moderator],
+            added: [:maintainer],
+            hints: [{:rename, :moderator, :maintainer}],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :moderator disappeared from the roles - :maintainer appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_role :old, :new                     - existing grants follow the label
+        #   delete_role :name                          - the grants of that role die with it
+        #   add_role :name, opts                       - a new grantable role
+        # Looks likely: rename_role :moderator, :maintainer
+        resolve! :roles, deleted: [:moderator], added: [:maintainer]
+      end
       """
 
       assert render(plan, @module) == module_text(@module, expected)
@@ -4004,7 +4034,7 @@ defmodule Hologram.Migration.GeneratorTest do
           value: :doing,
           opts: [after: :todo]
         },
-        %{op: :add_role, role: MyApp.Roles.Support, opts: []},
+        %{op: :create_role, role: MyApp.Roles.Support, opts: []},
         %{op: :update_role, role: MyApp.Roles.Support, changes: [extends: [MyApp.Roles.Staff]]},
         %{op: :delete_role_grants},
         %{op: :set_user_entity_type, entity: MyApp.Comment}

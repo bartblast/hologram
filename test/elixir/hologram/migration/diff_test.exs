@@ -2769,7 +2769,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :add_role,
+                   op: :create_role,
                    role: MyApp.Roles.Support,
                    opts: [extends: [MyApp.Roles.Admin]]
                  },
@@ -2821,7 +2821,7 @@ defmodule Hologram.Migration.DiffTest do
                    added: [MyApp.Roles.Maintainer],
                    hints: [{:rename, MyApp.Roles.Moderator, MyApp.Roles.Maintainer}],
                    withheld_ops: [
-                     %{op: :add_role, role: MyApp.Roles.Maintainer, opts: []},
+                     %{op: :create_role, role: MyApp.Roles.Maintainer, opts: []},
                      %{op: :delete_role, role: MyApp.Roles.Moderator}
                    ]
                  }

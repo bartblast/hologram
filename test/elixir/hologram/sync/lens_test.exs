@@ -261,7 +261,7 @@ defmodule Hologram.Sync.LensTest do
 
       lens =
         lens!([
-          %{op: :add_role, role: auditor, opts: []},
+          %{op: :create_role, role: auditor, opts: []},
           %{op: :rename_role, from: @admin, to: @staff}
         ])
 
@@ -1099,7 +1099,7 @@ defmodule Hologram.Sync.LensTest do
     test "a deleted role is served only when the tab never had it" do
       added = [
         %{op: :add_role, entity: @trip, name: :guide, opts: []},
-        %{op: :add_role, role: @admin, opts: []}
+        %{op: :create_role, role: @admin, opts: []}
       ]
 
       deletes = [
@@ -2580,7 +2580,7 @@ defmodule Hologram.Sync.LensTest do
         resolved!([
           %{op: :add_role, entity: Module39, name: :guide, opts: []},
           %{op: :create_entity_type, entity: Module30},
-          %{op: :add_role, role: MyApp.Roles.Auditor, opts: []}
+          %{op: :create_role, role: MyApp.Roles.Auditor, opts: []}
         ])
 
       grant = fn entity_type, role ->
@@ -3008,7 +3008,7 @@ defmodule Hologram.Sync.LensTest do
       lens =
         lens!([
           %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
-          %{op: :add_role, role: GlobalRole, opts: []}
+          %{op: :create_role, role: GlobalRole, opts: []}
         ])
 
       for lens <- [lens, optional_member!()], type <- [Module39, RoleGrant] do
@@ -3140,7 +3140,7 @@ defmodule Hologram.Sync.LensTest do
         lens!([
           %{op: :add_role, entity: Module39, name: :guide, opts: []},
           %{op: :create_entity_type, entity: Module30},
-          %{op: :add_role, role: MyApp.Roles.Auditor, opts: []}
+          %{op: :create_role, role: MyApp.Roles.Auditor, opts: []}
         ])
 
       refute servable?(lens, %RoleGrant{entity_type: Module39, role: :guide})
@@ -3242,7 +3242,11 @@ defmodule Hologram.Sync.LensTest do
                RoleGrant
              )
 
-      assert withholds?(lens!([%{op: :add_role, role: MyApp.Roles.Auditor, opts: []}]), RoleGrant)
+      assert withholds?(
+               lens!([%{op: :create_role, role: MyApp.Roles.Auditor, opts: []}]),
+               RoleGrant
+             )
+
       assert withholds?(lens!([%{op: :create_entity_type, entity: Module30}]), RoleGrant)
     end
   end
@@ -3297,7 +3301,7 @@ defmodule Hologram.Sync.LensTest do
           %{op: :add_role, entity: Module39, name: :guide, opts: []},
           %{op: :add_role, entity: Module39, name: :coach, opts: []},
           %{op: :rename_role, entity: Module39, from: :a, to: :b},
-          %{op: :add_role, role: @staff, opts: []},
+          %{op: :create_role, role: @staff, opts: []},
           %{op: :rename_role, from: MyApp.Roles.Boss, to: @admin}
         ])
 
