@@ -772,7 +772,7 @@ defmodule Hologram.DB.MapperTest do
                  uniques: []
                }}
             end),
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -803,7 +803,7 @@ defmodule Hologram.DB.MapperTest do
             },
             entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -835,7 +835,7 @@ defmodule Hologram.DB.MapperTest do
               uniques: []
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -861,7 +861,7 @@ defmodule Hologram.DB.MapperTest do
               uniques: [[:owner, :name], [:rank, :owner]]
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -895,7 +895,7 @@ defmodule Hologram.DB.MapperTest do
               uniques: [[long_field, :name]]
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -924,7 +924,7 @@ defmodule Hologram.DB.MapperTest do
               uniques: []
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -948,7 +948,7 @@ defmodule Hologram.DB.MapperTest do
               uniques: []
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -974,7 +974,7 @@ defmodule Hologram.DB.MapperTest do
               uniques: []
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -990,7 +990,7 @@ defmodule Hologram.DB.MapperTest do
       model = %{
         Model.empty()
         | entity_types: %{Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}},
-          roles: %{},
+          roles: [],
           user_entity_type: Module1
       }
 
@@ -1005,7 +1005,7 @@ defmodule Hologram.DB.MapperTest do
         | entity_types: %{
             Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -1020,7 +1020,7 @@ defmodule Hologram.DB.MapperTest do
         | entity_types: %{
             Module14 => %{attributes: [], relationships: [], roles: [{:editor, []}], uniques: []}
           },
-          roles: %{Nonexistent.Roles.Admin => %{extends: []}},
+          roles: [{Nonexistent.Roles.Admin, []}],
           user_entity_type: Module14
       }
 
@@ -1188,7 +1188,7 @@ defmodule Hologram.DB.MapperTest do
         | entity_types: %{
             entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: entity_type
       }
 
@@ -1207,7 +1207,7 @@ defmodule Hologram.DB.MapperTest do
         | entity_types: %{
             Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{role_module => %{extends: []}},
+          roles: [{role_module, []}],
           user_entity_type: Module14
       }
 
@@ -1226,7 +1226,7 @@ defmodule Hologram.DB.MapperTest do
         | entity_types: %{
             entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: entity_type
       }
 

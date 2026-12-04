@@ -312,10 +312,6 @@ defmodule Hologram.Migration.Diff do
     Enum.reject([gives: gives, values_first: values_first], &match?({_note, []}, &1))
   end
 
-  defp create_role_opts(%{extends: []}), do: []
-
-  defp create_role_opts(%{extends: extends}), do: [extends: extends]
-
   defp diff_entity_members(entity_type, replayed, current) do
     old_entry = replayed.entity_types[entity_type]
     new_entry = current.entity_types[entity_type]
@@ -365,27 +361,24 @@ defmodule Hologram.Migration.Diff do
   end
 
   defp diff_global_roles(replayed, current) do
-    deleted = Enum.sort(Map.keys(replayed.roles) -- Map.keys(current.roles))
-    added = Enum.sort(Map.keys(current.roles) -- Map.keys(replayed.roles))
-
-    surviving =
-      replayed.roles
-      |> Map.keys()
-      |> Enum.filter(&Map.has_key?(current.roles, &1))
-      |> Enum.sort()
+    old_modules = member_names(replayed.roles)
+    new_modules = member_names(current.roles)
+    deleted = old_modules -- new_modules
+    added = new_modules -- old_modules
 
     create_ops =
-      Enum.map(added, &%{op: :create_role, role: &1, opts: create_role_opts(current.roles[&1])})
+      for {module, opts} <- current.roles, module in added do
+        %{op: :create_role, role: module, opts: opts}
+      end
 
     delete_ops = Enum.map(deleted, &%{op: :delete_role, role: &1})
 
     update_ops =
-      for module <- surviving, replayed.roles[module] != current.roles[module] do
-        %{
-          op: :update_role,
-          role: module,
-          changes: [extends: extends_delta(current.roles[module])]
-        }
+      for {module, new_opts} <- current.roles,
+          {:ok, old_opts} <- [Keyword.fetch(replayed.roles, module)],
+          changes = opts_delta(old_opts, new_opts, []),
+          changes != [] do
+        %{op: :update_role, role: module, changes: changes}
       end
 
     if deleted != [] and added != [] do
@@ -589,10 +582,6 @@ defmodule Hologram.Migration.Diff do
         end
     end
   end
-
-  defp extends_delta(%{extends: []}), do: nil
-
-  defp extends_delta(%{extends: extends}), do: extends
 
   # The created rows hold what the source rows hold in the attributes both types declare, and
   # point back at them through the to-ones the target gains. The framework fields of a job take no

@@ -18,7 +18,7 @@ defmodule Hologram.Migration.DiffTest do
     %{plan | questions: questions}
   end
 
-  defp model(entities, roles \\ %{}) do
+  defp model(entities, roles \\ []) do
     entries =
       Map.new(entities, fn {entity_type, entry_overrides} ->
         entry =
@@ -2790,17 +2790,17 @@ defmodule Hologram.Migration.DiffTest do
 
     test "emits global role ops" do
       replayed =
-        model(%{}, %{
-          MyApp.Roles.Admin => %{extends: []},
-          MyApp.Roles.Owner => %{extends: []}
-        })
+        model(%{}, [
+          {MyApp.Roles.Admin, []},
+          {MyApp.Roles.Owner, []}
+        ])
 
       current =
-        model(%{}, %{
-          MyApp.Roles.Admin => %{extends: []},
-          MyApp.Roles.Owner => %{extends: [MyApp.Roles.Admin]},
-          MyApp.Roles.Support => %{extends: [MyApp.Roles.Admin]}
-        })
+        model(%{}, [
+          {MyApp.Roles.Admin, []},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Admin]]},
+          {MyApp.Roles.Support, [extends: [MyApp.Roles.Admin]]}
+        ])
 
       assert diff(replayed, current) == %{
                ops: [
@@ -2820,8 +2820,8 @@ defmodule Hologram.Migration.DiffTest do
     end
 
     test "spells a global role losing its extends as the neutral value" do
-      replayed = model(%{}, %{MyApp.Roles.Owner => %{extends: [MyApp.Roles.Admin]}})
-      current = model(%{}, %{MyApp.Roles.Owner => %{extends: []}})
+      replayed = model(%{}, [{MyApp.Roles.Owner, [extends: [MyApp.Roles.Admin]]}])
+      current = model(%{}, [{MyApp.Roles.Owner, []}])
 
       assert diff(replayed, current) == %{
                ops: [%{op: :update_role, role: MyApp.Roles.Owner, changes: [extends: nil]}],
@@ -2831,16 +2831,16 @@ defmodule Hologram.Migration.DiffTest do
 
     test "withholds global role additions and deletions into a question" do
       replayed =
-        model(%{}, %{
-          MyApp.Roles.Moderator => %{extends: []},
-          MyApp.Roles.Owner => %{extends: []}
-        })
+        model(%{}, [
+          {MyApp.Roles.Moderator, []},
+          {MyApp.Roles.Owner, []}
+        ])
 
       current =
-        model(%{}, %{
-          MyApp.Roles.Maintainer => %{extends: []},
-          MyApp.Roles.Owner => %{extends: [MyApp.Roles.Maintainer]}
-        })
+        model(%{}, [
+          {MyApp.Roles.Maintainer, []},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Maintainer]]}
+        ])
 
       assert diff(replayed, current) == %{
                ops: [

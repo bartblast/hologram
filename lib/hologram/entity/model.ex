@@ -115,7 +115,7 @@ defmodule Hologram.Entity.Model do
     %{
       entity_types: %{},
       role_grant: RoleGrant.fixed_shape(),
-      roles: %{},
+      roles: [],
       system_attributes: Entity.system_attributes(),
       user_entity_type: nil
     }
@@ -158,11 +158,11 @@ defmodule Hologram.Entity.Model do
   The term carries declared facts only: :entity_types maps each entity type module to its
   :attributes, :relationships, and :roles in the reflection tuple shapes and its :uniques, the
   keys declared with unique, each the list of its field names in declared order, and :roles
-  maps each global role module to its :extends list. Members are sorted by name and every opts
-  keyword list is sorted by key, so two terms describing the same model always compare
-  equal. An entity role's :extends is stored as a sorted list of its targets without
-  repeats, one target or many, so the two spellings of one target and any order of several
-  give one term.
+  lists the global roles in the shape an entity type's roles have, each one its module with its
+  opts. Members and global roles are sorted by name and every opts keyword list is sorted by key,
+  so two terms describing the same model always compare equal. A role's :extends is stored as a
+  sorted list of its targets without repeats, one target or many, so the two spellings of one
+  target and any order of several give one term, and a role that extends none has no :extends.
 
   :user_entity_type is the entity type module designated as the app's user (nil when none is
   designated) - a declared fact like any other, carried in the term so a replayed history
@@ -206,7 +206,10 @@ defmodule Hologram.Entity.Model do
         {entity_type, entry}
       end)
 
-    roles = Map.new(role_modules, &{&1, %{extends: Enum.sort(&1.__extends__())}})
+    roles =
+      role_modules
+      |> Enum.map(&{&1, [extends: &1.__extends__()]})
+      |> normalize_roles()
 
     %{
       entity_types: entries,
@@ -454,18 +457,12 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :create_role} = op, model) do
-    if Map.has_key?(model.roles, op.role) do
+    if member?(model.roles, op.role) do
       raise Hologram.CompileError,
         message: "role #{inspect(op.role)} already exists at this point in migration history"
     end
 
-    extends =
-      op.opts
-      |> Keyword.get(:extends)
-      |> List.wrap()
-      |> Enum.sort()
-
-    put_in(model, [:roles, op.role], %{extends: extends})
+    %{model | roles: normalize_roles([{op.role, op.opts} | model.roles])}
   end
 
   defp apply_op(%{op: :delete_attribute} = op, model) do
@@ -531,7 +528,7 @@ defmodule Hologram.Entity.Model do
     fetch_role!(model, op.role)
 
     extended_by =
-      for {module, %{extends: extends}} <- model.roles, op.role in extends, do: module
+      for {module, opts} <- model.roles, op.role in List.wrap(opts[:extends]), do: module
 
     if extended_by != [] do
       raise Hologram.CompileError,
@@ -541,7 +538,7 @@ defmodule Hologram.Entity.Model do
             "delete or change the extending roles first"
     end
 
-    update_in(model, [:roles], &Map.delete(&1, op.role))
+    %{model | roles: Keyword.delete(model.roles, op.role)}
   end
 
   defp apply_op(%{op: :delete_unique} = op, model) do
@@ -611,20 +608,19 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :rename_role, from: _from} = op, model) do
-    entry = fetch_role!(model, op.from)
+    opts = fetch_role!(model, op.from)
 
-    if Map.has_key?(model.roles, op.to) do
+    if member?(model.roles, op.to) do
       raise Hologram.CompileError,
         message: "role #{inspect(op.to)} already exists at this point in migration history"
     end
 
     roles =
       model.roles
-      |> Map.delete(op.from)
-      |> Map.put(op.to, entry)
-      |> Map.new(fn {module, role_entry} ->
-        {module, retarget_extends(role_entry, op.from, op.to)}
-      end)
+      |> Keyword.delete(op.from)
+      |> Keyword.put(op.to, opts)
+      |> Enum.map(&retarget_role_opts(&1, op.from, op.to))
+      |> Enum.sort()
 
     %{model | roles: roles}
   end
@@ -692,15 +688,10 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :update_role, role: _role} = op, model) do
-    entry = fetch_role!(model, op.role)
+    opts = fetch_role!(model, op.role)
+    new_opts = Keyword.merge(opts, op.changes)
 
-    extends =
-      op.changes
-      |> Keyword.get(:extends, entry.extends)
-      |> List.wrap()
-      |> Enum.sort()
-
-    put_in(model, [:roles, op.role], %{entry | extends: extends})
+    %{model | roles: normalize_roles(Keyword.put(model.roles, op.role, new_opts))}
   end
 
   defp add_member(model, entity_type, list_key, kind, member) do
@@ -789,9 +780,9 @@ defmodule Hologram.Entity.Model do
   end
 
   defp fetch_role!(model, role) do
-    case Map.fetch(model.roles, role) do
-      {:ok, entry} ->
-        entry
+    case Keyword.fetch(model.roles, role) do
+      {:ok, opts} ->
+        opts
 
       :error ->
         raise Hologram.CompileError,
@@ -881,8 +872,8 @@ defmodule Hologram.Entity.Model do
 
   # A role's extends takes one role name or a list of them, and a list's order carries no
   # meaning, so the term keeps the targets as a sorted list without repeats - the form a merged
-  # declaration already has and the global role entries use. No targets is the neutral nil,
-  # which the update ops spell for a removed extension.
+  # declaration already has. No targets is the neutral nil, which the update ops spell for a
+  # removed extension.
   defp normalize_value(:extends, targets) do
     sorted_targets =
       targets
@@ -1048,12 +1039,6 @@ defmodule Hologram.Entity.Model do
       end)
 
     %{entry | relationships: relationships}
-  end
-
-  defp retarget_extends(%{extends: extends} = role_entry, from, to) do
-    retargeted = Enum.map(extends, fn target -> if target == from, do: to, else: target end)
-
-    %{role_entry | extends: Enum.sort(retargeted)}
   end
 
   # The term holds extends as a sorted list, and the renamed target can land anywhere in it, so

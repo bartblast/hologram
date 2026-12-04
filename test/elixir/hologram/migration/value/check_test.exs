@@ -138,7 +138,7 @@ defmodule Hologram.Migration.Value.CheckTest do
         },
         MyApp.User => %{attributes: [], relationships: [], roles: [], uniques: []}
       },
-      roles: %{},
+      roles: [],
       user_entity_type: nil
   }
 
@@ -1283,7 +1283,7 @@ defmodule Hologram.Migration.Value.CheckTest do
             uniques: []
           }
         },
-        roles: %{},
+        roles: [],
         user_entity_type: nil
     }
 
@@ -2198,7 +2198,7 @@ defmodule Hologram.Migration.Value.CheckTest do
               uniques: []
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 

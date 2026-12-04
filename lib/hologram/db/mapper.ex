@@ -738,7 +738,7 @@ defmodule Hologram.DB.Mapper do
   # the store's unique index (see framework_index_entries/2).
   defp role_grant_entry(model, user_entity_type) do
     entity_types = Map.keys(model.entity_types)
-    global_role_modules = Map.keys(model.roles)
+    global_role_modules = Keyword.keys(model.roles)
 
     validate_grant_labels!(entity_types, "entity type")
     validate_grant_labels!(global_role_modules, "global role")

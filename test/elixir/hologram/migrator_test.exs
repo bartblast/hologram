@@ -1074,7 +1074,7 @@ defmodule Hologram.MigratorTest do
               uniques: []
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -1100,7 +1100,7 @@ defmodule Hologram.MigratorTest do
         | entity_types: %{
             MyApp.Task => %{attributes: [{:title, :string, []}], relationships: [], roles: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -1125,7 +1125,7 @@ defmodule Hologram.MigratorTest do
             MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{MyApp.Roles.Admin => %{extends: []}},
+          roles: [{MyApp.Roles.Admin, []}],
           user_entity_type: nil
       }
 
@@ -1149,7 +1149,7 @@ defmodule Hologram.MigratorTest do
         | entity_types: %{
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: MyApp.Task
       }
 
@@ -1172,7 +1172,7 @@ defmodule Hologram.MigratorTest do
             MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: MyApp.Task
       }
 
@@ -1468,7 +1468,7 @@ defmodule Hologram.MigratorTest do
         | entity_types: %{
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 

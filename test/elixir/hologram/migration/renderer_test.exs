@@ -24,7 +24,7 @@ defmodule Hologram.Migration.RendererTest do
 
     user_entity = if Map.has_key?(entries, UserEntity), do: UserEntity
 
-    %{Model.empty() | entity_types: entries, roles: %{}, user_entity_type: user_entity}
+    %{Model.empty() | entity_types: entries, roles: [], user_entity_type: user_entity}
   end
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
@@ -3921,7 +3921,7 @@ defmodule Hologram.Migration.RendererTest do
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
             UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{MyApp.Roles.Moderator => %{extends: []}},
+          roles: [{MyApp.Roles.Moderator, []}],
           user_entity_type: UserEntity
       }
 
@@ -4350,7 +4350,7 @@ defmodule Hologram.Migration.RendererTest do
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
             UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
+          roles: [],
           user_entity_type: UserEntity
       }
 

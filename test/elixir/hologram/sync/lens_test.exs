@@ -38,7 +38,7 @@ defmodule Hologram.Sync.LensTest do
   # The model term at the tab's point. A chain that deletes no attribute or relationship, changes no
   # type and turns nothing optional reads only server-only attributes and the user entity type from
   # it.
-  @model %{Model.empty() | entity_types: %{}, roles: %{}, user_entity_type: nil}
+  @model %{Model.empty() | entity_types: %{}, roles: [], user_entity_type: nil}
 
   defp trip_entry(budget_opts) do
     %{

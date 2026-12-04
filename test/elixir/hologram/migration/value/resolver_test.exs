@@ -72,7 +72,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
           uniques: []
         }
       },
-      roles: %{},
+      roles: [],
       user_entity_type: nil
   }
 

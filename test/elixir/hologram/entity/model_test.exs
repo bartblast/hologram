@@ -80,7 +80,7 @@ defmodule Hologram.Entity.ModelTest do
         entry_overrides
       )
 
-    %{empty() | entity_types: %{MyApp.Task => entry}, roles: %{}, user_entity_type: nil}
+    %{empty() | entity_types: %{MyApp.Task => entry}, roles: [], user_entity_type: nil}
   end
 
   # Compiles a module whose body runs the given code, the way a build compiles a file, and returns
@@ -325,7 +325,7 @@ defmodule Hologram.Entity.ModelTest do
         |> task_model()
         |> digest()
 
-      assert model_digest == "a8420b5559abbd8f8d0194456bff2db3"
+      assert model_digest == "d54cde9a54debaf7085fbd6b16f02683"
     end
 
     # Erlang stores a map with more than 32 keys in another way, and promises the same bytes for it
@@ -339,9 +339,9 @@ defmodule Hologram.Entity.ModelTest do
           {Module.concat(MyApp, "Entity#{number}"), entry}
         end)
 
-      model = %{empty() | entity_types: entities, roles: %{}, user_entity_type: nil}
+      model = %{empty() | entity_types: entities, roles: [], user_entity_type: nil}
 
-      assert digest(model) == "4898f9f73a18eedfa694db8b41c9eb8d"
+      assert digest(model) == "a7691b64b919aed6f2b8ab165e2ae6dd"
     end
 
     test "tells apart two terms differing only in the role grant store's fixed shape" do
@@ -452,6 +452,29 @@ defmodule Hologram.Entity.ModelTest do
       assert once_digest == twice_digest
     end
 
+    test "a global role listing a role twice in its extends digests the same as one listing it once" do
+      once_op = %{
+        op: :create_role,
+        role: MyApp.Roles.Owner,
+        opts: [extends: [RoleModule1]],
+        line: 3
+      }
+
+      twice_op = %{once_op | opts: [extends: [RoleModule1, RoleModule1]]}
+
+      once_digest =
+        empty()
+        |> fold([once_op])
+        |> digest()
+
+      twice_digest =
+        empty()
+        |> fold([twice_op])
+        |> digest()
+
+      assert once_digest == twice_digest
+    end
+
     test "adding an entity type changes the digest" do
       one_entity = task_model(%{attributes: [{:title, :string, []}]})
 
@@ -535,7 +558,7 @@ defmodule Hologram.Entity.ModelTest do
       assert empty() == %{
                entity_types: %{},
                role_grant: RoleGrant.fixed_shape(),
-               roles: %{},
+               roles: [],
                system_attributes: Entity.system_attributes(),
                user_entity_type: nil
              }
@@ -757,10 +780,10 @@ defmodule Hologram.Entity.ModelTest do
       assert fold(empty(), ops) == %{
                empty()
                | entity_types: %{},
-                 roles: %{
-                   MyApp.Roles.Manager => %{extends: []},
-                   MyApp.Roles.Owner => %{extends: [MyApp.Roles.Manager]}
-                 },
+                 roles: [
+                   {MyApp.Roles.Manager, []},
+                   {MyApp.Roles.Owner, [extends: [MyApp.Roles.Manager]]}
+                 ],
                  user_entity_type: nil
              }
     end
@@ -894,18 +917,48 @@ defmodule Hologram.Entity.ModelTest do
         }
       ]
 
-      removal_ops = [
-        %{op: :update_role, role: MyApp.Roles.Owner, changes: [extends: nil], line: 6}
-      ]
-
       changed = fold(model, update_ops)
 
-      assert changed.roles == %{
-               MyApp.Roles.Admin => %{extends: []},
-               MyApp.Roles.Owner => %{extends: [MyApp.Roles.Admin]}
-             }
+      assert changed.roles == [
+               {MyApp.Roles.Admin, []},
+               {MyApp.Roles.Owner, [extends: [MyApp.Roles.Admin]]}
+             ]
 
-      assert fold(changed, removal_ops) == model
+      for neutral_value <- [nil, []] do
+        removal_op = %{
+          op: :update_role,
+          role: MyApp.Roles.Owner,
+          changes: [extends: neutral_value],
+          line: 6
+        }
+
+        assert fold(changed, [removal_op]) == model
+      end
+    end
+
+    test "keeps global roles and their extends sorted, without repeats" do
+      ops = [
+        %{
+          op: :create_role,
+          role: MyApp.Roles.Owner,
+          opts: [extends: [MyApp.Roles.Staff, MyApp.Roles.Admin, MyApp.Roles.Staff]],
+          line: 3
+        },
+        %{op: :create_role, role: MyApp.Roles.Staff, opts: [extends: []], line: 4},
+        %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 5},
+        %{
+          op: :update_role,
+          role: MyApp.Roles.Admin,
+          changes: [extends: [MyApp.Roles.Staff, MyApp.Roles.Staff]],
+          line: 6
+        }
+      ]
+
+      assert fold(empty(), ops).roles == [
+               {MyApp.Roles.Admin, [extends: [MyApp.Roles.Staff]]},
+               {MyApp.Roles.Owner, [extends: [MyApp.Roles.Admin, MyApp.Roles.Staff]]},
+               {MyApp.Roles.Staff, []}
+             ]
     end
 
     test "changes a role's options as deltas" do
@@ -1072,6 +1125,27 @@ defmodule Hologram.Entity.ModelTest do
                })
     end
 
+    test "sorts the global roles and the extends of the others again after a rename" do
+      model = %{
+        empty()
+        | roles: [
+            {MyApp.Roles.Admin, []},
+            {MyApp.Roles.Manager, []},
+            {MyApp.Roles.Owner, [extends: [MyApp.Roles.Admin, MyApp.Roles.Manager]]},
+            {MyApp.Roles.Staff, [extends: [MyApp.Roles.Admin, MyApp.Roles.Support]]}
+          ]
+      }
+
+      ops = [%{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Support, line: 3}]
+
+      assert fold(model, ops).roles == [
+               {MyApp.Roles.Manager, []},
+               {MyApp.Roles.Owner, [extends: [MyApp.Roles.Manager, MyApp.Roles.Support]]},
+               {MyApp.Roles.Staff, [extends: [MyApp.Roles.Support]]},
+               {MyApp.Roles.Support, []}
+             ]
+    end
+
     test "deletes attributes, relationships, and roles" do
       model =
         task_model(%{
@@ -1178,7 +1252,7 @@ defmodule Hologram.Entity.ModelTest do
                    MyApp.Draft => %{attributes: [], relationships: [], roles: [], uniques: []},
                    MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []}
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -1238,7 +1312,7 @@ defmodule Hologram.Entity.ModelTest do
                | entity_types: %{
                    MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -1259,7 +1333,7 @@ defmodule Hologram.Entity.ModelTest do
                | entity_types: %{
                    MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []}
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -1494,7 +1568,7 @@ defmodule Hologram.Entity.ModelTest do
               uniques: []
             }
           },
-          roles: %{},
+          roles: [],
           user_entity_type: nil
       }
 
@@ -1515,7 +1589,7 @@ defmodule Hologram.Entity.ModelTest do
                      uniques: []
                    }
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -3001,7 +3075,7 @@ defmodule Hologram.Entity.ModelTest do
                | entity_types: %{
                    Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -3037,7 +3111,7 @@ defmodule Hologram.Entity.ModelTest do
                      uniques: []
                    }
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -3057,7 +3131,7 @@ defmodule Hologram.Entity.ModelTest do
                      uniques: []
                    }
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -3131,12 +3205,24 @@ defmodule Hologram.Entity.ModelTest do
       assert from_modules([], [RoleModule1, RoleModule2]) == %{
                empty()
                | entity_types: %{},
-                 roles: %{
-                   RoleModule1 => %{extends: RoleModule1.__extends__()},
-                   RoleModule2 => %{extends: RoleModule2.__extends__()}
-                 },
+                 roles: [{RoleModule1, []}, {RoleModule2, [extends: [RoleModule1]]}],
                  user_entity_type: nil
              }
+    end
+
+    test "sorts the global roles and their extends, without repeats" do
+      defmodule InlineRepeatedExtendsRoleFixture do
+        use Hologram.Role, extends: [RoleModule2, RoleModule1, RoleModule2]
+      end
+
+      model = from_modules([], [InlineRepeatedExtendsRoleFixture, RoleModule2, RoleModule1])
+
+      assert model.roles ==
+               Enum.sort([
+                 {InlineRepeatedExtendsRoleFixture, [extends: [RoleModule1, RoleModule2]]},
+                 {RoleModule1, []},
+                 {RoleModule2, [extends: [RoleModule1]]}
+               ])
     end
 
     test "leaves out the role grant store, which is derived rather than declared" do
@@ -3166,7 +3252,7 @@ defmodule Hologram.Entity.ModelTest do
                      uniques: []
                    }
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -3232,7 +3318,7 @@ defmodule Hologram.Entity.ModelTest do
                      uniques: []
                    }
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end
@@ -3254,7 +3340,7 @@ defmodule Hologram.Entity.ModelTest do
                      uniques: []
                    }
                  },
-                 roles: %{},
+                 roles: [],
                  user_entity_type: nil
              }
     end

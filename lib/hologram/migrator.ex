@@ -1164,8 +1164,8 @@ defmodule Hologram.Migrator do
 
     role_names =
       replayed.roles
-      |> Map.keys()
-      |> Enum.concat(Map.keys(current.roles))
+      |> Keyword.keys()
+      |> Enum.concat(Keyword.keys(current.roles))
       |> Enum.uniq()
       |> Enum.filter(&(replayed.roles[&1] != current.roles[&1]))
 

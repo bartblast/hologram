@@ -55,7 +55,7 @@ defmodule Hologram.Migration.Value.SQLTest do
           uniques: []
         }
       },
-      roles: %{},
+      roles: [],
       user_entity_type: nil
   }
 
