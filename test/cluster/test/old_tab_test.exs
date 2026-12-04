@@ -6,6 +6,7 @@ defmodule HologramClusterTests.OldTabTest do
 
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Query
   alias Hologram.Sync.Carry
   alias Hologram.Test.SyncClient
@@ -22,8 +23,8 @@ defmodule HologramClusterTests.OldTabTest do
   # `status`.
   @ticket_version "20261201120000"
 
-  # A production peer applies the chain at boot, recording the model digest after each file - what
-  # a tab built at that point greets with.
+  # A production peer applies the chain at boot, recording the data model digest after each
+  # file - what a tab built at that point greets with.
   setup do
     reset_migrations_database!()
 
@@ -91,12 +92,16 @@ defmodule HologramClusterTests.OldTabTest do
     if synced["data"] =~ ~s("scope":"all"), do: client, else: drain_fill(client)
   end
 
-  defp record_digest(version, model_digest) do
+  defp record_digest(version, data_model_digest) do
     statement =
-      ~s(UPDATE "hologram_system"."migration" SET "model_digest" = $2 WHERE "version" = $1)
+      ~s(UPDATE "hologram_system"."migration" SET "data_model_digest" = $2 WHERE "version" = $1)
 
     with_migrations_db(fn ->
-      {:ok, _result} = Connection.query(statement, [version, model_digest])
+      {:ok, _result} =
+        Connection.query(statement, [
+          ModelHistory.encode_version(version),
+          ModelHistory.encode_digest(data_model_digest)
+        ])
     end)
   end
 
@@ -118,7 +123,7 @@ defmodule HologramClusterTests.OldTabTest do
     # The rows arriving at all say the tab is served: a tab told to reload gets no session.
     {rows, after_rows} =
       peer
-      |> connect(model_digest: old_digest, synced_types: [Item])
+      |> connect(data_model_digest: old_digest, synced_types: [Item])
       |> put_items()
 
     toy = toy(rows)
@@ -142,8 +147,8 @@ defmodule HologramClusterTests.OldTabTest do
     filled =
       peer
       |> connect(
+        data_model_digest: recorded_digest(@ticket_version),
         lazy_types: [Ticket],
-        model_digest: recorded_digest(@ticket_version),
         synced_types: [Item, Ticket]
       )
       |> drain_fill()
@@ -181,9 +186,10 @@ defmodule HologramClusterTests.OldTabTest do
   # so only a digest the table alone holds shows the table placing the tab.
   test "an old tab is placed by the digest the migration table records", %{peer: peer} do
     container_id = create_contained_item(peer)
-    record_digest(@old_version, "0ldfa5h10ned0ldfa5h10ned0ldfa5h1")
+    record_digest(@old_version, "fedcba9876543210fedcba9876543210")
 
-    client = connect(peer, model_digest: "0ldfa5h10ned0ldfa5h10ned0ldfa5h1", synced_types: [Item])
+    client =
+      connect(peer, data_model_digest: "fedcba9876543210fedcba9876543210", synced_types: [Item])
 
     {rows, _client} = put_items(client)
 
@@ -194,18 +200,19 @@ defmodule HologramClusterTests.OldTabTest do
     old_digest: old_digest,
     peer: peer
   } do
-    client = connect(peer, model_digest: old_digest)
+    client = connect(peer, data_model_digest: old_digest)
 
     {frame, _client} = SyncClient.await_frame(client, "sync_reload")
 
-    assert frame["data"] =~ ~s("reason":"model_digest")
+    assert frame["data"] =~ ~s("reason":"data_model_digest")
   end
 
   test "a tab of a model the history doesn't know is told to reload", %{peer: peer} do
-    client = connect(peer, model_digest: "0123456789abcdef0123456789abcdef", synced_types: [Item])
+    client =
+      connect(peer, data_model_digest: "0123456789abcdef0123456789abcdef", synced_types: [Item])
 
     {frame, _client} = SyncClient.await_frame(client, "sync_reload")
 
-    assert frame["data"] =~ ~s("reason":"model_digest")
+    assert frame["data"] =~ ~s("reason":"data_model_digest")
   end
 end
