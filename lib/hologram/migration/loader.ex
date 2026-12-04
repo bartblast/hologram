@@ -175,7 +175,7 @@ defmodule Hologram.Migration.Loader do
   """
   @spec verify_rename_order!(list(%{atom => any}), String.t()) :: :ok
   def verify_rename_order!(ops, path) do
-    renames = Enum.filter(ops, &(&1.op == :rename_entity))
+    renames = Enum.filter(ops, &(&1.op == :rename_entity_type))
 
     Enum.each(renames, fn rename ->
       Enum.each(ops, &verify_rename_reference!(&1, rename, path))

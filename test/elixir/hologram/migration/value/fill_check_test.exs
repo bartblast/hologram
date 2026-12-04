@@ -17,7 +17,7 @@ defmodule Hologram.Migration.Value.FillCheckTest do
   }
 
   @ops [
-    %{op: :create_entity, entity: MyApp.Task, line: 1},
+    %{op: :create_entity_type, entity: MyApp.Task, line: 1},
     %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: [], line: 2}
   ]
 

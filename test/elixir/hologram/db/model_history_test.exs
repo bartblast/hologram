@@ -28,7 +28,7 @@ defmodule Hologram.DB.ModelHistoryTest do
 
   describe "fetch_migrations/0" do
     test "returns the recorded migrations ordered by version" do
-      ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
+      ops = [%{op: :create_entity_type, entity: MyApp.Task, line: 4}]
       later = %{version: "20260813142237", ops: [], source: "later"}
       earlier = %{version: "20260813091522", ops: ops}
 
@@ -58,10 +58,10 @@ defmodule Hologram.DB.ModelHistoryTest do
     test "returns the ops of a compiled migration as it holds them, with a regex as a tuple" do
       module =
         compile_migration("20260813091522", """
-        rename_entity Hologram.Test.ModelHistoryGone.Old, Hologram.Test.ModelHistoryGone.New
-        delete_entity Hologram.Test.ModelHistoryGone.Archive
+        rename_entity_type Hologram.Test.ModelHistoryGone.Old, Hologram.Test.ModelHistoryGone.New
+        delete_entity_type Hologram.Test.ModelHistoryGone.Archive
 
-        modify_entity Hologram.Test.ModelHistoryGone.New do
+        update_entity_type Hologram.Test.ModelHistoryGone.New do
           rename_attribute :name, :title
           add_attribute :code, :string, optional: true, format: ~r/^[A-Z]+$/i
           add_attribute :due_on, :date, default: ~D[2026-08-13]

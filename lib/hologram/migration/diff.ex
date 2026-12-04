@@ -7,19 +7,6 @@ defmodule Hologram.Migration.Diff do
   alias Hologram.Reflection
 
   @doc """
-  Returns true if the user entity designation changes between the given models whatever the
-  questions are answered with. A designated type that disappeared as another one appeared can be a
-  rename, which the designation follows.
-  """
-  @spec designation_changes?(%{atom => any}, %{atom => any}) :: boolean
-  def designation_changes?(%{user_entity: user_entity}, %{user_entity: user_entity}), do: false
-
-  def designation_changes?(%{user_entity: from} = replayed, %{user_entity: to} = current) do
-    from == nil or to == nil or is_map_key(current.entities, from) or
-      is_map_key(replayed.entities, to)
-  end
-
-  @doc """
   Returns the migration plan from the replayed model term to the current one - :ops,
   the unambiguous changes, and :questions, the detected ambiguities whose resolution
   ops are withheld pending a human answer.
@@ -48,8 +35,8 @@ defmodule Hologram.Migration.Diff do
   {:most_common, target, link, name}, reading the place a suggested backfill moves the values to,
   :value, one the author writes, nil, and []. An :attributes, :relationships or :entities question
   carries :old_clients_get too, the same list by deleted member or type, without those that can't
-  take the option. A plan whose user designation moves, arrives or leaves has neither, since those
-  tabs reload then whatever the option says.
+  take the option. A plan that changes, adds or removes the user entity type has neither, since
+  those tabs reload then whatever the option says.
   """
   @spec diff(%{atom => any}, %{atom => any}) :: %{atom => any}
   def diff(replayed, current) do
@@ -57,12 +44,14 @@ defmodule Hologram.Migration.Diff do
     {member_ops, member_questions} = diff_members(replayed, current)
     {role_ops, role_questions} = diff_global_roles(replayed, current)
 
-    {designation_ops, designation_questions} = designation_plan(replayed, current)
+    {user_entity_type_ops, user_entity_type_questions} = user_entity_type_plan(replayed, current)
 
-    ops = entity_ops ++ member_ops ++ role_ops ++ designation_ops
-    questions = entity_questions ++ member_questions ++ role_questions ++ designation_questions
+    ops = entity_ops ++ member_ops ++ role_ops ++ user_entity_type_ops
 
-    if designation_changes?(replayed, current) do
+    questions =
+      entity_questions ++ member_questions ++ role_questions ++ user_entity_type_questions
+
+    if user_entity_type_changes?(replayed, current) do
       %{ops: ops, questions: questions}
     else
       %{
@@ -72,6 +61,20 @@ defmodule Hologram.Migration.Diff do
             delete_questions(ops, questions, replayed, current)
       }
     end
+  end
+
+  @doc """
+  Returns true if the user entity type changes between the given models whatever the questions are
+  answered with. One that disappeared as another type appeared can be a rename, which isn't such a
+  change.
+  """
+  @spec user_entity_type_changes?(%{atom => any}, %{atom => any}) :: boolean
+  def user_entity_type_changes?(%{user_entity: user_entity}, %{user_entity: user_entity}),
+    do: false
+
+  def user_entity_type_changes?(%{user_entity: from} = replayed, %{user_entity: to} = current) do
+    from == nil or to == nil or is_map_key(current.entities, from) or
+      is_map_key(replayed.entities, to)
   end
 
   defp add_role_opts(%{extends: []}), do: []
@@ -125,13 +128,13 @@ defmodule Hologram.Migration.Diff do
         do: name
   end
 
-  defp class_plan(add_ops, modify_ops, delete_ops, deleted, added, question_fun) do
+  defp class_plan(add_ops, update_ops, delete_ops, deleted, added, question_fun) do
     if deleted != [] and added != [] do
       question = question_fun.(add_ops ++ delete_ops)
 
-      {modify_ops, [question]}
+      {update_ops, [question]}
     else
-      {add_ops ++ modify_ops ++ delete_ops, []}
+      {add_ops ++ update_ops ++ delete_ops, []}
     end
   end
 
@@ -154,7 +157,7 @@ defmodule Hologram.Migration.Diff do
     member_ops = attribute_ops ++ relationship_ops ++ role_ops
 
     [
-      %{op: :create_entity, entity: entity_type}
+      %{op: :create_entity_type, entity: entity_type}
       | member_ops ++ key_ops(:add_unique, entity_type, entry.uniques)
     ]
   end
@@ -174,45 +177,7 @@ defmodule Hologram.Migration.Diff do
         }
   end
 
-  # Emitted last, so the designation lands after the ops creating the entity type it names.
-  #
-  # A designation ARRIVING is emitted: there is no store yet, so nothing is destroyed.
-  # Every departure from a designation already in place is withheld into a question -
-  # grants reference its rows whether the type survives the migration or is deleted by it,
-  # so resolving one means writing the line that empties the role grant store, which the
-  # generator never writes itself. Whether the type was deleted is therefore not asked.
-  #
-  # A rename is the one departure moving no row, and it never reaches here anyway - renames
-  # arrive as answers to questions. When the entity's disappearance is itself an entities
-  # question, the designation question rides alongside it, and answering that one with
-  # rename_entity retargets the designation while folding - which is why a designation op
-  # naming what the model already holds must fold as a no-op rather than an error.
-  defp designation_plan(replayed, current) do
-    cond do
-      replayed.user_entity == current.user_entity ->
-        {[], []}
-
-      replayed.user_entity == nil ->
-        {[%{op: :designate_user_entity, entity: current.user_entity}], []}
-
-      true ->
-        {[], [designation_question(replayed.user_entity, current.user_entity)]}
-    end
-  end
-
-  defp designation_question(from, to) do
-    %{
-      kind: :user_entity,
-      from: from,
-      to: to,
-      withheld_ops: [
-        %{op: :delete_role_grants},
-        %{op: :designate_user_entity, entity: to}
-      ]
-    }
-  end
-
-  defp attribute_modify_op(entity_type, old_by_name, {name, new_type, new_opts}) do
+  defp attribute_update_op(entity_type, old_by_name, {name, new_type, new_opts}) do
     case old_by_name[name] do
       nil ->
         []
@@ -223,7 +188,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :modify_attribute, entity: entity_type, name: name, changes: changes}]
+          [%{op: :update_attribute, entity: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -242,7 +207,7 @@ defmodule Hologram.Migration.Diff do
     delete_ops = Enum.map(deleted, &%{op: :delete_attribute, entity: entity_type, name: &1})
 
     old_by_name = Map.new(old_members, fn {name, type, opts} -> {name, {type, opts}} end)
-    modify_ops = Enum.flat_map(new_members, &attribute_modify_op(entity_type, old_by_name, &1))
+    update_ops = Enum.flat_map(new_members, &attribute_update_op(entity_type, old_by_name, &1))
 
     enum_plans = Enum.map(new_members, &enum_value_plan(entity_type, old_by_name, &1))
 
@@ -262,7 +227,7 @@ defmodule Hologram.Migration.Diff do
 
     class_plan =
       add_ops
-      |> class_plan(modify_ops, delete_ops, deleted, added, question_fun)
+      |> class_plan(update_ops, delete_ops, deleted, added, question_fun)
       |> withhold_unfilled(entity_type, new_members, old_members)
 
     merge_plans([class_plan | enum_plans])
@@ -273,7 +238,7 @@ defmodule Hologram.Migration.Diff do
     created = Enum.sort(Map.keys(current.entities) -- Map.keys(replayed.entities))
 
     create_ops = Enum.flat_map(created, &creation_ops(&1, current.entities[&1]))
-    delete_ops = Enum.map(deleted, &%{op: :delete_entity, entity: &1})
+    delete_ops = Enum.map(deleted, &%{op: :delete_entity_type, entity: &1})
 
     if deleted != [] and created != [] do
       question = %{
@@ -380,7 +345,7 @@ defmodule Hologram.Migration.Diff do
     delete_ops = Enum.map(deleted, &%{op: :delete_role, entity: entity_type, name: &1})
 
     old_by_name = Map.new(old_members)
-    modify_ops = Enum.flat_map(new_members, &entity_role_modify_op(entity_type, old_by_name, &1))
+    update_ops = Enum.flat_map(new_members, &entity_role_update_op(entity_type, old_by_name, &1))
 
     question_fun = fn withheld_ops ->
       %{
@@ -393,7 +358,7 @@ defmodule Hologram.Migration.Diff do
       }
     end
 
-    class_plan(add_ops, modify_ops, delete_ops, deleted, added, question_fun)
+    class_plan(add_ops, update_ops, delete_ops, deleted, added, question_fun)
   end
 
   defp diff_global_roles(replayed, current) do
@@ -409,10 +374,10 @@ defmodule Hologram.Migration.Diff do
     add_ops = Enum.map(added, &%{op: :add_role, role: &1, opts: add_role_opts(current.roles[&1])})
     delete_ops = Enum.map(deleted, &%{op: :delete_role, role: &1})
 
-    modify_ops =
+    update_ops =
       for module <- surviving, replayed.roles[module] != current.roles[module] do
         %{
-          op: :modify_role,
+          op: :update_role,
           role: module,
           changes: [extends: extends_delta(current.roles[module])]
         }
@@ -427,9 +392,9 @@ defmodule Hologram.Migration.Diff do
         withheld_ops: add_ops ++ delete_ops
       }
 
-      {modify_ops, [question]}
+      {update_ops, [question]}
     else
-      {add_ops ++ modify_ops ++ delete_ops, []}
+      {add_ops ++ update_ops ++ delete_ops, []}
     end
   end
 
@@ -461,7 +426,7 @@ defmodule Hologram.Migration.Diff do
     delete_ops = Enum.map(deleted, &%{op: :delete_relationship, entity: entity_type, name: &1})
 
     old_by_name = Map.new(old_members, fn {name, type, opts} -> {name, {type, opts}} end)
-    modify_ops = Enum.flat_map(new_members, &relationship_modify_op(entity_type, old_by_name, &1))
+    update_ops = Enum.flat_map(new_members, &relationship_update_op(entity_type, old_by_name, &1))
 
     question_fun = fn withheld_ops ->
       deleted_members = Enum.filter(old_members, &(elem(&1, 0) in deleted))
@@ -478,7 +443,7 @@ defmodule Hologram.Migration.Diff do
     end
 
     add_ops
-    |> class_plan(modify_ops, delete_ops, deleted, added, question_fun)
+    |> class_plan(update_ops, delete_ops, deleted, added, question_fun)
     |> withhold_unfilled(entity_type, new_members, old_members)
   end
 
@@ -603,7 +568,7 @@ defmodule Hologram.Migration.Diff do
     end
   end
 
-  defp entity_role_modify_op(entity_type, old_by_name, {name, new_opts}) do
+  defp entity_role_update_op(entity_type, old_by_name, {name, new_opts}) do
     case old_by_name[name] do
       nil ->
         []
@@ -614,7 +579,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :modify_role, entity: entity_type, name: name, changes: changes}]
+          [%{op: :update_role, entity: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -662,7 +627,7 @@ defmodule Hologram.Migration.Diff do
        when not is_list(type),
        do: type
 
-  defp extract_target(%{op: :modify_relationship, name: name}, new_entry, true) do
+  defp extract_target(%{op: :update_relationship, name: name}, new_entry, true) do
     {_name, type, _opts} = List.keyfind!(new_entry.relationships, name, 0)
 
     type
@@ -695,7 +660,7 @@ defmodule Hologram.Migration.Diff do
   defp frees_column?(%{op: op}) when op in [:delete_attribute, :delete_relationship], do: true
 
   # A to-one turning into a to-many leaves its column for a join table.
-  defp frees_column?(%{op: :modify_relationship, changes: changes}),
+  defp frees_column?(%{op: :update_relationship, changes: changes}),
     do: is_list(Keyword.get(changes, :type))
 
   defp frees_column?(_op), do: false
@@ -798,7 +763,7 @@ defmodule Hologram.Migration.Diff do
 
   # What old_clients_get can be on the delete, or [] when it isn't for it. Old tabs reload when the
   # user entity type goes, whatever the option says.
-  defp old_values(%{op: :delete_entity, entity: entity_type}, _questions, replayed, _current) do
+  defp old_values(%{op: :delete_entity_type, entity: entity_type}, _questions, replayed, _current) do
     if entity_type == replayed.user_entity, do: [], else: [[]]
   end
 
@@ -1103,7 +1068,7 @@ defmodule Hologram.Migration.Diff do
     fields in new_entry.uniques and names_any?(fields, deleted_names)
   end
 
-  defp relationship_modify_op(entity_type, old_by_name, {name, new_type, new_opts}) do
+  defp relationship_update_op(entity_type, old_by_name, {name, new_type, new_opts}) do
     case old_by_name[name] do
       nil ->
         []
@@ -1115,7 +1080,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :modify_relationship, entity: entity_type, name: name, changes: changes}]
+          [%{op: :update_relationship, entity: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -1205,14 +1170,14 @@ defmodule Hologram.Migration.Diff do
   # A member turning required with nothing to fill its nils: no default, or one that can't fill
   # them because the type changes in the same op. A to-many holds no nil, and one narrowing to a
   # to-one is refused whatever the answer, so it isn't asked about.
-  defp unfilled_tightening?(%{op: :modify_attribute} = op, members, _old_members) do
+  defp unfilled_tightening?(%{op: :update_attribute} = op, members, _old_members) do
     {_name, _type, opts} = List.keyfind!(members, op.name, 0)
 
     op.changes[:optional] == false and
       (is_nil(opts[:default]) or Keyword.has_key?(op.changes, :type))
   end
 
-  defp unfilled_tightening?(%{op: :modify_relationship} = op, members, old_members) do
+  defp unfilled_tightening?(%{op: :update_relationship} = op, members, old_members) do
     {_name, type, _opts} = List.keyfind!(members, op.name, 0)
     {_name, old_type, _opts} = List.keyfind!(old_members, op.name, 0)
 
@@ -1220,6 +1185,45 @@ defmodule Hologram.Migration.Diff do
   end
 
   defp unfilled_tightening?(_op, _members, _old_members), do: false
+
+  # Emitted last, so set_user_entity_type lands after the ops creating the entity type it names.
+  #
+  # A first user entity type is emitted: there is no store yet, so nothing is destroyed.
+  # Every departure from one already in place is withheld into a question -
+  # grants reference its rows whether the type survives the migration or is deleted by it,
+  # so resolving one means writing the line that empties the role grant store, which the
+  # generator never writes itself. Whether the type was deleted is therefore not asked.
+  #
+  # A rename is the one departure moving no row, and it never reaches here anyway - renames
+  # arrive as answers to questions. When the entity's disappearance is itself an entities
+  # question, the user entity type question rides alongside it, and answering the entities one
+  # with rename_entity_type retargets the user entity type while folding - which is why a
+  # set_user_entity_type op naming what the model already holds must fold as a no-op rather than
+  # an error.
+  defp user_entity_type_plan(replayed, current) do
+    cond do
+      replayed.user_entity == current.user_entity ->
+        {[], []}
+
+      replayed.user_entity == nil ->
+        {[%{op: :set_user_entity_type, entity: current.user_entity}], []}
+
+      true ->
+        {[], [user_entity_type_question(replayed.user_entity, current.user_entity)]}
+    end
+  end
+
+  defp user_entity_type_question(from, to) do
+    %{
+      kind: :user_entity,
+      from: from,
+      to: to,
+      withheld_ops: [
+        %{op: :delete_role_grants},
+        %{op: :set_user_entity_type, entity: to}
+      ]
+    }
+  end
 
   defp withhold_key_ops(%{kind: kind} = question, delete_ops, add_ops)
        when kind in [:attributes, :relationships] do

@@ -19,7 +19,7 @@ defmodule Hologram.Migration.Renderer do
   # these ops render by pairing the names the mapper derives before and after them.
   @rename_ops [
     :rename_attribute,
-    :rename_entity,
+    :rename_entity_type,
     :rename_enum_value,
     :rename_relationship,
     :rename_role
@@ -141,7 +141,7 @@ defmodule Hologram.Migration.Renderer do
 
   defp clear_member(term, _op, nil, _next_entry, _next_join_tables), do: term
 
-  defp clear_member(term, %{op: :delete_entity}, pre_entry, _next_entry, next_join_tables) do
+  defp clear_member(term, %{op: :delete_entity_type}, pre_entry, _next_entry, next_join_tables) do
     %{term | tables: Map.drop(term.tables, kept_join_tables(pre_entry, next_join_tables))}
   end
 
@@ -225,7 +225,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp computed?(%{op: kind, changes: changes})
-       when kind in [:modify_attribute, :modify_relationship] do
+       when kind in [:update_attribute, :update_relationship] do
     match?(%Value{}, changes[:backfill])
   end
 
@@ -235,7 +235,7 @@ defmodule Hologram.Migration.Renderer do
   # reach.
   defp deleted_later?(%{entity: entity, name: name, op: kind}, later_ops) do
     delete =
-      if kind in [:add_attribute, :modify_attribute],
+      if kind in [:add_attribute, :update_attribute],
         do: :delete_attribute,
         else: :delete_relationship
 
@@ -245,7 +245,7 @@ defmodule Hologram.Migration.Renderer do
   # A tightening's backfill, even a constant, fills the rows as the ops above it left them, so it
   # never merges with a type change of the same attribute in the op next to it.
   defp fills_apart?(%{op: kind, changes: changes})
-       when kind in [:modify_attribute, :modify_relationship] do
+       when kind in [:update_attribute, :update_relationship] do
     carries_backfill?(changes)
   end
 
@@ -253,7 +253,7 @@ defmodule Hologram.Migration.Renderer do
 
   # The type a to-one's id must exist in, nil for an attribute.
   defp fill_target(%{op: kind} = op, next_model)
-       when kind in [:add_relationship, :modify_relationship] do
+       when kind in [:add_relationship, :update_relationship] do
     {:relationship, {_name, target, _opts}} = Value.fill_member(op, next_model)
 
     target
@@ -274,7 +274,7 @@ defmodule Hologram.Migration.Renderer do
   defp filled_type(%{op: :add_attribute, type: type}, _next_model), do: type
 
   defp filled_type(%{op: kind}, _next_model)
-       when kind in [:add_relationship, :modify_relationship] do
+       when kind in [:add_relationship, :update_relationship] do
     :id
   end
 
@@ -286,12 +286,12 @@ defmodule Hologram.Migration.Renderer do
 
   defp member_column(entry, %{op: kind, name: name}) do
     source_kind =
-      if kind in [:add_attribute, :modify_attribute], do: :attribute, else: :relationship
+      if kind in [:add_attribute, :update_attribute], do: :attribute, else: :relationship
 
     Enum.find(entry.columns, &(&1.source == {source_kind, name}))
   end
 
-  defp entity_after(entity_type, %{op: :rename_entity, from: entity_type} = op), do: op.to
+  defp entity_after(entity_type, %{op: :rename_entity_type, from: entity_type} = op), do: op.to
 
   defp entity_after(entity_type, _op), do: entity_type
 
@@ -304,12 +304,12 @@ defmodule Hologram.Migration.Renderer do
   end
 
   # The value ops the grant store and the enum attributes take: a role rename moves a
-  # value of the grant store's role type, an entity rename moves one of its entity_type
+  # value of the grant store's role type, an entity type rename moves one of its entity_type
   # (the value IS the entity type module), and an enum value rename moves one of the
   # attribute's own type. Rows follow the label in every case. A grant's id is derived from
   # its labels, though, so the grants a rename relabels take the ids their new labels derive
   # right after it (grant_relabel_ops/5).
-  defp enum_value_ops(%{op: :rename_entity} = op, pre_mapping, post_mapping) do
+  defp enum_value_ops(%{op: :rename_entity_type} = op, pre_mapping, post_mapping) do
     from = Codec.encode(op.from, :enum)
     to = Codec.encode(op.to, :enum)
 
@@ -638,18 +638,19 @@ defmodule Hologram.Migration.Renderer do
   end
 
   # By table, since two modules can derive one name, as MyApp.TaskItem and MyApp.Task.Item do.
-  defp recreates_entity?(%{op: :create_entity, entity: entity}, ops) do
+  defp recreates_entity?(%{op: :create_entity_type, entity: entity}, ops) do
     table = Mapper.table_name(entity)
 
-    Enum.any?(ops, &(&1.op == :delete_entity and Mapper.table_name(&1.entity) == table))
+    Enum.any?(ops, &(&1.op == :delete_entity_type and Mapper.table_name(&1.entity) == table))
   end
 
   # The create above it is left to stand alone, which the mapper refuses on the shared table.
-  defp recreates_entity?(%{op: :delete_entity, entity: entity}, ops) do
+  defp recreates_entity?(%{op: :delete_entity_type, entity: entity}, ops) do
     table = Mapper.table_name(entity)
 
     Enum.any?(ops, fn op ->
-      op.op == :create_entity and op.entity != entity and Mapper.table_name(op.entity) == table
+      op.op == :create_entity_type and op.entity != entity and
+        Mapper.table_name(op.entity) == table
     end)
   end
 
@@ -660,7 +661,7 @@ defmodule Hologram.Migration.Renderer do
   # restating the add's type casts nothing, so it merges. The add is the one of the attribute as it
   # stands, the latest op above that adds or deletes it - an add deleted since fills nothing the
   # change meets.
-  defp retypes_filled_add?(%{op: :modify_attribute, changes: changes} = op, ops) do
+  defp retypes_filled_add?(%{op: :update_attribute, changes: changes} = op, ops) do
     Keyword.has_key?(changes, :type) and
       case Enum.find(ops, &adds_or_deletes?(&1, op.entity, op.name)) do
         %{op: :add_attribute} = add ->
@@ -731,7 +732,7 @@ defmodule Hologram.Migration.Renderer do
     end
   end
 
-  defp render_chunk([%{op: :modify_relationship} = first | _rest] = chunk, model) do
+  defp render_chunk([%{op: :update_relationship} = first | _rest] = chunk, model) do
     cond do
       # An op can state the target a relationship has, which retargets nothing. A backfill sits in
       # a chunk of its own, so it fills even when its op states one. A chunk of other changes can
@@ -764,7 +765,7 @@ defmodule Hologram.Migration.Renderer do
     end)
   end
 
-  defp render_chunk([%{op: :modify_attribute} = op] = chunk, model) do
+  defp render_chunk([%{op: :update_attribute} = op] = chunk, model) do
     if computed?(op),
       do: render_computed_tightening(op, model),
       else: render_plain_chunk(chunk, model)
@@ -833,7 +834,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp changes_type?(%{op: kind, changes: changes} = op, model, next_model)
-       when kind in [:modify_attribute, :modify_relationship] do
+       when kind in [:update_attribute, :update_relationship] do
     Keyword.has_key?(changes, :type) and
       member_type(model, op) != member_type(next_model, op)
   end
@@ -841,7 +842,7 @@ defmodule Hologram.Migration.Renderer do
   defp changes_type?(_op, _model, _next_model), do: false
 
   defp member_type(model, %{op: kind, entity: entity_type, name: name}) do
-    list_key = if kind == :modify_attribute, do: :attributes, else: :relationships
+    list_key = if kind == :update_attribute, do: :attributes, else: :relationships
 
     case List.keyfind(model.entities[entity_type][list_key], name, 0) do
       {^name, type, _opts} -> type
@@ -1143,7 +1144,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   # The op deletes rows, so it folds to nothing and the schema diff cannot see it - the
-  # physical form is added here instead. FIRST, because the designation change it
+  # physical form is added here instead. FIRST, because the user entity type change it
   # accompanies re-points the store's foreign keys, and the new keys validate against the
   # rows still standing: emptying the store after them is emptying it too late.
   defp prepend_grant_deletes(physical_ops, chunk) do
@@ -1175,7 +1176,7 @@ defmodule Hologram.Migration.Renderer do
     end
   end
 
-  defp retarget?(%{op: :modify_relationship} = op), do: Keyword.has_key?(op.changes, :type)
+  defp retarget?(%{op: :update_relationship} = op), do: Keyword.has_key?(op.changes, :type)
 
   defp retarget?(_op), do: false
 
@@ -1519,7 +1520,7 @@ defmodule Hologram.Migration.Renderer do
           do: join_table.name
 
     chunk
-    |> Enum.filter(&(&1.op in [:delete_attribute, :delete_entity, :delete_relationship]))
+    |> Enum.filter(&(&1.op in [:delete_attribute, :delete_entity_type, :delete_relationship]))
     |> Enum.reduce(term, fn op, acc ->
       clear_member(acc, op, pre_mapping[op.entity], next_mapping[op.entity], next_join_tables)
     end)
@@ -1572,7 +1573,7 @@ defmodule Hologram.Migration.Renderer do
 
   defp created_after(chunks, index) do
     for {_cut, chunk} <- Enum.drop(chunks, index + 1),
-        %{op: :create_entity, entity: entity} <- chunk,
+        %{op: :create_entity_type, entity: entity} <- chunk,
         do: entity
   end
 
@@ -1614,7 +1615,7 @@ defmodule Hologram.Migration.Renderer do
   # relationship still pointing at the type can't stand there wherever the ops around it move.
   defp validate_recreated_targets_free!(model, chunk, created_later) do
     recreated =
-      for %{op: :delete_entity, entity: entity} <- chunk, entity in created_later, do: entity
+      for %{op: :delete_entity_type, entity: entity} <- chunk, entity in created_later, do: entity
 
     inbound = if recreated == [], do: [], else: recreated_inbound(model, chunk, recreated)
 

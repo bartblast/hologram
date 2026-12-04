@@ -114,13 +114,13 @@ defmodule Hologram.Migration.Value do
   @words Map.keys(@word_arguments)
 
   # The ops a backfill rides, in their options or changes.
-  @backfill_ops [:add_attribute, :add_relationship, :modify_attribute, :modify_relationship]
+  @backfill_ops [:add_attribute, :add_relationship, :update_attribute, :update_relationship]
 
   # The deletes, whose only option is what old clients get.
-  @delete_ops [:delete_attribute, :delete_entity, :delete_relationship]
+  @delete_ops [:delete_attribute, :delete_entity_type, :delete_relationship]
 
   # The ops an old_clients_get rides, in their options or changes.
-  @old_clients_get_ops [:add_enum_value, :modify_attribute, :modify_relationship | @delete_ops]
+  @old_clients_get_ops [:add_enum_value, :update_attribute, :update_relationship | @delete_ops]
 
   # The query stages a query from an entity type is built with.
   @stages [:filter, :include, :one, :paginate, :skip, :sort, :take]
@@ -182,7 +182,7 @@ defmodule Hologram.Migration.Value do
   @spec fill_member(%{atom => any}, %{atom => any}) :: {:attribute | :relationship, tuple}
   def fill_member(%{entity: entity, name: name, op: op}, model) do
     {kind, list_key} =
-      if op in [:add_attribute, :delete_attribute, :modify_attribute],
+      if op in [:add_attribute, :delete_attribute, :update_attribute],
         do: {:attribute, :attributes},
         else: {:relationship, :relationships}
 
@@ -564,7 +564,7 @@ defmodule Hologram.Migration.Value do
     raise Hologram.CompileError,
       message:
         "#{kind} takes no old_clients_get: - it goes on delete_attribute, delete_relationship, " <>
-          "delete_entity, modify_attribute, modify_relationship and add_enum_value",
+          "delete_entity_type, update_attribute, update_relationship and add_enum_value",
       file: file,
       line: line
   end
@@ -637,7 +637,7 @@ defmodule Hologram.Migration.Value do
         kind: kind,
         line: op.line,
         member: op.name,
-        nulls_only: op.op in [:modify_attribute, :modify_relationship]
+        nulls_only: op.op in [:update_attribute, :update_relationship]
       },
       backfill,
       op,
@@ -1801,15 +1801,15 @@ defmodule Hologram.Migration.Value do
   end
 
   # The entity types the file has created by the end of the given op, under their names there.
-  defp track_created(%{op: :create_entity, entity: entity}, created) do
+  defp track_created(%{op: :create_entity_type, entity: entity}, created) do
     MapSet.put(created, entity)
   end
 
-  defp track_created(%{op: :delete_entity, entity: entity}, created) do
+  defp track_created(%{op: :delete_entity_type, entity: entity}, created) do
     MapSet.delete(created, entity)
   end
 
-  defp track_created(%{op: :rename_entity, from: from, to: to}, created) do
+  defp track_created(%{op: :rename_entity_type, from: from, to: to}, created) do
     if MapSet.member?(created, from) do
       created
       |> MapSet.delete(from)

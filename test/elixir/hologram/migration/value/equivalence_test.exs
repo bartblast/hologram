@@ -59,7 +59,7 @@ defmodule Hologram.Migration.Value.EquivalenceTest do
   ]
 
   @ops [
-         %{op: :create_entity, entity: MyApp.User, line: 1},
+         %{op: :create_entity_type, entity: MyApp.User, line: 1},
          %{
            op: :add_attribute,
            entity: MyApp.User,
@@ -68,7 +68,7 @@ defmodule Hologram.Migration.Value.EquivalenceTest do
            opts: [optional: true],
            line: 2
          },
-         %{op: :create_entity, entity: MyApp.Tag, line: 2}
+         %{op: :create_entity_type, entity: MyApp.Tag, line: 2}
        ] ++
          Enum.map(@tag_attributes, fn {name, {type, opts}} ->
            %{
@@ -89,7 +89,7 @@ defmodule Hologram.Migration.Value.EquivalenceTest do
              opts: [optional: true],
              line: 2
            },
-           %{op: :create_entity, entity: MyApp.Trip, line: 3}
+           %{op: :create_entity_type, entity: MyApp.Trip, line: 3}
          ] ++
          Enum.map(@attributes, fn {name, {type, opts}} ->
            %{

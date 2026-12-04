@@ -28,7 +28,7 @@ defmodule Hologram.Sync.Lens.ForDigestTest do
 
   # Records a migration as applied, and returns the digest of the model it produces.
   defp record_migration do
-    ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
+    ops = [%{op: :create_entity_type, entity: MyApp.Task, line: 4}]
     model = Model.fold(Model.empty(), ops)
 
     Migrator.record_applied(

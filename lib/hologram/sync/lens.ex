@@ -181,7 +181,7 @@ defmodule Hologram.Sync.Lens do
 
   @member_deletes [:delete_attribute, :delete_relationship]
 
-  @member_modifications [:modify_attribute, :modify_relationship]
+  @member_updates [:update_attribute, :update_relationship]
 
   @relationship_keys_kept [:backfill, :sort, :unique]
 
@@ -1347,14 +1347,20 @@ defmodule Hologram.Sync.Lens do
   defp changed(names), do: Map.reject(names, fn {name, old} -> name == old end)
 
   # The walk keeps the user entity type under its name at each step, beside the lens: a file
-  # renaming it can also designate it under its new name, which moves nothing (see
+  # renaming it can also set it again under its new name, which moves nothing (see
   # `Hologram.Migration.Diff`).
-  defp step(%{op: :rename_entity, from: from, to: to} = op, lens, user_entity, old_model, _models) do
+  defp step(
+         %{op: :rename_entity_type, from: from, to: to} = op,
+         lens,
+         user_entity,
+         old_model,
+         _models
+       ) do
     {apply_op(op, lens, old_model), if(user_entity == from, do: to, else: user_entity)}
   end
 
   defp step(
-         %{op: :designate_user_entity, entity: user_entity},
+         %{op: :set_user_entity_type, entity: user_entity},
          lens,
          user_entity,
          _old_model,
@@ -1363,8 +1369,14 @@ defmodule Hologram.Sync.Lens do
     {lens, user_entity}
   end
 
-  # The designation goes with the type it's on.
-  defp step(%{op: :delete_entity, entity: user_entity}, _lens, user_entity, _old_model, _models) do
+  # Deleting the user entity type leaves the app with none.
+  defp step(
+         %{op: :delete_entity_type, entity: user_entity},
+         _lens,
+         user_entity,
+         _old_model,
+         _models
+       ) do
     {:unservable, nil}
   end
 
@@ -1374,21 +1386,21 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp step(%{op: kind} = op, lens, user_entity, old_model, models)
-       when kind in @member_modifications do
-    {modify_member(lens, op, old_model, models), user_entity}
+       when kind in @member_updates do
+    {update_member(lens, op, old_model, models), user_entity}
   end
 
   defp step(op, lens, user_entity, old_model, _models) do
     {apply_op(op, lens, old_model), user_entity}
   end
 
-  defp apply_op(%{op: :create_entity, entity: entity_type}, lens, _old_model) do
+  defp apply_op(%{op: :create_entity_type, entity: entity_type}, lens, _old_model) do
     put_type(lens, entity_type, %{new_entry(entity_type) | old: @new})
   end
 
   # The tab never had a type added since. One it has goes by the op's option, whose only value is none
   # of the type's rows.
-  defp apply_op(%{op: :delete_entity, entity: entity_type} = op, lens, _old_model) do
+  defp apply_op(%{op: :delete_entity_type, entity: entity_type} = op, lens, _old_model) do
     case {old_type(lens, entity_type), Value.fetch_old_clients_get(op)} do
       {@new, _option} ->
         drop_type(lens, entity_type)
@@ -1402,7 +1414,7 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  defp apply_op(%{op: :rename_entity, from: from, to: to}, lens, _old_model) do
+  defp apply_op(%{op: :rename_entity_type, from: from, to: to}, lens, _old_model) do
     entry = type_entry(lens, from)
     types = Map.delete(lens.types, from)
 
@@ -1539,7 +1551,7 @@ defmodule Hologram.Sync.Lens do
 
   defp apply_op(%{op: op}, lens, _old_model) when op in [:add_unique, :delete_unique], do: lens
 
-  defp apply_op(%{op: :modify_role, changes: changes}, lens, _old_model) do
+  defp apply_op(%{op: :update_role, changes: changes}, lens, _old_model) do
     if Enum.all?(changes, fn {key, _value} -> key in @role_keys_kept end) do
       lens
     else
@@ -1547,8 +1559,8 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # A user designation that moves, arrives or leaves, the grants deleted with it, a draft op, and any
-  # op this doesn't know.
+  # A user entity type that changes, arrives or leaves, the grants deleted with it, a draft op, and
+  # any op this doesn't know.
   defp apply_op(_op, _lens, _old_model), do: :unservable
 
   # The tab goes without what it never had, and is given what the op says old clients get for a
@@ -1604,7 +1616,7 @@ defmodule Hologram.Sync.Lens do
     end)
   end
 
-  defp drop_retyped_enum(lens, %{op: :modify_attribute, changes: changes} = op) do
+  defp drop_retyped_enum(lens, %{op: :update_attribute, changes: changes} = op) do
     if Keyword.has_key?(changes, :type), do: drop_enum(lens, op.entity, op.name), else: lens
   end
 
@@ -1629,7 +1641,7 @@ defmodule Hologram.Sync.Lens do
     |> put_reordered(op)
   end
 
-  defp member_kind(%{op: op}) when op in [:delete_attribute, :modify_attribute], do: :attributes
+  defp member_kind(%{op: op}) when op in [:delete_attribute, :update_attribute], do: :attributes
 
   defp member_kind(_op), do: :relationships
 
@@ -1660,7 +1672,7 @@ defmodule Hologram.Sync.Lens do
 
   # A change of what the tab never had needs nothing. One turned from server-only is new since, as it's
   # only sent from then on.
-  defp modify_member(
+  defp update_member(
          lens,
          %{changes: changes, entity: entity_type, name: name} = op,
          old_model,
@@ -1673,7 +1685,7 @@ defmodule Hologram.Sync.Lens do
         :unservable
 
       never_had?(lens, old_model, entity_type, kind, name) ->
-        modify_new_member(lens, op)
+        update_new_member(lens, op)
 
       changes[:server_only] == true ->
         :unservable
@@ -1686,7 +1698,7 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  defp modify_new_member(lens, %{changes: changes} = op) do
+  defp update_new_member(lens, %{changes: changes} = op) do
     retyped = drop_retyped_enum(lens, op)
 
     if Keyword.has_key?(changes, :server_only),
@@ -1871,7 +1883,7 @@ defmodule Hologram.Sync.Lens do
   defp reshaped_fields(entry), do: Enum.map(entry.reshaped, fn {_kind, field} -> field end)
 
   # Whether the op changes what rows can hold in a member, so that the tab may need a stand-in.
-  defp reshapes?(%{op: kind, changes: changes}) when kind in @member_modifications,
+  defp reshapes?(%{op: kind, changes: changes}) when kind in @member_updates,
     do: Keyword.has_key?(changes, :type) or changes[:optional] == true
 
   defp reshapes?(_op), do: false
@@ -1981,7 +1993,7 @@ defmodule Hologram.Sync.Lens do
   end
 
   # The given stand-in for the member the op is on, with the labels of the attribute when it's one.
-  defp put_op_labels(stand_in, lens, op) when op.op in [:delete_attribute, :modify_attribute] do
+  defp put_op_labels(stand_in, lens, op) when op.op in [:delete_attribute, :update_attribute] do
     put_labels(stand_in, type_entry(lens, op.entity), op.name)
   end
 

@@ -27,7 +27,7 @@ defmodule Hologram.Migration.ConversionSettingsTest do
   defp prepare_change(from_type, to_type, value) do
     create =
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -38,10 +38,10 @@ defmodule Hologram.Migration.ConversionSettingsTest do
         }
       ])
 
-    modify =
+    update =
       migration("20260813142237", [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :value,
           changes: [type: to_type],
@@ -50,7 +50,7 @@ defmodule Hologram.Migration.ConversionSettingsTest do
       ])
 
     first_model = Model.fold(Model.empty(), create.ops)
-    full_model = Model.fold(first_model, modify.ops)
+    full_model = Model.fold(first_model, update.ops)
 
     :ok = run([create], first_model, @context)
 
@@ -62,7 +62,7 @@ defmodule Hologram.Migration.ConversionSettingsTest do
 
     {:ok, _result} = Connection.query(insert_statement, [value])
 
-    fn -> run([create, modify], full_model, @context) end
+    fn -> run([create, update], full_model, @context) end
   end
 
   defp migration(version, ops) do

@@ -1,17 +1,17 @@
 defmodule Hologram.Migration.GrantStoreTest do
   # What happens to the role grant store when the model underneath it changes. The store is the
-  # one table nothing declares - it is derived from the designation - so every move of that
-  # designation, and every rename of a name it records, rewrites a table full of rows nobody
+  # one table nothing declares - it is derived from the user entity type - so every change
+  # of that type, and every rename of a name it records, rewrites a table full of rows nobody
   # wrote a migration for.
   #
-  # Three changes, three different right answers. Moving the designation elsewhere empties
+  # Three changes, three different right answers. Changing the user entity type to another empties
   # the store, because a grant names a user row and those rows are not the user's any more.
-  # Removing the designation takes the store with it. RENAMING the designated type keeps
+  # Removing the user entity type takes the store with it. RENAMING the user entity type keeps
   # every grant, because nothing moved - the rows are the same rows under a new name, and
   # this is the case people actually hit.
   #
-  # The distinction is enforced before any of it runs: the model refuses a file that moves
-  # or removes the designation without saying `delete_role_grants()` out loud, and exempts
+  # The distinction is enforced before any of it runs: the model refuses a file that changes
+  # or removes the user entity type without saying `delete_role_grants()` out loud, and exempts
   # a rename for exactly the reason above. So the destructive cases are always authored,
   # never inferred - and the one that keeps data needs no ceremony.
   #
@@ -183,7 +183,7 @@ defmodule Hologram.Migration.GrantStoreTest do
     Enum.map(rows, fn [role] -> role end)
   end
 
-  # A grant naming a resource of the designated type - the only grant shape that HOLDS the
+  # A grant naming a resource of the user entity type - the only grant shape that HOLDS the
   # renamed table name, and so the only one a rename of that type has to carry.
   defp insert_scoped_grant(entity_type), do: insert_grant(entity_type, @user_id)
 
@@ -225,11 +225,11 @@ defmodule Hologram.Migration.GrantStoreTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :create_entity, entity: MyApp.Task, line: 4},
+        %{op: :create_entity_type, entity: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 4},
         %{op: :add_role, entity: MyApp.Task, name: :editor, opts: [], line: 5},
         %{op: :add_role, entity: MyApp.Task, name: :viewer, opts: [], line: 6},
-        %{op: :designate_user_entity, entity: MyApp.User, line: 7}
+        %{op: :set_user_entity_type, entity: MyApp.User, line: 7}
       ])
 
     first_model = Model.fold(Model.empty(), create.ops)
@@ -246,16 +246,16 @@ defmodule Hologram.Migration.GrantStoreTest do
   end
 
   describe "run/3" do
-    test "keeps every grant when the designated type is renamed", %{
+    test "keeps every grant when the user entity type is renamed", %{
       create: create,
       first_model: first_model,
       scratch: scratch
     } do
-      # No delete_role_grants, and none is demanded: the designation follows the rename,
+      # No delete_role_grants, and none is demanded: the user entity type follows the rename,
       # so the grants still name the very rows they always named.
       renamed =
         migration("20260813142237", [
-          %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 3}
+          %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Account, line: 3}
         ])
 
       full_model = Model.fold(first_model, renamed.ops)
@@ -291,7 +291,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # relabeled in place rather than through a rebuild.
       renamed =
         migration("20260813142237", [
-          %{op: :rename_entity, from: MyApp.User, to: MyApp.Video, line: 3}
+          %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Video, line: 3}
         ])
 
       full_model = Model.fold(first_model, renamed.ops)
@@ -497,7 +497,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       end)
     end
 
-    test "empties the store and re-points it when the designation moves", %{
+    test "empties the store and re-points it when the user entity type changes", %{
       create: create,
       first_model: first_model,
       scratch: scratch
@@ -505,8 +505,8 @@ defmodule Hologram.Migration.GrantStoreTest do
       moved =
         migration("20260813142237", [
           %{op: :delete_role_grants, line: 3},
-          %{op: :create_entity, entity: MyApp.Account, line: 4},
-          %{op: :designate_user_entity, entity: MyApp.Account, line: 5}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 4},
+          %{op: :set_user_entity_type, entity: MyApp.Account, line: 5}
         ])
 
       full_model = Model.fold(first_model, moved.ops)
@@ -522,7 +522,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       end)
     end
 
-    test "drops the store when the designation is removed", %{
+    test "drops the store when the user entity type is removed", %{
       create: create,
       first_model: first_model,
       scratch: scratch
@@ -530,7 +530,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       removed =
         migration("20260813142237", [
           %{op: :delete_role_grants, line: 3},
-          %{op: :designate_user_entity, entity: nil, line: 4}
+          %{op: :set_user_entity_type, entity: nil, line: 4}
         ])
 
       full_model = Model.fold(first_model, removed.ops)
@@ -544,7 +544,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       end)
     end
 
-    test "refuses to move the designation while grants still reference it", %{
+    test "refuses to change the user entity type while grants still reference it", %{
       create: create,
       first_model: first_model,
       scratch: scratch
@@ -553,12 +553,12 @@ defmodule Hologram.Migration.GrantStoreTest do
       # never inferred, because a reviewer reading the file would not see it.
       unsaid =
         migration("20260813142237", [
-          %{op: :create_entity, entity: MyApp.Account, line: 3},
-          %{op: :designate_user_entity, entity: MyApp.Account, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
+          %{op: :set_user_entity_type, entity: MyApp.Account, line: 4}
         ])
 
       expected_msg =
-        "the user entity designation moves from MyApp.User to MyApp.Account, and role " <>
+        "the user entity type changes from MyApp.User to MyApp.Account, and role " <>
           "grants reference MyApp.User rows - add `delete_role_grants()` above it, which " <>
           "empties the role grant store in the same migration"
 

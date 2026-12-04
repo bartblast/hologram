@@ -7,7 +7,7 @@ defmodule Hologram.Migration.HistoryTest do
   alias Hologram.Test.Fixtures.Entity.Module39
 
   @create [
-    %{op: :create_entity, entity: Module39},
+    %{op: :create_entity_type, entity: Module39},
     %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
   ]
 
@@ -84,7 +84,7 @@ defmodule Hologram.Migration.HistoryTest do
     test "returns with each op the model its chunk of the file leaves" do
       file = [
         @add_note,
-        %{op: :modify_attribute, entity: Module39, name: :note, changes: [default: "none"]},
+        %{op: :update_attribute, entity: Module39, name: :note, changes: [default: "none"]},
         @to_score
       ]
 
@@ -118,7 +118,7 @@ defmodule Hologram.Migration.HistoryTest do
 
     test "answers a digest as unknown when a name stood for another member at an earlier point" do
       create = [
-        %{op: :create_entity, entity: Module39},
+        %{op: :create_entity_type, entity: Module39},
         %{op: :add_attribute, entity: Module39, name: :left, type: :integer, opts: []},
         %{op: :add_attribute, entity: Module39, name: :right, type: :integer, opts: []}
       ]
@@ -149,7 +149,7 @@ defmodule Hologram.Migration.HistoryTest do
       ]
 
       create = [
-        %{op: :create_entity, entity: Module39},
+        %{op: :create_entity_type, entity: Module39},
         %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
       ]
 

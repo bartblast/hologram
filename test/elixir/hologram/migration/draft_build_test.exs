@@ -42,11 +42,11 @@ defmodule Hologram.Migration.DraftBuildTest do
     end
   end
 
-  test "refuses a draft whose resolve! line sits in an entity block, in any build but dev and test" do
+  test "refuses a draft whose resolve! line sits in an entity type block, in any build but dev and test" do
     Mix.env(:staging)
 
     body = """
-    modify_entity MyApp.Task do
+    update_entity_type MyApp.Task do
       resolve! :fill, attributes: [:title]
     end
     """
@@ -82,9 +82,9 @@ defmodule Hologram.Migration.DraftBuildTest do
   test "compiles a resolved migration in a prod build" do
     Mix.env(:prod)
 
-    module = compile_migration("20260813091522", "create_entity MyApp.Task")
+    module = compile_migration("20260813091522", "create_entity_type MyApp.Task")
 
-    assert [%{op: :create_entity}] = module.__hologram_migration__().ops
+    assert [%{op: :create_entity_type}] = module.__hologram_migration__().ops
   end
 
   test "refuses a draft compiled in a dev build in a prod build that reuses its beam" do

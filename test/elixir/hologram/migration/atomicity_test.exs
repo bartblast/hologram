@@ -87,7 +87,7 @@ defmodule Hologram.Migration.AtomicityTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -138,7 +138,7 @@ defmodule Hologram.Migration.AtomicityTest do
         migration("20260813142237", [
           %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :total, line: 3},
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [unique: true],
@@ -202,7 +202,7 @@ defmodule Hologram.Migration.AtomicityTest do
             line: 3
           },
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [optional: false],
@@ -263,7 +263,7 @@ defmodule Hologram.Migration.AtomicityTest do
             line: 3
           },
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [optional: false],

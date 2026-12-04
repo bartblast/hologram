@@ -1152,7 +1152,7 @@ defmodule Hologram.Migrator do
   defp describe_non_plain_reason(:sort_order), do: "a non-default sort order"
 
   # Everything the term carries, so the count can never come out empty while the terms
-  # differ. The designation names no module of its own - it is a fact about one - so it
+  # differ. The user entity type names no module of its own - it is a fact about one - so it
   # reads as itself rather than as the type it points at, which is covered on its own.
   defp differing_changes(replayed, current) do
     entity_names =
@@ -1169,16 +1169,16 @@ defmodule Hologram.Migrator do
       |> Enum.uniq()
       |> Enum.filter(&(replayed.roles[&1] != current.roles[&1]))
 
-    designation =
+    user_entity_type =
       if replayed.user_entity == current.user_entity,
         do: [],
-        else: ["the user entity designation"]
+        else: ["the user entity type"]
 
     entity_names
     |> Enum.concat(role_names)
     |> Enum.map(&inspect/1)
     |> Enum.sort()
-    |> Enum.concat(designation)
+    |> Enum.concat(user_entity_type)
   end
 
   # A column cast to text keeps its indexes - PostgreSQL rebuilds them over the raw text, which no

@@ -15,7 +15,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
   end
 
   @create [
-    %{op: :create_entity, entity: Module39},
+    %{op: :create_entity_type, entity: Module39},
     %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
   ]
 
@@ -42,7 +42,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
   test "keeps apart two digests sharing their latest point" do
     create = [
-      %{op: :create_entity, entity: Module39},
+      %{op: :create_entity_type, entity: Module39},
       %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []},
       %{op: :add_attribute, entity: Module39, name: :total, type: :integer, opts: []}
     ]

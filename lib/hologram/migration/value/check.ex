@@ -25,7 +25,7 @@ defmodule Hologram.Migration.Value.Check do
   Validates the backfills and the old_clients_gets of the given ops, one file's, against the model
   before them.
 
-  A `modify_attribute` or `modify_relationship` may carry one only while turning an optional member
+  An `update_attribute` or `update_relationship` may carry one only while turning an optional member
   required, with no type change. A to-many takes none, and a backfill is never nil. A computed one
   resolves against the model right before its op. A create one fills a to-one whose target stands
   there and isn't the op's own type, and gives the target's own fields and to-ones, with each
@@ -436,7 +436,7 @@ defmodule Hologram.Migration.Value.Check do
   # Where the unique keys the table had before the file, or at the first create backfill into it, go
   # as the given op renames or deletes their fields or their entity type, each as its entity type
   # and its fields sorted.
-  defp follow_keys(keys, %{op: :rename_entity, from: from, to: to}) do
+  defp follow_keys(keys, %{op: :rename_entity_type, from: from, to: to}) do
     MapSet.new(keys, fn
       {^from, fields} -> {to, fields}
       key -> key
@@ -459,7 +459,7 @@ defmodule Hologram.Migration.Value.Check do
     MapSet.reject(keys, fn {key_entity, fields} -> key_entity == entity and name in fields end)
   end
 
-  defp follow_keys(keys, %{op: :delete_entity, entity: entity}) do
+  defp follow_keys(keys, %{op: :delete_entity_type, entity: entity}) do
     MapSet.reject(keys, &match?({^entity, _fields}, &1))
   end
 
@@ -468,7 +468,8 @@ defmodule Hologram.Migration.Value.Check do
   defp follow_member(%{op: :delete_attribute, entity: entity, name: name}, {entity, name}),
     do: {:halt, nil}
 
-  defp follow_member(%{op: :delete_entity, entity: entity}, {entity, _name}), do: {:halt, nil}
+  defp follow_member(%{op: :delete_entity_type, entity: entity}, {entity, _name}),
+    do: {:halt, nil}
 
   defp follow_member(
          %{op: :rename_attribute, entity: entity, from: name, to: to},
@@ -476,7 +477,7 @@ defmodule Hologram.Migration.Value.Check do
        ),
        do: {:cont, {entity, to}}
 
-  defp follow_member(%{op: :rename_entity, from: entity, to: to}, {entity, name}),
+  defp follow_member(%{op: :rename_entity_type, from: entity, to: to}, {entity, name}),
     do: {:cont, {to, name}}
 
   defp follow_member(_op, member), do: {:cont, member}
@@ -576,7 +577,7 @@ defmodule Hologram.Migration.Value.Check do
   end
 
   defp member(%{entity: entity, name: name, op: op}, model) do
-    list_key = if op == :modify_attribute, do: :attributes, else: :relationships
+    list_key = if op == :update_attribute, do: :attributes, else: :relationships
 
     List.keyfind(model.entities[entity][list_key], name, 0)
   end
@@ -593,7 +594,7 @@ defmodule Hologram.Migration.Value.Check do
       {:ok, %Value{term: {:create, _pairs}}} ->
         Map.put(op, :created_max_bytes, created_max_bytes(op, bounds))
 
-      {:ok, %Value{}} when op.op in [:add_attribute, :modify_attribute] ->
+      {:ok, %Value{}} when op.op in [:add_attribute, :update_attribute] ->
         Map.put(op, :max_bytes, max_bytes(op, bounds))
 
       _constant_or_none ->
@@ -873,7 +874,7 @@ defmodule Hologram.Migration.Value.Check do
   # A default fills rows when a column turns required, so one its type can't hold would crash there,
   # possibly files later. Asked only of an op stating a type or a default.
   defp validate_default!(%{op: kind} = op, next_model, bounds)
-       when kind in [:add_attribute, :modify_attribute] do
+       when kind in [:add_attribute, :update_attribute] do
     stated = if kind == :add_attribute, do: op.opts, else: op.changes
 
     if Keyword.has_key?(stated, :type) or Keyword.has_key?(stated, :default) do
@@ -961,7 +962,7 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
-  defp validate_old_value!(value, %{op: :delete_entity} = op, _model, _next_model) do
+  defp validate_old_value!(value, %{op: :delete_entity_type} = op, _model, _next_model) do
     validate_none!(value, op, "entity type")
   end
 
@@ -1061,7 +1062,7 @@ defmodule Hologram.Migration.Value.Check do
   end
 
   defp validate_tightening!(%{op: kind, changes: changes} = op, model, next_model)
-       when kind in [:modify_attribute, :modify_relationship] do
+       when kind in [:update_attribute, :update_relationship] do
     # An op can state the type the member has.
     if Keyword.has_key?(changes, :type) and member_type(op, model) != member_type(op, next_model) do
       refuse!(

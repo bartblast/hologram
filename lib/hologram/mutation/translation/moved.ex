@@ -25,7 +25,7 @@ defmodule Hologram.Mutation.Translation.Moved do
   alias Hologram.Mutation.Translation.BatchRows
   alias Hologram.Mutation.Translation.Fill
 
-  @fill_ops [:add_attribute, :add_relationship, :modify_attribute, :modify_relationship]
+  @fill_ops [:add_attribute, :add_relationship, :update_attribute, :update_relationship]
 
   # Where the value of a deleted member lives: the to-ones to go through from its row, each with the type
   # it's on, and the field of the row they lead to, as the model right after the delete names them.
@@ -396,13 +396,13 @@ defmodule Hologram.Mutation.Translation.Moved do
       earlier = name_before(member, op)
 
       if type(pre_model, earlier) == nil or
-           (modifies?(op, member) and type(pre_model, earlier) != type(post_model, member)),
+           (updates?(op, member) and type(pre_model, earlier) != type(post_model, member)),
          do: {:halt, {member, since}},
          else: {:cont, {earlier, [step | since]}}
     end)
   end
 
-  defp name_before({type, kind, name}, %{op: :rename_entity, to: type} = op),
+  defp name_before({type, kind, name}, %{op: :rename_entity_type, to: type} = op),
     do: {op.from, kind, name}
 
   defp name_before(
@@ -419,21 +419,24 @@ defmodule Hologram.Mutation.Translation.Moved do
 
   defp name_before(member, _op), do: member
 
-  defp modifies?(%{op: :modify_attribute, entity: type, name: name}, {type, :attribute, name}),
+  defp updates?(%{op: :update_attribute, entity: type, name: name}, {type, :attribute, name}),
     do: true
 
-  defp modifies?(
-         %{op: :modify_relationship, entity: type, name: name},
+  defp updates?(
+         %{op: :update_relationship, entity: type, name: name},
          {type, :relationship, name}
        ),
        do: true
 
-  defp modifies?(_op, _member), do: false
+  defp updates?(_op, _member), do: false
 
   # The member as the op leaves it, or nil when it deletes it or changes its type.
   @spec follow(member, History.step()) :: member | nil
-  defp follow({type, _kind, _name}, {%{op: :delete_entity, entity: type}, _pre, _post, _chunk}),
-    do: nil
+  defp follow(
+         {type, _kind, _name},
+         {%{op: :delete_entity_type, entity: type}, _pre, _post, _chunk}
+       ),
+       do: nil
 
   defp follow(
          {type, :attribute, name},
@@ -447,8 +450,11 @@ defmodule Hologram.Mutation.Translation.Moved do
        ),
        do: nil
 
-  defp follow({type, kind, name}, {%{op: :rename_entity, from: type} = op, _pre, _post, _chunk}),
-    do: {op.to, kind, name}
+  defp follow(
+         {type, kind, name},
+         {%{op: :rename_entity_type, from: type} = op, _pre, _post, _chunk}
+       ),
+       do: {op.to, kind, name}
 
   defp follow(
          {type, :attribute, name},
@@ -463,7 +469,7 @@ defmodule Hologram.Mutation.Translation.Moved do
        do: {type, :relationship, op.to}
 
   defp follow(member, {op, pre_model, post_model, _chunk_model}) do
-    if not modifies?(op, member) or type(pre_model, member) == type(post_model, member),
+    if not updates?(op, member) or type(pre_model, member) == type(post_model, member),
       do: member
   end
 
@@ -551,7 +557,7 @@ defmodule Hologram.Mutation.Translation.Moved do
     end
   end
 
-  defp filled_member(%{op: kind} = op) when kind in [:add_attribute, :modify_attribute],
+  defp filled_member(%{op: kind} = op) when kind in [:add_attribute, :update_attribute],
     do: {op.entity, :attribute, op.name}
 
   defp filled_member(op), do: {op.entity, :relationship, op.name}

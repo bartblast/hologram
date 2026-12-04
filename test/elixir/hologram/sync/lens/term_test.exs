@@ -166,7 +166,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     end
 
     test "names a renamed entity type" do
-      ops = [%{op: :rename_entity, from: @card, to: Task}]
+      ops = [%{op: :rename_entity_type, from: @card, to: Task}]
 
       assert old!(Task, ops) == %Query{entity: @card, sort: [id: :asc]}
     end
@@ -303,7 +303,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     test "names an include with everything in its own term" do
       query = include(Task, project.tasks)
 
-      ops = [@rename_project, %{op: :rename_entity, from: @board, to: Project}]
+      ops = [@rename_project, %{op: :rename_entity_type, from: @board, to: Project}]
 
       assert old!(query, ops).include == %{
                board: %Query{
@@ -347,8 +347,8 @@ defmodule Hologram.Sync.Lens.TermTest do
         |> take(10)
 
       ops = [
-        %{op: :rename_entity, from: @board, to: Project},
-        %{op: :rename_entity, from: @card, to: Task},
+        %{op: :rename_entity_type, from: @board, to: Project},
+        %{op: :rename_entity_type, from: @card, to: Task},
         @rename_label_text,
         @rename_labels,
         @rename_position,
@@ -380,7 +380,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
   describe "to_old/2 - names new since" do
     test "refuses an entity type" do
-      ops = [%{op: :create_entity, entity: Label}]
+      ops = [%{op: :create_entity_type, entity: Label}]
 
       assert refused?(Label, ops)
       refute refused?(Task, ops)
@@ -415,7 +415,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     test "refuses an inverse of a relationship or of an entity type" do
       for op <- [
             %{op: :add_relationship, entity: Task, name: :project, type: Project, opts: []},
-            %{op: :create_entity, entity: Task}
+            %{op: :create_entity_type, entity: Task}
           ] do
         assert refused?(include(Project, tasks), [op])
         assert refused?(filter(Project, any(tasks)), [op])
@@ -432,7 +432,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     end
 
     test "refuses a derived field holding rows of an entity type new since" do
-      ops = [%{op: :create_entity, entity: Task}]
+      ops = [%{op: :create_entity_type, entity: Task}]
 
       assert refused?(include(Project, done_tasks), ops)
       assert refused?(filter(Project, any(done_tasks)), ops)
@@ -684,8 +684,8 @@ defmodule Hologram.Sync.Lens.TermTest do
   end
 
   describe "to_old/2 - derived fields and members given to the tab" do
-    @modify_notes %{
-      op: :modify_attribute,
+    @update_notes %{
+      op: :update_attribute,
       entity: Task,
       name: :notes,
       line: 1,
@@ -712,7 +712,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     # The tab has "none" where the current rows have nil.
     test "refuses a derived field computed from a field the tab has another value for" do
-      lens = task_lens!([{:notes, :string, []}], [@modify_notes])
+      lens = task_lens!([{:notes, :string, []}], [@update_notes])
 
       for query <- [
             filter(Task, noted? == true),
@@ -728,7 +728,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     test "refuses one computed from a retyped field, whatever the tab's value is computed from" do
       for value <- [1, %Value{term: {:name, [:position]}}] do
-        op = %{@modify_notes | changes: [old_clients_get: value, type: :string]}
+        op = %{@update_notes | changes: [old_clients_get: value, type: :string]}
         lens = task_lens!([{:notes, :integer, []}, {:position, :integer, []}], [op])
         query = filter(Task, noted? == true)
 
@@ -738,7 +738,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     test "refuses one following a to-one the tab has another row for, from either side" do
       op = %{
-        op: :modify_relationship,
+        op: :update_relationship,
         entity: Task,
         name: :project,
         line: 1,
@@ -755,7 +755,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     test "refuses one following a to-many that was a to-one for the tab, from either side" do
       op = %{
-        op: :modify_relationship,
+        op: :update_relationship,
         entity: Task,
         name: :labels,
         line: 1,
@@ -774,7 +774,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     end
 
     test "names a derived field computed only from fields the tab gets as they are" do
-      lens = task_lens!([{:notes, :string, []}, {:title, :string, []}], [@modify_notes])
+      lens = task_lens!([{:notes, :string, []}, {:title, :string, []}], [@update_notes])
 
       for query <- [
             filter(Task, heading == "a!"),
@@ -809,7 +809,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
   describe "to_old/2 - role grants" do
     test "names a renamed entity type, alone and in a list" do
-      ops = [%{op: :rename_entity, from: @card, to: Module39}]
+      ops = [%{op: :rename_entity_type, from: @card, to: Module39}]
 
       assert old!(filter(RoleGrant, entity_type == Module39), ops).filter ==
                [{:entity_type, :==, @card}]
@@ -850,7 +850,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     test "refuses a role an entity type has had added since, though others had it" do
       for op <- [
-            %{op: :create_entity, entity: Module11},
+            %{op: :create_entity_type, entity: Module11},
             %{op: :add_role, entity: Module11, name: :owner, opts: []}
           ] do
         assert refused?(filter(RoleGrant, role == :owner), [op])
@@ -871,7 +871,7 @@ defmodule Hologram.Sync.Lens.TermTest do
             do: %{op: :add_role, entity: owner, name: :maintainer, opts: []}
 
       assert refused?(filter(RoleGrant, entity_type == Module39), [
-               %{op: :create_entity, entity: Module39}
+               %{op: :create_entity_type, entity: Module39}
              ])
 
       assert refused?(filter(RoleGrant, role == :maintainer), added)
@@ -910,17 +910,17 @@ defmodule Hologram.Sync.Lens.TermTest do
     test "refuses a query ordered by an entity type a rename has moved among the others" do
       query = sort(RoleGrant, entity_type)
 
-      assert refused?(query, [%{op: :rename_entity, from: AAA, to: Module39}])
+      assert refused?(query, [%{op: :rename_entity_type, from: AAA, to: Module39}])
 
       refute refused?(query, [
                %{
-                 op: :rename_entity,
+                 op: :rename_entity_type,
                  from: Hologram.Test.Fixtures.Entity.Module39Old,
                  to: Module39
                }
              ])
 
-      refute refused?(query, [%{op: :create_entity, entity: Module39}])
+      refute refused?(query, [%{op: :create_entity_type, entity: Module39}])
     end
   end
 
@@ -1040,7 +1040,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     test "leaves out the grants of an entity type and of a role new since" do
       ops = [
-        %{op: :create_entity, entity: Module39},
+        %{op: :create_entity_type, entity: Module39},
         %{op: :add_role, entity: Module12, name: :viewer, opts: []},
         %{op: :add_role, role: GlobalRole, opts: []}
       ]

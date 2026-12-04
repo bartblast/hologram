@@ -202,8 +202,8 @@ defmodule Hologram.DB.IndexBuilderTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :create_entity, entity: MyApp.Task, line: 4},
+        %{op: :create_entity_type, entity: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 4},
         %{
           op: :add_relationship,
           entity: MyApp.Task,
@@ -1015,7 +1015,7 @@ defmodule Hologram.DB.IndexBuilderTest do
       to_float =
         migration("20260815091522", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [type: :float],
@@ -1026,7 +1026,7 @@ defmodule Hologram.DB.IndexBuilderTest do
       to_string =
         migration("20260816091522", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [type: :string],

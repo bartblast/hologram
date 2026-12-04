@@ -584,7 +584,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  defp declared_default(%{op: :modify_attribute} = op, pre_model, post_model, chunk_model) do
+  defp declared_default(%{op: :update_attribute} = op, pre_model, post_model, chunk_model) do
     {_name, from_type, from_opts} = member(pre_model, op.entity, :attribute, op.name)
     {_name, to_type, _to_opts} = declared = member(post_model, op.entity, :attribute, op.name)
 
@@ -1200,7 +1200,7 @@ defmodule Hologram.Mutation.Translation.Fill do
           %{op: kind, entity: ^type, attribute: ^member} when kind in @label_ops ->
             {[{step, {type, member}}], {type, member}}
 
-          %{op: :modify_attribute, entity: ^type, name: ^member} ->
+          %{op: :update_attribute, entity: ^type, name: ^member} ->
             {[{step, {type, member}}], {type, member}}
 
           _other ->
@@ -1367,8 +1367,8 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp forward_type(context, entity_type) do
     found =
       Enum.reduce_while(context.later, entity_type, fn
-        {%{op: :rename_entity, from: type, to: to}, _pre, _post, _chunk}, type -> {:cont, to}
-        {%{op: :delete_entity, entity: type}, _pre, _post, _chunk}, type -> {:halt, :error}
+        {%{op: :rename_entity_type, from: type, to: to}, _pre, _post, _chunk}, type -> {:cont, to}
+        {%{op: :delete_entity_type, entity: type}, _pre, _post, _chunk}, type -> {:halt, :error}
         _step, type -> {:cont, type}
       end)
 
@@ -1377,10 +1377,10 @@ defmodule Hologram.Mutation.Translation.Fill do
       else: :error
   end
 
-  defp forward_op(%{op: :rename_entity, from: type, to: to}, type, _kind, member),
+  defp forward_op(%{op: :rename_entity_type, from: type, to: to}, type, _kind, member),
     do: {to, member}
 
-  defp forward_op(%{op: :delete_entity, entity: type}, type, _kind, _member), do: :gone
+  defp forward_op(%{op: :delete_entity_type, entity: type}, type, _kind, _member), do: :gone
 
   defp forward_op(
          %{op: :rename_attribute, entity: type, from: member, to: to},

@@ -343,7 +343,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   """
   @spec rewrite(t, %{atom => any}, module, models) :: {:ok, t} | :unservable
   # It goes with its type.
-  def rewrite(stand_in, %{op: :delete_entity, entity: entity_type}, entity_type, _models),
+  def rewrite(stand_in, %{op: :delete_entity_type, entity: entity_type}, entity_type, _models),
     do: {:ok, stand_in}
 
   # The links go first, so that what the op puts in a field's place, spelled as of the op, isn't
@@ -427,7 +427,7 @@ defmodule Hologram.Sync.Lens.StandIn do
     stand_in
     |> related()
     |> Enum.any?(fn {:related, link, related_type, reads} ->
-      (op.op == :delete_entity and op.entity == related_type) or
+      (op.op == :delete_entity_type and op.entity == related_type) or
         changes_link?(op, link_member(link, entity_type), models) or
         Enum.any?(reads, fn {_key, read} -> breaks_link?(read, op, related_type, models) end)
     end)
@@ -538,11 +538,11 @@ defmodule Hologram.Sync.Lens.StandIn do
        when kind in [:add_enum_value, :delete_enum_value, :rename_enum_value],
        do: {:field, op.attribute}
 
-  defp changed_leaf(%{op: kind} = op, _model) when kind in [:delete_attribute, :modify_attribute],
+  defp changed_leaf(%{op: kind} = op, _model) when kind in [:delete_attribute, :update_attribute],
     do: {:field, op.name}
 
   defp changed_leaf(%{op: kind} = op, model)
-       when kind in [:delete_relationship, :modify_relationship],
+       when kind in [:delete_relationship, :update_relationship],
        do: to_one_leaf(model, op.entity, op.name)
 
   defp changed_leaf(%{op: :rename_attribute} = op, _model), do: {:field, op.from}
@@ -557,7 +557,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp changes_link?(%{op: :delete_relationship} = op, member, _models),
     do: member == {op.entity, op.name}
 
-  defp changes_link?(%{op: :modify_relationship} = op, member, {model, next_model}) do
+  defp changes_link?(%{op: :update_relationship} = op, member, {model, next_model}) do
     if member == {op.entity, op.name} do
       {_name, type, opts} = relationship(model, op.entity, op.name)
       {_next_name, next_type, next_opts} = relationship(next_model, op.entity, op.name)
@@ -1049,7 +1049,7 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp rename_relationship(name, _op, _entity_type), do: name
 
-  defp rename_type(type, %{op: :rename_entity, from: type} = op), do: op.to
+  defp rename_type(type, %{op: :rename_entity_type, from: type} = op), do: op.to
 
   defp rename_type(type, _op), do: type
 

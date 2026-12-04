@@ -166,7 +166,7 @@ defmodule Hologram.Entity.Model do
 
   :user_entity is the entity type module designated as the app's user (nil when none is
   designated) - a declared fact like any other, carried in the term so a replayed history
-  states the designation as it stood at that point rather than as the current modules
+  states the user entity type as it stood at that point rather than as the current modules
   spell it.
 
   A job type's actor points at the designated user entity type among the given ones, and a job
@@ -286,7 +286,7 @@ defmodule Hologram.Entity.Model do
   Returns the neutral value of the given option - the value whose meaning equals the
   option's absence: false for flag options, nil for value options.
 
-  The removal spelling of the migration modify ops: a change setting an option to its
+  The removal spelling of the migration update ops: a change setting an option to its
   neutral value removes it from the term.
   """
   @spec neutral_value(atom) :: false | nil
@@ -352,13 +352,13 @@ defmodule Hologram.Entity.Model do
   draft op, which has no meaning to replay.
 
   The given ops are also checked as one migration file: a relationship left pointing at a
-  deleted entity type, a designation change that leaves the role grants behind, and a
+  deleted entity type, a user entity type change that leaves the role grants behind, and a
   required attribute or to-one relationship added without a value for its rows to an entity
   type the ops did not create before it, or created rows of since. `validate_filled_adds: false` skips that last check, for a caller
   folding a file piece by piece after folding it whole - a piece cannot tell an entity type
   an earlier piece created from one that predates the file. The other two hold for each
-  piece on its own: a piece is applied on its own, and one that deletes a target or moves
-  the designation without its cleanup would apply in the wrong order.
+  piece on its own: a piece is applied on its own, and one that deletes a target or changes
+  the user entity type without its cleanup would apply in the wrong order.
   """
   @spec fold(%{atom => any}, list(%{atom => any}), keyword) :: %{atom => any}
   def fold(model, ops, opts \\ []) do
@@ -369,7 +369,7 @@ defmodule Hologram.Entity.Model do
         {created_target(op, next_model), next_model}
       end)
 
-    deleted_types = for %{op: :delete_entity, entity: entity_type} <- ops, do: entity_type
+    deleted_types = for %{op: :delete_entity_type, entity: entity_type} <- ops, do: entity_type
 
     validate_deleted_targets!(folded, deleted_types)
 
@@ -454,7 +454,7 @@ defmodule Hologram.Entity.Model do
     put_in(model, [:entities, op.entity, :uniques], Enum.sort([op.fields | entry.uniques]))
   end
 
-  defp apply_op(%{op: :create_entity} = op, model) do
+  defp apply_op(%{op: :create_entity_type} = op, model) do
     validate_absent!(model, op.entity)
 
     entry = %{attributes: [], relationships: [], roles: [], uniques: []}
@@ -470,7 +470,7 @@ defmodule Hologram.Entity.Model do
     deleted
   end
 
-  defp apply_op(%{op: :delete_entity} = op, model) do
+  defp apply_op(%{op: :delete_entity_type} = op, model) do
     fetch_entity!(model, op.entity)
 
     entities = Map.delete(model.entities, op.entity)
@@ -553,63 +553,6 @@ defmodule Hologram.Entity.Model do
   # declares nothing. It rides the history so the file states the deletion it performs.
   defp apply_op(%{op: :delete_role_grants}, model), do: model
 
-  defp apply_op(%{op: :designate_user_entity, entity: nil}, model) do
-    %{model | user_entity: nil}
-  end
-
-  # Designating the type already designated is a plain re-set rather than an error: a
-  # question resolved as a rename retargets the designation while folding, which can make
-  # the file's own designation op redundant by the time it applies - refusing there would
-  # refuse a file the generator wrote.
-  defp apply_op(%{op: :designate_user_entity} = op, model) do
-    fetch_entity!(model, op.entity)
-
-    %{model | user_entity: op.entity}
-  end
-
-  defp apply_op(%{op: :modify_attribute} = op, model) do
-    update_member(
-      model,
-      op.entity,
-      :attributes,
-      "attribute",
-      op.name,
-      &modify_attribute_member(&1, op)
-    )
-  end
-
-  defp apply_op(%{op: :modify_relationship} = op, model) do
-    update_member(model, op.entity, :relationships, "relationship", op.name, fn
-      {name, type, opts} ->
-        new_type = Keyword.get(op.changes, :type, type)
-        new_opts = Keyword.merge(opts, Keyword.delete(op.changes, :type))
-        member = {name, new_type, normalize_opts(new_opts)}
-
-        validate_unique_relationship!(member, op.entity)
-        validate_key_relationship!(model, op.entity, member)
-
-        member
-    end)
-  end
-
-  defp apply_op(%{op: :modify_role, entity: _entity} = op, model) do
-    update_member(model, op.entity, :roles, "role", op.name, fn {name, opts} ->
-      {name, normalize_opts(Keyword.merge(opts, op.changes))}
-    end)
-  end
-
-  defp apply_op(%{op: :modify_role, role: _role} = op, model) do
-    entry = fetch_role!(model, op.role)
-
-    extends =
-      op.changes
-      |> Keyword.get(:extends, entry.extends)
-      |> List.wrap()
-      |> Enum.sort()
-
-    put_in(model, [:roles, op.role], %{entry | extends: extends})
-  end
-
   defp apply_op(%{op: :rename_attribute} = op, model) do
     renamed = rename_member(model, op.entity, :attributes, "attribute", op.from, op.to)
 
@@ -619,7 +562,7 @@ defmodule Hologram.Entity.Model do
     rename_key_field(renamed, op.entity, op.from, op.to)
   end
 
-  defp apply_op(%{op: :rename_entity} = op, model) do
+  defp apply_op(%{op: :rename_entity_type} = op, model) do
     entry = fetch_entity!(model, op.from)
     validate_absent!(model, op.to)
 
@@ -694,6 +637,63 @@ defmodule Hologram.Entity.Model do
           "a draft migration is resolved by hand before it can be replayed"
   end
 
+  defp apply_op(%{op: :set_user_entity_type, entity: nil}, model) do
+    %{model | user_entity: nil}
+  end
+
+  # Setting the user entity type to the one already set is a plain re-set rather than an error: a
+  # question resolved as a rename retargets the user entity type while folding, which can make
+  # the file's own set_user_entity_type op redundant by the time it applies - refusing there would
+  # refuse a file the generator wrote.
+  defp apply_op(%{op: :set_user_entity_type} = op, model) do
+    fetch_entity!(model, op.entity)
+
+    %{model | user_entity: op.entity}
+  end
+
+  defp apply_op(%{op: :update_attribute} = op, model) do
+    update_member(
+      model,
+      op.entity,
+      :attributes,
+      "attribute",
+      op.name,
+      &update_attribute_member(&1, op)
+    )
+  end
+
+  defp apply_op(%{op: :update_relationship} = op, model) do
+    update_member(model, op.entity, :relationships, "relationship", op.name, fn
+      {name, type, opts} ->
+        new_type = Keyword.get(op.changes, :type, type)
+        new_opts = Keyword.merge(opts, Keyword.delete(op.changes, :type))
+        member = {name, new_type, normalize_opts(new_opts)}
+
+        validate_unique_relationship!(member, op.entity)
+        validate_key_relationship!(model, op.entity, member)
+
+        member
+    end)
+  end
+
+  defp apply_op(%{op: :update_role, entity: _entity} = op, model) do
+    update_member(model, op.entity, :roles, "role", op.name, fn {name, opts} ->
+      {name, normalize_opts(Keyword.merge(opts, op.changes))}
+    end)
+  end
+
+  defp apply_op(%{op: :update_role, role: _role} = op, model) do
+    entry = fetch_role!(model, op.role)
+
+    extends =
+      op.changes
+      |> Keyword.get(:extends, entry.extends)
+      |> List.wrap()
+      |> Enum.sort()
+
+    put_in(model, [:roles, op.role], %{entry | extends: extends})
+  end
+
   defp add_member(model, entity_type, list_key, kind, member) do
     name = elem(member, 0)
     members = members!(model, entity_type, list_key)
@@ -766,7 +766,8 @@ defmodule Hologram.Entity.Model do
 
       :error ->
         raise Hologram.CompileError,
-          message: "no such entity #{inspect(entity_type)} at this point in migration history"
+          message:
+            "no such entity type #{inspect(entity_type)} at this point in migration history"
     end
   end
 
@@ -841,21 +842,6 @@ defmodule Hologram.Entity.Model do
     |> Map.fetch!(list_key)
   end
 
-  defp modify_attribute_member({name, type, opts}, op) do
-    new_type = Keyword.get(op.changes, :type, type)
-
-    validate_values_change!(op, type, new_type)
-
-    new_opts =
-      opts
-      |> Keyword.merge(Keyword.delete(op.changes, :type))
-      |> prune_values(new_type)
-
-    validate_enum_values!(op, new_type, new_opts)
-
-    {name, new_type, normalize_opts(new_opts)}
-  end
-
   defp naming_key(model, entity_type, name) do
     model
     |> members!(entity_type, :uniques)
@@ -887,7 +873,7 @@ defmodule Hologram.Entity.Model do
   # A role's extends takes one role name or a list of them, and a list's order carries no
   # meaning, so the term keeps the targets as a sorted list without repeats - the form a merged
   # declaration already has and the global role entries use. No targets is the neutral nil,
-  # which the modify ops spell for a removed extension.
+  # which the update ops spell for a removed extension.
   defp normalize_value(:extends, targets) do
     sorted_targets =
       targets
@@ -1081,6 +1067,21 @@ defmodule Hologram.Entity.Model do
     Enum.map(targets, fn target -> if target == from, do: to, else: target end)
   end
 
+  defp update_attribute_member({name, type, opts}, op) do
+    new_type = Keyword.get(op.changes, :type, type)
+
+    validate_values_change!(op, type, new_type)
+
+    new_opts =
+      opts
+      |> Keyword.merge(Keyword.delete(op.changes, :type))
+      |> prune_values(new_type)
+
+    validate_enum_values!(op, new_type, new_opts)
+
+    {name, new_type, normalize_opts(new_opts)}
+  end
+
   defp update_enum_attribute(model, op, fun) do
     update_member(model, op.entity, :attributes, "attribute", op.attribute, fn
       {name, type, opts} ->
@@ -1122,11 +1123,11 @@ defmodule Hologram.Entity.Model do
     if Map.has_key?(model.entities, entity_type) do
       raise Hologram.CompileError,
         message:
-          "entity #{inspect(entity_type)} already exists at this point in migration history"
+          "entity type #{inspect(entity_type)} already exists at this point in migration history"
     end
   end
 
-  # The same requirement modify_attribute enforces when a type becomes :enum, at the other
+  # The same requirement update_attribute enforces when a type becomes :enum, at the other
   # door into an enum attribute - without it the values are missing from the model and the
   # first enum op raises a bare KeyError, naming neither the attribute nor its entity.
   defp validate_added_enum_values!(%{type: :enum} = op) do
@@ -1183,20 +1184,6 @@ defmodule Hologram.Entity.Model do
             "#{Enum.join(Enum.sort(dangling), ", ")} - delete the relationship in the " <>
             "migration that deletes its target, or an earlier one"
     end
-  end
-
-  defp validate_designation_delete!(designation, entity, _deletes_grants?)
-       when designation != entity,
-       do: :ok
-
-  defp validate_designation_delete!(_designation, _entity, true), do: :ok
-
-  defp validate_designation_delete!(designation, _entity, _deletes_grants?) do
-    raise Hologram.CompileError,
-      message:
-        "the designated user entity type #{inspect(designation)} is deleted, and role " <>
-          "grants reference #{inspect(designation)} rows - add `delete_role_grants()` " <>
-          "above it, which empties the role grant store in the same migration"
   end
 
   defp validate_enum_values!(op, :enum, opts) do
@@ -1273,7 +1260,7 @@ defmodule Hologram.Entity.Model do
   # The type a create backfill makes rows of, read in the model right after its op, since an op
   # tightening a relationship doesn't name it. Nil for any other op.
   defp created_target(%{op: kind, entity: entity_type, name: name} = op, model)
-       when kind in [:add_relationship, :modify_relationship] do
+       when kind in [:add_relationship, :update_relationship] do
     options = if kind == :add_relationship, do: op.opts, else: op.changes
 
     with %{term: {:create, _pairs}} <- options[:backfill],
@@ -1287,15 +1274,15 @@ defmodule Hologram.Entity.Model do
 
   defp created_target(_op, _model), do: nil
 
-  defp track_created(%{op: :create_entity, entity: entity_type}, created_types) do
+  defp track_created(%{op: :create_entity_type, entity: entity_type}, created_types) do
     MapSet.put(created_types, entity_type)
   end
 
-  defp track_created(%{op: :delete_entity, entity: entity_type}, created_types) do
+  defp track_created(%{op: :delete_entity_type, entity: entity_type}, created_types) do
     MapSet.delete(created_types, entity_type)
   end
 
-  defp track_created(%{op: :rename_entity} = op, created_types) do
+  defp track_created(%{op: :rename_entity_type} = op, created_types) do
     rename_created(created_types, op)
   end
 
@@ -1325,59 +1312,59 @@ defmodule Hologram.Entity.Model do
     end
   end
 
-  # Grants reference the designated type's rows, so anything that takes those rows out of
-  # the designation leaves them describing rows that are not the user's any more - a
-  # designation that moves elsewhere, one that goes away, and the deletion of the designated
-  # type itself. The file has to say so - the deletion is never inferred, because a reviewer
-  # reading the file would not see it.
+  # Grants reference the user entity type's rows, so anything that makes those rows no longer
+  # the user's leaves the grants describing rows that aren't - a user entity type that changes
+  # to another one, one that is removed, and the deletion of the type itself. The file has
+  # to say so - the deletion is never inferred, because a reviewer reading the file would not
+  # see it.
   #
   # Walks the ops rather than comparing the entering and folded terms: a rename inside the
-  # same file moves the designation without moving a row, and is exempt for that reason.
+  # same file changes the user entity type without moving a row, and is exempt for that reason.
   defp validate_grant_deletes!(model, ops) do
     deletes_grants? = Enum.any?(ops, &(&1.op == :delete_role_grants))
 
-    # The fold is for its raise - the designation it threads is scaffolding, not a result.
-    _final_designation =
+    # The fold is for its raise - the user entity type it threads is scaffolding, not a result.
+    _final_user_entity_type =
       Enum.reduce(ops, model.user_entity, fn
-        %{op: :rename_entity} = op, designation ->
-          if designation == op.from, do: op.to, else: designation
+        %{op: :rename_entity_type} = op, user_entity_type ->
+          if user_entity_type == op.from, do: op.to, else: user_entity_type
 
-        %{op: :delete_entity} = op, designation ->
-          validate_designation_delete!(designation, op.entity, deletes_grants?)
+        %{op: :delete_entity_type} = op, user_entity_type ->
+          validate_user_entity_type_delete!(user_entity_type, op.entity, deletes_grants?)
 
-          if designation == op.entity, do: nil, else: designation
+          if user_entity_type == op.entity, do: nil, else: user_entity_type
 
-        %{op: :designate_user_entity} = op, designation ->
-          validate_grants_deleted!(designation, op.entity, deletes_grants?)
+        %{op: :set_user_entity_type} = op, user_entity_type ->
+          validate_grants_deleted!(user_entity_type, op.entity, deletes_grants?)
 
           op.entity
 
-        _op, designation ->
-          designation
+        _op, user_entity_type ->
+          user_entity_type
       end)
 
     :ok
   end
 
-  defp validate_grants_deleted!(designation, target, _deletes_grants?)
-       when designation in [nil, target],
+  defp validate_grants_deleted!(user_entity_type, target, _deletes_grants?)
+       when user_entity_type in [nil, target],
        do: :ok
 
-  defp validate_grants_deleted!(_designation, _target, true), do: :ok
+  defp validate_grants_deleted!(_user_entity_type, _target, true), do: :ok
 
-  defp validate_grants_deleted!(designation, nil, _deletes_grants?) do
+  defp validate_grants_deleted!(user_entity_type, nil, _deletes_grants?) do
     raise Hologram.CompileError,
       message:
-        "the user entity designation is removed, and role grants reference " <>
-          "#{inspect(designation)} rows - add `delete_role_grants()` above it, which " <>
+        "the user entity type is removed, and role grants reference " <>
+          "#{inspect(user_entity_type)} rows - add `delete_role_grants()` above it, which " <>
           "empties the role grant store in the same migration"
   end
 
-  defp validate_grants_deleted!(designation, target, _deletes_grants?) do
+  defp validate_grants_deleted!(user_entity_type, target, _deletes_grants?) do
     raise Hologram.CompileError,
       message:
-        "the user entity designation moves from #{inspect(designation)} to " <>
-          "#{inspect(target)}, and role grants reference #{inspect(designation)} rows - " <>
+        "the user entity type changes from #{inspect(user_entity_type)} to " <>
+          "#{inspect(target)}, and role grants reference #{inspect(user_entity_type)} rows - " <>
           "add `delete_role_grants()` above it, which empties the role grant store in " <>
           "the same migration"
   end
@@ -1505,7 +1492,7 @@ defmodule Hologram.Entity.Model do
   end
 
   # A key cannot outlive a field it names, and dropping it with the field would loosen what
-  # the rows may repeat without the file saying so - the same reason a designation change
+  # the rows may repeat without the file saying so - the same reason a user entity type change
   # has to carry its own delete_role_grants line.
   defp validate_no_key!(model, entity_type, kind, name) do
     case naming_key(model, entity_type, name) do
@@ -1537,6 +1524,20 @@ defmodule Hologram.Entity.Model do
 
   defp validate_unique_relationship!(_member, _entity_type), do: :ok
 
+  defp validate_user_entity_type_delete!(user_entity_type, entity, _deletes_grants?)
+       when user_entity_type != entity,
+       do: :ok
+
+  defp validate_user_entity_type_delete!(_user_entity_type, _entity, true), do: :ok
+
+  defp validate_user_entity_type_delete!(user_entity_type, _entity, _deletes_grants?) do
+    raise Hologram.CompileError,
+      message:
+        "the designated user entity type #{inspect(user_entity_type)} is deleted, and role " <>
+          "grants reference #{inspect(user_entity_type)} rows - add `delete_role_grants()` " <>
+          "above it, which empties the role grant store in the same migration"
+  end
+
   defp validate_values_change!(op, old_type, new_type) do
     becoming_enum? = old_type != :enum and new_type == :enum
 
@@ -1544,7 +1545,7 @@ defmodule Hologram.Entity.Model do
       raise Hologram.CompileError,
         message:
           "enum values change through add_enum_value, rename_enum_value, " <>
-            "delete_enum_value, or reorder_enum_values - modify_attribute never " <>
+            "delete_enum_value, or reorder_enum_values - update_attribute never " <>
             "carries values:"
     end
   end

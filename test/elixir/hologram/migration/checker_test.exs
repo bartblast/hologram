@@ -33,7 +33,7 @@ defmodule Hologram.Migration.CheckerTest do
     @tag :database
     test "passes a resolved history producing the model" do
       contents = """
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_attribute :title, :string
       end
       """
@@ -46,7 +46,7 @@ defmodule Hologram.Migration.CheckerTest do
 
     test "refuses a draft still holding resolve! ops" do
       contents = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         resolve! :attributes, deleted: [:name], added: [:title]
       end
       """
@@ -66,7 +66,7 @@ defmodule Hologram.Migration.CheckerTest do
 
     test "refuses a history not covering the model" do
       contents = """
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_attribute :name, :string
       end
       """
@@ -84,16 +84,16 @@ defmodule Hologram.Migration.CheckerTest do
     @tag :database
     test "refuses a history that cannot build the model's schema" do
       create_contents = """
-      create_entity MyApp.Tag
+      create_entity_type MyApp.Tag
 
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_relationship :tags, [MyApp.Tag]
       end
       """
 
       narrow_contents = """
-      modify_entity MyApp.Task do
-        modify_relationship :tags, type: MyApp.Tag
+      update_entity_type MyApp.Task do
+        update_relationship :tags, type: MyApp.Tag
       end
       """
 

@@ -97,7 +97,7 @@ defmodule Hologram.Migration.ChangedFileTest do
   setup %{scratch: scratch} do
     chain = [
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 2},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 2},
         add_attribute(:rank, 7)
       ]),
       # Nothing of it is left in the model, so a chain without its file still produces the model.

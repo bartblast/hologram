@@ -532,7 +532,7 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     @rename_title %{op: :rename_attribute, entity: Order, from: :name, to: :title}
 
-    @rename_type %{op: :rename_entity, from: @purchase, to: Order}
+    @rename_type %{op: :rename_entity_type, from: @purchase, to: Order}
 
     # The key a tab spells, from a term in its own names: the stages refuse ones the model doesn't
     # have.

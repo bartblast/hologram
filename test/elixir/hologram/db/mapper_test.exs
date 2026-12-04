@@ -983,10 +983,10 @@ defmodule Hologram.DB.MapperTest do
       assert mapping[Nonexistent.Ghost].table == "nonexistent_ghost"
     end
 
-    # The designation is a term fact rather than a module reflection, so a history whose
+    # The user entity type is a term fact rather than a module reflection, so a history whose
     # user entity type was renamed later still derives the store at every point - before
     # this, the rename made the store vanish from every model preceding it.
-    test "derives the grant store for the entity type the term designates" do
+    test "derives the grant store for the user entity type the term holds" do
       model = %{
         Model.empty()
         | entities: %{Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}},
@@ -999,7 +999,7 @@ defmodule Hologram.DB.MapperTest do
       assert mapping[RoleGrant].table == "hologram_role_grant"
     end
 
-    test "derives no grant store for a term designating no user entity type" do
+    test "derives no grant store for a term holding no user entity type" do
       model = %{
         Model.empty()
         | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},

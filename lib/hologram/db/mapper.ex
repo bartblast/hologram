@@ -716,7 +716,7 @@ defmodule Hologram.DB.Mapper do
   # empty schema" true, the premise a history replayed from empty rests on.
   #
   # Which entity type is the user one comes from the term, not from reflection: a replayed
-  # history states the designation as it stood at that point, so a history spanning a
+  # history states that type as it stood at that point, so a history spanning a
   # rename of the user entity type derives the store at every point rather than losing it
   # until the rename lands. The store's fixed part comes from the term too (its :role_grant).
   defp put_role_grant(%{entities: entities} = model) do

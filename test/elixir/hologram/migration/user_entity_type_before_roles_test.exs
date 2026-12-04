@@ -1,11 +1,11 @@
-defmodule Hologram.Migration.DesignationBeforeRolesTest do
-  # An app that designates a user entity before it declares any role. The designation is what
+defmodule Hologram.Migration.UserEntityTypeBeforeRolesTest do
+  # An app that sets a user entity type before it declares any role. That type is what
   # puts the role grant store in the model, and the store's `role` column is an enum whose
-  # values are the app's role names - so between the designation and the first role the model
+  # values are the app's role names - so between that op and the first role the model
   # derives a type with NO values, and the database holds one.
   #
-  # That is the state three comparisons have to survive: the deploy that applies the
-  # designation, every boot after it, and the deploy that adds the first role. None of them
+  # That is the state three comparisons have to survive: the deploy that sets the
+  # user entity type, every boot after it, and the deploy that adds the first role. None of them
   # could for as long as introspection listed enum types by their LABELS - a type with no
   # labels contributes no rows, so the comparison read the type as missing while it stood,
   # and answered `create_enum_type` for something the database already had.
@@ -32,10 +32,10 @@ defmodule Hologram.Migration.DesignationBeforeRolesTest do
     timestamp: ~U[2026-08-13 09:15:22.000000Z]
   }
 
-  @designation_ops [
-    %{op: :create_entity, entity: MyApp.Task, line: 3},
-    %{op: :create_entity, entity: MyApp.User, line: 4},
-    %{op: :designate_user_entity, entity: MyApp.User, line: 5}
+  @user_entity_type_ops [
+    %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+    %{op: :create_entity_type, entity: MyApp.User, line: 4},
+    %{op: :set_user_entity_type, entity: MyApp.User, line: 5}
   ]
 
   @first_role_ops [
@@ -97,12 +97,12 @@ defmodule Hologram.Migration.DesignationBeforeRolesTest do
   end
 
   describe "run/3" do
-    test "boots a history that designates a user entity before any role", %{scratch: scratch} do
-      designation = migration("20260813091522", @designation_ops)
-      model = Model.fold(Model.empty(), designation.ops)
+    test "boots a history that sets a user entity type before any role", %{scratch: scratch} do
+      user_entity_type = migration("20260813091522", @user_entity_type_ops)
+      model = Model.fold(Model.empty(), user_entity_type.ops)
 
       route(scratch, fn ->
-        assert run([designation], model, @context) == :ok
+        assert run([user_entity_type], model, @context) == :ok
 
         # Both, because a query for LABELS answers [] for a type that does not exist - the
         # existence is the claim, and the emptiness is what makes this history the case.
@@ -112,26 +112,26 @@ defmodule Hologram.Migration.DesignationBeforeRolesTest do
     end
 
     test "boots again on the same history", %{scratch: scratch} do
-      designation = migration("20260813091522", @designation_ops)
-      model = Model.fold(Model.empty(), designation.ops)
+      user_entity_type = migration("20260813091522", @user_entity_type_ops)
+      model = Model.fold(Model.empty(), user_entity_type.ops)
 
       route(scratch, fn ->
-        :ok = run([designation], model, @context)
+        :ok = run([user_entity_type], model, @context)
 
-        assert run([designation], model, @context) == :ok
+        assert run([user_entity_type], model, @context) == :ok
       end)
     end
 
     test "adds the first role onto the type and takes a grant of it", %{scratch: scratch} do
-      designation = migration("20260813091522", @designation_ops)
+      user_entity_type = migration("20260813091522", @user_entity_type_ops)
       first_role = migration("20260813142237", @first_role_ops)
-      first_model = Model.fold(Model.empty(), designation.ops)
+      first_model = Model.fold(Model.empty(), user_entity_type.ops)
       full_model = Model.fold(first_model, first_role.ops)
 
       route(scratch, fn ->
-        :ok = run([designation], first_model, @context)
+        :ok = run([user_entity_type], first_model, @context)
 
-        assert run([designation, first_role], full_model, @context) == :ok
+        assert run([user_entity_type, first_role], full_model, @context) == :ok
         assert enum_values("hologram_role_grant_role_$enum") == ["member"]
 
         # The value arrived by ALTER TYPE onto the standing type rather than by a rebuild,

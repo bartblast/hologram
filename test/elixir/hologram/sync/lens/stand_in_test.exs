@@ -56,7 +56,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
   defp delete(name, value), do: op(:delete_attribute, name: name, opts: [old_clients_get: value])
 
-  defp modify(name, changes), do: op(:modify_attribute, name: name, changes: changes)
+  defp update(name, changes), do: op(:update_attribute, name: name, changes: changes)
 
   defp rename(from, to), do: op(:rename_attribute, from: from, to: to)
 
@@ -188,7 +188,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
   # Turns the trip's to-one owner into a to-many.
   defp widen(opts \\ []),
-    do: op(:modify_relationship, name: :owner, changes: [{:type, [MyApp.User]} | opts])
+    do: op(:update_relationship, name: :owner, changes: [{:type, [MyApp.User]} | opts])
 
   defp owners_model do
     relationships = [
@@ -370,7 +370,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "resolves a type change's value for the type before it" do
       model = model([{:count, :integer, []}])
-      op = modify(:count, type: :string, old_clients_get: 0)
+      op = update(:count, type: :string, old_clients_get: 0)
 
       assert option(op, model) === {:ok, {:constant, 0}}
     end
@@ -1051,7 +1051,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       assert after_ops({:field, :title}, ops, model) == {:ok, {:field, :title}}
 
-      rename = %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Journey, line: 3}
+      rename = %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 3}
 
       assert after_ops({:field, :title}, [rename], model) == {:ok, {:field, :title}}
     end
@@ -1097,13 +1097,13 @@ defmodule Hologram.Sync.Lens.StandInTest do
     test "casts back after a type change" do
       model = model([{:count, :integer, []}])
 
-      assert after_ops({:field, :count}, [modify(:count, type: :float)], model) ==
+      assert after_ops({:field, :count}, [update(:count, type: :float)], model) ==
                {:ok, {:cast, :float, :integer, {:field, :count}}}
     end
 
     test "puts a type change's value in the field's place" do
       model = model([{:count, :integer, []}, {:size, :integer, []}])
-      op = modify(:count, type: :string, old_clients_get: name(:size))
+      op = update(:count, type: :string, old_clients_get: name(:size))
 
       stand_in = after_ops!({:field, :count}, [op], model)
 
@@ -1113,19 +1113,19 @@ defmodule Hologram.Sync.Lens.StandInTest do
     test "is unservable for a type change with no cast back" do
       model = model([{:flag, :boolean, []}])
 
-      assert after_ops({:field, :flag}, [modify(:flag, type: :string)], model) == :unservable
+      assert after_ops({:field, :flag}, [update(:flag, type: :string)], model) == :unservable
     end
 
     test "casts nothing for an op stating the type the attribute has" do
       model = model([{:count, :integer, []}])
 
-      assert after_ops({:field, :count}, [modify(:count, type: :integer, min: 1)], model) ==
+      assert after_ops({:field, :count}, [update(:count, type: :integer, min: 1)], model) ==
                {:ok, {:field, :count}}
     end
 
     test "gives a member turned optional its value for nil" do
       model = model([{:name, :string, []}, {:title, :string, []}])
-      op = modify(:title, optional: true, old_clients_get: name(:name))
+      op = update(:title, optional: true, old_clients_get: name(:name))
 
       stand_in = after_ops!({:field, :title}, [op], model)
 
@@ -1137,7 +1137,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       model = model([], [{:creator, MyApp.User, []}, {:owner, MyApp.User, []}])
 
       op =
-        op(:modify_relationship,
+        op(:update_relationship,
           name: :owner,
           changes: [optional: true, old_clients_get: name(:creator_id)]
         )
@@ -1150,21 +1150,21 @@ defmodule Hologram.Sync.Lens.StandInTest do
     test "leaves a member turned optional with no value alone" do
       model = model([{:title, :string, []}])
 
-      assert after_ops({:field, :title}, [modify(:title, optional: true)], model) ==
+      assert after_ops({:field, :title}, [update(:title, optional: true)], model) ==
                {:ok, {:field, :title}}
     end
 
     test "leaves a member turned required alone, filled or not" do
       model = model([{:title, :string, optional: true}], [{:owner, MyApp.User, optional: true}])
 
-      assert after_ops({:field, :title}, [modify(:title, optional: false)], model) ==
+      assert after_ops({:field, :title}, [update(:title, optional: false)], model) ==
                {:ok, {:field, :title}}
 
-      filled = modify(:title, optional: false, backfill: "none")
+      filled = update(:title, optional: false, backfill: "none")
 
       assert after_ops({:field, :title}, [filled], model) == {:ok, {:field, :title}}
 
-      relationship = op(:modify_relationship, name: :owner, changes: [optional: false])
+      relationship = op(:update_relationship, name: :owner, changes: [optional: false])
 
       assert after_ops({:reference, :owner_id}, [relationship], model) ==
                {:ok, {:reference, :owner_id}}
@@ -1173,7 +1173,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
     test "is unservable for an attribute turned server_only" do
       model = model([{:title, :string, []}])
 
-      assert after_ops({:field, :title}, [modify(:title, server_only: true)], model) ==
+      assert after_ops({:field, :title}, [update(:title, server_only: true)], model) ==
                :unservable
     end
 
@@ -1181,7 +1181,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       model = model([], [{:owner, MyApp.User, []}])
 
       for type <- [MyApp.Trip, [MyApp.Trip]] do
-        op = op(:modify_relationship, name: :owner, changes: [type: type])
+        op = op(:update_relationship, name: :owner, changes: [type: type])
 
         assert after_ops({:reference, :owner_id}, [op], model) == :unservable
       end
@@ -1203,7 +1203,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       for op <- [
             op(:delete_relationship, name: :source),
             op(:delete_relationship, name: :source, opts: [old_clients_get: []]),
-            op(:modify_relationship, name: :source, changes: [type: [MyApp.Trip]]),
+            op(:update_relationship, name: :source, changes: [type: [MyApp.Trip]]),
             op(:rename_relationship, from: :source, to: :origin)
           ] do
         assert after_ops({:field, :source_id}, [op], model) == {:ok, {:field, :source_id}}
@@ -1214,9 +1214,9 @@ defmodule Hologram.Sync.Lens.StandInTest do
       model = model([{:rating, :float, []}])
 
       ops = [
-        modify(:rating, type: :integer),
-        modify(:rating, optional: true, old_clients_get: 3),
-        modify(:rating, type: :float)
+        update(:rating, type: :integer),
+        update(:rating, optional: true, old_clients_get: 3),
+        update(:rating, type: :float)
       ]
 
       stand_in = after_ops!({:field, :rating}, ops, model)
@@ -1230,9 +1230,9 @@ defmodule Hologram.Sync.Lens.StandInTest do
       model = model([{:count, :integer, []}, {:other, :integer, []}])
 
       ops = [
-        modify(:count, type: :float),
-        modify(:count, optional: true, old_clients_get: 7.5),
-        modify(:other, type: :float)
+        update(:count, type: :float),
+        update(:count, optional: true, old_clients_get: 7.5),
+        update(:other, type: :float)
       ]
 
       stand_in = after_ops!({:field, :count}, ops, model)
@@ -1284,10 +1284,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
     test "casts a member turned optional back too, or gives its value for every row" do
       model = model([{:count, :integer, []}])
 
-      assert after_ops({:field, :count}, [modify(:count, optional: true, type: :float)], model) ==
+      assert after_ops({:field, :count}, [update(:count, optional: true, type: :float)], model) ==
                {:ok, {:cast, :float, :integer, {:field, :count}}}
 
-      op = modify(:count, optional: true, type: :float, old_clients_get: 0)
+      op = update(:count, optional: true, type: :float, old_clients_get: 0)
 
       assert after_ops({:field, :count}, [op], model) === {:ok, {:constant, 0}}
     end
@@ -1401,14 +1401,14 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "an attribute turned server_only under an expression" do
       model = model([{:name, :string, []}, {:title, :string, []}])
-      ops = [delete(:title, name(:name)), modify(:name, server_only: true)]
+      ops = [delete(:title, name(:name)), update(:name, server_only: true)]
 
       assert after_ops({:field, :title}, ops, model) == :unservable
     end
 
     test "a type change under an expression" do
       model = model([{:count, :integer, []}, {:size, :integer, []}])
-      ops = [delete(:count, name(:size)), modify(:size, type: :float)]
+      ops = [delete(:count, name(:size)), update(:size, type: :float)]
 
       stand_in = after_ops!({:field, :count}, ops, model)
 
@@ -1418,7 +1418,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "a type changed twice" do
       model = model([{:count, :integer, []}])
-      ops = [modify(:count, type: :float), modify(:count, type: :string)]
+      ops = [update(:count, type: :float), update(:count, type: :string)]
 
       stand_in = after_ops!({:field, :count}, ops, model)
 
@@ -1428,14 +1428,14 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "a type changed and changed back" do
       model = model([{:rating, :float, []}])
-      ops = [modify(:rating, type: :integer), modify(:rating, type: :float)]
+      ops = [update(:rating, type: :integer), update(:rating, type: :float)]
 
       assert after_ops({:field, :rating}, ops, model) == {:ok, {:field, :rating}}
     end
 
     test "a type changed twice, to one holding values the one between can't" do
       model = model([{:code, :string, []}])
-      ops = [modify(:code, type: :integer), modify(:code, type: :float)]
+      ops = [update(:code, type: :integer), update(:code, type: :float)]
 
       stand_in = after_ops!({:field, :code}, ops, model)
 
@@ -1448,8 +1448,8 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       ops = [
         delete(:rating, name(:size)),
-        modify(:size, type: :integer),
-        modify(:size, type: :float)
+        update(:size, type: :integer),
+        update(:size, type: :float)
       ]
 
       stand_in = after_ops!({:field, :rating}, ops, model)
@@ -1476,7 +1476,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       model = model([{:count, :integer, []}, {:size, :float, []}])
 
       ops = [
-        modify(:count, type: :float),
+        update(:count, type: :float),
         rename(:count, :amount),
         delete(:amount, name(:size))
       ]
@@ -1506,7 +1506,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       ops = [
         rename_value(:open, :todo),
-        modify(:status, optional: true, old_clients_get: :todo),
+        update(:status, optional: true, old_clients_get: :todo),
         rename_value(:todo, :waiting)
       ]
 
@@ -1522,7 +1522,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       ops = [
         add_value(:stuck),
-        modify(:status, optional: true, old_clients_get: :open),
+        update(:status, optional: true, old_clients_get: :open),
         op(:delete_enum_value, attribute: :status, value: :stuck)
       ]
 
@@ -1534,7 +1534,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       model = model([{:title, :string, []}, {:count, :integer, []}])
 
       op =
-        modify(:count,
+        update(:count,
           type: :string,
           old_clients_get: %Value{
             args: [:count],
@@ -1569,8 +1569,8 @@ defmodule Hologram.Sync.Lens.StandInTest do
         op(:rename_relationship, from: :place, to: :spot),
         on(MyApp.Place, :rename_relationship, from: :region, to: :area),
         on(MyApp.Region, :rename_attribute, from: :name, to: :label),
-        %{op: :rename_entity, from: MyApp.Region, to: MyApp.Area},
-        %{op: :rename_entity, from: MyApp.Place, to: MyApp.Spot},
+        %{op: :rename_entity_type, from: MyApp.Region, to: MyApp.Area},
+        %{op: :rename_entity_type, from: MyApp.Place, to: MyApp.Spot},
         on(MyApp.Area, :rename_attribute, from: :label, to: :caption),
         on(MyApp.Spot, :rename_relationship, from: :area, to: :zone)
       ]
@@ -1595,7 +1595,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       ops = [
         on(MyApp.Item, :rename_relationship, from: :trip, to: :journey),
-        %{op: :rename_entity, from: MyApp.Item, to: MyApp.Thing}
+        %{op: :rename_entity_type, from: MyApp.Item, to: MyApp.Thing}
       ]
 
       items = after_ops!(most_common_status(), ops, items_model())
@@ -1620,11 +1620,11 @@ defmodule Hologram.Sync.Lens.StandInTest do
         op(:rename_relationship, from: :place, to: :spot),
         op(:add_relationship, name: :place, type: MyApp.Region, opts: []),
         op(:delete_relationship, name: :place),
-        %{op: :rename_entity, from: MyApp.Place, to: MyApp.Spot},
-        %{op: :create_entity, entity: MyApp.Place},
+        %{op: :rename_entity_type, from: MyApp.Place, to: MyApp.Spot},
+        %{op: :create_entity_type, entity: MyApp.Place},
         on(MyApp.Place, :add_attribute, name: :city, type: :string, opts: []),
         on(MyApp.Place, :delete_attribute, name: :city),
-        %{op: :delete_entity, entity: MyApp.Place, opts: [old_clients_get: []]}
+        %{op: :delete_entity_type, entity: MyApp.Place, opts: [old_clients_get: []]}
       ]
 
       stand_in = title_after!(path([:place, :city]), ops)
@@ -1690,7 +1690,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "is unservable for a related field turned server-only" do
-      ops = [on(MyApp.Place, :modify_attribute, name: :city, changes: [server_only: true])]
+      ops = [on(MyApp.Place, :update_attribute, name: :city, changes: [server_only: true])]
 
       assert title_after(path([:place, :city]), ops) == :unservable
       assert {:ok, _stand_in} = title_after(path([:place, :name]), ops)
@@ -1715,9 +1715,9 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "is unservable for a way to related rows that leads elsewhere since" do
-      retarget = op(:modify_relationship, name: :place, changes: [type: MyApp.Region])
-      widen = op(:modify_relationship, name: :place, changes: [type: [MyApp.Place]])
-      tags = op(:modify_relationship, name: :tags, changes: [type: [MyApp.Region]])
+      retarget = op(:update_relationship, name: :place, changes: [type: MyApp.Region])
+      widen = op(:update_relationship, name: :place, changes: [type: [MyApp.Place]])
+      tags = op(:update_relationship, name: :tags, changes: [type: [MyApp.Region]])
 
       assert title_after(path([:place, :name]), [retarget]) == :unservable
       assert title_after(path([:place, :name]), [widen]) == :unservable
@@ -1725,9 +1725,9 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "is unservable for a deleted related type" do
-      region = %{op: :delete_entity, entity: MyApp.Region, opts: [old_clients_get: []]}
-      tag = %{op: :delete_entity, entity: MyApp.Tag, opts: [old_clients_get: []]}
-      item = %{op: :delete_entity, entity: MyApp.Item, opts: [old_clients_get: []]}
+      region = %{op: :delete_entity_type, entity: MyApp.Region, opts: [old_clients_get: []]}
+      tag = %{op: :delete_entity_type, entity: MyApp.Tag, opts: [old_clients_get: []]}
+      item = %{op: :delete_entity_type, entity: MyApp.Item, opts: [old_clients_get: []]}
 
       assert title_after(path([:place, :region, :name]), [region]) == :unservable
       assert after_ops(count({:relationship, [:tags]}), [tag], related_model()) == :unservable
@@ -1737,7 +1737,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "leaves a stand-in alone when its own type is deleted" do
-      delete_trip = %{op: :delete_entity, entity: MyApp.Trip, opts: [old_clients_get: []]}
+      delete_trip = %{op: :delete_entity_type, entity: MyApp.Trip, opts: [old_clients_get: []]}
       stand_in = title(path([:parent, :name]))
 
       assert after_ops(stand_in, [delete_trip], related_model()) == {:ok, stand_in}
@@ -1745,7 +1745,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     # The rows the given value leads to aren't the ones the relationship leads to now.
     test "follows a way to related rows turned optional only with no value for old clients" do
-      optional = op(:modify_relationship, name: :place, changes: [optional: true])
+      optional = op(:update_relationship, name: :place, changes: [optional: true])
       with_value = put_in(optional.changes, optional: true, old_clients_get: @user_id)
       stand_in = title(path([:place, :city]))
 
@@ -1766,7 +1766,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       assert value(statuses, %{{MyApp.Item, :trip} => items}) == {:ok, :bag}
 
-      rank = on(MyApp.Place, :modify_attribute, name: :rank, changes: [type: :float])
+      rank = on(MyApp.Place, :update_attribute, name: :rank, changes: [type: :float])
 
       count =
         :count
@@ -1780,7 +1780,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "turns a nil related field into the value old clients get" do
       optional =
-        on(MyApp.Place, :modify_attribute,
+        on(MyApp.Place, :update_attribute,
           name: :city,
           changes: [optional: true, old_clients_get: name(:name)]
         )
@@ -1796,7 +1796,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
     test "follows the to-many's rename, and the rename of its type" do
       ops = [
         op(:rename_relationship, from: :owner, to: :owners),
-        %{op: :rename_entity, from: MyApp.User, to: MyApp.Member}
+        %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Member}
       ]
 
       stand_in = widened!([], ops)
@@ -1821,7 +1821,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "is unservable once the to-many leads to another type or a single row" do
       for type <- [[MyApp.Trip], MyApp.User] do
-        op = op(:modify_relationship, name: :owner, changes: [type: type])
+        op = op(:update_relationship, name: :owner, changes: [type: type])
 
         assert widened([], [op]) == :unservable
       end
@@ -1859,7 +1859,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "gives its value for nil to a to-one turned optional before it's widened" do
       optional =
-        op(:modify_relationship,
+        op(:update_relationship,
           name: :owner,
           changes: [optional: true, old_clients_get: name(:creator_id)]
         )

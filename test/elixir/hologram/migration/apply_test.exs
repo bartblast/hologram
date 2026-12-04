@@ -85,7 +85,7 @@ defmodule Hologram.Migration.ApplyTest do
   setup do
     chain = [
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -191,7 +191,7 @@ defmodule Hologram.Migration.ApplyTest do
       unique =
         migration("20260814142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :priority,
             changes: [unique: true],
@@ -221,7 +221,7 @@ defmodule Hologram.Migration.ApplyTest do
     test "keeps the values of an attribute changed from :uuid to :id", %{scratch: scratch} do
       create =
         migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
             entity: MyApp.Task,
@@ -232,13 +232,13 @@ defmodule Hologram.Migration.ApplyTest do
           }
         ])
 
-      modify =
+      update =
         migration("20260813142237", [
-          %{op: :modify_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id], line: 3}
+          %{op: :update_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id], line: 3}
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)
-      full_model = Model.fold(first_model, modify.ops)
+      full_model = Model.fold(first_model, update.ops)
 
       insert_statement = """
       INSERT INTO "hologram_data"."my_app_task" ("id", "ref", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
@@ -250,7 +250,7 @@ defmodule Hologram.Migration.ApplyTest do
 
         {:ok, _result} = Connection.query(insert_statement)
 
-        assert run([create, modify], full_model, @next_context) == :ok
+        assert run([create, update], full_model, @next_context) == :ok
 
         {:ok, %{rows: rows}} =
           Connection.query(~s|SELECT "ref"::text FROM "hologram_data"."my_app_task"|)

@@ -12,7 +12,7 @@ defmodule Hologram.Migration.ShadowVerifierTest do
   alias Hologram.Test.DatabaseBootstrap
 
   @ops [
-    %{op: :create_entity, entity: MyApp.Task, line: 3},
+    %{op: :create_entity_type, entity: MyApp.Task, line: 3},
     %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: [], line: 4}
   ]
 
@@ -82,10 +82,10 @@ defmodule Hologram.Migration.ShadowVerifierTest do
       assert verify!(@migrations, model) == :ok
     end
 
-    test "passes a chain that designates a user entity before any role" do
+    test "passes a chain that sets a user entity type before any role" do
       ops = [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :designate_user_entity, entity: MyApp.User, line: 4}
+        %{op: :create_entity_type, entity: MyApp.User, line: 3},
+        %{op: :set_user_entity_type, entity: MyApp.User, line: 4}
       ]
 
       migrations = [

@@ -15,7 +15,7 @@ defmodule Hologram.Migration.CallCheckTest do
   describe "validate!/2, a computed backfill" do
     test "passes the data form" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :city, :string, backfill: coalesce(title, ^String.upcase("none"))
       end
       """
@@ -25,7 +25,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "refuses a refused call inside a pin" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :city, :string, backfill: coalesce(title, ^System.get_env("CITY"))
       end
       """
@@ -40,7 +40,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "refuses a refused call pinned as a separator" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :city, :string,
           backfill: title |> split(^System.get_env("SEPARATOR")) |> at(0)
       end
@@ -56,7 +56,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "refuses a refused call pinned as a position" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :city, :string,
           backfill: title |> split(",") |> at(^System.schedulers())
       end
@@ -76,7 +76,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = """
       require Logger
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: code()
       end
 
@@ -109,7 +109,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "refuses a call to a module outside the standard libraries, naming its line" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: code()
       end
 
@@ -200,7 +200,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = """
       @entity MyApp.Task
 
-      create_entity @entity
+      create_entity_type @entity
       """
 
       expected_msg =
@@ -217,7 +217,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = """
       @defaults %{owner: MyApp.User}
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :owner, :string, default: inspect(@defaults.owner)
       end
       """
@@ -234,10 +234,10 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "passes an entity type named in an op" do
       body = """
-      create_entity MyApp.Task
+      create_entity_type MyApp.Task
       """
 
-      assert [%{op: :create_entity, entity: MyApp.Task}] =
+      assert [%{op: :create_entity_type, entity: MyApp.Task}] =
                compile_migration("20260813091522", body).__hologram_migration__().ops
     end
 
@@ -245,10 +245,10 @@ defmodule Hologram.Migration.CallCheckTest do
       body = """
       alias MyApp.Task
 
-      create_entity Task
+      create_entity_type Task
       """
 
-      assert [%{op: :create_entity, entity: MyApp.Task}] =
+      assert [%{op: :create_entity_type, entity: MyApp.Task}] =
                compile_migration("20260813091522", body).__hologram_migration__().ops
     end
 
@@ -270,7 +270,7 @@ defmodule Hologram.Migration.CallCheckTest do
       @since %Date{year: 2026, month: 8, day: 13}
       @host URI.decode("example%2Ecom")
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: upcase(@host)
         add_attribute :since, :date, default: @since
         add_attribute :slug, :string, format: @pattern
@@ -285,7 +285,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = """
       @server %Hologram.Server{}
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: inspect(@server)
       end
       """
@@ -303,7 +303,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = """
       @default Hologram.Commons.StringUtils.prepend("a", "b")
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: @default
       end
       """
@@ -380,7 +380,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "refuses a call before the ops are evaluated" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: Hologram.Commons.StringUtils.prepend("a", "b")
       end
       """
@@ -396,7 +396,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "refuses apply/3 on a module chosen at runtime, naming its line" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: code()
       end
 
@@ -613,7 +613,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = ~S"""
       @salt :crypto.strong_rand_bytes(4)
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :salt, :string, default: Base.encode16(@salt)
       end
 
@@ -634,7 +634,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = ~S"""
       @home System.get_env("HOME")
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :home, :string, default: @home
       end
       """
@@ -1032,7 +1032,7 @@ defmodule Hologram.Migration.CallCheckTest do
       body = """
       @config %{a: %{b: "x"}}
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: Kernel.get_in(@config.a.b)
         add_attribute :name, :string, default: (@config.a.b |> Kernel.put_in("y")).a.b
       end
@@ -1044,7 +1044,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
     test "compiles field access in an op into a strict map read" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :name, :string, default: holder().name
       end
 
@@ -1142,7 +1142,7 @@ defmodule Hologram.Migration.CallCheckTest do
 
       @pattern ~r/^[a-z]+$/i
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, default: code("a, b")
       end
 

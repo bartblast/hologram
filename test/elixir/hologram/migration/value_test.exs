@@ -6,7 +6,7 @@ defmodule Hologram.Migration.ValueTest do
 
   defp backfill(expression) do
     body = """
-    modify_entity MyApp.Trip do
+    update_entity_type MyApp.Trip do
       add_attribute :value, :string, backfill: #{expression}
     end
     """
@@ -35,7 +35,7 @@ defmodule Hologram.Migration.ValueTest do
 
   defp old_clients_get(expression) do
     body = """
-    modify_entity MyApp.Trip do
+    update_entity_type MyApp.Trip do
       delete_attribute :value, old_clients_get: #{expression}
     end
     """
@@ -58,7 +58,7 @@ defmodule Hologram.Migration.ValueTest do
 
   describe "fetch_backfill/1" do
     test "never returns what old clients get" do
-      op = %{op: :modify_attribute, changes: [old_clients_get: "none"], line: 3}
+      op = %{op: :update_attribute, changes: [old_clients_get: "none"], line: 3}
       filling_op = %{op | changes: [old_clients_get: "none", backfill: "filled"]}
 
       assert Value.fetch_backfill(op) == :error
@@ -73,10 +73,10 @@ defmodule Hologram.Migration.ValueTest do
       for {kind, key} <- [
             add_enum_value: :opts,
             delete_attribute: :opts,
-            delete_entity: :opts,
+            delete_entity_type: :opts,
             delete_relationship: :opts,
-            modify_attribute: :changes,
-            modify_relationship: :changes
+            update_attribute: :changes,
+            update_relationship: :changes
           ] do
         op = Map.put(%{op: kind, line: 3}, key, old_clients_get: value)
 
@@ -95,8 +95,8 @@ defmodule Hologram.Migration.ValueTest do
     test "returns :error for an op that doesn't say" do
       for op <- [
             %{op: :delete_attribute, entity: MyApp.Trip, name: :a, line: 3},
-            %{op: :modify_attribute, changes: [backfill: "filled"], line: 3},
-            %{op: :create_entity, entity: MyApp.Trip, line: 3}
+            %{op: :update_attribute, changes: [backfill: "filled"], line: 3},
+            %{op: :create_entity_type, entity: MyApp.Trip, line: 3}
           ] do
         assert Value.fetch_old_clients_get(op) == :error
       end
@@ -223,7 +223,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "skips no row for a to-one turning required", %{pre_model: pre_model} do
       op = %{
-        op: :modify_relationship,
+        op: :update_relationship,
         entity: MyApp.User,
         name: :address,
         changes: [
@@ -387,7 +387,7 @@ defmodule Hologram.Migration.ValueTest do
     test "a tightening fills only the rows holding nil", %{pre_model: pre_model} do
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Trip,
           name: :notes,
           changes: [optional: false, backfill: %Value{term: {:name, [:destination]}}],
@@ -409,7 +409,7 @@ defmodule Hologram.Migration.ValueTest do
           line: 3
         },
         %{
-          op: :modify_relationship,
+          op: :update_relationship,
           entity: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: "018f0000-0000-7000-8000-000000000000"],
@@ -469,7 +469,7 @@ defmodule Hologram.Migration.ValueTest do
     test "leaves a create backfill out", %{pre_model: pre_model} do
       ops = [
         %{
-          op: :create_entity,
+          op: :create_entity_type,
           entity: MyApp.Place,
           line: 3
         },
@@ -490,7 +490,7 @@ defmodule Hologram.Migration.ValueTest do
           line: 5
         },
         %{
-          op: :modify_relationship,
+          op: :update_relationship,
           entity: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: %Value{term: {:create, [name: {:value, "x"}]}}],
@@ -511,7 +511,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "folds across a delete and the cleanup it needs", %{pre_model: pre_model} do
       ops = [
-        %{op: :delete_entity, entity: MyApp.User, line: 3},
+        %{op: :delete_entity_type, entity: MyApp.User, line: 3},
         %{op: :delete_relationship, entity: MyApp.Trip, name: :owner, line: 4},
         %{
           op: :add_attribute,
@@ -547,7 +547,7 @@ defmodule Hologram.Migration.ValueTest do
 
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Trip,
           name: :notes,
           changes: [optional: true, old_clients_get: value],
@@ -701,7 +701,7 @@ defmodule Hologram.Migration.ValueTest do
     test "accepts a function of the migration module" do
       module =
         compile_migration("20260813091522", """
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
         """)
@@ -717,7 +717,7 @@ defmodule Hologram.Migration.ValueTest do
     test "refuses a function the module doesn't export at that arity" do
       module =
         compile_migration("20260813091522", """
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn a, b -> a <> b end
         end
         """)
@@ -735,7 +735,7 @@ defmodule Hologram.Migration.ValueTest do
     test "refuses a function of the migration module the backfill didn't generate" do
       module =
         compile_migration("20260813091522", """
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
         """)
@@ -756,7 +756,7 @@ defmodule Hologram.Migration.ValueTest do
     test "refuses a listed function the module doesn't export at that arity" do
       module =
         compile_migration("20260813091522", """
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
         """)
@@ -779,7 +779,7 @@ defmodule Hologram.Migration.ValueTest do
         compile_migration("20260813091522", """
         def __backfill_0__, do: "x"
 
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: "x"
         end
         """)
@@ -799,7 +799,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a function of another migration exporting the same backfill function" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
       end
       """
@@ -829,7 +829,7 @@ defmodule Hologram.Migration.ValueTest do
         compile_migration("20260813091522", """
         def __backfill_0__(id), do: id
 
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: "x"
         end
         """)
@@ -850,7 +850,7 @@ defmodule Hologram.Migration.ValueTest do
     test "refuses a function nested inside another word" do
       module =
         compile_migration("20260813091522", """
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> String.upcase(title) end
         end
         """)
@@ -877,7 +877,7 @@ defmodule Hologram.Migration.ValueTest do
           opts: [backfill: %Value{term: {:coalesce, [{:name, [:a]}, {:value, 1}]}}],
           line: 3
         },
-        %{op: :modify_attribute, changes: [backfill: %Value{term: {:name, [:a]}}], line: 4},
+        %{op: :update_attribute, changes: [backfill: %Value{term: {:name, [:a]}}], line: 4},
         %{op: :add_attribute, opts: [backfill: "constant"], line: 5},
         %{op: :delete_attribute, name: :a, line: 6}
       ]
@@ -900,7 +900,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a term lowering can't produce, in an op's changes" do
       value = %Value{term: {:count, {:function, File, :rm_rf!, []}}}
-      ops = [%{op: :modify_attribute, changes: [backfill: value], line: 3}]
+      ops = [%{op: :update_attribute, changes: [backfill: value], line: 3}]
 
       assert_raise Hologram.CompileError, fn ->
         Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
@@ -994,7 +994,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "a migration can't hand-write a term through a pin" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string,
           backfill: ^%{__struct__: Hologram.Migration.Value, term: {:function, File, :rm_rf!, []}}
       end
@@ -1013,8 +1013,8 @@ defmodule Hologram.Migration.ValueTest do
     test "passes what lowering produces" do
       ops = [
         %{op: :delete_attribute, opts: [old_clients_get: %Value{term: {:name, [:a]}}], line: 3},
-        %{op: :modify_attribute, changes: [old_clients_get: nil], line: 4},
-        %{op: :delete_entity, entity: MyApp.Trip, opts: [old_clients_get: []], line: 5}
+        %{op: :update_attribute, changes: [old_clients_get: nil], line: 4},
+        %{op: :delete_entity_type, entity: MyApp.Trip, opts: [old_clients_get: []], line: 5}
       ]
 
       assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
@@ -1028,8 +1028,8 @@ defmodule Hologram.Migration.ValueTest do
           add_enum_value: :opts,
           delete_attribute: :opts,
           delete_relationship: :opts,
-          modify_attribute: :changes,
-          modify_relationship: :changes
+          update_attribute: :changes,
+          update_relationship: :changes
         ] do
       test "refuses #{label}, on #{kind}" do
         value = %Value{term: unquote(Macro.escape(term))}
@@ -1053,8 +1053,8 @@ defmodule Hologram.Migration.ValueTest do
 
     test "follows a type the file creates through a rename" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Trip, line: 3},
-        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Journey, line: 4},
+        %{op: :create_entity_type, entity: MyApp.Trip, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 4},
         %{
           op: :delete_attribute,
           entity: MyApp.Journey,
@@ -1071,8 +1071,8 @@ defmodule Hologram.Migration.ValueTest do
 
     test "passes a type renamed to make room for one the file creates" do
       ops = [
-        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Journey, line: 3},
-        %{op: :create_entity, entity: MyApp.Trip, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Trip, line: 4},
         %{
           op: :delete_attribute,
           entity: MyApp.Journey,
@@ -1169,7 +1169,7 @@ defmodule Hologram.Migration.ValueTest do
       body = """
       alias MyApp.Tiers
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: coalesce(title, ^Tiers.Standard)
       end
       """
@@ -1187,7 +1187,7 @@ defmodule Hologram.Migration.ValueTest do
       body = """
       @mod String
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: ^@mod.Tier
       end
 
@@ -1206,7 +1206,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "resolves an alias headed by __ENV__" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: ^__ENV__.module.Tier
       end
       """
@@ -1432,7 +1432,7 @@ defmodule Hologram.Migration.ValueTest do
     defp create_fn_refusal(expression, extra \\ "") do
       body = """
       #{extra}
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_relationship :address, MyApp.Address, optional: true, backfill: #{expression}
       end
       """
@@ -1560,7 +1560,7 @@ defmodule Hologram.Migration.ValueTest do
       body = """
       defp create(fields), do: fields[:street]
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn street -> create(street: street) end
       end
       """
@@ -1588,7 +1588,7 @@ defmodule Hologram.Migration.ValueTest do
     defp op_with(expression, extra) do
       """
       #{extra}
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: #{expression}
       end
       """
@@ -1630,7 +1630,7 @@ defmodule Hologram.Migration.ValueTest do
     test "reads a pinned attribute at the op" do
       body = """
       @fallback "a"
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> coalesce(title, ^@fallback) end
       end
       @fallback "b"
@@ -1662,7 +1662,7 @@ defmodule Hologram.Migration.ValueTest do
     test "expands the alias of the queried type where the op is written" do
       body = """
       alias MyApp.Stop
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :integer, backfill: fn id -> Stop |> filter(trip_id == ^id) |> count() end
       end
       """
@@ -1911,7 +1911,7 @@ defmodule Hologram.Migration.ValueTest do
     test "accepts a pinned attribute named like an argument" do
       body = """
       @title "Untitled"
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> coalesce(title, ^@title) end
       end
       """
@@ -1946,7 +1946,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a module defining query/1 beside a piped marker" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> title |> query() end
       end
 
@@ -1958,7 +1958,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a word an import below the op changes" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :integer, backfill: fn tags -> count(tags) end
       end
 
@@ -1988,7 +1988,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "compares a bare pipe target's import too" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> title |> reverse end
       end
 
@@ -2002,7 +2002,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "doesn't read a bare pipe target as the argument sharing its name" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn shout -> "abc" |> shout end
       end
 
@@ -2014,7 +2014,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "compares the import of a pipe spelled as a remote call too" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> Kernel.|>(title, reverse()) end
       end
 
@@ -2026,7 +2026,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "compares the import of a one-argument remote pipe too" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> title |> Kernel.|>(reverse) end
       end
 
@@ -2038,7 +2038,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "compares the import of a call in a pipe nested on the right too" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> title |> (reverse() |> hd()) end
       end
 
@@ -2050,7 +2050,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "doesn't read a remote pipe's bare target as the argument sharing its name" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn shout -> Kernel.|>("abc", shout) end
       end
 
@@ -2062,7 +2062,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses an import written as a bare pipe target inside a body" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title ->
           Enum |> import
           title
@@ -2075,7 +2075,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "still sees an import written as the receiver of a remote pipe" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title ->
           import(Kernel, except: [to_string: 1]).|>(title, is_binary)
           to_string(title)
@@ -2090,7 +2090,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "compares the import of the pipe operator itself" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> title |> String.trim("x") end
       end
 
@@ -2128,7 +2128,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "compares a captured call's import too" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :integer, backfill: fn tags -> Enum.map(tags, &count/1) end
       end
 
@@ -2147,7 +2147,7 @@ defmodule Hologram.Migration.ValueTest do
         body = """
         import DateTime, only: [to_iso8601: 1]
 
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: #{backfill}
         end
 
@@ -2163,7 +2163,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "doesn't count a capture's name as reading an argument" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn count -> Enum.map(["a"], &count/1) end
       end
 
@@ -2263,7 +2263,7 @@ defmodule Hologram.Migration.ValueTest do
       body = """
       use Hologram.DB
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn tags -> tags |> most_common(name) end
       end
       """
@@ -2276,7 +2276,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses use Hologram.DB below an op rather than calling it an import change" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn tags -> tags |> most_common(name) end
       end
 
@@ -2292,7 +2292,7 @@ defmodule Hologram.Migration.ValueTest do
     test "treats a word the module defines below the op as Elixir" do
       body = """
       @fallback "a"
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> coalesce(title, @fallback) end
       end
       @fallback "b"
@@ -2308,7 +2308,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "lets the word win inside query(...), over a function of that name" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> query(coalesce(title, "x")) end
       end
 
@@ -2322,7 +2322,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a module defining query/1 beside a marked body" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn title -> query(title) end
       end
 
@@ -2345,7 +2345,7 @@ defmodule Hologram.Migration.ValueTest do
       module =
         compiled("""
         #{extra}
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: #{expression}
         end
         """)
@@ -2381,7 +2381,7 @@ defmodule Hologram.Migration.ValueTest do
     test "gives two backfills on one line distinct functions" do
       module =
         compiled("""
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :a, :string, backfill: fn x -> String.upcase(x) end; add_attribute :b, :string, backfill: fn x -> String.downcase(x) end
         end
         """)
@@ -2406,7 +2406,7 @@ defmodule Hologram.Migration.ValueTest do
       module =
         compiled("""
         @suffix "!"
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> title <> @suffix end
         end
         @suffix "?"
@@ -2419,7 +2419,7 @@ defmodule Hologram.Migration.ValueTest do
       module =
         compiled("""
         alias String, as: Text
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> Text.upcase(title) end
         end
         alias Enum, as: Text
@@ -2431,7 +2431,7 @@ defmodule Hologram.Migration.ValueTest do
     test "calls the migration's own private function" do
       module =
         compiled("""
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> shout(title) end
         end
 
@@ -2471,7 +2471,7 @@ defmodule Hologram.Migration.ValueTest do
         Code.with_diagnostics(fn ->
           compiled("""
           @suffix "!"
-          modify_entity MyApp.Trip do
+          update_entity_type MyApp.Trip do
             add_attribute :value, :string, backfill: fn title -> query(title <> ^@suffix) end
           end
           """)
@@ -2516,7 +2516,7 @@ defmodule Hologram.Migration.ValueTest do
       @o "1"
       defmacrop same(x), do: quote(do: unquote(x) == @o)
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn t ->
           case t do
             x when same(x) -> x
@@ -2540,7 +2540,7 @@ defmodule Hologram.Migration.ValueTest do
         compiled("""
         defguardp is_short(x) when byte_size(x) < 3
 
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn t ->
             case t do
               x when is_short(x) -> x
@@ -2567,7 +2567,7 @@ defmodule Hologram.Migration.ValueTest do
     test "refuses a call to the migration's own macro" do
       for kind <- ["defmacro", "defmacrop"] do
         body = """
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title -> shout(title) end
         end
 
@@ -2582,7 +2582,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a function holding the generated name" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, backfill: fn x -> String.upcase(x) end
       end
 
@@ -2639,14 +2639,14 @@ defmodule Hologram.Migration.ValueTest do
         compiled("""
         alias MyApp.Short
 
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string,
             backfill: fn t -> inspect(Keyword.get(elem(quote(do: Short), 1), :alias)) <> t end
         end
 
         alias MyApp.Long.Short
 
-        delete_entity Short
+        delete_entity_type Short
         """)
 
       assert module.__backfill_0__("a") == "MyApp.Shorta"
@@ -2692,7 +2692,7 @@ defmodule Hologram.Migration.ValueTest do
 
     test "compares the import of a call inside a quote, which the quote records" do
       body = """
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string,
           backfill: fn title -> inspect(quote(do: split(title, ","))) <> title end
       end
@@ -2722,7 +2722,7 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     test "refuses a pin in a bitstring generator's source" do
-      assert compiled_refusal(~S|modify_entity MyApp.Trip do
+      assert compiled_refusal(~S|update_entity_type MyApp.Trip do
                  add_attribute :value, :string,
                    backfill: fn title -> marker = "a"; for <<byte <- ^marker>>, into: title, do: <<byte>> end
                end|) =~ "so it pins nothing"
@@ -2775,7 +2775,7 @@ defmodule Hologram.Migration.ValueTest do
             {"shout(title)", "can't call the migration's macro shout/1"}
           ] do
         body = """
-        modify_entity MyApp.Trip do
+        update_entity_type MyApp.Trip do
           add_attribute :value, :string, backfill: fn title ->
             inspect(quote(bind_quoted: [x: #{call}], do: x)) <> title
           end

@@ -57,11 +57,11 @@ defmodule Hologram.Migration.History.Names do
   end
 
   # What the op leaves the name as, nil when it deletes what the name stands for.
-  defp next(%{op: :rename_entity, from: from, to: to}, name)
+  defp next(%{op: :rename_entity_type, from: from, to: to}, name)
        when elem(name, 0) != :global_role and elem(name, 1) == from,
        do: put_elem(name, 1, to)
 
-  defp next(%{op: :delete_entity, entity: entity_type}, name)
+  defp next(%{op: :delete_entity_type, entity: entity_type}, name)
        when elem(name, 0) != :global_role and elem(name, 1) == entity_type,
        do: nil
 

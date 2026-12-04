@@ -77,8 +77,8 @@ defmodule Hologram.Migration.DriftTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :create_entity, entity: MyApp.Task, line: 4},
+        %{op: :create_entity_type, entity: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 4},
         %{
           op: :add_relationship,
           entity: MyApp.Task,
@@ -318,7 +318,7 @@ defmodule Hologram.Migration.DriftTest do
     } do
       newer =
         migration("20260814091522", [
-          %{op: :create_entity, entity: MyApp.Project, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Project, line: 3},
           %{
             op: :add_relationship,
             entity: MyApp.Project,
@@ -389,7 +389,7 @@ defmodule Hologram.Migration.DriftTest do
       not_unique =
         migration("20260815091522", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :code,
             changes: [unique: false],

@@ -17,14 +17,14 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   alias Hologram.Entity.Model
 
   @add_address """
-  modify_entity MyApp.Visit do
+  update_entity_type MyApp.Visit do
     add_relationship :address, MyApp.Address, backfill: create(city: city)
     delete_attribute :city
   end
   """
 
   @add_optional_address """
-  modify_entity MyApp.Visit do
+  update_entity_type MyApp.Visit do
     add_relationship :address, MyApp.Address,
       optional: true,
       backfill: create(city: city, country: country)
@@ -42,7 +42,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   }
 
   @move_to_title """
-  modify_entity MyApp.Visit do
+  update_entity_type MyApp.Visit do
     add_attribute :title, :string, optional: true, backfill: city
     delete_attribute :city
   end
@@ -65,16 +65,16 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   setup %{scratch: scratch} do
     create =
       compile_migration("20260813091522", """
-      create_entity MyApp.User do
+      create_entity_type MyApp.User do
         add_attribute :name, :string, optional: true
       end
 
-      create_entity MyApp.Address do
+      create_entity_type MyApp.Address do
         add_attribute :city, :string, optional: true
         add_attribute :country, :string, optional: true
       end
 
-      create_entity MyApp.Visit do
+      create_entity_type MyApp.Visit do
         add_attribute :city, :string, optional: true
         add_attribute :country, :string, optional: true
         add_attribute :label, :string, optional: true
@@ -83,7 +83,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         add_relationship :users, [MyApp.User]
       end
 
-      create_entity MyApp.Note do
+      create_entity_type MyApp.Note do
         add_attribute :text, :string, optional: true
         add_relationship :visit, MyApp.Visit, optional: true
       end
@@ -96,7 +96,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
   defp add_title(backfill) do
     """
-    modify_entity MyApp.Visit do
+    update_entity_type MyApp.Visit do
       add_attribute :title, :string, optional: true, backfill: #{backfill}
     end
     """
@@ -246,7 +246,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [city: "Bergen"], %{"city" => ago(@edited_later)})
 
         deploy(context, """
-        modify_entity MyApp.Visit do
+        update_entity_type MyApp.Visit do
           rename_attribute :city, :title
         end
         """)
@@ -263,7 +263,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [place_id: address_id], %{"place_id" => place})
 
         deploy(context, """
-        modify_entity MyApp.Visit do
+        update_entity_type MyApp.Visit do
           add_attribute :title, :string, optional: true, backfill: place.city
           delete_relationship :place
         end
@@ -293,7 +293,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [city: "Oslo"], seen)
 
         deploy(context, """
-        modify_entity MyApp.Visit do
+        update_entity_type MyApp.Visit do
           add_attribute :user_count, :integer, backfill: count(users)
         end
         """)
@@ -310,7 +310,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [city: "Oslo"], seen)
 
         deploy(context, """
-        modify_entity MyApp.Visit do
+        update_entity_type MyApp.Visit do
           add_attribute :seen_at, :datetime, backfill: updated_at
         end
         """)
@@ -512,7 +512,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [keeper_id: user_id], %{"keeper_id" => keeper})
 
         deploy(context, """
-        modify_entity MyApp.Visit do
+        update_entity_type MyApp.Visit do
           add_relationship :owner, MyApp.User, backfill: keeper
         end
         """)
@@ -530,9 +530,9 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [city: "Oslo"], revisions)
 
         deploy(context, """
-        modify_entity MyApp.Visit do
-          modify_attribute :country, optional: false, backfill: fn city -> String.upcase(city) end
-          modify_attribute :label, optional: false, backfill: city
+        update_entity_type MyApp.Visit do
+          update_attribute :country, optional: false, backfill: fn city -> String.upcase(city) end
+          update_attribute :label, optional: false, backfill: city
         end
         """)
 
@@ -559,14 +559,14 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
         {stamp_before, stamp_after} =
           deploy(context, """
-          create_entity MyApp.Stop do
+          create_entity_type MyApp.Stop do
             add_attribute :city, :string
             add_attribute :full, :string
             add_attribute :kind, :string
             add_attribute :note, :string, optional: true
           end
 
-          modify_entity MyApp.Visit do
+          update_entity_type MyApp.Visit do
             add_relationship :stop, MyApp.Stop,
               backfill: create(city: city, full: city <> country, kind: "home")
           end
@@ -587,12 +587,12 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
         {stamp_before, stamp_after} =
           deploy(context, """
-          create_entity MyApp.Stop do
+          create_entity_type MyApp.Stop do
             add_attribute :city, :string, optional: true
             add_attribute :user_count, :integer
           end
 
-          modify_entity MyApp.Visit do
+          update_entity_type MyApp.Visit do
             add_relationship :stop, MyApp.Stop,
               backfill: create(city: place.city, user_count: count(users))
           end
@@ -633,8 +633,8 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
         {stamp_before, stamp_after} =
           deploy(context, """
-          modify_entity MyApp.Visit do
-            modify_relationship :place, optional: false, backfill: create(city: city)
+          update_entity_type MyApp.Visit do
+            update_relationship :place, optional: false, backfill: create(city: city)
           end
           """)
 
@@ -709,11 +709,11 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [place_id: address_id], %{"place_id" => pointed})
 
         deploy(context, """
-        create_entity MyApp.Stop do
+        create_entity_type MyApp.Stop do
           add_attribute :city, :string, optional: true
         end
 
-        modify_entity MyApp.Visit do
+        update_entity_type MyApp.Visit do
           add_relationship :stop, MyApp.Stop, optional: true, backfill: create(city: place.city)
         end
         """)
@@ -729,7 +729,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         insert("visit", [label: "x"], %{"city" => cleared})
 
         deploy(context, """
-        modify_entity MyApp.Visit do
+        update_entity_type MyApp.Visit do
           add_relationship :address, MyApp.Address, optional: true, backfill: create(city: city)
           delete_relationship :address
         end

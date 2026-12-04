@@ -107,7 +107,7 @@ defmodule Hologram.Migration.TailBuildTest do
   setup %{scratch_opts: scratch_opts} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -123,7 +123,7 @@ defmodule Hologram.Migration.TailBuildTest do
     unique =
       migration("20260813142237", [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :slug,
           changes: [unique: true],
@@ -149,7 +149,7 @@ defmodule Hologram.Migration.TailBuildTest do
     } do
       create =
         migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
             entity: MyApp.Task,
@@ -163,7 +163,7 @@ defmodule Hologram.Migration.TailBuildTest do
       unique =
         migration("20260813142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :slug,
             changes: [unique: true],
@@ -197,7 +197,7 @@ defmodule Hologram.Migration.TailBuildTest do
     } do
       create =
         migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
             entity: MyApp.Task,
@@ -211,7 +211,7 @@ defmodule Hologram.Migration.TailBuildTest do
       unique =
         migration("20260813142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :slug,
             changes: [unique: true],
@@ -251,7 +251,7 @@ defmodule Hologram.Migration.TailBuildTest do
     } do
       create =
         migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
             entity: MyApp.Task,

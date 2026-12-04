@@ -35,7 +35,7 @@ defmodule Hologram.Mutation.Translation do
 
   @edge_ops ["add_relationship", "delete_relationship"]
 
-  # The ops besides modify_attribute and modify_relationship whose backfill or declared default can
+  # The ops besides update_attribute and update_relationship whose backfill or declared default can
   # fill a member.
   @fill_ops [:add_attribute, :add_relationship]
 
@@ -638,7 +638,7 @@ defmodule Hologram.Mutation.Translation do
   # A type is named by its label, in a write's own type and, on a grant, in the type the grant is
   # scoped to - the only place a type is a value, as the grant store's entity_type column is the
   # only one a type rename relabels at rest. What a write's fields were called goes with the type.
-  defp step({%{op: :rename_entity} = op, _pre_model, _post_model, _chunk_model}, walked) do
+  defp step({%{op: :rename_entity_type} = op, _pre_model, _post_model, _chunk_model}, walked) do
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
 
@@ -729,7 +729,7 @@ defmodule Hologram.Mutation.Translation do
 
   # A row of a type gone is gone with it, and so are the grants scoped to the type, whose roles went
   # with it. A type of the same name created later is another type.
-  defp step({%{op: :delete_entity} = op, _pre_model, _post_model, _chunk_model}, walked) do
+  defp step({%{op: :delete_entity_type} = op, _pre_model, _post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
 
     walked
@@ -779,7 +779,7 @@ defmodule Hologram.Mutation.Translation do
   # the only type one moves - unless a later op takes the field from the write, which then has
   # nothing wrong to write. A nil the op makes required is filled after the cast, as the column was
   # cast before its nulls were filled.
-  defp step({%{op: :modify_attribute} = op, pre_model, post_model, chunk_model} = step, walked) do
+  defp step({%{op: :update_attribute} = op, pre_model, post_model, chunk_model} = step, walked) do
     {from_type, from_opts} = attribute_member(pre_model, op.entity, op.name)
     {op_type, _op_opts} = attribute_member(post_model, op.entity, op.name)
 
@@ -800,7 +800,7 @@ defmodule Hologram.Mutation.Translation do
   # A to-one turned to-many is named by its edges from here on, which the write spelled by the
   # reference field the relationship had.
   defp step(
-         {%{op: :modify_relationship} = op, pre_model, post_model, _chunk_model} = step,
+         {%{op: :update_relationship} = op, pre_model, post_model, _chunk_model} = step,
          walked
        ) do
     if to_many?(post_model, op.entity, op.name) and not to_many?(pre_model, op.entity, op.name) do

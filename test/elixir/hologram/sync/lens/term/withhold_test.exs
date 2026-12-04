@@ -152,10 +152,10 @@ defmodule Hologram.Sync.Lens.Term.WithholdTest do
     chains = [
       {[], 4},
       {[%{op: :add_role, entity: Module11, name: :editor, opts: []}], 3},
-      {[%{op: :create_entity, entity: Module11}], 2},
+      {[%{op: :create_entity_type, entity: Module11}], 2},
       {[%{op: :add_role, role: GlobalRole, opts: []}], 3},
       {[
-         %{op: :create_entity, entity: Module12},
+         %{op: :create_entity_type, entity: Module12},
          %{op: :add_role, entity: Module11, name: :owner, opts: []},
          %{op: :add_role, role: GlobalRole, opts: []}
        ], 1}

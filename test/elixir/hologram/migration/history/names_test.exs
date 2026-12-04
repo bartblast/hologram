@@ -11,8 +11,8 @@ defmodule Hologram.Migration.History.NamesTest do
   @role_2 Hologram.Test.Fixtures.Role.Right
 
   @model Model.fold(Model.empty(), [
-           %{op: :create_entity, entity: Module39},
-           %{op: :create_entity, entity: Module40},
+           %{op: :create_entity_type, entity: Module39},
+           %{op: :create_entity_type, entity: Module40},
            %{op: :add_attribute, entity: Module39, name: :left, type: :integer, opts: []},
            %{op: :add_attribute, entity: Module39, name: :right, type: :integer, opts: []},
            %{
@@ -66,8 +66,8 @@ defmodule Hologram.Migration.History.NamesTest do
             {%{op: :delete_attribute, entity: Module39, name: :kind},
              %{op: :add_attribute, entity: Module39, name: :kind, type: :enum, opts: []},
              %{op: :rename_attribute, entity: Module39}, :kind},
-            {%{op: :delete_entity, entity: Module39}, %{op: :create_entity, entity: Module39},
-             %{op: :rename_entity}, Module39},
+            {%{op: :delete_entity_type, entity: Module39},
+             %{op: :create_entity_type, entity: Module39}, %{op: :rename_entity_type}, Module39},
             {%{op: :delete_enum_value, entity: Module39, attribute: :kind, value: :x},
              %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :x},
              %{op: :rename_enum_value, entity: Module39, attribute: :kind}, :x},
@@ -97,7 +97,7 @@ defmodule Hologram.Migration.History.NamesTest do
     test "doesn't hold when two of a kind swap names" do
       for {op, left, right} <- [
             {%{op: :rename_attribute, entity: Module39}, :left, :right},
-            {%{op: :rename_entity}, Module39, Module40},
+            {%{op: :rename_entity_type}, Module39, Module40},
             {%{op: :rename_enum_value, entity: Module39, attribute: :kind}, :x, :y},
             {%{op: :rename_relationship, entity: Module39}, :owner, :author},
             {%{op: :rename_role, entity: Module39}, :editor, :viewer},
@@ -108,8 +108,8 @@ defmodule Hologram.Migration.History.NamesTest do
     end
 
     test "follows the members of a renamed type" do
-      away = %{op: :rename_entity, from: Module39, to: Module41}
-      back = %{op: :rename_entity, from: Module41, to: Module39}
+      away = %{op: :rename_entity_type, from: Module39, to: Module41}
+      back = %{op: :rename_entity_type, from: Module41, to: Module39}
 
       swap = swap(%{op: :rename_attribute, entity: Module41}, :left, :right)
 

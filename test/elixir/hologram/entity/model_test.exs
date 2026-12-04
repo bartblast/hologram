@@ -40,7 +40,7 @@ defmodule Hologram.Entity.ModelTest do
   # Creates a type and then rows of it.
   defp creating_ops(:add_relationship) do
     [
-      %{op: :create_entity, entity: MyApp.Job, line: 3},
+      %{op: :create_entity_type, entity: MyApp.Job, line: 3},
       %{
         op: :add_relationship,
         entity: MyApp.Task,
@@ -52,9 +52,9 @@ defmodule Hologram.Entity.ModelTest do
     ]
   end
 
-  defp creating_ops(:modify_relationship) do
+  defp creating_ops(:update_relationship) do
     [
-      %{op: :create_entity, entity: MyApp.Job, line: 3},
+      %{op: :create_entity_type, entity: MyApp.Job, line: 3},
       %{
         op: :add_relationship,
         entity: MyApp.Task,
@@ -64,7 +64,7 @@ defmodule Hologram.Entity.ModelTest do
         line: 5
       },
       %{
-        op: :modify_relationship,
+        op: :update_relationship,
         entity: MyApp.Task,
         name: :job,
         changes: [optional: false, backfill: %Value{term: {:create, []}}],
@@ -522,11 +522,11 @@ defmodule Hologram.Entity.ModelTest do
       refute creator_owner == plain_owner
     end
 
-    test "moving the user entity designation changes the digest" do
-      undesignated = task_model(%{attributes: []})
-      designated = %{undesignated | user_entity: Module14}
+    test "changing the user entity type changes the digest" do
+      without_user_type = task_model(%{attributes: []})
+      with_user_type = %{without_user_type | user_entity: Module14}
 
-      refute digest(designated) == digest(undesignated)
+      refute digest(with_user_type) == digest(without_user_type)
     end
   end
 
@@ -635,12 +635,12 @@ defmodule Hologram.Entity.ModelTest do
       role_grant = %{RoleGrant.fixed_shape() | identity: [:user, :role]}
 
       ops = [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :designate_user_entity, entity: MyApp.User, line: 4},
+        %{op: :create_entity_type, entity: MyApp.User, line: 3},
+        %{op: :set_user_entity_type, entity: MyApp.User, line: 4},
         %{op: :add_role, entity: MyApp.User, name: :editor, opts: [], line: 5},
-        %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 6},
+        %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Account, line: 6},
         %{op: :delete_role_grants, line: 7},
-        %{op: :delete_entity, entity: MyApp.Account, line: 8}
+        %{op: :delete_entity_type, entity: MyApp.Account, line: 8}
       ]
 
       assert fold(%{empty() | role_grant: role_grant}, ops).role_grant == role_grant
@@ -650,12 +650,12 @@ defmodule Hologram.Entity.ModelTest do
       system_attributes = [{:deleted_at, :datetime, []} | Entity.system_attributes()]
 
       ops = [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :designate_user_entity, entity: MyApp.User, line: 4},
+        %{op: :create_entity_type, entity: MyApp.User, line: 3},
+        %{op: :set_user_entity_type, entity: MyApp.User, line: 4},
         %{op: :add_attribute, entity: MyApp.User, name: :email, type: :string, opts: [], line: 5},
-        %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 6},
+        %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Account, line: 6},
         %{op: :delete_role_grants, line: 7},
-        %{op: :delete_entity, entity: MyApp.Account, line: 8}
+        %{op: :delete_entity_type, entity: MyApp.Account, line: 8}
       ]
 
       assert fold(%{empty() | system_attributes: system_attributes}, ops).system_attributes ==
@@ -664,7 +664,7 @@ defmodule Hologram.Entity.ModelTest do
 
     test "adds attributes, relationships, and roles to their entity type" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
         %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: [], line: 4},
         %{
           op: :add_attribute,
@@ -756,7 +756,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :estimate,
           changes: [type: :float, max: 10],
@@ -776,7 +776,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :priority,
           changes: [default: nil, optional: false, unique: false],
@@ -792,7 +792,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [type: :enum, values: [:todo, :done]],
@@ -809,7 +809,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [type: :string],
@@ -825,7 +825,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_relationship,
+          op: :update_relationship,
           entity: MyApp.Task,
           name: :tags,
           changes: [type: [MyApp.Label], optional: true],
@@ -843,7 +843,7 @@ defmodule Hologram.Entity.ModelTest do
       unique_model =
         fold(model, [
           %{
-            op: :modify_relationship,
+            op: :update_relationship,
             entity: MyApp.Task,
             name: :owner,
             changes: [unique: true],
@@ -855,7 +855,7 @@ defmodule Hologram.Entity.ModelTest do
 
       assert fold(unique_model, [
                %{
-                 op: :modify_relationship,
+                 op: :update_relationship,
                  entity: MyApp.Task,
                  name: :owner,
                  changes: [unique: false],
@@ -871,9 +871,9 @@ defmodule Hologram.Entity.ModelTest do
           %{op: :add_role, role: MyApp.Roles.Owner, opts: [], line: 4}
         ])
 
-      modify_ops = [
+      update_ops = [
         %{
-          op: :modify_role,
+          op: :update_role,
           role: MyApp.Roles.Owner,
           changes: [extends: MyApp.Roles.Admin],
           line: 5
@@ -881,10 +881,10 @@ defmodule Hologram.Entity.ModelTest do
       ]
 
       removal_ops = [
-        %{op: :modify_role, role: MyApp.Roles.Owner, changes: [extends: nil], line: 6}
+        %{op: :update_role, role: MyApp.Roles.Owner, changes: [extends: nil], line: 6}
       ]
 
-      changed = fold(model, modify_ops)
+      changed = fold(model, update_ops)
 
       assert changed.roles == %{
                MyApp.Roles.Admin => %{extends: []},
@@ -899,7 +899,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_role,
+          op: :update_role,
           entity: MyApp.Task,
           name: :owner,
           changes: [granted_to: :creator],
@@ -911,7 +911,7 @@ defmodule Hologram.Entity.ModelTest do
                task_model(%{roles: [{:owner, [extends: [:editor], granted_to: :creator]}]})
     end
 
-    test "folds an entity role's extends to a sorted list however the op spells it" do
+    test "folds the extends of an entity type's role to a sorted list however the op spells it" do
       model = task_model(%{roles: [{:editor, []}, {:viewer, []}]})
 
       ops = [
@@ -924,7 +924,7 @@ defmodule Hologram.Entity.ModelTest do
           line: 4
         },
         %{
-          op: :modify_role,
+          op: :update_role,
           entity: MyApp.Task,
           name: :owner,
           changes: [extends: :viewer],
@@ -1018,7 +1018,7 @@ defmodule Hologram.Entity.ModelTest do
                })
     end
 
-    test "retargets the roles that extend a renamed entity role" do
+    test "retargets the roles that extend a renamed role of an entity type" do
       model =
         task_model(%{
           roles: [
@@ -1110,7 +1110,7 @@ defmodule Hologram.Entity.ModelTest do
           uniques: [[:kind, :slug]]
         })
 
-      ops = [%{op: :rename_entity, from: MyApp.Task, to: MyApp.Chore, line: 3}]
+      ops = [%{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 3}]
 
       assert fold(model, ops).entities[MyApp.Chore].uniques == [[:kind, :slug]]
     end
@@ -1132,9 +1132,9 @@ defmodule Hologram.Entity.ModelTest do
 
     test "applies the ops in order" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Draft, line: 3},
-        %{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 4},
-        %{op: :create_entity, entity: MyApp.Draft, line: 5}
+        %{op: :create_entity_type, entity: MyApp.Draft, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 4},
+        %{op: :create_entity_type, entity: MyApp.Draft, line: 5}
       ]
 
       assert fold(empty(), ops) == %{
@@ -1167,7 +1167,7 @@ defmodule Hologram.Entity.ModelTest do
       end
 
       ops = [
-        %{op: :create_entity, entity: InlineFoldRolesEntityFixture, line: 3},
+        %{op: :create_entity_type, entity: InlineFoldRolesEntityFixture, line: 3},
         %{
           op: :add_attribute,
           entity: InlineFoldRolesEntityFixture,
@@ -1190,7 +1190,7 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "creates an entity type with no declarations" do
-      ops = [%{op: :create_entity, entity: MyApp.Task, line: 3}]
+      ops = [%{op: :create_entity_type, entity: MyApp.Task, line: 3}]
 
       assert fold(empty(), ops) == %{
                empty()
@@ -1203,15 +1203,15 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "deletes an entity type" do
-      model = fold(empty(), [%{op: :create_entity, entity: MyApp.Task, line: 3}])
-      ops = [%{op: :delete_entity, entity: MyApp.Task, line: 4}]
+      model = fold(empty(), [%{op: :create_entity_type, entity: MyApp.Task, line: 3}])
+      ops = [%{op: :delete_entity_type, entity: MyApp.Task, line: 4}]
 
       assert fold(model, ops) == empty()
     end
 
     test "renames an entity type" do
-      model = fold(empty(), [%{op: :create_entity, entity: MyApp.Draft, line: 3}])
-      ops = [%{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 4}]
+      model = fold(empty(), [%{op: :create_entity_type, entity: MyApp.Draft, line: 3}])
+      ops = [%{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 4}]
 
       assert fold(model, ops) == %{
                empty()
@@ -1223,137 +1223,137 @@ defmodule Hologram.Entity.ModelTest do
              }
     end
 
-    test "points the designation at the new name when the designated entity type is renamed" do
+    test "points the user entity type at its new name when it is renamed" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
-      ops = [%{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 4}]
+      ops = [%{op: :rename_entity_type, from: MyApp.User, to: MyApp.Account, line: 4}]
 
       assert fold(model, ops).user_entity == MyApp.Account
     end
 
-    test "leaves the designation alone when another entity type is renamed" do
+    test "leaves the user entity type alone when another entity type is renamed" do
       model =
         empty()
         |> fold([
-          %{op: :create_entity, entity: MyApp.Draft, line: 3},
-          %{op: :create_entity, entity: MyApp.User, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Draft, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 4}
         ])
         |> Map.put(:user_entity, MyApp.User)
 
-      ops = [%{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 5}]
+      ops = [%{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 5}]
 
       assert fold(model, ops).user_entity == MyApp.User
     end
 
-    test "clears the designation when the designated entity type is deleted" do
+    test "clears the user entity type when it is deleted" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
       ops = [
         %{op: :delete_role_grants, line: 4},
-        %{op: :delete_entity, entity: MyApp.User, line: 5}
+        %{op: :delete_entity_type, entity: MyApp.User, line: 5}
       ]
 
       assert fold(model, ops).user_entity == nil
     end
 
-    test "leaves the designation alone when another entity type is deleted" do
+    test "leaves the user entity type alone when another entity type is deleted" do
       model =
         empty()
         |> fold([
-          %{op: :create_entity, entity: MyApp.Draft, line: 3},
-          %{op: :create_entity, entity: MyApp.User, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Draft, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 4}
         ])
         |> Map.put(:user_entity, MyApp.User)
 
-      ops = [%{op: :delete_entity, entity: MyApp.Draft, line: 5}]
+      ops = [%{op: :delete_entity_type, entity: MyApp.Draft, line: 5}]
 
       assert fold(model, ops).user_entity == MyApp.User
     end
 
-    test "designates an entity type as the user entity type" do
-      model = fold(empty(), [%{op: :create_entity, entity: MyApp.User, line: 3}])
-      ops = [%{op: :designate_user_entity, entity: MyApp.User, line: 4}]
+    test "sets an entity type as the user entity type" do
+      model = fold(empty(), [%{op: :create_entity_type, entity: MyApp.User, line: 3}])
+      ops = [%{op: :set_user_entity_type, entity: MyApp.User, line: 4}]
 
       assert fold(model, ops).user_entity == MyApp.User
     end
 
-    test "moves the designation to another entity type" do
+    test "changes the user entity type to another one" do
       model =
         empty()
         |> fold([
-          %{op: :create_entity, entity: MyApp.Account, line: 3},
-          %{op: :create_entity, entity: MyApp.User, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 4}
         ])
         |> Map.put(:user_entity, MyApp.User)
 
       ops = [
         %{op: :delete_role_grants, line: 5},
-        %{op: :designate_user_entity, entity: MyApp.Account, line: 6}
+        %{op: :set_user_entity_type, entity: MyApp.Account, line: 6}
       ]
 
       assert fold(model, ops).user_entity == MyApp.Account
     end
 
-    test "designates an entity type once the previous designation was removed" do
+    test "sets a user entity type once the previous one was removed" do
       model =
         empty()
         |> fold([
-          %{op: :create_entity, entity: MyApp.Account, line: 3},
-          %{op: :create_entity, entity: MyApp.User, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 4}
         ])
         |> Map.put(:user_entity, MyApp.User)
 
       ops = [
         %{op: :delete_role_grants, line: 5},
-        %{op: :designate_user_entity, entity: nil, line: 6},
-        %{op: :designate_user_entity, entity: MyApp.Account, line: 7}
+        %{op: :set_user_entity_type, entity: nil, line: 6},
+        %{op: :set_user_entity_type, entity: MyApp.Account, line: 7}
       ]
 
       assert fold(model, ops).user_entity == MyApp.Account
     end
 
-    test "keeps the model unchanged when designating the entity type already designated" do
+    test "keeps the model unchanged when setting the user entity type already set" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
-      ops = [%{op: :designate_user_entity, entity: MyApp.User, line: 4}]
+      ops = [%{op: :set_user_entity_type, entity: MyApp.User, line: 4}]
 
       assert fold(model, ops) == model
     end
 
-    test "removes the designation with nil" do
+    test "removes the user entity type with nil" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
       ops = [
         %{op: :delete_role_grants, line: 4},
-        %{op: :designate_user_entity, entity: nil, line: 5}
+        %{op: :set_user_entity_type, entity: nil, line: 5}
       ]
 
       assert fold(model, ops).user_entity == nil
     end
 
-    test "needs no grant deletion when the designation follows a rename" do
+    test "needs no grant deletion when the user entity type follows a rename" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
-      # The rename carries the designation, so the later op re-sets what it already holds -
+      # The rename carries the user entity type, so the later op re-sets what it already holds -
       # no rows moved, so no grant is left describing the wrong ones.
       ops = [
-        %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 4},
-        %{op: :designate_user_entity, entity: MyApp.Account, line: 5}
+        %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Account, line: 4},
+        %{op: :set_user_entity_type, entity: MyApp.Account, line: 5}
       ]
 
       assert fold(model, ops).user_entity == MyApp.Account
@@ -1363,29 +1363,29 @@ defmodule Hologram.Entity.ModelTest do
       model =
         empty()
         |> fold([
-          %{op: :create_entity, entity: MyApp.Account, line: 3},
-          %{op: :create_entity, entity: MyApp.User, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 4}
         ])
         |> Map.put(:user_entity, MyApp.User)
 
       # Position is the renderer's job - it always empties the store before the ops that
       # re-point it, whatever order the file lists them in.
       ops = [
-        %{op: :designate_user_entity, entity: MyApp.Account, line: 5},
+        %{op: :set_user_entity_type, entity: MyApp.Account, line: 5},
         %{op: :delete_role_grants, line: 6}
       ]
 
       assert fold(model, ops).user_entity == MyApp.Account
     end
 
-    test "carries a job's actor through a designation that arrives, moves, is renamed and goes" do
+    test "carries a job's actor through a user entity type that arrives, changes, is renamed and goes" do
       actor = fn model -> model.entities[MyApp.Job].relationships end
 
       created =
         fold(empty(), [
-          %{op: :create_entity, entity: MyApp.Account, line: 3},
-          %{op: :create_entity, entity: MyApp.Job, line: 4},
-          %{op: :create_entity, entity: MyApp.User, line: 5}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Job, line: 4},
+          %{op: :create_entity_type, entity: MyApp.User, line: 5}
         ])
 
       arrived =
@@ -1398,7 +1398,7 @@ defmodule Hologram.Entity.ModelTest do
             opts: [optional: true],
             line: 3
           },
-          %{op: :designate_user_entity, entity: MyApp.User, line: 4}
+          %{op: :set_user_entity_type, entity: MyApp.User, line: 4}
         ])
 
       assert arrived.user_entity == MyApp.User
@@ -1407,21 +1407,21 @@ defmodule Hologram.Entity.ModelTest do
       moved =
         fold(arrived, [
           %{
-            op: :modify_relationship,
+            op: :update_relationship,
             entity: MyApp.Job,
             name: :actor,
             changes: [type: MyApp.Account],
             line: 3
           },
           %{op: :delete_role_grants, line: 4},
-          %{op: :designate_user_entity, entity: MyApp.Account, line: 5}
+          %{op: :set_user_entity_type, entity: MyApp.Account, line: 5}
         ])
 
       assert moved.user_entity == MyApp.Account
       assert actor.(moved) == [{:actor, MyApp.Account, [optional: true]}]
 
       renamed =
-        fold(moved, [%{op: :rename_entity, from: MyApp.Account, to: MyApp.Member, line: 3}])
+        fold(moved, [%{op: :rename_entity_type, from: MyApp.Account, to: MyApp.Member, line: 3}])
 
       assert renamed.user_entity == MyApp.Member
       assert actor.(renamed) == [{:actor, MyApp.Member, [optional: true]}]
@@ -1430,7 +1430,7 @@ defmodule Hologram.Entity.ModelTest do
         fold(renamed, [
           %{op: :delete_relationship, entity: MyApp.Job, name: :actor, line: 3},
           %{op: :delete_role_grants, line: 4},
-          %{op: :designate_user_entity, entity: nil, line: 5}
+          %{op: :set_user_entity_type, entity: nil, line: 5}
         ])
 
       assert gone.user_entity == nil
@@ -1457,7 +1457,7 @@ defmodule Hologram.Entity.ModelTest do
           user_entity: nil
       }
 
-      ops = [%{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 3}]
+      ops = [%{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 3}]
 
       assert fold(model, ops) == %{
                empty()
@@ -1480,27 +1480,27 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "raises when creating an entity type that already exists" do
-      model = fold(empty(), [%{op: :create_entity, entity: MyApp.Task, line: 3}])
-      ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
+      model = fold(empty(), [%{op: :create_entity_type, entity: MyApp.Task, line: 3}])
+      ops = [%{op: :create_entity_type, entity: MyApp.Task, line: 4}]
 
       expected_msg =
-        "entity MyApp.Task already exists at this point in migration history"
+        "entity type MyApp.Task already exists at this point in migration history"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
     test "raises when deleting an entity type that does not exist" do
-      ops = [%{op: :delete_entity, entity: MyApp.Task, line: 3}]
+      ops = [%{op: :delete_entity_type, entity: MyApp.Task, line: 3}]
 
-      expected_msg = "no such entity MyApp.Task at this point in migration history"
+      expected_msg = "no such entity type MyApp.Task at this point in migration history"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(empty(), ops) end
     end
 
     test "raises when renaming an entity type that does not exist" do
-      ops = [%{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 3}]
+      ops = [%{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 3}]
 
-      expected_msg = "no such entity MyApp.Draft at this point in migration history"
+      expected_msg = "no such entity type MyApp.Draft at this point in migration history"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(empty(), ops) end
     end
@@ -1508,13 +1508,13 @@ defmodule Hologram.Entity.ModelTest do
     test "raises when renaming an entity type to a name that already exists" do
       model =
         fold(empty(), [
-          %{op: :create_entity, entity: MyApp.Draft, line: 3},
-          %{op: :create_entity, entity: MyApp.Sketch, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Draft, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Sketch, line: 4}
         ])
 
-      ops = [%{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 5}]
+      ops = [%{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 5}]
 
-      expected_msg = "entity MyApp.Sketch already exists at this point in migration history"
+      expected_msg = "entity type MyApp.Sketch already exists at this point in migration history"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
@@ -1544,7 +1544,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_relationship,
+          op: :update_relationship,
           entity: MyApp.Task,
           name: :owner,
           changes: [type: [MyApp.User]],
@@ -1634,7 +1634,7 @@ defmodule Hologram.Entity.ModelTest do
     test "raises when adding a key to an entity type that does not exist" do
       ops = [%{op: :add_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 3}]
 
-      expected_msg = "no such entity MyApp.Task at this point in migration history"
+      expected_msg = "no such entity type MyApp.Task at this point in migration history"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(empty(), ops) end
     end
@@ -1853,7 +1853,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_relationship,
+          op: :update_relationship,
           entity: MyApp.Task,
           name: :owner,
           changes: [type: [MyApp.User]],
@@ -1877,7 +1877,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_relationship,
+          op: :update_relationship,
           entity: MyApp.Task,
           name: :owner,
           changes: [type: MyApp.Account],
@@ -1914,7 +1914,7 @@ defmodule Hologram.Entity.ModelTest do
     test "raises when changing a member that does not exist" do
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :title,
           changes: [type: :string],
@@ -1991,7 +1991,7 @@ defmodule Hologram.Entity.ModelTest do
 
     test "accepts a required to-one on a type the file creates" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Job, line: 2},
+        %{op: :create_entity_type, entity: MyApp.Job, line: 2},
         %{
           op: :add_relationship,
           entity: MyApp.Job,
@@ -2029,7 +2029,7 @@ defmodule Hologram.Entity.ModelTest do
 
     test "allows a required attribute on an entity type created by the same ops" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Comment, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Comment, line: 3},
         %{
           op: :add_attribute,
           entity: MyApp.Comment,
@@ -2047,8 +2047,8 @@ defmodule Hologram.Entity.ModelTest do
 
     test "allows a required attribute on an entity type the same ops created and renamed" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Job, line: 3},
-        %{op: :rename_entity, from: MyApp.Job, to: MyApp.Work, line: 4},
+        %{op: :create_entity_type, entity: MyApp.Job, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Job, to: MyApp.Work, line: 4},
         %{
           op: :add_attribute,
           entity: MyApp.Work,
@@ -2075,8 +2075,8 @@ defmodule Hologram.Entity.ModelTest do
           opts: [],
           line: 3
         },
-        %{op: :rename_entity, from: MyApp.Task, to: MyApp.Job, line: 4},
-        %{op: :create_entity, entity: MyApp.Task, line: 5}
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 4},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 5}
       ]
 
       expected_msg =
@@ -2089,9 +2089,9 @@ defmodule Hologram.Entity.ModelTest do
 
     test "raises when a required attribute is added to an entity type taking the name of one the same ops created and deleted" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Job, line: 3},
-        %{op: :delete_entity, entity: MyApp.Job, line: 4},
-        %{op: :rename_entity, from: MyApp.Task, to: MyApp.Job, line: 5},
+        %{op: :create_entity_type, entity: MyApp.Job, line: 3},
+        %{op: :delete_entity_type, entity: MyApp.Job, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5},
         %{op: :add_attribute, entity: MyApp.Job, name: :code, type: :integer, opts: [], line: 6}
       ]
 
@@ -2105,9 +2105,9 @@ defmodule Hologram.Entity.ModelTest do
 
     test "raises when a required attribute is added to an entity type taking the name a created one was renamed away from" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Job, line: 3},
-        %{op: :rename_entity, from: MyApp.Job, to: MyApp.Work, line: 4},
-        %{op: :rename_entity, from: MyApp.Task, to: MyApp.Job, line: 5},
+        %{op: :create_entity_type, entity: MyApp.Job, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Job, to: MyApp.Work, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5},
         %{op: :add_attribute, entity: MyApp.Job, name: :code, type: :integer, opts: [], line: 6}
       ]
 
@@ -2119,7 +2119,7 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
     end
 
-    for {kind, label} <- [add_relationship: "added", modify_relationship: "changed"] do
+    for {kind, label} <- [add_relationship: "added", update_relationship: "changed"] do
       test "raises when a required attribute is added below a create backfill on an #{label} to-one into a type the same ops created" do
         add_op = %{
           op: :add_attribute,
@@ -2145,7 +2145,7 @@ defmodule Hologram.Entity.ModelTest do
         ops =
           creating_ops(unquote(kind)) ++
             [
-              %{op: :rename_entity, from: MyApp.Job, to: MyApp.Work, line: 7},
+              %{op: :rename_entity_type, from: MyApp.Job, to: MyApp.Work, line: 7},
               %{
                 op: :add_relationship,
                 entity: MyApp.Work,
@@ -2185,7 +2185,7 @@ defmodule Hologram.Entity.ModelTest do
       ops =
         creating_ops(:add_relationship) ++
           [
-            %{op: :create_entity, entity: MyApp.Other, line: 7},
+            %{op: :create_entity_type, entity: MyApp.Other, line: 7},
             %{
               op: :add_attribute,
               entity: MyApp.Other,
@@ -2258,8 +2258,8 @@ defmodule Hologram.Entity.ModelTest do
     test "raises when a deleted entity type is still targeted by a relationship" do
       model =
         fold(empty(), [
-          %{op: :create_entity, entity: MyApp.User, line: 3},
-          %{op: :create_entity, entity: MyApp.Task, line: 4},
+          %{op: :create_entity_type, entity: MyApp.User, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 4},
           %{
             op: :add_relationship,
             entity: MyApp.Task,
@@ -2270,7 +2270,7 @@ defmodule Hologram.Entity.ModelTest do
           }
         ])
 
-      ops = [%{op: :delete_entity, entity: MyApp.User, line: 3}]
+      ops = [%{op: :delete_entity_type, entity: MyApp.User, line: 3}]
 
       expected_msg =
         "relationship targets deleted at this point in migration history - " <>
@@ -2283,8 +2283,8 @@ defmodule Hologram.Entity.ModelTest do
     test "allows a migration deleting an entity type before the relationship targeting it" do
       model =
         fold(empty(), [
-          %{op: :create_entity, entity: MyApp.User, line: 3},
-          %{op: :create_entity, entity: MyApp.Task, line: 4},
+          %{op: :create_entity_type, entity: MyApp.User, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 4},
           %{
             op: :add_relationship,
             entity: MyApp.Task,
@@ -2298,7 +2298,7 @@ defmodule Hologram.Entity.ModelTest do
       # The order the generator emits - what a file leaves behind is what counts, not the
       # order its ops take to get there.
       ops = [
-        %{op: :delete_entity, entity: MyApp.User, line: 3},
+        %{op: :delete_entity_type, entity: MyApp.User, line: 3},
         %{op: :delete_relationship, entity: MyApp.Task, name: :author, line: 4}
       ]
 
@@ -2310,8 +2310,8 @@ defmodule Hologram.Entity.ModelTest do
     test "allows a migration deleting and recreating an entity type a relationship targets" do
       model =
         fold(empty(), [
-          %{op: :create_entity, entity: MyApp.User, line: 3},
-          %{op: :create_entity, entity: MyApp.Task, line: 4},
+          %{op: :create_entity_type, entity: MyApp.User, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 4},
           %{
             op: :add_relationship,
             entity: MyApp.Task,
@@ -2323,8 +2323,8 @@ defmodule Hologram.Entity.ModelTest do
         ])
 
       ops = [
-        %{op: :delete_entity, entity: MyApp.User, line: 3},
-        %{op: :create_entity, entity: MyApp.User, line: 4}
+        %{op: :delete_entity_type, entity: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity: MyApp.User, line: 4}
       ]
 
       assert %{entities: entities} = fold(model, ops)
@@ -2360,7 +2360,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [type: :enum],
@@ -2378,7 +2378,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [values: [:todo, :completed]],
@@ -2388,7 +2388,7 @@ defmodule Hologram.Entity.ModelTest do
 
       expected_msg =
         "enum values change through add_enum_value, rename_enum_value, " <>
-          "delete_enum_value, or reorder_enum_values - modify_attribute never " <>
+          "delete_enum_value, or reorder_enum_values - update_attribute never " <>
           "carries values:"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
@@ -2404,7 +2404,7 @@ defmodule Hologram.Entity.ModelTest do
       end
     end
 
-    test "raises when deleting an entity role that other roles extend" do
+    test "raises when deleting a role of an entity type that other roles extend" do
       model =
         task_model(%{
           roles: [{:admin, [extends: [:viewer]]}, {:owner, [extends: [:viewer]]}, {:viewer, []}]
@@ -2585,56 +2585,56 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
-    test "raises when designating an entity type that does not exist" do
-      ops = [%{op: :designate_user_entity, entity: MyApp.Ghost, line: 3}]
+    test "raises when setting a user entity type that does not exist" do
+      ops = [%{op: :set_user_entity_type, entity: MyApp.Ghost, line: 3}]
 
-      expected_msg = "no such entity MyApp.Ghost at this point in migration history"
+      expected_msg = "no such entity type MyApp.Ghost at this point in migration history"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(empty(), ops) end
     end
 
-    test "raises when the designation moves without deleting the grants" do
+    test "raises when the user entity type changes without deleting the grants" do
       model =
         empty()
         |> fold([
-          %{op: :create_entity, entity: MyApp.Account, line: 3},
-          %{op: :create_entity, entity: MyApp.User, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 4}
         ])
         |> Map.put(:user_entity, MyApp.User)
 
-      ops = [%{op: :designate_user_entity, entity: MyApp.Account, line: 5}]
+      ops = [%{op: :set_user_entity_type, entity: MyApp.Account, line: 5}]
 
       expected_msg =
-        "the user entity designation moves from MyApp.User to MyApp.Account, and role " <>
+        "the user entity type changes from MyApp.User to MyApp.Account, and role " <>
           "grants reference MyApp.User rows - add `delete_role_grants()` above it, which " <>
           "empties the role grant store in the same migration"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
-    test "raises when the designation is removed without deleting the grants" do
+    test "raises when the user entity type is removed without deleting the grants" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
-      ops = [%{op: :designate_user_entity, entity: nil, line: 4}]
+      ops = [%{op: :set_user_entity_type, entity: nil, line: 4}]
 
       expected_msg =
-        "the user entity designation is removed, and role grants reference MyApp.User " <>
+        "the user entity type is removed, and role grants reference MyApp.User " <>
           "rows - add `delete_role_grants()` above it, which empties the role grant " <>
           "store in the same migration"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
-    test "raises when the designated entity type is deleted without deleting the grants" do
+    test "raises when the user entity type is deleted without deleting the grants" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
-      ops = [%{op: :delete_entity, entity: MyApp.User, line: 4}]
+      ops = [%{op: :delete_entity_type, entity: MyApp.User, line: 4}]
 
       expected_msg =
         "the designated user entity type MyApp.User is deleted, and role grants " <>
@@ -2644,20 +2644,20 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
-    test "raises when the designated entity type is deleted and another one designated" do
+    test "raises when the user entity type is deleted and another one set" do
       model =
         empty()
         |> fold([
-          %{op: :create_entity, entity: MyApp.Account, line: 3},
-          %{op: :create_entity, entity: MyApp.User, line: 4}
+          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 4}
         ])
         |> Map.put(:user_entity, MyApp.User)
 
-      # The designation the later op names is beside the point - the grants describe rows
+      # The user entity type the later op names is beside the point - the grants describe rows
       # the deletion takes away, so the delete is where this stops.
       ops = [
-        %{op: :delete_entity, entity: MyApp.User, line: 5},
-        %{op: :designate_user_entity, entity: MyApp.Account, line: 6}
+        %{op: :delete_entity_type, entity: MyApp.User, line: 5},
+        %{op: :set_user_entity_type, entity: MyApp.Account, line: 6}
       ]
 
       expected_msg =
@@ -2668,15 +2668,15 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
-    test "raises when the designated entity type is renamed and then deleted" do
+    test "raises when the user entity type is renamed and then deleted" do
       model =
         empty()
-        |> fold([%{op: :create_entity, entity: MyApp.User, line: 3}])
+        |> fold([%{op: :create_entity_type, entity: MyApp.User, line: 3}])
         |> Map.put(:user_entity, MyApp.User)
 
       ops = [
-        %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 4},
-        %{op: :delete_entity, entity: MyApp.Account, line: 5}
+        %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Account, line: 4},
+        %{op: :delete_entity_type, entity: MyApp.Account, line: 5}
       ]
 
       expected_msg =
@@ -2691,7 +2691,7 @@ defmodule Hologram.Entity.ModelTest do
   describe "fold/2, backfills" do
     test "leaves the backfill out of the model" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Task, line: 1},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 1},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -2707,7 +2707,7 @@ defmodule Hologram.Entity.ModelTest do
 
     test "doesn't judge a backfill, so an applied file replays whatever the rules are now" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Task, line: 1},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 1},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -2726,7 +2726,7 @@ defmodule Hologram.Entity.ModelTest do
   describe "fold/2, old_clients_get" do
     test "doesn't judge one, so an applied file replays whatever the rules are now" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Task, line: 1},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 1},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -2765,7 +2765,7 @@ defmodule Hologram.Entity.ModelTest do
         deletes = [
           %{op: :delete_attribute, entity: MyApp.Task, name: :title, line: 6},
           %{op: :delete_relationship, entity: MyApp.Task, name: :owner, line: 7},
-          %{op: :delete_entity, entity: MyApp.Comment, line: 8}
+          %{op: :delete_entity_type, entity: MyApp.Comment, line: 8}
         ]
 
         [
@@ -2778,14 +2778,14 @@ defmodule Hologram.Entity.ModelTest do
             line: 3
           },
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :notes,
             changes: [optional: true] ++ options,
             line: 4
           },
           %{
-            op: :modify_relationship,
+            op: :update_relationship,
             entity: MyApp.Task,
             name: :creator,
             changes: [optional: true] ++ options,
@@ -2805,7 +2805,7 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "fold_op/2" do
     test "applies the op" do
-      model = fold(empty(), [%{op: :create_entity, entity: MyApp.Task, line: 1}])
+      model = fold(empty(), [%{op: :create_entity_type, entity: MyApp.Task, line: 1}])
 
       op = %{
         op: :add_attribute,
@@ -2821,8 +2821,8 @@ defmodule Hologram.Entity.ModelTest do
 
     test "leaves out the checks over a whole list of ops" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Task, line: 1},
-        %{op: :create_entity, entity: MyApp.User, line: 2},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 1},
+        %{op: :create_entity_type, entity: MyApp.User, line: 2},
         %{
           op: :add_relationship,
           entity: MyApp.Task,
@@ -2834,7 +2834,7 @@ defmodule Hologram.Entity.ModelTest do
       ]
 
       model = fold(empty(), ops)
-      delete_op = %{op: :delete_entity, entity: MyApp.User, line: 4}
+      delete_op = %{op: :delete_entity_type, entity: MyApp.User, line: 4}
 
       refute Map.has_key?(fold_op(model, delete_op).entities, MyApp.User)
     end
@@ -2862,8 +2862,8 @@ defmodule Hologram.Entity.ModelTest do
     test "keeps the other file checks when told to skip the filled-adds check" do
       model =
         fold(empty(), [
-          %{op: :create_entity, entity: MyApp.User, line: 3},
-          %{op: :create_entity, entity: MyApp.Task, line: 4},
+          %{op: :create_entity_type, entity: MyApp.User, line: 3},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 4},
           %{
             op: :add_relationship,
             entity: MyApp.Task,
@@ -2874,7 +2874,7 @@ defmodule Hologram.Entity.ModelTest do
           }
         ])
 
-      ops = [%{op: :delete_entity, entity: MyApp.User, line: 3}]
+      ops = [%{op: :delete_entity_type, entity: MyApp.User, line: 3}]
 
       expected_msg =
         "relationship targets deleted at this point in migration history - " <>
@@ -2908,7 +2908,7 @@ defmodule Hologram.Entity.ModelTest do
       assert from_modules([Module1, Module14]).user_entity == Module14
     end
 
-    test "records no designation when none of the given entity types carries it" do
+    test "records no user entity type when none of the given ones is declared so" do
       assert from_modules([Module1, Module2]).user_entity == nil
     end
 

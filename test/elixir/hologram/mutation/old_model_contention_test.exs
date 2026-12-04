@@ -51,12 +51,12 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   # The city and the keeper of a visit moved to its stop, made for the visits that had one of the two.
   defp stand_stop_move do
     added = [
-      %{op: :create_entity, entity: Module14},
+      %{op: :create_entity_type, entity: Module14},
       member(:add_attribute, Module14, :email, :string, []),
-      %{op: :create_entity, entity: Stop},
+      %{op: :create_entity_type, entity: Stop},
       member(:add_attribute, Stop, :label, :string),
       member(:add_attribute, Stop, :open, :boolean, default: true),
-      %{op: :create_entity, entity: Visit},
+      %{op: :create_entity_type, entity: Visit},
       member(:add_attribute, Visit, :city, :string),
       member(:add_attribute, Visit, :open, :boolean, default: true),
       member(:add_attribute, Visit, :title, :string),

@@ -52,9 +52,9 @@ defmodule Hologram.Sync.Lens.ArgsTest do
   @card MyApp.Card
 
   @rename_project %{op: :rename_relationship, entity: Task, from: :board, to: :project}
-  @rename_project_type %{op: :rename_entity, from: @board, to: Project}
+  @rename_project_type %{op: :rename_entity_type, from: @board, to: Project}
   @rename_status %{op: :rename_attribute, entity: Task, from: :state, to: :status}
-  @rename_task %{op: :rename_entity, from: @card, to: Task}
+  @rename_task %{op: :rename_entity_type, from: @card, to: Task}
   @rename_title %{op: :rename_attribute, entity: Task, from: :name, to: :title}
 
   @rename_open %{
@@ -352,7 +352,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
     test "keeps a struct of a type the tab doesn't have" do
       task = %Task{title: "a"}
 
-      assert current!(task, [%{op: :create_entity, entity: Task}]) == task
+      assert current!(task, [%{op: :create_entity_type, entity: Task}]) == task
     end
   end
 end

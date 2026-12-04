@@ -79,7 +79,7 @@ defmodule Hologram.Migration.RefusalTest do
     tighten =
       migration("20260813091524", [
         %{
-          op: :modify_attribute,
+          op: :update_attribute,
           entity: MyApp.Task,
           name: :grade,
           changes: [optional: false, default: :fresh],
@@ -141,7 +141,7 @@ defmodule Hologram.Migration.RefusalTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
           entity: MyApp.Task,
@@ -189,7 +189,7 @@ defmodule Hologram.Migration.RefusalTest do
       refused =
         migration("20260813142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [type: :integer],
@@ -217,7 +217,7 @@ defmodule Hologram.Migration.RefusalTest do
       refused =
         migration("20260813142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [unique: true],
@@ -249,14 +249,14 @@ defmodule Hologram.Migration.RefusalTest do
       refused =
         migration("20260813142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [type: :integer, unique: true],
             line: 3
           },
-          %{op: :rename_entity, from: MyApp.Task, to: MyApp.Job, line: 6},
-          %{op: :create_entity, entity: MyApp.Task, line: 8}
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 6},
+          %{op: :create_entity_type, entity: MyApp.Task, line: 8}
         ])
 
       expected_msg =
@@ -282,7 +282,7 @@ defmodule Hologram.Migration.RefusalTest do
             line: 3
           },
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :code,
             changes: [optional: false],
@@ -290,7 +290,7 @@ defmodule Hologram.Migration.RefusalTest do
           },
           %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 5},
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :code,
             changes: [default: 5],
@@ -316,7 +316,7 @@ defmodule Hologram.Migration.RefusalTest do
     } do
       refused =
         migration("20260813142237", [
-          %{op: :create_entity, entity: MyApp.User, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 3},
           %{
             op: :add_relationship,
             entity: MyApp.Task,
@@ -326,7 +326,7 @@ defmodule Hologram.Migration.RefusalTest do
             line: 5
           },
           %{
-            op: :modify_relationship,
+            op: :update_relationship,
             entity: MyApp.Task,
             name: :author,
             changes: [optional: false],
@@ -411,7 +411,7 @@ defmodule Hologram.Migration.RefusalTest do
       refused =
         migration("20260813142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [optional: false],
@@ -419,7 +419,7 @@ defmodule Hologram.Migration.RefusalTest do
           },
           %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 4},
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [default: "0"],
@@ -452,7 +452,7 @@ defmodule Hologram.Migration.RefusalTest do
             line: 3
           },
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :serial,
             changes: [optional: false],
@@ -484,7 +484,7 @@ defmodule Hologram.Migration.RefusalTest do
             line: 3
           },
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :code,
             changes: [type: :integer, optional: false],
@@ -509,7 +509,7 @@ defmodule Hologram.Migration.RefusalTest do
          %{first_model: first_model, scratch: scratch} do
       refused =
         migration("20260813142237", [
-          %{op: :create_entity, entity: MyApp.User, line: 3},
+          %{op: :create_entity_type, entity: MyApp.User, line: 3},
           %{
             op: :add_relationship,
             entity: MyApp.Task,
@@ -574,7 +574,7 @@ defmodule Hologram.Migration.RefusalTest do
       unique =
         migration("20260813142237", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [unique: true],
@@ -585,7 +585,7 @@ defmodule Hologram.Migration.RefusalTest do
       refused =
         migration("20260814101500", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [type: :integer],
@@ -637,7 +637,7 @@ defmodule Hologram.Migration.RefusalTest do
       refused =
         migration("20260814101500", [
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [optional: false, default: "10"],
@@ -702,7 +702,7 @@ defmodule Hologram.Migration.RefusalTest do
         migration("20260813142237", [
           %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :cost, line: 3},
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :cost,
             changes: [type: :integer],
@@ -728,7 +728,7 @@ defmodule Hologram.Migration.RefusalTest do
         migration("20260813142237", [
           %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :cost, line: 3},
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Task,
             name: :cost,
             changes: [type: :boolean],
@@ -750,9 +750,9 @@ defmodule Hologram.Migration.RefusalTest do
     } do
       refused =
         migration("20260813142237", [
-          %{op: :rename_entity, from: MyApp.Task, to: MyApp.Job, line: 3},
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3},
           %{
-            op: :modify_attribute,
+            op: :update_attribute,
             entity: MyApp.Job,
             name: :amount,
             changes: [type: :integer],

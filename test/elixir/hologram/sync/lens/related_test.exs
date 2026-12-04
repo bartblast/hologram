@@ -109,7 +109,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       entity: Module1,
       line: 3,
       name: :tag,
-      op: :modify_relationship
+      op: :update_relationship
     }
 
     rename = %{entity: Module1, from: :tag, op: :rename_relationship, to: :tags}
