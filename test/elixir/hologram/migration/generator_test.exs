@@ -1421,7 +1421,7 @@ defmodule Hologram.Migration.GeneratorTest do
            %{attributes: [{:rating, :float, []}]},
            """
            # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
-           # To show another value there for every row, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+           # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
            modify_attribute :rating, type: :float
            """},
           {"a type change some values don't cast back from, turning the attribute optional",
@@ -1429,14 +1429,14 @@ defmodule Hologram.Migration.GeneratorTest do
            %{attributes: [{:rating, :float, [optional: true]}]},
            """
            # Tabs opened before the deploy read :rating as :integer, so rows with none or with a value that doesn't fit it are missing there.
-           # To show another value there for every row, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+           # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
            modify_attribute :rating, optional: true, type: :float
            """},
           {"a type change no value casts back from", "add_attribute :due, :date",
            %{attributes: [{:due, :string, []}]},
            """
            # Tabs opened before the deploy read :due as :date, which :string can't be turned back into, so they ask the user to reload.
-           # To keep them working with another value for every row, give the type change of :due old_clients_get: <value or expression> before the migration is applied.
+           # To keep them working with another value, give the type change of :due old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
            modify_attribute :due, type: :string
            """},
           {"a type change every value casts back from", "add_attribute :rating, :string",
@@ -1756,7 +1756,7 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.read!(path) =~ """
                  #   keep optional: true on :title in the entity type  - no op, the nils stay
                  # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
-                 # To show another value there for every row, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+                 # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
                  resolve! :fill, attributes: [:rating, :title]
              """
     end

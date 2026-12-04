@@ -1743,11 +1743,16 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
-  defp type_change_lines(%{name: name, changes: changes}, {_name, type, _opts}, _models) do
+  defp type_change_lines(%{name: name, changes: changes}, {_name, type, opts}, _models) do
     value = "old_clients_get: #{old_value(:modify_attribute, :value)}"
     option = "give the type change of #{inspect(name)} #{value} #{@before_apply}"
     read = "#{@old_tabs} read #{inspect(name)} as #{inspect(type)}"
     turned_optional? = changes[:optional] == true
+
+    missing =
+      if opts[:optional] == true,
+        do: "",
+        else: " Rows it has no value for are missing there then."
 
     case StandIn.cast_back(changes[:type], type) do
       :exact when turned_optional? ->
@@ -1769,14 +1774,14 @@ defmodule Hologram.Migration.Generator do
 
         [
           "#{read}, so #{rows} are missing there.",
-          "To show another value there for every row, #{option}."
+          "To show another value there, in the rows whose value fits too, #{option}.#{missing}"
         ]
 
       :none ->
         [
           "#{read}, which #{inspect(changes[:type])} can't be turned back into, so they ask the " <>
             "user to reload.",
-          "To keep them working with another value for every row, #{option}."
+          "To keep them working with another value, #{option}.#{missing}"
         ]
     end
   end
