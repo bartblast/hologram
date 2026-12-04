@@ -445,6 +445,18 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.leads == %{0 => 0}
   end
 
+  test "leaves the call marker of a write that is no edge, its leading write dropped, for the parse to refuse" do
+    marked =
+      %{"stage" => "x"}
+      |> update()
+      |> Map.put("same_call", true)
+
+    writes = [update(%{"signed_by" => "ann"}), marked]
+
+    assert {:ok, %{"writes" => [^marked]}, %{positions: [1], leads: %{0 => 0}}} =
+             translate(batch(writes), steps([@delete_signed_by]))
+  end
+
   test "leaves a call marker with nothing before it for the parse to refuse" do
     write = edge("add_relationship", same_call: true)
 
@@ -3842,8 +3854,10 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "orders old writes a broken client marked as part of the call before them" do
-    grant = grant("create", @label, "helper")
-    granted = Map.put(grant, "same_call", true)
+    granted =
+      "create"
+      |> grant(@label, "helper")
+      |> Map.put("same_call", true)
 
     label =
       %{"task_id" => "1"}
@@ -3858,7 +3872,7 @@ defmodule Hologram.Mutation.TranslationTest do
       assert {:ok, %{"writes" => translated}, %{positions: [2, 4, 0, 4, 1, 3, 5]}} =
                translate(batch(writes), steps(move_board([]), model))
 
-      assert [^grant, _label, _task, _label_set, ^earlier, ^earlier, _set] = translated
+      assert [^granted, _label, _task, _label_set, ^earlier, ^earlier, _set] = translated
     end
   end
 
@@ -4205,19 +4219,13 @@ defmodule Hologram.Mutation.TranslationTest do
       assert info.left_out == %{}
     end
 
-    test "drops an update left with nothing, and opens the call of the write after it" do
-      follower =
-        %{"signed_by" => "Ada"}
-        |> update()
-        |> Map.put("same_call", true)
-
-      raw = batch([update(%{"stage" => "a"}), follower])
+    test "drops an update left with nothing, and opens the call of the edge after it" do
+      raw = batch([update(%{"stage" => "a"}), edge("add_relationship", same_call: true)])
 
       assert {:ok, %{"writes" => [translated]}, %{positions: [1]}} =
                translate(raw, steps([@rename_stage]), nil, %{"0" => ["stage"]})
 
-      assert translated["data"] == %{"signed_by" => "Ada"}
-      refute translated["same_call"]
+      assert translated == edge("add_relationship")
     end
 
     test "casts and fills nothing for them" do

@@ -1025,8 +1025,9 @@ defmodule Hologram.Mutation.Translation do
   defp empty_part?(_malformed), do: false
 
   # A call whose leading write was dropped is led by the first of its writes left, which the
-  # envelope admits only unmarked. A refusal of the call is still answered under the place the
-  # call started at. The update a value moved to is a call of its own, with its links.
+  # envelope admits only unmarked. Only an edge joins a call, so any other write keeps its marker, for
+  # the parse to refuse. A refusal of the call is still answered under the place the call started at.
+  # The update a value moved to is a call of its own, with its links.
   defp open_calls(walked, call_starts) do
     {writes, {leads, _previous_call}} =
       walked.writes
@@ -1042,7 +1043,7 @@ defmodule Hologram.Mutation.Translation do
             {{entry, index}, {leads, call}}
 
           call != index ->
-            {{Map.delete(entry, "same_call"), index}, {Map.put(leads, place, call), call}}
+            {{lead_call(entry), index}, {Map.put(leads, place, call), call}}
 
           # An edge of an update dropped since, which led the call itself.
           index in walked.widened ->
@@ -1055,6 +1056,10 @@ defmodule Hologram.Mutation.Translation do
 
     {writes, leads}
   end
+
+  defp lead_call(%{"op" => op} = entry) when op in @edge_ops, do: Map.delete(entry, "same_call")
+
+  defp lead_call(entry), do: entry
 
   defp same_call?(%{"same_call" => true}), do: true
 
