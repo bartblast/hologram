@@ -557,10 +557,10 @@ defmodule Hologram.Sync.Lens.RelatedTest do
 
     test "leaves a set that isn't loaded as it is" do
       trip = create(Module1)
-      unloaded = %{trip | children: nil}
+      lens = current(lens([{:city, :string, @city}]))
 
-      assert servable_members(current(lens([{:city, :string, @city}])), [unloaded], nil) ==
-               [unloaded]
+      assert %Hologram.Entity.NotIncluded{} = trip.children
+      assert servable_members(lens, [trip], nil) == [trip]
     end
   end
 end
