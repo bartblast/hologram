@@ -83,7 +83,7 @@ defmodule Hologram.Sync.SessionTest do
   setup :set_mox_global
 
   @logged_at ~U[2026-11-24 00:00:00Z]
-  @logged_tx 900
+  @logged_transaction_id 900
   @made_up_seqs_below 1_000_000
   @max_memory 10 * 1024 * 1024
   @other_page MyApp.SettingsPage
@@ -121,8 +121,8 @@ defmodule Hologram.Sync.SessionTest do
   defp move_serials_past_made_up_seqs do
     statement = """
     SELECT setval(
-      '"hologram_system"."oplog_seq_seq"',
-      GREATEST((SELECT "last_value" FROM "hologram_system"."oplog_seq_seq"), $1)
+      '"hologram_system"."oplog_seq_$seq"',
+      GREATEST((SELECT "last_value" FROM "hologram_system"."oplog_seq_$seq"), $1)
     )
     """
 
@@ -146,14 +146,14 @@ defmodule Hologram.Sync.SessionTest do
       data: data,
       data_model_digest: "h",
       entity_id: entity_id,
+      entity_type: type,
       inserted_at: @logged_at,
       mutation_ref: mutation_ref,
       old: nil,
       op: op,
       revisions: nil,
       seq: seq,
-      tx: @logged_tx,
-      type: type
+      transaction_id: @logged_transaction_id
     }
   end
 
@@ -161,7 +161,8 @@ defmodule Hologram.Sync.SessionTest do
   # the place before the first entry at seq 0.
   defp at_seq(0), do: Oplog.place(nil)
 
-  defp at_seq(seq), do: Oplog.place(%{inserted_at: @logged_at, seq: seq, tx: @logged_tx})
+  defp at_seq(seq),
+    do: Oplog.place(%{inserted_at: @logged_at, seq: seq, transaction_id: @logged_transaction_id})
 
   defp cursor_at(seq, rebuild_seq \\ 0) do
     seq
@@ -366,7 +367,13 @@ defmodule Hologram.Sync.SessionTest do
     routed = create("routed")
 
     [live_effect(:create, Module2, routed.id, %{"a" => true, "c" => "routed"})]
-    |> Enum.map(&Map.merge(&1, %{inserted_at: @logged_at, seq: final_seq, tx: @logged_tx}))
+    |> Enum.map(
+      &Map.merge(&1, %{
+        inserted_at: @logged_at,
+        seq: final_seq,
+        transaction_id: @logged_transaction_id
+      })
+    )
     |> Live.route(at_seq(edge_seq), nil, final_seq)
 
     assert_receive {:sync_deltas, _cursor, [%{id: routed_id}], _seq, ^final_seq}
@@ -1457,14 +1464,8 @@ defmodule Hologram.Sync.SessionTest do
     # A grant's delete written to the log, where the session asks whether the gap took a grant of
     # its user's away - an entry of the gap naming it, at its place.
     defp logged_grant_delete(grant) do
-      statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "data_model_digest", "authority")
-      VALUES ('delete', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
-      RETURNING "seq"
-      """
-
-      {:ok, %Postgrex.Result{rows: [[seq]]}} =
-        Connection.query(statement, [Codec.encode(grant["id"], :id), grant])
+      %{seq: seq} =
+        insert_oplog_row(%{data: grant, entity_id: grant["id"], entity_type: RoleGrant})
 
       logged(:delete, RoleGrant, grant["id"], grant, seq)
     end
@@ -3085,7 +3086,7 @@ defmodule Hologram.Sync.SessionTest do
         effect
         |> Map.put_new(:inserted_at, @logged_at)
         |> Map.put_new(:seq, seq)
-        |> Map.put_new(:tx, @logged_tx)
+        |> Map.put_new(:transaction_id, @logged_transaction_id)
       end)
       |> Live.route(at_seq(seq))
     end
@@ -3094,10 +3095,10 @@ defmodule Hologram.Sync.SessionTest do
       %{
         data: data,
         entity_id: entity_id,
+        entity_type: type,
         mutation_ref: mutation_ref,
         old: nil,
-        op: op,
-        type: type
+        op: op
       }
     end
 
@@ -7881,8 +7882,8 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, 209}
       assert_receive {:sync_synced, :all, cursor, 209}
 
-      assert {:ok, {200, _tx, _at}, _sync_tokens_digest, _policy_digest, _types_digest,
-              _rebuild_seq} =
+      assert {:ok, {200, _transaction_id, _at}, _sync_tokens_digest, _policy_digest,
+              _types_digest, _rebuild_seq} =
                Cursor.decode(cursor)
 
       assert_told_from_edge(200, 209)
@@ -9575,19 +9576,13 @@ defmodule Hologram.Sync.SessionTest do
   # seq - one above a batch's is what overtook it. Logged by hand at a seq of the test's choosing, so
   # it can stand where the test needs it among the effects the test makes up.
   defp overtake(row, log_seq, batch_seq) do
-    statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "data_model_digest", "authority", "mutation_ref")
-    VALUES ($1, 'update', $2, $3, 'h', 'framework', $4)
-    """
-
-    params = [
-      log_seq,
-      Codec.encode_enum_value(row.__struct__),
-      Codec.encode(row.id, :id),
-      %{"replica_id" => @replica_id, "seq" => batch_seq}
-    ]
-
-    {:ok, _result} = Connection.query(statement, params)
+    insert_oplog_row(%{
+      entity_id: row.id,
+      entity_type: row.__struct__,
+      mutation_ref: %{"replica_id" => @replica_id, "seq" => batch_seq},
+      op: "update",
+      seq: log_seq
+    })
 
     :ok
   end

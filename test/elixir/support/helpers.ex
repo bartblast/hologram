@@ -17,6 +17,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.DB.Protocol
   alias Hologram.Entity
   alias Hologram.Entity.Derived
@@ -287,6 +288,43 @@ defmodule Hologram.Test.Helpers do
       Connection.query(insert_sql, [Codec.encode(id, :id)])
 
     :ok
+  end
+
+  @doc """
+  Writes an oplog row directly, for tests needing an entry no write of theirs leaves, and returns
+  the entry (see `Hologram.DB.Oplog.place/1`).
+
+  The values are keyed by column, and a column given none, or nil, takes its default. The entity type
+  can be a module or the label the log holds, and the entity ID is given as an entity holds it.
+  """
+  @spec insert_oplog_row(%{optional(atom) => term}) :: Oplog.log_entry()
+  def insert_oplog_row(values \\ %{}) do
+    defaults = %{
+      authority: "framework",
+      data_model_digest: "seeded",
+      entity_id: Entity.generate_id(),
+      entity_type: "Hologram.Test.Fixtures.Entity.Module2",
+      op: "delete"
+    }
+
+    {columns, params} =
+      defaults
+      |> Map.merge(values)
+      |> Enum.reject(fn {_column, value} -> value == nil end)
+      |> Enum.map(fn {column, value} -> {column, encode_oplog_value(column, value)} end)
+      |> Enum.unzip()
+
+    column_list = Enum.map_join(columns, ", ", &~s|"#{&1}"|)
+    placeholders = Enum.map_join(1..length(columns), ", ", &"$#{&1}")
+
+    insert_sql =
+      ~s|INSERT INTO "hologram_system"."oplog" (#{column_list}) VALUES (#{placeholders}) | <>
+        ~s|RETURNING "seq", "transaction_id", "inserted_at"|
+
+    {:ok, %Postgrex.Result{rows: [[seq, transaction_id, inserted_at]]}} =
+      Connection.query(insert_sql, params)
+
+    %{inserted_at: inserted_at, seq: seq, transaction_id: transaction_id}
   end
 
   @doc """
@@ -723,4 +761,14 @@ defmodule Hologram.Test.Helpers do
         wait_until(fun, timeout_ms - 1)
     end
   end
+
+  defp encode_oplog_value(column, id) when column in [:actor_id, :entity_id] do
+    Codec.encode(id, :id)
+  end
+
+  defp encode_oplog_value(:entity_type, entity_type) when is_atom(entity_type) do
+    Codec.encode_enum_value(entity_type)
+  end
+
+  defp encode_oplog_value(_column, value), do: value
 end

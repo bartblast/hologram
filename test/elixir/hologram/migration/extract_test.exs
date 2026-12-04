@@ -172,22 +172,23 @@ defmodule Hologram.Migration.ExtractTest do
   defp log do
     {:ok, %{rows: rows}} =
       Connection.query(
-        ~s|SELECT "seq", "op", "type", "entity_id", "data", "old", "revisions", "data_model_digest", | <>
+        ~s|SELECT "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", "data_model_digest", | <>
           ~s|"actor_id", "mutation_ref" FROM "hologram_system"."oplog" ORDER BY "seq"|
       )
 
-    for [seq, op, type, entity_id, data, old, revisions, data_model_digest, actor_id, ref] <- rows do
+    for [seq, op, entity_type, entity_id, data, old, revisions, data_model_digest, actor_id, ref] <-
+          rows do
       %{
         actor_id: actor_id,
         data: data,
         data_model_digest: data_model_digest,
         entity_id: entity_id,
+        entity_type: entity_type,
         mutation_ref: ref,
         old: old,
         op: op,
         revisions: revisions,
-        seq: seq,
-        type: type
+        seq: seq
       }
     end
   end
@@ -975,7 +976,7 @@ defmodule Hologram.Migration.ExtractTest do
       %{op: :delete_relationship, entity: entity, name: name, line: 11}
     end
 
-    defp entries(op, type), do: Enum.filter(log(), &(&1.op == op and &1.type == type))
+    defp entries(op, type), do: Enum.filter(log(), &(&1.op == op and &1.entity_type == type))
 
     defp entry_seqs(op, type) do
       for entry <- entries(op, type), do: [entry.entity_id, entry.seq]
@@ -1044,12 +1045,12 @@ defmodule Hologram.Migration.ExtractTest do
                    },
                    data_model_digest: digest,
                    entity_id: address_id,
+                   entity_type: "MyApp.Address",
                    mutation_ref: nil,
                    old: nil,
                    op: "create",
                    revisions: %{"city" => stamp, "street" => @old_stamp},
-                   seq: address_seq,
-                   type: "MyApp.Address"
+                   seq: address_seq
                  },
                  %{
                    actor_id: nil,
@@ -1059,12 +1060,12 @@ defmodule Hologram.Migration.ExtractTest do
                    },
                    data_model_digest: digest,
                    entity_id: trip_id,
+                   entity_type: "MyApp.Trip",
                    mutation_ref: nil,
                    old: %{"address_id" => nil},
                    op: "update",
                    revisions: %{"address_id" => @old_stamp},
-                   seq: trip_seq,
-                   type: "MyApp.Trip"
+                   seq: trip_seq
                  }
                ]
       end)
@@ -1230,11 +1231,11 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [create, update] = log()
 
-        assert {create.op, create.type} == {"create", "MyApp.Place"}
+        assert {create.op, create.entity_type} == {"create", "MyApp.Place"}
         assert %{"rank" => 7, "road" => "Main"} = create.data
         refute Map.has_key?(create.data, "street")
 
-        assert {update.op, update.type} == {"update", "MyApp.Tour"}
+        assert {update.op, update.entity_type} == {"update", "MyApp.Tour"}
         assert update.data["stay_id"] == id_text(place_id)
         assert update.old == %{"stay_id" => nil}
 
@@ -1259,7 +1260,7 @@ defmodule Hologram.Migration.ExtractTest do
         assert apply_file(context, ops) == :ok
         assert trip_rows() == trips
 
-        assert [%{op: "create", type: "MyApp.Address"}] = log()
+        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
       end)
     end
 
@@ -1356,7 +1357,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{op: "create", type: "MyApp.Address"}] = log()
+        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
       end)
     end
 
@@ -1609,7 +1610,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{op: "create", type: "MyApp.Address"}] = log()
+        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
       end)
     end
 

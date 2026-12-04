@@ -195,7 +195,7 @@ defmodule Hologram.MutationTest do
   # the effects of the batch under test rather than everything the table happens to hold.
   defp oplog_rows(replica_id) do
     statement = """
-    SELECT "op", "type", "entity_id", "actor_id", "authority", "mutation_ref"
+    SELECT "op", "entity_type", "entity_id", "actor_id", "authority", "mutation_ref"
     FROM "hologram_system"."oplog"
     WHERE "mutation_ref"->>'replica_id' = $1
     ORDER BY "seq"
@@ -203,14 +203,14 @@ defmodule Hologram.MutationTest do
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
 
-    Enum.map(rows, fn [op, type, entity_id, actor_id, authority, mutation_ref] ->
+    Enum.map(rows, fn [op, entity_type, entity_id, actor_id, authority, mutation_ref] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
         authority: authority,
         entity_id: Codec.decode(entity_id, :id),
+        entity_type: entity_type,
         mutation_ref: mutation_ref,
-        op: op,
-        type: type
+        op: op
       }
     end)
   end
@@ -505,7 +505,7 @@ defmodule Hologram.MutationTest do
       rows =
         replica_id
         |> oplog_rows()
-        |> Enum.reject(&(&1.type == "Hologram.Auth.RoleGrant"))
+        |> Enum.reject(&(&1.entity_type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
                {"create", created_id, "rules", user.id},
@@ -569,7 +569,7 @@ defmodule Hologram.MutationTest do
       grants =
         replica_id
         |> oplog_rows()
-        |> Enum.filter(&(&1.type == "Hologram.Auth.RoleGrant"))
+        |> Enum.filter(&(&1.entity_type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(grants, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
                {"create", grant_id, "creator_grant", user.id},
@@ -2094,7 +2094,7 @@ defmodule Hologram.MutationTest do
       assert row.user_id == user.id
 
       # The effect carries the batch's own reference, like any row's.
-      assert [%{type: "Hologram.Auth.RoleGrant", entity_id: entity_id, mutation_ref: ref}] =
+      assert [%{entity_type: "Hologram.Auth.RoleGrant", entity_id: entity_id, mutation_ref: ref}] =
                oplog_rows(replica_id)
 
       assert entity_id == write["id"]
@@ -3114,9 +3114,9 @@ defmodule Hologram.MutationTest do
                  actor_id: user.id,
                  authority: "rules",
                  entity_id: job.id,
+                 entity_type: "Hologram.Test.Fixtures.Job.Module5",
                  mutation_ref: %{"replica_id" => replica_id, "seq" => 7},
-                 op: "update",
-                 type: "Hologram.Test.Fixtures.Job.Module5"
+                 op: "update"
                }
              ]
     end

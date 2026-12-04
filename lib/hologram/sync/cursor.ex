@@ -32,15 +32,15 @@ defmodule Hologram.Sync.Cursor do
   # would have answered "send everything again" raises instead, on a connection whose 200 has
   # already gone out.
 
-  # What the log's own columns hold: `tx` is an xid8, `seq` a bigint, the time a timestamptz read as
-  # microseconds, which fits a bigint. A place beyond any is one no row could carry, so it is
-  # unreadable in the only sense that matters.
+  # What the log's own columns hold: `transaction_id` is an xid8, `seq` a bigint, the time a
+  # timestamptz read as microseconds, which fits a bigint. A place beyond any is one no row could
+  # carry, so it is unreadable in the only sense that matters.
   alias Hologram.Commons.CryptographicUtils
   alias Hologram.DB.Codec
   alias Hologram.DB.Oplog
 
   @max_bigint 9_223_372_036_854_775_807
-  @max_tx 18_446_744_073_709_551_615
+  @max_transaction_id 18_446_744_073_709_551_615
 
   @doc """
   Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`), taken under the given
@@ -53,9 +53,16 @@ defmodule Hologram.Sync.Cursor do
   the model it was filled under.
   """
   @spec encode(Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer) :: String.t()
-  def encode({seq, tx, inserted_at}, sync_tokens_digest, policy_digest, types_digest, rebuild_seq)
+  def encode(
+        {seq, transaction_id, inserted_at},
+        sync_tokens_digest,
+        policy_digest,
+        types_digest,
+        rebuild_seq
+      )
       when is_binary(sync_tokens_digest) do
-    cursor = "#{seq}.#{tx}.#{inserted_at}.#{sync_tokens_digest}.#{policy_digest}.#{types_digest}"
+    cursor =
+      "#{seq}.#{transaction_id}.#{inserted_at}.#{sync_tokens_digest}.#{policy_digest}.#{types_digest}"
 
     if rebuild_seq == 0, do: cursor, else: "#{cursor}.#{rebuild_seq}"
   end
@@ -71,17 +78,25 @@ defmodule Hologram.Sync.Cursor do
   @spec decode(term) ::
           {:ok, Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer} | :error
   def decode(cursor) when is_binary(cursor) do
-    with [seq, tx, inserted_at, sync_tokens_digest, policy_digest, types_digest | rest] <-
+    with [
+           seq,
+           transaction_id,
+           inserted_at,
+           sync_tokens_digest,
+           policy_digest,
+           types_digest | rest
+         ] <-
            String.split(cursor, "."),
          {seq, ""} <- Integer.parse(seq),
-         {tx, ""} <- Integer.parse(tx),
+         {transaction_id, ""} <- Integer.parse(transaction_id),
          {inserted_at, ""} <- Integer.parse(inserted_at),
-         true <- in_range?(seq, @max_bigint) and in_range?(tx, @max_tx),
+         true <- in_range?(seq, @max_bigint) and in_range?(transaction_id, @max_transaction_id),
          true <- in_range?(inserted_at, @max_bigint),
          true <- String.match?(sync_tokens_digest, ~r/\A[0-9a-f]{32}\z/),
          true <- hex?(policy_digest) and hex?(types_digest),
          {:ok, rebuild_seq} <- decode_rebuild_seq(rest) do
-      {:ok, {seq, tx, inserted_at}, sync_tokens_digest, policy_digest, types_digest, rebuild_seq}
+      {:ok, {seq, transaction_id, inserted_at}, sync_tokens_digest, policy_digest, types_digest,
+       rebuild_seq}
     else
       _unreadable -> :error
     end

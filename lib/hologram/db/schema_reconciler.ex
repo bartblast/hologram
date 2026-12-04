@@ -1011,9 +1011,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # afterwards, on its own statement.
   #
   # The oplog is read in seq order, up to the serial every save at or below has ended at (see
-  # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The tx
-  # column, defaulted to the writing transaction's own id, and inserted_at tell an entry from a
-  # later one given the same seq after the server lost the first's commit.
+  # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The
+  # transaction_id column, defaulted to the writing transaction's own id, and inserted_at tell an
+  # entry from a later one given the same seq after the server lost the first's commit.
   #
   # The migration table's seq is the order the files ran in, which differs from version when an older
   # file is merged late. It only goes up, since files run one at a time under the migration lock, and
@@ -1033,13 +1033,6 @@ defmodule Hologram.DB.SchemaReconciler do
   #
   # The oplog's authority column says how the write got through access control (see
   # `Hologram.DB.Authority`). It has no default, so a write that names none fails.
-  #
-  # The oplog's one index besides its key is BRIN rather than btree. Nothing reads it yet: it was
-  # built for a prune that's gone, and is kept for reading the history by time.
-  # The table is append-only, so inserted_at runs with the physical order of the pages, which
-  # is the one case BRIN is built for: kilobytes of index instead of gigabytes, and no
-  # per-row tree descent on a table every entity write appends to. A btree here would put
-  # its rightmost page in the path of every write in the system to serve a read nothing does yet.
   #
   # No foreign key ties a data_model_digest to the data_model table: checking one locks the model's
   # row, the same row for every write of the fleet.
@@ -1136,44 +1129,45 @@ defmodule Hologram.DB.SchemaReconciler do
       'Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it.'
       """,
       """
-      CREATE SEQUENCE "#{system_schema}"."oplog_seq_seq"
+      CREATE SEQUENCE "#{system_schema}"."oplog_seq_$seq"
       """,
       # Every serial comes from here, so no save can hold one without holding the lock (see
       # `Hologram.DB.Oplog.serial_lock_key/0`). The lock is taken per serial because a rolled back
       # savepoint gives it up. A function call rather than a subquery, so that an update waiting
       # for a row's lock takes its serial again once it holds it.
       """
-      CREATE FUNCTION "#{system_schema}"."next_seq"() RETURNS bigint
+      CREATE FUNCTION "#{system_schema}"."next_oplog_seq"() RETURNS bigint
       LANGUAGE plpgsql VOLATILE AS $body$
       BEGIN
         PERFORM pg_catalog.pg_advisory_xact_lock_shared((#{Oplog.serial_lock_key()})::bigint);
-        RETURN pg_catalog.nextval('"#{system_schema}"."oplog_seq_seq"'::pg_catalog.regclass);
+        RETURN pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
       END
       $body$
       """,
       """
       CREATE TABLE "#{system_schema}"."oplog" (
-        "seq" bigint PRIMARY KEY DEFAULT "#{system_schema}"."next_seq"(),
+        "seq" bigint NOT NULL DEFAULT "#{system_schema}"."next_oplog_seq"(),
+        "transaction_id" xid8 NOT NULL DEFAULT pg_current_xact_id(),
+        "inserted_at" timestamptz NOT NULL DEFAULT now(),
+        "actor_id" uuid,
+        "mutation_ref" jsonb,
+        "authority" text NOT NULL,
+        "data_model_digest" text NOT NULL,
         "op" text NOT NULL,
-        "type" text NOT NULL,
+        "entity_type" text NOT NULL,
         "entity_id" uuid NOT NULL,
         "data" jsonb,
-        "tx" xid8 NOT NULL DEFAULT pg_current_xact_id(),
-        "data_model_digest" text NOT NULL,
-        "mutation_ref" jsonb,
-        "revisions" jsonb,
         "old" jsonb,
-        "actor_id" uuid,
-        "authority" text NOT NULL,
-        "inserted_at" timestamptz NOT NULL DEFAULT now()
+        "revisions" jsonb,
+        CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq")
       )
       """,
       """
-      ALTER SEQUENCE "#{system_schema}"."oplog_seq_seq" OWNED BY "#{system_schema}"."oplog"."seq"
+      ALTER SEQUENCE "#{system_schema}"."oplog_seq_$seq" OWNED BY "#{system_schema}"."oplog"."seq"
       """,
       """
-      CREATE INDEX "oplog_inserted_at_$idx" ON "#{system_schema}"."oplog"
-      USING brin ("inserted_at")
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."transaction_id" IS
+      'PostgreSQL''s ID of the transaction that wrote the row. It can repeat after a restore on another PostgreSQL server.'
       """,
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost

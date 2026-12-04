@@ -266,7 +266,7 @@ defmodule Hologram.Sync.Live do
 
     pairs = pairs_touching(checked, synced_types)
 
-    {place_seq, _tx, _at} = place
+    {place_seq, _transaction_id, _at} = place
     {sent_through, unsent} = sent || {place_seq, []}
     overtaking_seqs = Oplog.replica_seqs_after(sent_through, unsent)
 
@@ -368,7 +368,7 @@ defmodule Hologram.Sync.Live do
   @spec route(list(map), Oplog.place(), sent | nil, non_neg_integer | nil) :: :ok
   def route(effects, place, sent \\ nil, final_seq \\ nil)
 
-  def route([], {place_seq, _tx, _at}, _sent, final_seq) do
+  def route([], {place_seq, _transaction_id, _at}, _sent, final_seq) do
     Enum.each(Sessions.list(), fn {pid, _user_id, _reads} ->
       send(pid, {:final, final_seq || place_seq})
     end)
@@ -413,13 +413,13 @@ defmodule Hologram.Sync.Live do
   defp moved_rows(effects, edges) do
     read_names =
       effects
-      |> Enum.map(& &1.type)
+      |> Enum.map(& &1.entity_type)
       |> Enum.uniq()
       |> Map.new(&{&1, own_read_names(edges, &1)})
 
     effects
     |> Enum.filter(&own_row_moved?(&1, read_names))
-    |> Enum.group_by(& &1.type, & &1.entity_id)
+    |> Enum.group_by(& &1.entity_type, & &1.entity_id)
     |> Map.new(fn {entity_type, ids} -> {entity_type, MapSet.new(ids)} end)
   end
 
@@ -429,7 +429,8 @@ defmodule Hologram.Sync.Live do
   defp own_creates(effects, synced) do
     effects
     |> Enum.flat_map(fn
-      %{op: :create, mutation_ref: %{"replica_id" => replica_id}, type: entity_type} = effect ->
+      %{entity_type: entity_type, mutation_ref: %{"replica_id" => replica_id}, op: :create} =
+          effect ->
         if MapSet.member?(synced, entity_type),
           do: [{replica_id, entity_type, effect.entity_id}],
           else: []
@@ -457,7 +458,7 @@ defmodule Hologram.Sync.Live do
 
   defp own_row_moved?(%{op: op}, _read_names) when op in [:create, :delete], do: true
 
-  defp own_row_moved?(%{data: data, op: :update, type: entity_type}, read_names)
+  defp own_row_moved?(%{data: data, entity_type: entity_type, op: :update}, read_names)
        when is_map(data) do
     names = Map.get(read_names, entity_type, MapSet.new())
 
@@ -470,7 +471,7 @@ defmodule Hologram.Sync.Live do
 
   defp own_rows(effects, pair_effects) do
     entity_rows =
-      for %{op: op, entity_id: id, type: entity_type} <- effects, op in @entity_ops do
+      for %{entity_id: id, entity_type: entity_type, op: op} <- effects, op in @entity_ops do
         {entity_type, id}
       end
 
@@ -505,9 +506,10 @@ defmodule Hologram.Sync.Live do
   defp pair_effects(effects, synced) do
     effects
     |> Enum.filter(fn effect ->
-      effect.op in @pair_ops and is_map(effect.data) and MapSet.member?(synced, effect.type)
+      effect.op in @pair_ops and is_map(effect.data) and
+        MapSet.member?(synced, effect.entity_type)
     end)
-    |> Enum.flat_map(fn %{data: data, entity_id: source_id, type: source_type} ->
+    |> Enum.flat_map(fn %{data: data, entity_id: source_id, entity_type: source_type} ->
       %{"relationship" => label, "target_id" => target_id} = data
 
       with {name, target_type} <- to_many(source_type, label),

@@ -10,8 +10,6 @@ defmodule Hologram.Sync.LiveTest do
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
-  alias Hologram.DB.Codec
-  alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Oplog
   alias Hologram.Entity
@@ -78,33 +76,27 @@ defmodule Hologram.Sync.LiveTest do
     %{
       data: data,
       entity_id: entity_id,
+      entity_type: entity_type,
       mutation_ref: Keyword.get(opts, :mutation_ref),
       inserted_at: ~U[2026-11-24 00:00:00Z],
       old: Keyword.get(opts, :old),
       op: op,
       seq: Keyword.get(opts, :seq, 100),
-      tx: Keyword.get(opts, :tx, 1_000),
-      type: entity_type
+      transaction_id: Keyword.get(opts, :transaction_id, 1_000)
     }
   end
 
-  defp log_batch(row, tx, replica_id, seq) do
-    statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "data_model_digest", "authority", "mutation_ref")
-    VALUES ('update', $1, $2, $3::text::xid8, 'h', 'framework', $4)
-    RETURNING "seq"
-    """
+  defp log_batch(row, transaction_id, replica_id, seq) do
+    entry =
+      insert_oplog_row(%{
+        entity_id: row.id,
+        entity_type: row.__struct__,
+        mutation_ref: %{"replica_id" => replica_id, "seq" => seq},
+        op: "update",
+        transaction_id: transaction_id
+      })
 
-    params = [
-      Codec.encode_enum_value(row.__struct__),
-      Codec.encode(row.id, :id),
-      Integer.to_string(tx),
-      %{"replica_id" => replica_id, "seq" => seq}
-    ]
-
-    {:ok, %Postgrex.Result{rows: [[logged_seq]]}} = Connection.query(statement, params)
-
-    logged_seq
+    entry.seq
   end
 
   # What a part's packed ids hold, per entity type.

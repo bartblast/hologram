@@ -81,7 +81,7 @@ defmodule Hologram.Sync.Search do
     entries =
       Enum.flat_map(effects, fn effect ->
         triggers
-        |> Map.get(effect.type, [])
+        |> Map.get(effect.entity_type, [])
         |> Enum.flat_map(&entries(effect, &1))
       end)
 

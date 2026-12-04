@@ -1002,7 +1002,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "gives the oplog the indexes reading it forward and by time need" do
+    test "gives the oplog no index but the one of its key" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1020,17 +1020,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      # BRIN rather than btree on the timestamp: the table is append-only and never pruned, so
-      # its physical order already follows time, and a btree would put its rightmost page in the
-      # path of every write to serve a read nothing does yet. Built for the prune that has gone,
-      # kept for the history-by-time read that comes next.
-      assert rows == [
-               ["oplog_inserted_at_$idx", "brin", "inserted_at"],
-               ["oplog_pkey", "btree", "seq"]
-             ]
+      assert rows == [["oplog_$pk", "btree", "seq"]]
     end
 
-    test "gives the oplog the columns the dispatcher and its writers need" do
+    test "gives the oplog its columns in order" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1042,25 +1035,25 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'hologram_system' AND c.relname = 'oplog' AND a.attnum > 0
-      ORDER BY a.attname
+      ORDER BY a.attnum
       """
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
       assert rows == [
-               ["actor_id", "uuid", false],
-               ["authority", "text", true],
-               ["data", "jsonb", false],
-               ["data_model_digest", "text", true],
-               ["entity_id", "uuid", true],
-               ["inserted_at", "timestamp with time zone", true],
-               ["mutation_ref", "jsonb", false],
-               ["old", "jsonb", false],
-               ["op", "text", true],
-               ["revisions", "jsonb", false],
                ["seq", "bigint", true],
-               ["tx", "xid8", true],
-               ["type", "text", true]
+               ["transaction_id", "xid8", true],
+               ["inserted_at", "timestamp with time zone", true],
+               ["actor_id", "uuid", false],
+               ["mutation_ref", "jsonb", false],
+               ["authority", "text", true],
+               ["data_model_digest", "text", true],
+               ["op", "text", true],
+               ["entity_type", "text", true],
+               ["entity_id", "uuid", true],
+               ["data", "jsonb", false],
+               ["old", "jsonb", false],
+               ["revisions", "jsonb", false]
              ]
     end
 
@@ -1288,22 +1281,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert create_system_tables() == :ok
 
-      insert = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data_model_digest", "authority")
-      VALUES ('create', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
-             ('delete', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
-      """
+      first = insert_oplog_row()
+      second = insert_oplog_row()
 
-      {:ok, _result} = Connection.query(insert)
+      {:ok, %{rows: [[transaction_id]]}} = Connection.query("SELECT pg_current_xact_id()")
 
-      {:ok, %{rows: [[writing_tx]]}} = Connection.query("SELECT pg_current_xact_id()")
-
-      select = ~s(SELECT "seq", "tx" FROM "hologram_system"."oplog" ORDER BY "seq")
-      {:ok, %{rows: [[first_seq, first_tx], [second_seq, second_tx]]}} = Connection.query(select)
-
-      assert second_seq > first_seq
-      assert first_tx == writing_tx
-      assert second_tx == writing_tx
+      assert second.seq > first.seq
+      assert first.transaction_id == transaction_id
+      assert second.transaction_id == transaction_id
     end
   end
 

@@ -7,7 +7,6 @@ defmodule Hologram.Sync.DispatcherTest do
   import Hologram.Sync.Dispatcher
 
   alias Hologram.DB
-  alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Instance
   alias Hologram.DB.Oplog
@@ -72,20 +71,10 @@ defmodule Hologram.Sync.DispatcherTest do
   end
 
   # Given a seq, the entry takes it, as a save that took its serial earlier commits it.
-  defp seed(tx, entity_id, seq \\ nil) do
-    statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "tx", "data_model_digest", "authority")
-    VALUES (
-      COALESCE($3::bigint, #{Oplog.next_seq_sql()}),
-      'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded', 'framework'
-    )
-    RETURNING "seq", "tx", "inserted_at"
-    """
-
-    {:ok, %Postgrex.Result{rows: [[seq, tx, inserted_at]]}} =
-      Connection.query(statement, [Codec.encode(entity_id, :id), tx, seq])
-
-    Oplog.place(%{inserted_at: inserted_at, seq: seq, tx: tx})
+  defp seed(transaction_id, entity_id, seq \\ nil) do
+    %{entity_id: entity_id, seq: seq, transaction_id: transaction_id}
+    |> insert_oplog_row()
+    |> Oplog.place()
   end
 
   # A serial a save still running took, which it fills once it commits.
@@ -255,7 +244,7 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher =
         start_dispatcher!(read_edge: start_read_edge!({first, Oplog.sync_tokens_digest()}))
 
-      assert_receive {:dispatched, [%{tx: 201}], ^first}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 201}], ^first}, 1_000
       refute_received :lost
 
       settle(dispatcher)
@@ -271,7 +260,7 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher =
         start_dispatcher!(advance: sandbox_advance(running: ["a"]), read_edge: read_edge)
 
-      assert_receive {:dispatched, [%{tx: 201}], ^first}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 201}], ^first}, 1_000
       assert :sys.get_state(dispatcher).cursor == first
       assert ReadEdge.get(read_edge) == {first, Oplog.sync_tokens_digest()}
 
@@ -333,7 +322,7 @@ defmodule Hologram.Sync.DispatcherTest do
     end
 
     test "publishes nothing final at start with nowhere to resume from, then the first limit" do
-      {seq, _tx, _at} = seed(200, @entity_id)
+      {seq, _transaction_id, _at} = seed(200, @entity_id)
 
       dispatcher = start_dispatcher!(publish: publishing())
 
@@ -368,7 +357,7 @@ defmodule Hologram.Sync.DispatcherTest do
     end
 
     test "publishes the place it resumed from at start" do
-      {seq, _tx, _at} = first = seed(200, @entity_id)
+      {seq, _transaction_id, _at} = first = seed(200, @entity_id)
       sync_tokens_digest = Oplog.sync_tokens_digest()
 
       dispatcher =
@@ -388,7 +377,7 @@ defmodule Hologram.Sync.DispatcherTest do
     # A round publishes its limit before it puts its place, so a dispatcher restarted between the
     # two resumes below what queries already read as final.
     test "publishes the limit published before it at start when it is above the place resumed" do
-      {seq, _tx, _at} = first = seed(200, @entity_id)
+      {seq, _transaction_id, _at} = first = seed(200, @entity_id)
       published_seq = seq + 9
       sync_tokens_digest = Oplog.sync_tokens_digest()
 
@@ -409,7 +398,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
     # The place is resumed from a log since replaced, which the first round finds.
     test "publishes the digest remembered with the place it resumed from, not the current one" do
-      {seq, _tx, _at} = first = seed(200, @entity_id)
+      {seq, _transaction_id, _at} = first = seed(200, @entity_id)
       sync_tokens_digest = Oplog.sync_tokens_digest()
       old_sync_tokens_digest = "0123456789abcdef0123456789abcdef"
 
@@ -434,7 +423,7 @@ defmodule Hologram.Sync.DispatcherTest do
     # A cursor given names no digest of the sync tokens, so it's only known once the first round has
     # run.
     test "keeps the limit published before when the digest of its place becomes known" do
-      {seq, _tx, _at} = place = seed(200, @entity_id)
+      {seq, _transaction_id, _at} = place = seed(200, @entity_id)
       published_seq = seq + 9
       sync_tokens_digest = Oplog.sync_tokens_digest()
 
@@ -461,7 +450,7 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher = start_dispatcher!(cursor: place, publish: publishing())
       :sys.get_state(dispatcher)
 
-      {seq, _tx, _at} = seed(201, @entity_id)
+      {seq, _transaction_id, _at} = seed(201, @entity_id)
       wake(dispatcher)
 
       assert_receive {:published, ^seq, ^sync_tokens_digest}, 1_000
@@ -486,7 +475,7 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher = start_dispatcher!(cursor: place, handler: handler, publish: publishing())
       :sys.get_state(dispatcher)
 
-      {seq, _tx, _at} = seed(201, @entity_id)
+      {seq, _transaction_id, _at} = seed(201, @entity_id)
       wake(dispatcher)
 
       assert_receive {:handling, ^seq}, 1_000
@@ -499,7 +488,7 @@ defmodule Hologram.Sync.DispatcherTest do
     # Both callbacks run in the dispatcher's process, so the loss signal reads the limit it last
     # published there.
     test "publishes nothing final once a loss is found" do
-      {seq, tx, inserted_at} = seed(200, @entity_id)
+      {seq, transaction_id, inserted_at} = seed(200, @entity_id)
       test_pid = self()
       published = publishing()
 
@@ -512,7 +501,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher =
         start_dispatcher!(
-          cursor: {seq + 5, tx, inserted_at},
+          cursor: {seq + 5, transaction_id, inserted_at},
           on_loss: on_loss,
           publish: publish
         )
@@ -538,7 +527,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(cursor: place)
 
-      assert_receive {:dispatched, [%{tx: 201}], ^place}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 201}], ^place}, 1_000
 
       settle(dispatcher)
     end
@@ -551,10 +540,10 @@ defmodule Hologram.Sync.DispatcherTest do
 
       assert_receive {:dispatched, [first, second], _place}, 1_000
 
-      assert {first.tx, first.op, first.type, first.entity_id} ==
+      assert {first.transaction_id, first.op, first.entity_type, first.entity_id} ==
                {201, :delete, Module2, @entity_id}
 
-      assert {second.tx, second.entity_id} == {200, @target_id}
+      assert {second.transaction_id, second.entity_id} == {200, @target_id}
 
       settle(dispatcher)
     end
@@ -573,7 +562,7 @@ defmodule Hologram.Sync.DispatcherTest do
     # at the limit, so a client replaying from it gets them again.
     test "hands over the committed effects above the final limit, from the limit's place" do
       first = seed(200, @entity_id)
-      {first_seq, _tx, _at} = first
+      {first_seq, _transaction_id, _at} = first
       seed(201, @entity_id)
 
       read_edge = start_read_edge!()
@@ -585,7 +574,8 @@ defmodule Hologram.Sync.DispatcherTest do
           read_edge: read_edge
         )
 
-      assert_receive {:dispatched, [%{tx: 200}, %{tx: 201}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}, %{transaction_id: 201}], {0, 0, 0}},
+                     1_000
 
       wake(dispatcher)
 
@@ -598,18 +588,19 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "hands over a save that commits into a seq it passed over, once" do
       first = seed(200, @entity_id)
-      {first_seq, _tx, _at} = first
+      {first_seq, _transaction_id, _at} = first
       skipped_seq = take_serial()
       seed(201, @entity_id)
 
       dispatcher = start_dispatcher!(advance: sandbox_advance(high: first_seq), cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}, %{tx: 201}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}, %{transaction_id: 201}], {0, 0, 0}},
+                     1_000
 
       seed(202, @entity_id, skipped_seq)
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{tx: 202}], ^first}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 202}], ^first}, 1_000
 
       wake(dispatcher)
 
@@ -622,9 +613,9 @@ defmodule Hologram.Sync.DispatcherTest do
     # was read, or above the highest sent, and nothing else.
     test "hands over the highest seq sent and the ones below it it passed over" do
       first = seed(200, @entity_id)
-      {first_seq, _tx, _at} = first
+      {first_seq, _transaction_id, _at} = first
       skipped_seq = take_serial()
-      {last_seq, _tx, _at} = seed(201, @entity_id)
+      {last_seq, _transaction_id, _at} = seed(201, @entity_id)
 
       dispatcher = start_dispatcher!(advance: sandbox_advance(high: first_seq), cursor: {0, 0, 0})
 
@@ -645,24 +636,25 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "hands over each save that commits into the seqs it passed over, in turn" do
       first = seed(200, @entity_id)
-      {first_seq, _tx, _at} = first
+      {first_seq, _transaction_id, _at} = first
       first_skipped = take_serial()
       second_skipped = take_serial()
       seed(201, @entity_id)
 
       dispatcher = start_dispatcher!(advance: sandbox_advance(high: first_seq), cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}, %{tx: 201}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}, %{transaction_id: 201}], {0, 0, 0}},
+                     1_000
 
       seed(202, @entity_id, first_skipped)
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{tx: 202}], ^first}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 202}], ^first}, 1_000
 
       seed(203, @entity_id, second_skipped)
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{tx: 203}], ^first}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 203}], ^first}, 1_000
 
       settle(dispatcher)
     end
@@ -671,26 +663,30 @@ defmodule Hologram.Sync.DispatcherTest do
     # highest sent goes out whole.
     test "hands over a save with entries in a seq it passed over and above, together" do
       first = seed(200, @entity_id)
-      {first_seq, _tx, _at} = first
+      {first_seq, _transaction_id, _at} = first
       skipped_seq = take_serial()
       seed(201, @entity_id)
 
       dispatcher = start_dispatcher!(advance: sandbox_advance(high: first_seq), cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}, %{tx: 201}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}, %{transaction_id: 201}], {0, 0, 0}},
+                     1_000
 
       seed(202, @entity_id, skipped_seq)
       seed(202, @entity_id)
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{seq: ^skipped_seq, tx: 202}, %{tx: 202}], ^first}, 1_000
+      assert_receive {:dispatched,
+                      [%{seq: ^skipped_seq, transaction_id: 202}, %{transaction_id: 202}],
+                      ^first},
+                     1_000
 
       settle(dispatcher)
     end
 
     test "hands over a save that commits into one of many seqs it passed over" do
       first = seed(200, @entity_id)
-      {first_seq, _tx, _at} = first
+      {first_seq, _transaction_id, _at} = first
 
       skipped_seqs =
         Enum.map(1..101, fn index ->
@@ -708,7 +704,7 @@ defmodule Hologram.Sync.DispatcherTest do
       seed(202, @entity_id, Enum.at(skipped_seqs, 50))
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{tx: 202}], ^first}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 202}], ^first}, 1_000
 
       wake(dispatcher)
 
@@ -720,14 +716,15 @@ defmodule Hologram.Sync.DispatcherTest do
     # Every save at or below the limit has ended, so a seq there it never read never will be.
     test "forgets a seq it passed over once the final limit passes it" do
       first = seed(200, @entity_id)
-      {first_seq, _tx, _at} = first
+      {first_seq, _transaction_id, _at} = first
       skipped_seq = take_serial()
       last = seed(201, @entity_id)
-      {last_seq, _tx, _at} = last
+      {last_seq, _transaction_id, _at} = last
 
       dispatcher = start_dispatcher!(advance: sandbox_advance(high: first_seq), cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}, %{tx: 201}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}, %{transaction_id: 201}], {0, 0, 0}},
+                     1_000
 
       # Everything between the two rows read, as tests running alongside take serials too.
       assert :sys.get_state(dispatcher).unsent == [{first_seq + 1, last_seq - 1}]
@@ -744,7 +741,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
     # The numbers the rows carry are final up to the limit: every save at or below it has ended.
     test "hands over the final limit the round reached" do
-      {first_seq, _tx, _at} = seed(200, @entity_id)
+      {first_seq, _transaction_id, _at} = seed(200, @entity_id)
       seed(201, @entity_id)
 
       test_pid = self()
@@ -760,7 +757,7 @@ defmodule Hologram.Sync.DispatcherTest do
           handler: handler
         )
 
-      assert_receive {:final, [%{tx: 200}, %{tx: 201}], ^first_seq}, 1_000
+      assert_receive {:final, [%{transaction_id: 200}, %{transaction_id: 201}], ^first_seq}, 1_000
 
       settle(dispatcher)
     end
@@ -768,12 +765,14 @@ defmodule Hologram.Sync.DispatcherTest do
     # A save still running held the limit back below rows already handed over, and its end moves
     # the limit past them with nothing new to read - which the clients holding them are told.
     test "hands over a round that reads nothing when it moves the final limit" do
-      {first_seq, _tx, _at} = seed(200, @entity_id)
-      {last_seq, _tx, _at} = seed(201, @entity_id)
+      {first_seq, _transaction_id, _at} = seed(200, @entity_id)
+      {last_seq, _transaction_id, _at} = seed(201, @entity_id)
 
       dispatcher = start_dispatcher!(advance: sandbox_advance(high: first_seq), cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}, %{tx: 201}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}, %{transaction_id: 201}], {0, 0, 0}},
+                     1_000
+
       refute_received {:limit_moved, _final_seq}
 
       :sys.replace_state(dispatcher, &%{&1 | advance: sandbox_advance(high: last_seq)})
@@ -793,10 +792,10 @@ defmodule Hologram.Sync.DispatcherTest do
     # the limit go to other saves, whose effects reading on from the place would pass by.
     test "stops the sessions and begins again at a final limit below its place" do
       place = seed(200, @entity_id)
-      {seq, tx, inserted_at} = place
+      {seq, transaction_id, inserted_at} = place
       sync_tokens_digest = Oplog.sync_tokens_digest()
 
-      dispatcher = start_dispatcher!(cursor: {seq + 5, tx, inserted_at})
+      dispatcher = start_dispatcher!(cursor: {seq + 5, transaction_id, inserted_at})
 
       assert_receive :lost, 1_000
 
@@ -881,7 +880,7 @@ defmodule Hologram.Sync.DispatcherTest do
       seed(201, @entity_id)
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{tx: 201}], _place}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 201}], _place}, 1_000
       refute_received :lost
 
       settle(dispatcher)
@@ -889,14 +888,14 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "clears the read edge and changes the digest of the sync tokens before it stops the sessions" do
       place = seed(200, @entity_id)
-      {seq, tx, inserted_at} = place
+      {seq, transaction_id, inserted_at} = place
       sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       test_pid = self()
 
       dispatcher =
         start_dispatcher!(
-          cursor: {seq + 5, tx, inserted_at},
+          cursor: {seq + 5, transaction_id, inserted_at},
           on_loss: fn ->
             send(test_pid, {:lost, ReadEdge.get(read_edge), Oplog.sync_tokens_digest()})
           end,
@@ -968,7 +967,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "sends nothing in a round that found a loss and couldn't change the digest of the sync tokens" do
       place = seed(200, @entity_id)
-      {seq, tx, inserted_at} = place
+      {seq, transaction_id, inserted_at} = place
       Enum.each(1..5, fn _index -> take_serial() end)
       seed(201, @entity_id)
 
@@ -979,7 +978,7 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher =
         start_dispatcher!(
           advance: sandbox_advance(high: seq),
-          cursor: {seq + 5, tx, inserted_at},
+          cursor: {seq + 5, transaction_id, inserted_at},
           rotate_sync_tokens_digest: failing
         )
 
@@ -991,7 +990,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "stops the sessions once the digest of the sync tokens changes, though the first try failed" do
       place = seed(200, @entity_id)
-      {seq, tx, inserted_at} = place
+      {seq, transaction_id, inserted_at} = place
       sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       {:ok, tries} = Agent.start_link(fn -> 0 end)
@@ -1005,7 +1004,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher =
         start_dispatcher!(
-          cursor: {seq + 5, tx, inserted_at},
+          cursor: {seq + 5, transaction_id, inserted_at},
           read_edge: read_edge,
           rotate_sync_tokens_digest: failing_once
         )
@@ -1036,7 +1035,7 @@ defmodule Hologram.Sync.DispatcherTest do
       seed(201, @entity_id)
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{tx: 201}], _place}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 201}], _place}, 1_000
       refute_received :lost
 
       settle(dispatcher)
@@ -1068,7 +1067,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}], _place}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}], _place}, 1_000
 
       wake(dispatcher)
 
@@ -1084,7 +1083,7 @@ defmodule Hologram.Sync.DispatcherTest do
       seed(200, @entity_id)
       wake(dispatcher)
 
-      assert_receive {:dispatched, [%{tx: 200}], ^start}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}], ^start}, 1_000
 
       settle(dispatcher)
     end
@@ -1104,10 +1103,10 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(cursor: {0, 0, 0}, handler: handler)
 
-      assert_receive {:dispatched, 1, [%{tx: 200}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, 1, [%{transaction_id: 200}], {0, 0, 0}}, 1_000
 
       wake(dispatcher)
-      assert_receive {:dispatched, 2, [%{tx: 200}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, 2, [%{transaction_id: 200}], {0, 0, 0}}, 1_000
 
       settle(dispatcher)
     end
@@ -1168,7 +1167,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(advance: failing_after_first, cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}], {0, 0, 0}}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}], {0, 0, 0}}, 1_000
 
       seed(201, @entity_id)
       wake(dispatcher)
@@ -1189,7 +1188,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(cursor: {0, 0, 0})
 
-      assert_receive {:dispatched, [%{tx: 200}], _place}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}], _place}, 1_000
 
       wake(dispatcher)
       wake(dispatcher)
@@ -1339,7 +1338,7 @@ defmodule Hologram.Sync.DispatcherTest do
       # Asked for its state rather than checked for a pulse: the listen happens in the continue,
       # which runs after start_link returns, so a refusal of that answer kills the process a moment
       # later. A call queues behind the continue and answers only if it got through.
-      assert {_seq, _tx, _at} = :sys.get_state(dispatcher).cursor
+      assert {_seq, _transaction_id, _at} = :sys.get_state(dispatcher).cursor
 
       settle(dispatcher)
     end
@@ -1351,7 +1350,7 @@ defmodule Hologram.Sync.DispatcherTest do
       seed(200, @entity_id)
       send(dispatcher, {:notification, self(), make_ref(), Oplog.channel(), ""})
 
-      assert_receive {:dispatched, [%{tx: 200}], _place}, 1_000
+      assert_receive {:dispatched, [%{transaction_id: 200}], _place}, 1_000
 
       settle(dispatcher)
     end
@@ -1364,7 +1363,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       seed(200, @entity_id)
 
-      assert_receive {:dispatched, [%{tx: 200}], _place}, @poll_timeout_ms
+      assert_receive {:dispatched, [%{transaction_id: 200}], _place}, @poll_timeout_ms
 
       settle(dispatcher)
     end

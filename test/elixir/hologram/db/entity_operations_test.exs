@@ -93,36 +93,36 @@ defmodule Hologram.DB.EntityOperationsTest do
     |> binary_part(0, byte_count)
   end
 
-  # The log's entries from the given position on, in order, as {type, authority, actor id}.
+  # The log's entries from the given position on, in order, as {entity type, authority, actor id}.
   defp oplog_authorities_after(seq) do
     statement =
-      ~s|SELECT "type", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
+      ~s|SELECT "entity_type", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
         ~s|WHERE "seq" > $1 ORDER BY "seq"|
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [seq])
 
-    Enum.map(rows, fn [type, authority, actor_id] ->
-      {type, authority, Codec.decode(actor_id, :id)}
+    Enum.map(rows, fn [entity_type, authority, actor_id] ->
+      {entity_type, authority, Codec.decode(actor_id, :id)}
     end)
   end
 
   defp oplog_effects do
     statement = """
-    SELECT "op", "type", "entity_id", "data", "revisions", "old"
+    SELECT "op", "entity_type", "entity_id", "data", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
     """
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [op, type, entity_id, data, revisions, old] ->
+    Enum.map(rows, fn [op, entity_type, entity_id, data, revisions, old] ->
       %{
         data: data,
         entity_id: Codec.decode(entity_id, :id),
+        entity_type: entity_type,
         old: old,
         op: op,
-        revisions: revisions,
-        type: type
+        revisions: revisions
       }
     end)
   end
@@ -243,7 +243,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert effect = List.last(oplog_effects())
       assert effect.op == "add_relationship"
-      assert effect.type == "Hologram.Test.Fixtures.Entity.Module3"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module3"
       assert effect.entity_id == source_entity.id
       assert effect.data == %{"relationship" => "a", "target_id" => target_entity.id}
     end
@@ -445,7 +445,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert [effect] = oplog_effects()
       assert effect.op == "create"
-      assert effect.type == "Hologram.Test.Fixtures.Entity.Module2"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module2"
       assert effect.entity_id == created_entity.id
 
       assert effect.data == %{
@@ -476,7 +476,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert [_user, entity_effect | grant_effects] = effects
       assert entity_effect.entity_id == created_entity.id
 
-      assert Enum.map(grant_effects, & &1.type) == [
+      assert Enum.map(grant_effects, & &1.entity_type) == [
                "Hologram.Auth.RoleGrant",
                "Hologram.Auth.RoleGrant"
              ]
@@ -1293,7 +1293,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       create_if_absent(grant)
 
-      assert %{op: "create", type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
+      assert %{op: "create", entity_type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
                List.last(oplog_effects())
 
       assert entity_id == grant.id
@@ -1416,10 +1416,10 @@ defmodule Hologram.DB.EntityOperationsTest do
           %{
             data: %{"relationship" => "a", "target_id" => target_id},
             entity_id: source_entity.id,
+            entity_type: "Hologram.Test.Fixtures.Entity.Module3",
             old: nil,
             op: "delete_relationship",
-            revisions: nil,
-            type: "Hologram.Test.Fixtures.Entity.Module3"
+            revisions: nil
           }
         end)
 
@@ -1452,7 +1452,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert effect = List.last(oplog_effects())
       assert effect.op == "delete"
-      assert effect.type == "Hologram.Test.Fixtures.Entity.Module1"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module1"
       assert effect.entity_id == created_entity.id
 
       assert effect.data == %{
@@ -2158,7 +2158,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       reloaded_entity = get(Module2, created_entity.id)
 
-      assert %{op: "update", type: "Hologram.Test.Fixtures.Entity.Module2"} =
+      assert %{op: "update", entity_type: "Hologram.Test.Fixtures.Entity.Module2"} =
                effect = List.last(oplog_effects())
 
       assert effect.entity_id == created_entity.id

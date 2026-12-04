@@ -20,7 +20,7 @@ defmodule Hologram.DB.OplogTest do
 
   defp next_seq do
     {:ok, %Postgrex.Result{rows: [[seq]]}} =
-      Connection.query(~s|SELECT "hologram_system"."next_seq"()|)
+      Connection.query(~s|SELECT "hologram_system"."next_oplog_seq"()|)
 
     seq
   end
@@ -35,7 +35,7 @@ defmodule Hologram.DB.OplogTest do
   defp next_seqs(count) do
     {:ok, %Postgrex.Result{rows: rows}} =
       Connection.query(
-        ~s|SELECT "hologram_system"."next_seq"() FROM generate_series(1, $1)|,
+        ~s|SELECT "hologram_system"."next_oplog_seq"() FROM generate_series(1, $1)|,
         [count]
       )
 
@@ -72,7 +72,7 @@ defmodule Hologram.DB.OplogTest do
 
   defp rows do
     statement = """
-    SELECT "op", "type", "entity_id", "data", "data_model_digest", "mutation_ref", "actor_id",
+    SELECT "op", "entity_type", "entity_id", "data", "data_model_digest", "mutation_ref", "actor_id",
            "authority", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
@@ -82,7 +82,7 @@ defmodule Hologram.DB.OplogTest do
 
     Enum.map(rows, fn [
                         op,
-                        type,
+                        entity_type,
                         entity_id,
                         data,
                         data_model_digest,
@@ -98,11 +98,11 @@ defmodule Hologram.DB.OplogTest do
         data: data,
         data_model_digest: data_model_digest,
         entity_id: Codec.decode(entity_id, :id),
+        entity_type: entity_type,
         mutation_ref: mutation_ref,
         old: old,
         op: op,
-        revisions: revisions,
-        type: type
+        revisions: revisions
       }
     end)
   end
@@ -114,7 +114,7 @@ defmodule Hologram.DB.OplogTest do
   end
 
   defp seed(
-         tx,
+         transaction_id,
          op,
          type_label,
          entity_id,
@@ -123,31 +123,22 @@ defmodule Hologram.DB.OplogTest do
          mutation_ref \\ nil,
          old \\ nil
        ) do
-    statement = """
-    INSERT INTO "hologram_system"."oplog"
-      ("op", "type", "entity_id", "data", "tx", "data_model_digest", "authority", "revisions", "mutation_ref",
-       "old")
-    VALUES ($1, $2, $3, $4, $5, 'seeded', 'framework', $6, $7, $8)
-    RETURNING "seq"
-    """
+    entry =
+      insert_oplog_row(%{
+        data: data,
+        entity_id: entity_id,
+        entity_type: type_label,
+        mutation_ref: mutation_ref,
+        old: old,
+        op: op,
+        revisions: revisions,
+        transaction_id: transaction_id
+      })
 
-    params = [
-      op,
-      type_label,
-      Codec.encode(entity_id, :id),
-      data,
-      tx,
-      revisions,
-      mutation_ref,
-      old
-    ]
-
-    {:ok, %Postgrex.Result{rows: [[seq]]}} = Connection.query(statement, params)
-
-    seq
+    entry.seq
   end
 
-  describe "next_seq()" do
+  describe "next_oplog_seq()" do
     test "holds the serial lock from the first serial on" do
       refute holds_serial_lock?()
 
@@ -397,10 +388,10 @@ defmodule Hologram.DB.OplogTest do
       seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       [entry] = read_after(0, 10)
-      {seq, tx, inserted_at} = place(entry)
+      {seq, transaction_id, inserted_at} = place(entry)
 
-      refute holds_place?({seq, tx + 1, inserted_at})
-      refute holds_place?({seq, tx, inserted_at + 1})
+      refute holds_place?({seq, transaction_id + 1, inserted_at})
+      refute holds_place?({seq, transaction_id, inserted_at + 1})
     end
 
     test "raises the error of a pool that turns the read away" do
@@ -592,7 +583,7 @@ defmodule Hologram.DB.OplogTest do
       seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
 
       assert [event] = read_after(0, 1)
-      assert event.tx == 200
+      assert event.transaction_id == 200
     end
 
     # Serials are handed out as saves write, so the log's order is theirs, whichever transaction
@@ -794,7 +785,7 @@ defmodule Hologram.DB.OplogTest do
 
       assert [event] = read_unsent(seq - 1, [])
       assert event.op == :delete
-      assert event.type == Module2
+      assert event.entity_type == Module2
       assert event.entity_id == @entity_id
       assert event.data_model_digest == "seeded"
     end
@@ -892,8 +883,8 @@ defmodule Hologram.DB.OplogTest do
       seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
 
       assert [create, delete, other_delete] = read_unsent(first - 1, [])
-      assert {create.op, create.tx} == {:create, 201}
-      assert {delete.op, delete.tx} == {:delete, 200}
+      assert {create.op, create.transaction_id} == {:create, 201}
+      assert {delete.op, delete.transaction_id} == {:delete, 200}
       assert other_delete.entity_id == @target_id
     end
 
@@ -902,18 +893,7 @@ defmodule Hologram.DB.OplogTest do
     # limit, so everything between would be skipped rather than retried. Downstream is already
     # indifferent: what reads an op matches it against atoms and leaves an unknown one alone.
     test "keeps an op this build does not know as the label it was written with" do
-      statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "data_model_digest", "authority")
-      VALUES (
-        'op_from_a_newer_build', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded',
-        'framework'
-      )
-      RETURNING "seq"
-      """
-
-      params = [Codec.encode(@entity_id, :id), 200]
-
-      {:ok, %Postgrex.Result{rows: [[seq]]}} = Connection.query(statement, params)
+      %{seq: seq} = insert_oplog_row(%{entity_id: @entity_id, op: "op_from_a_newer_build"})
 
       assert [event] = read_unsent(seq - 1, [])
       assert event.op == "op_from_a_newer_build"
@@ -925,7 +905,7 @@ defmodule Hologram.DB.OplogTest do
       seq = seed(200, "delete", "MyApp.TypeOnlyThisTestNames", @entity_id)
 
       assert [event] = read_unsent(seq - 1, [])
-      assert event.type == "MyApp.TypeOnlyThisTestNames"
+      assert event.entity_type == "MyApp.TypeOnlyThisTestNames"
     end
 
     test "keeps data keys as they were written" do
@@ -1003,11 +983,11 @@ defmodule Hologram.DB.OplogTest do
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
                  data_model_digest: "abcd",
                  entity_id: @entity_id,
+                 entity_type: "MyApp.NeverCompiled",
                  mutation_ref: nil,
                  old: %{"owner_id" => nil},
                  op: "update",
-                 revisions: %{"state" => 5},
-                 type: "MyApp.NeverCompiled"
+                 revisions: %{"state" => 5}
                }
              ]
 
@@ -1048,7 +1028,7 @@ defmodule Hologram.DB.OplogTest do
 
       assert [row] = rows()
       assert row.op == "create"
-      assert row.type == "Hologram.Test.Fixtures.Entity.Module2"
+      assert row.entity_type == "Hologram.Test.Fixtures.Entity.Module2"
       assert row.entity_id == @entity_id
       assert row.data == %{"a" => true, "b" => 7, "c" => "xyz"}
     end

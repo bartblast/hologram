@@ -102,7 +102,7 @@ defmodule Hologram.Sync.Catchup do
   """
   @spec check(term, String.t(), String.t(), non_neg_integer) :: :ok | {:full_resync, atom}
   def check(cursor, policy_digest, types_digest, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+    with {:ok, {seq, _transaction_id, _at} = place, sync_tokens_digest, cursor_policy_digest,
           cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_digest, policy_digest),
@@ -144,7 +144,7 @@ defmodule Hologram.Sync.Catchup do
           non_neg_integer
         ) :: {:ok, list(map)} | {:full_resync, atom}
   def gap(cursor, _actor_user_id, policy_digest, types_digest, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+    with {:ok, {seq, _transaction_id, _at} = place, sync_tokens_digest, cursor_policy_digest,
           cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_digest, policy_digest),

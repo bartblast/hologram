@@ -151,7 +151,7 @@ defmodule Hologram.AuthTest do
     statement = """
     SELECT "op", "authority", "actor_id"
     FROM "hologram_system"."oplog"
-    WHERE "type" = 'Hologram.Auth.RoleGrant' AND "data"->>'user_id' = $1
+    WHERE "entity_type" = 'Hologram.Auth.RoleGrant' AND "data"->>'user_id' = $1
     ORDER BY "seq"
     """
 
@@ -170,7 +170,7 @@ defmodule Hologram.AuthTest do
 
   defp revocation_effects do
     select_sql = """
-    SELECT "type", "entity_id"
+    SELECT "entity_type", "entity_id"
     FROM "hologram_system"."oplog"
     WHERE "op" = 'delete'
     ORDER BY "seq"
@@ -178,7 +178,7 @@ defmodule Hologram.AuthTest do
 
     {:ok, %{rows: rows}} = Connection.query(select_sql)
 
-    Enum.map(rows, fn [type, entity_id] -> {type, Codec.decode(entity_id, :id)} end)
+    Enum.map(rows, fn [entity_type, entity_id] -> {entity_type, Codec.decode(entity_id, :id)} end)
   end
 
   # The row apply_revocation_write/2 is handed - read back from the store by id, the way the applier

@@ -26,7 +26,7 @@ defmodule Hologram.DB.Oplog do
   @columns [
     "seq",
     "op",
-    "type",
+    "entity_type",
     "entity_id",
     "data",
     "data_model_digest",
@@ -44,12 +44,16 @@ defmodule Hologram.DB.Oplog do
   # edges, goes in as several statements.
   @max_rows_per_insert div(65_535, length(@columns))
 
-  # The columns every read of effects ends with, after the seq, op, type, id and data.
-  @event_tail ~s|"tx", "data_model_digest", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
+  # The columns every read of effects ends with, after the seq, op, entity type, entity ID and data.
+  @event_tail ~s|"transaction_id", "data_model_digest", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
 
   @relationship_ops [:add_relationship, :delete_relationship]
 
-  @type log_entry :: %{inserted_at: DateTime.t(), seq: pos_integer, tx: non_neg_integer}
+  @type log_entry :: %{
+          inserted_at: DateTime.t(),
+          seq: pos_integer,
+          transaction_id: non_neg_integer
+        }
 
   @type place :: {non_neg_integer, non_neg_integer, integer}
 
@@ -275,7 +279,7 @@ defmodule Hologram.DB.Oplog do
   Returns the SQL calling the function every serial comes from.
   """
   @spec next_seq_sql() :: String.t()
-  def next_seq_sql, do: ~s|#{Mapper.quote_identifier(Mapper.system_schema())}."next_seq"()|
+  def next_seq_sql, do: ~s|#{Mapper.quote_identifier(Mapper.system_schema())}."next_oplog_seq"()|
 
   @doc """
   Returns the highest serial handed out so far, 0 before the first. A save whose every serial is
@@ -362,16 +366,16 @@ defmodule Hologram.DB.Oplog do
   @spec holds_place?(place) :: boolean
   def holds_place?({0, 0, 0}), do: true
 
-  def holds_place?({seq, _tx, _inserted_at} = place) do
+  def holds_place?({seq, _transaction_id, _inserted_at} = place) do
     statement = """
-    SELECT "seq", "tx", "inserted_at"
+    SELECT "seq", "transaction_id", "inserted_at"
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" = $1
     """
 
     case Connection.query!(statement, [seq]) do
-      %Postgrex.Result{rows: [[^seq, tx, inserted_at]]} ->
-        place(%{inserted_at: inserted_at, seq: seq, tx: tx}) == place
+      %Postgrex.Result{rows: [[^seq, transaction_id, inserted_at]]} ->
+        place(%{inserted_at: inserted_at, seq: seq, transaction_id: transaction_id}) == place
 
       %Postgrex.Result{rows: []} ->
         false
@@ -386,8 +390,8 @@ defmodule Hologram.DB.Oplog do
   @spec place(log_entry | nil) :: place
   def place(nil), do: {0, 0, 0}
 
-  def place(%{seq: seq, tx: tx, inserted_at: inserted_at}) do
-    {seq, tx, DateTime.to_unix(inserted_at, :microsecond)}
+  def place(%{seq: seq, transaction_id: transaction_id, inserted_at: inserted_at}) do
+    {seq, transaction_id, DateTime.to_unix(inserted_at, :microsecond)}
   end
 
   @doc """
@@ -456,7 +460,7 @@ defmodule Hologram.DB.Oplog do
   @spec read_after(non_neg_integer, pos_integer) :: list(map)
   def read_after(seq, limit) do
     statement = """
-    SELECT "seq", "op", "type", "entity_id",
+    SELECT "seq", "op", "entity_type", "entity_id",
            CASE WHEN "op" IN ('add_relationship', 'delete_relationship') THEN "data" END AS "data",
            #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
@@ -566,9 +570,9 @@ defmodule Hologram.DB.Oplog do
   @spec read_type_after(module, non_neg_integer, map) :: list(map)
   def read_type_after(entity_type, seq, data_match) do
     statement = """
-    SELECT "seq", "op", "type", "entity_id", "data", #{@event_tail}
+    SELECT "seq", "op", "entity_type", "entity_id", "data", #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
-    WHERE "type" = $1 AND "seq" > $2 AND "data" @> $3::jsonb
+    WHERE "entity_type" = $1 AND "seq" > $2 AND "data" @> $3::jsonb
     ORDER BY "seq"
     """
 
@@ -608,11 +612,11 @@ defmodule Hologram.DB.Oplog do
     # costs a probe per range beside what it returns: they grow with the serials of saves running
     # while others commit, and with the rollbacks a limit held back hasn't passed yet.
     statement = """
-    SELECT "seq", "op", "type", "entity_id", "data", #{@event_tail}
+    SELECT "seq", "op", "entity_type", "entity_id", "data", #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" > $1
     UNION ALL
-    SELECT "seq", "op", "type", "entity_id", "data", #{@event_tail}
+    SELECT "seq", "op", "entity_type", "entity_id", "data", #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
     JOIN unnest($2::bigint[], $3::bigint[]) AS "unsent" ("first", "last")
     ON "seq" BETWEEN "unsent"."first" AND "unsent"."last"
@@ -674,10 +678,10 @@ defmodule Hologram.DB.Oplog do
   defp event([
          seq,
          op,
-         type,
+         entity_type,
          entity_id,
          data,
-         tx,
+         transaction_id,
          data_model_digest,
          actor_id,
          revisions,
@@ -690,21 +694,21 @@ defmodule Hologram.DB.Oplog do
       data: data,
       data_model_digest: data_model_digest,
       entity_id: Codec.decode(entity_id, :id),
+      entity_type: entity_type(entity_type),
       inserted_at: inserted_at,
       mutation_ref: mutation_ref,
       old: old,
       op: operation(op),
       revisions: revisions,
       seq: seq,
-      tx: tx,
-      type: entity_type(type)
+      transaction_id: transaction_id
     }
   end
 
   defp high_serial do
     statement = """
     SELECT "last_value", "is_called", #{run_sql()}
-    FROM "#{Mapper.system_schema()}"."oplog_seq_seq"
+    FROM "#{Mapper.system_schema()}"."oplog_seq_$seq"
     """
 
     {:ok, %Postgrex.Result{rows: [[serial, called?, run]]}} = Connection.query(statement)
@@ -788,10 +792,10 @@ defmodule Hologram.DB.Oplog do
 
   defp read_entry(condition, seq) do
     statement = """
-    SELECT #{run_sql()}, "entry"."seq", "entry"."tx", "entry"."inserted_at"
+    SELECT #{run_sql()}, "entry"."seq", "entry"."transaction_id", "entry"."inserted_at"
     FROM (SELECT 1) AS "one"
     LEFT JOIN LATERAL (
-      SELECT "seq", "tx", "inserted_at"
+      SELECT "seq", "transaction_id", "inserted_at"
       FROM "#{Mapper.system_schema()}"."oplog"
       WHERE #{condition}
       ORDER BY "seq" DESC
@@ -803,8 +807,8 @@ defmodule Hologram.DB.Oplog do
       {:ok, %Postgrex.Result{rows: [[run, nil, nil, nil]]}} ->
         {nil, run}
 
-      {:ok, %Postgrex.Result{rows: [[run, entry_seq, tx, inserted_at]]}} ->
-        {%{inserted_at: inserted_at, seq: entry_seq, tx: tx}, run}
+      {:ok, %Postgrex.Result{rows: [[run, entry_seq, transaction_id, inserted_at]]}} ->
+        {%{inserted_at: inserted_at, seq: entry_seq, transaction_id: transaction_id}, run}
 
       # Raised as it came, so the dispatcher can retry it on its next round.
       {:error, error} ->
