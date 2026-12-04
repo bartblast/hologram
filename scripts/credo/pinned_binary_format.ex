@@ -20,10 +20,26 @@ defmodule Hologram.Credo.PinnedBinaryFormat do
 
       The option has to be in a list written in the call itself. The check can't see what
       a variable holds.
+
+      `Phoenix.Token` and `Plug.Crypto` write the terms they sign or encrypt without the option, and
+      have no way to pass it. Tokens should be signed with
+      `Hologram.Commons.CryptographicUtils.sign_token/3`:
+
+          # preferred
+
+          CryptographicUtils.sign_token(key_base, salt, data)
+
+          # NOT preferred
+
+          Phoenix.Token.sign(key_base, salt, data)
+
+      The check only sees these modules under their full names, not aliased ones.
       """
     ]
 
   @functions [:term_to_binary, :term_to_iovec]
+  @token_functions [:encrypt, :sign]
+  @token_modules [[:Phoenix, :Token], [:Plug, :Crypto]]
 
   @doc false
   @impl Credo.Check
@@ -49,6 +65,17 @@ defmodule Hologram.Credo.PinnedBinaryFormat do
     is_list(opts) and {:minor_version, 2} in opts
   end
 
+  defp token_issue_for(ctx, meta, module, function) do
+    call = "#{Enum.join(module, ".")}.#{function}"
+
+    format_issue(ctx,
+      message:
+        "Use `CryptographicUtils.sign_token/3` instead of #{call}, which can't pin the binary format.",
+      trigger: call,
+      line_no: meta[:line]
+    )
+  end
+
   # A capture like &:erlang.term_to_binary/1 holds a call with no arguments, so it's reported too.
   defp walk({{:., _dot_meta, [:erlang, function]}, meta, args} = ast, ctx)
        when function in @functions do
@@ -57,6 +84,14 @@ defmodule Hologram.Credo.PinnedBinaryFormat do
     else
       {ast, put_issue(ctx, issue_for(ctx, meta, function))}
     end
+  end
+
+  defp walk(
+         {{:., _dot_meta, [{:__aliases__, _alias_meta, module}, function]}, meta, _args} = ast,
+         ctx
+       )
+       when module in @token_modules and function in @token_functions do
+    {ast, put_issue(ctx, token_issue_for(ctx, meta, module, function))}
   end
 
   defp walk(ast, ctx), do: {ast, ctx}

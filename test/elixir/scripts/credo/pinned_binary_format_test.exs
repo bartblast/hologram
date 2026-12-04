@@ -72,6 +72,35 @@ defmodule Hologram.Credo.PinnedBinaryFormatTest do
 
       assert_issue(issues, %{trigger: ":erlang.term_to_iovec"})
     end
+
+    test "Phoenix.Token.sign" do
+      issues = check("Phoenix.Token.sign(opts, \"salt\", term)")
+
+      assert_issue(issues, %{
+        line_no: 3,
+        message:
+          "Use `CryptographicUtils.sign_token/3` instead of Phoenix.Token.sign, which can't pin the binary format.",
+        trigger: "Phoenix.Token.sign"
+      })
+    end
+
+    test "Phoenix.Token.encrypt" do
+      issues = check("Phoenix.Token.encrypt(opts, \"salt\", term)")
+
+      assert_issue(issues, %{trigger: "Phoenix.Token.encrypt"})
+    end
+
+    test "Plug.Crypto.sign" do
+      issues = check("Plug.Crypto.sign(opts, \"salt\", term)")
+
+      assert_issue(issues, %{trigger: "Plug.Crypto.sign"})
+    end
+
+    test "Plug.Crypto.encrypt" do
+      issues = check("Plug.Crypto.encrypt(opts, \"salt\", term)")
+
+      assert_issue(issues, %{trigger: "Plug.Crypto.encrypt"})
+    end
   end
 
   describe "doesn't report" do
@@ -101,6 +130,12 @@ defmodule Hologram.Credo.PinnedBinaryFormatTest do
 
     test "term_to_iovec with minor_version: 2" do
       issues = check(":erlang.term_to_iovec(term, minor_version: 2)")
+
+      refute_issues(issues)
+    end
+
+    test "Phoenix.Token.verify" do
+      issues = check("Phoenix.Token.verify(opts, \"salt\", term)")
 
       refute_issues(issues)
     end
