@@ -368,7 +368,8 @@ defmodule Hologram.Migration.Value.Resolver do
   defp fit_value!(nil, _type, %{option: :old_clients_get} = context) do
     refuse!(
       context,
-      "holds nil - for old clients to get nothing, nil is the whole value: old_clients_get: nil"
+      "holds nil - for old clients to see a member that was optional as empty, nil is the whole " <>
+        "value: old_clients_get: nil"
     )
   end
 

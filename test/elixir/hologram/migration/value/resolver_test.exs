@@ -745,7 +745,8 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
       assert old_clients_get_refusal(term, @model) ==
                "the old_clients_get of :value on MyApp.Trip (line 9) holds nil - for old clients " <>
-                 "to get nothing, nil is the whole value: old_clients_get: nil"
+                 "to see a member that was optional as empty, nil is the whole value: " <>
+                 "old_clients_get: nil"
     end
 
     test "names the option where a hop is both a relationship and a field" do

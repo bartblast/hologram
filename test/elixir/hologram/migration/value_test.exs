@@ -1112,8 +1112,8 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a nil inside an expression" do
       assert old_clients_get_refusal("coalesce(title, nil)") =~
-               "an old_clients_get expression can't hold nil - for old clients to get nothing, " <>
-                 "nil is the whole value: old_clients_get: nil"
+               "an old_clients_get expression can't hold nil - for old clients to see a member " <>
+                 "that was optional as empty, nil is the whole value: old_clients_get: nil"
     end
 
     test "names the option in a refusal" do

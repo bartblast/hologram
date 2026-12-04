@@ -868,8 +868,8 @@ defmodule Hologram.Migration.Value do
 
   defp expression(nil, %{option: :old_clients_get} = scope) do
     compile_error!(
-      "an old_clients_get expression can't hold nil - for old clients to get nothing, nil is the " <>
-        "whole value: old_clients_get: nil",
+      "an old_clients_get expression can't hold nil - for old clients to see a member that was " <>
+        "optional as empty, nil is the whole value: old_clients_get: nil",
       nil,
       scope
     )
