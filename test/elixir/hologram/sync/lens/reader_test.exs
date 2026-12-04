@@ -180,7 +180,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
       create_players([:guest, :staff, :guest], 2)
 
       assert scores(read_query(take(sorted_players(), 2))) == [2, 4]
-      assert read_query(count(Player)) == 2
+      assert read_query(count(Player)) === 2
     end
 
     test "reads a page filtered through a to-one and sorted by a derived field" do

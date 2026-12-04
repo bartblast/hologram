@@ -432,6 +432,16 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  # The frames received so far in the order they came, each as its cursor, deltas and final seq.
+  defp received_frames do
+    receive do
+      {:sync_deltas, cursor, deltas, _claim, final_seq} ->
+        [{cursor, deltas, final_seq} | received_frames()]
+    after
+      0 -> []
+    end
+  end
+
   defp await_fill(acc \\ []) do
     receive do
       {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> await_fill(acc ++ deltas)
@@ -6482,12 +6492,10 @@ defmodule Hologram.Sync.SessionTest do
 
       await_live(session)
 
-      assert_received {:sync_deltas, nil, [%{data: %{city: "Bern"}, id: first_id}], _claim, nil}
-
-      assert_received {:sync_deltas, cursor, [%{data: %{city: "Bern"}, id: last_id}], _claim,
-                       ^seq}
-
-      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
+      assert [
+               {nil, [%{data: %{city: "Bern"}, id: first_id}], nil},
+               {cursor, [%{data: %{city: "Bern"}, id: last_id}], ^seq}
+             ] = received_frames()
 
       assert cursor == cursor_at(seq)
       assert Enum.sort([first_id, last_id]) == Enum.sort([trip.id, other_trip.id])
@@ -7504,15 +7512,23 @@ defmodule Hologram.Sync.SessionTest do
       assert ids == [first.id, second.id]
       flush_messages()
 
+      first_id = first.id
+      third_id = third.id
+
       route_title(first, "1a")
-      assert {^key, ids, _deltas} = await_ready()
+      assert {^key, ids, handed_over} = await_ready()
       assert ids == [second.id, third.id]
+      assert [%{data: %{amount: 3}, id: ^third_id, op: :put_entity}] = handed_over
+      assert [%{id: ^first_id, op: :unsync_entity}] = flush_deltas()
       assert held_orders(session) == Enum.sort(ids)
-      flush_messages()
 
       route_title(first, "1")
-      assert {^key, ids, _deltas} = await_ready()
+      assert {^key, ids, handed_over} = await_ready()
       assert ids == [first.id, second.id]
+
+      assert [%{data: %{amount: 1}, id: ^first_id, op: :put_entity}] =
+               Enum.filter(handed_over ++ flush_deltas(), &(&1.id == first_id))
+
       assert first.id in held_orders(session)
     end
 
