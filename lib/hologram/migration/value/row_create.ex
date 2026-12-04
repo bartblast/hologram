@@ -14,6 +14,7 @@ defmodule Hologram.Migration.Value.RowCreate do
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.DB.Preflight
+  alias Hologram.DB.Revisions
   alias Hologram.Entity
   alias Hologram.Migration.Value.FillCheck
   alias Hologram.Migration.Value.SQL
@@ -228,8 +229,8 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # Points the source rows at the rows made, with parameters from $2 on. A source row keeps its
   # updated_at, as under any fill. One whose link the file drops or widens ends up unchanged, so
-  # nothing else of it is written. A source row the op tightens can hold a revision of the reference
-  # already, which a node whose clock ran ahead stored. GREATEST keeps it from going down.
+  # nothing else of it is written. The reference's revision in a source row can be above the stamp
+  # already, from a node whose clock ran ahead. GREATEST keeps it from going down.
   defp link_statement(%{link_kept: false} = op, _stamp, _written_at) do
     {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id" | <>
@@ -238,11 +239,13 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   defp link_statement(op, stamp, written_at) do
+    revision = Revisions.stored_sql("$3::text", ~s("$t".))
+
     {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id", "server_updated_at" = $2, | <>
        ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}, | <>
        ~s|"$revisions" = "$t"."$revisions" \|\| jsonb_build_object($3::text, | <>
-       ~s|GREATEST($4::int8, COALESCE(("$t"."$revisions"->>$3::text)::int8, 0) + 1)) | <>
+       ~s|GREATEST($4::int8, #{revision} + 1)) | <>
        ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id" | <>
        ~s|RETURNING "$c"."source_id", "$c"."id", "$t"."server_updated_seq" AS "link_seq"|,
      [written_at, op.column, stamp]}
@@ -257,7 +260,9 @@ defmodule Hologram.Migration.Value.RowCreate do
     }
   end
 
-  defp log_effect([_source_id, id, seq, revisions | values], read) do
+  defp log_effect([_source_id, id, seq, stored, created_at | values], read) do
+    revisions = Revisions.effective(read.columns, stored, created_at)
+
     %{
       op: read.op,
       entity_type: read.entity_type,
@@ -267,13 +272,7 @@ defmodule Hologram.Migration.Value.RowCreate do
         |> Enum.zip(values)
         |> Map.new(fn {column, value} -> {field_name(column), json(value, column)} end),
       old: read.old,
-      revisions:
-        for(
-          column <- read.columns,
-          revision = revisions[column.name],
-          into: %{},
-          do: {field_name(column), revision}
-        ),
+      revisions: Map.new(revisions, fn {column, revision} -> {field_name(column), revision} end),
       seq: seq
     }
   end
@@ -431,8 +430,8 @@ defmodule Hologram.Migration.Value.RowCreate do
   defp read_sql(table, id, seq, columns) do
     selected = Enum.map_join(columns, ", ", &~s("$t".#{Mapper.quote_identifier(&1.name)}))
 
-    ~s|SELECT "$w"."source_id" AS "$source_id", #{id}, #{seq}, "$t"."$revisions", #{selected} | <>
-      ~s|FROM #{page_sql()} | <>
+    ~s|SELECT "$w"."source_id" AS "$source_id", #{id}, #{seq}, "$t"."$revisions", | <>
+      ~s|"$t"."created_at", #{selected} FROM #{page_sql()} | <>
       ~s|JOIN #{qualified(table)} AS "$t" ON "$t"."id" = #{id} ORDER BY "$w"."source_id"|
   end
 

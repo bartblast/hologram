@@ -1692,6 +1692,53 @@ defmodule Hologram.Migration.ExtractTest do
       end)
     end
 
+    test "hold a revision above the source row's created_at when it lists none of the reference",
+         %{scratch: scratch} = context do
+      ops = create_address([street: []], [extract(street: field(:street))])
+
+      ahead = 9_000_000_000_000_001
+
+      route(scratch, fn ->
+        trip_id = insert_trip("a", street: "Main")
+
+        {:ok, _result} =
+          Connection.query(
+            ~s|UPDATE "hologram_data"."my_app_trip" SET "created_at" = $2 WHERE "id" = $1|,
+            [trip_id, DateTime.from_unix!(ahead, :microsecond)]
+          )
+
+        assert apply_file(context, ops) == :ok
+
+        assert rows("my_app_trip", ["$revisions"], "id") == [
+                 [%{"address_id" => ahead + 1, "code" => 5}]
+               ]
+
+        assert [%{entity_id: ^trip_id, revisions: revisions}] = entries("update", "MyApp.Trip")
+        assert revisions == %{"address_id" => ahead + 1}
+      end)
+    end
+
+    test "hold the row's created_at as the revision of an attribute added below the create",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          attribute(MyApp.Address, :rank, :integer, backfill: 7)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[created_at]] = rows("my_app_address", ["created_at"], "id")
+        stamp = DateTime.to_unix(created_at, :microsecond)
+
+        assert [%{revisions: revisions}] = entries("create", "MyApp.Address")
+        assert revisions == %{"rank" => stamp, "street" => stamp}
+      end)
+    end
+
     test "are none when no row qualifies", %{scratch: scratch} = context do
       ops =
         create_address([street: [optional: true]], [
