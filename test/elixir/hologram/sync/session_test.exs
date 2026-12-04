@@ -7148,6 +7148,9 @@ defmodule Hologram.Sync.SessionTest do
       assert held == %{label => [order.id]}
       assert [%{data: data, op: :put_entity}] = Enum.filter(deltas, &(&1.id == order.id))
       assert data.origin_id == parent.id
+
+      # The parent has no value for what the tab requires.
+      assert [%{op: :unsync_entity, type: ^label}] = Enum.filter(deltas, &(&1.id == parent.id))
     end
 
     # The orders had the title of their parent.
