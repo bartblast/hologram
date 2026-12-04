@@ -349,7 +349,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       model = model([{:count, :integer, []}])
       op = modify(:count, type: :string, old_clients_get: 0)
 
-      assert option(op, model) == {:ok, {:constant, 0}}
+      assert option(op, model) === {:ok, {:constant, 0}}
     end
 
     test "reads a to-one's reference" do
@@ -1160,7 +1160,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       op = modify(:count, optional: true, type: :float, old_clients_get: 0)
 
-      assert after_ops({:field, :count}, [op], model) == {:ok, {:constant, 0}}
+      assert after_ops({:field, :count}, [op], model) === {:ok, {:constant, 0}}
     end
 
     test "maps an enum value renamed, added and deleted" do
