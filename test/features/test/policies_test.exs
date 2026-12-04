@@ -288,8 +288,8 @@ defmodule HologramFeatureTests.PoliciesTest do
 
   # A tab built with other rules than the server enforces - here, one whose pin rule admitted no
   # memo - is handed the server's when its stream connects, and answers by them from the next
-  # render, without reloading. The tab is made stale by hand: its pin rule emptied and its hash
-  # changed, which is what a bundle from before a deploy that widened the rule looks like.
+  # render, without reloading. The tab is made stale by hand: its pin rule emptied and its policy
+  # digest changed, which is what a bundle from before a deploy that widened the rule looks like.
   feature "answers by the rules a server enforcing other ones hands over", %{session: session} do
     %{body: "shared_memo", shared: true}
     |> Memo.new()
@@ -303,7 +303,7 @@ defmodule HologramFeatureTests.PoliciesTest do
     execute_script(session, """
     const sync = globalThis.Hologram.sync;
     sync.model["HologramFeatureTests.Entities.Memo"].policy.pin = [];
-    sync.policyHash = "0123456789abcdef0123456789abcdef";
+    sync.policyDigest = "0123456789abcdef0123456789abcdef";
     """)
 
     # A row arriving repaints the page, which shows the emptied rule at work before the server says
