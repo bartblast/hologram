@@ -128,11 +128,12 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   @doc """
-  Returns true if the given stand-in gives nil for every row, as it reads none of a row's fields.
-  One that runs a fn is taken as able to give another value.
+  Returns true if the given stand-in gives nil for every row it has a value for, whatever it reads
+  of them. One that runs a fn is taken as able to give another value.
   """
   @spec always_nil?(t) :: boolean
-  def always_nil?(stand_in), do: fixed_value(stand_in) == {:ok, nil}
+  def always_nil?(stand_in),
+    do: fixed_value(stand_in) == {:ok, nil} or gives_only_nil?(stand_in)
 
   @doc """
   Returns the stand-in giving what the given op says old clients get, or `:unservable` when the op
@@ -657,6 +658,17 @@ defmodule Hologram.Sync.Lens.StandIn do
       else: :varies
   end
 
+  # The same as `always_nil?/1`, for what reads a row.
+  defp gives_only_nil?({:labels, _labels, inner}), do: always_nil?(inner)
+
+  defp gives_only_nil?({:cast, _from_type, _to_type, inner}), do: always_nil?(inner)
+
+  defp gives_only_nil?({:when_nil, inner, other}), do: always_nil?(inner) and always_nil?(other)
+
+  defp gives_only_nil?({:term, resolved, reads, _origin}), do: only_nil_term?(resolved, reads)
+
+  defp gives_only_nil?(_one_link_leaf_or_constant), do: false
+
   # The fields of the row itself the given stand-in reads.
   defp leaves({kind, _name} = leaf) when kind in [:field, :reference], do: [leaf]
 
@@ -723,7 +735,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp needed({:cast, _from_type, _to_type, inner}), do: [inner]
 
   defp needed({:when_nil, inner, other}) do
-    if only_nil?(inner), do: [inner, other], else: [inner]
+    if always_nil?(inner), do: [inner, other], else: [inner]
   end
 
   # What's read of related rows isn't needed, since a row may have none. Nor is what only a fallback
@@ -742,15 +754,10 @@ defmodule Hologram.Sync.Lens.StandIn do
   # What stands in for several links isn't needed, since a row may have fewer.
   defp needed(_one_link_leaf_or_constant), do: []
 
-  # Whether the given stand-in gives nil for every row it has a value for, whatever it reads of them.
-  defp only_nil?({:term, resolved, reads, _origin}), do: only_nil_term?(resolved, reads)
-
-  defp only_nil?(stand_in), do: always_nil?(stand_in)
-
   defp only_nil_path?([name], reads) do
     reads
     |> Map.fetch!(name)
-    |> only_nil?()
+    |> always_nil?()
   end
 
   defp only_nil_path?([key | rest], reads) do

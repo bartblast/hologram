@@ -231,6 +231,22 @@ defmodule Hologram.Sync.Lens.StandInTest do
              |> always_nil?()
     end
 
+    test "is true for what reads related rows only for a nil" do
+      city = {:name, [:place, :city], :string}
+      place = {:related, {:to_one, :place}, MyApp.Place, %{city: {:constant, nil}}}
+      reads = %{name: {:field, :name}, place: place}
+      stand_in = {:term, city, reads, %{}}
+
+      assert always_nil?(stand_in)
+      assert always_nil?({:labels, %{done: :closed}, stand_in})
+      assert always_nil?({:cast, :string, :integer, stand_in})
+      assert always_nil?({:when_nil, stand_in, {:constant, nil}})
+
+      refute always_nil?({:when_nil, stand_in, {:field, :name}})
+      refute always_nil?({:when_nil, {:field, :name}, stand_in})
+      refute always_nil?({:term, {:coalesce, [city, {:name, [:name], :string}]}, reads, %{}})
+    end
+
     test "is false for another constant, one with no value and a field" do
       refute always_nil?({:constant, "none"})
       refute always_nil?({:labels, %{stuck: Lens.new_since()}, {:constant, :stuck}})

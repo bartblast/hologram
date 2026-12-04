@@ -881,6 +881,24 @@ defmodule Hologram.Sync.LensTest do
       end
     end
 
+    test "a required member read from related rows that are all given nil makes it unservable" do
+      attributes = [{:name, :string, []}, {:title, :string, []}]
+
+      model =
+        put_in(
+          trip_model(attributes, [{:stop, @stop, []}]).entities[@stop].attributes,
+          [{:city, :string, [optional: true]}]
+        )
+
+      city = {:name, [:stop, :city]}
+      delete_city = %{delete(:city, nil) | entity: @stop}
+
+      assert build(model, [delete(:title, expression(city)), delete_city]) == :unservable
+
+      fallback = expression({:coalesce, [city, {:name, [:name]}]})
+      assert {:ok, _lens} = build(model, [delete(:title, fallback), delete_city])
+    end
+
     test "a deleted enum value added since to what a given member is computed from isn't new" do
       ops = [
         add(:state, :enum, backfill: name(:status), values: [:open, :closed]),
