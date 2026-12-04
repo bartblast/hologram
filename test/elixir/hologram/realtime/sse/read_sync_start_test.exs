@@ -54,16 +54,16 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   end
 
   # The hash a place filled by this build names its types by.
-  defp types_hash, do: Cursor.types_hash(@synced_types, [], false, Model.hash())
+  defp types_hash, do: Cursor.types_hash(@synced_types, [], false, Model.digest())
 
   defp seed do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_digest", "authority")
     VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
 
-    params = [Codec.encode(@entity_id, :id), Model.hash()]
+    params = [Codec.encode(@entity_id, :id), Model.digest()]
 
     {:ok, %Postgrex.Result{rows: [[seq, tx, inserted_at]]}} = Connection.query(statement, params)
 
@@ -105,7 +105,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash([], [], false, Model.hash()),
+          Cursor.types_hash([], [], false, Model.digest()),
           0
         )
 
@@ -169,14 +169,14 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     end
 
     # A place the log still reaches, and an effect after it the client missed: the hold meets the
-    # model hash the place is compared against before the gap is.
+    # model digest the place is compared against before the gap is.
     test "waits for the compile when a hold began before a returning client's catch-up" do
       on_exit(&Model.release/0)
 
       place = seed()
       seed()
 
-      # Named before the hold, which refuses the model hash a place names.
+      # Named before the hold, which refuses the model digest a place names.
       cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)
 
       Model.hold()
@@ -307,13 +307,13 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     # A client of another model is sent only the types its bundle names, and its place names those -
     # here none, where the build syncs `Module2`.
     test "names the types an old client is served in the place it is handed" do
-      serving = %{lens: :a_lens, model_hash: Model.hash(), types: []}
+      serving = %{lens: :a_lens, model_digest: Model.digest(), types: []}
 
       assert {:ok, start} = read_sync_start(nil, nil, @policy_hash, false, true, serving)
 
       assert start.lens == :a_lens
       assert start.synced_types == []
-      assert start.types_hash == Cursor.types_hash([], [], false, Model.hash())
+      assert start.types_hash == Cursor.types_hash([], [], false, Model.digest())
     end
 
     # A deploy changing a type's sync mode moves no row, so the place names which types sync lazily.
@@ -326,7 +326,9 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
       assert {:ok, start} = read_sync_start(nil, nil, @policy_hash, false, true)
 
-      assert start.types_hash == Cursor.types_hash(@synced_types, [Module2], false, Model.hash())
+      assert start.types_hash ==
+               Cursor.types_hash(@synced_types, [Module2], false, Model.digest())
+
       refute start.types_hash == types_hash()
     end
 
@@ -339,17 +341,17 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
         synced_types: @synced_types
       })
 
-      serving = %{lens: :a_lens, model_hash: Model.hash(), types: []}
+      serving = %{lens: :a_lens, model_digest: Model.digest(), types: []}
 
       assert {:ok, start} = read_sync_start(nil, nil, @policy_hash, false, true, serving)
 
-      assert start.types_hash == Cursor.types_hash([], [], false, Model.hash())
+      assert start.types_hash == Cursor.types_hash([], [], false, Model.digest())
     end
 
     # A live reload between the handshake and these reads can change the model the old client's lens
     # translates from, and the start is made again from the handshake.
     test "starts over when the model changed under an old client's lens after the handshake" do
-      serving = %{lens: :a_lens, model_hash: "0ld", types: [Module2]}
+      serving = %{lens: :a_lens, model_digest: "0ld", types: [Module2]}
 
       assert read_sync_start(nil, nil, @policy_hash, false, true, serving) == :rules_changed
     end
@@ -360,7 +362,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       # Filled with the build's own types, which the old client isn't served.
       cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)
 
-      serving = %{lens: :a_lens, model_hash: Model.hash(), types: []}
+      serving = %{lens: :a_lens, model_digest: Model.digest(), types: []}
 
       assert {:ok, %{cursor: nil, resync_reason: :synced_types}} =
                read_sync_start(cursor, nil, @policy_hash, false, true, serving)
@@ -376,7 +378,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash([], [], false, Model.hash()),
+          Cursor.types_hash([], [], false, Model.digest()),
           0
         )
 
@@ -578,7 +580,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
       greeting = %{
         cursor: nil,
-        model_hash: "0ld",
+        model_digest: "0ld",
         page: MyApp.BoardPage,
         protocol_version: Frame.protocol_version(),
         synced_types: ["MyApp.OldTask"]

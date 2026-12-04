@@ -37,7 +37,7 @@ defmodule Hologram.Mutation.RecordTest do
 
   defp rows do
     statement = """
-    SELECT "replica_id", "seq", "batch_id", "actor_id", "model_hash", "result", "envelope", "answered_at"
+    SELECT "replica_id", "seq", "batch_id", "actor_id", "model_digest", "result", "envelope", "answered_at"
     FROM "hologram_system"."mutation"
     ORDER BY "replica_id", "seq"
     """
@@ -49,7 +49,7 @@ defmodule Hologram.Mutation.RecordTest do
                         seq,
                         batch_id,
                         actor_id,
-                        model_hash,
+                        model_digest,
                         result,
                         envelope,
                         answered_at
@@ -60,7 +60,7 @@ defmodule Hologram.Mutation.RecordTest do
         batch_id: Codec.decode(batch_id, :id),
         replica_id: replica_id,
         envelope: envelope,
-        model_hash: model_hash,
+        model_digest: model_digest,
         result: result,
         seq: seq
       }
@@ -72,7 +72,10 @@ defmodule Hologram.Mutation.RecordTest do
       assert claim(@replica_id, 1) == {:ok, :ok}
 
       assert [row] = rows()
-      assert %{actor_id: nil, replica_id: @replica_id, model_hash: "h", result: nil, seq: 1} = row
+
+      assert %{actor_id: nil, replica_id: @replica_id, model_digest: "h", result: nil, seq: 1} =
+               row
+
       assert row.envelope == nil
       assert %DateTime{} = row.answered_at
     end
@@ -298,7 +301,7 @@ defmodule Hologram.Mutation.RecordTest do
                actor_id: ^user_id,
                replica_id: @replica_id,
                envelope: @envelope,
-               model_hash: "h",
+               model_digest: "h",
                result: @answer,
                seq: 1
              } = row

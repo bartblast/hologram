@@ -21,12 +21,12 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
   defp seed(tx) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_digest", "authority")
     VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
 
-    params = [Codec.encode(@entity_id, :id), tx, Model.hash()]
+    params = [Codec.encode(@entity_id, :id), tx, Model.digest()]
 
     {:ok, %Postgrex.Result{rows: [[seq, tx, inserted_at]]}} = Connection.query(statement, params)
 

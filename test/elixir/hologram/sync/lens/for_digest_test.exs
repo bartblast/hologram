@@ -1,4 +1,4 @@
-defmodule Hologram.Sync.Lens.ForHashTest do
+defmodule Hologram.Sync.Lens.ForDigestTest do
   # async: false - the lens keeps what it read in persistent terms, shared by the whole node.
   use Hologram.Test.FixtureDatabaseCase, async: false
 
@@ -26,7 +26,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
         do: key
   end
 
-  # Records a migration as applied, and returns the hash of the model it produces.
+  # Records a migration as applied, and returns the digest of the model it produces.
   defp record_migration do
     ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
     model = Model.fold(Model.empty(), ops)
@@ -38,7 +38,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
       model
     )
 
-    Model.hash(model)
+    Model.digest(model)
   end
 
   # The suite's release holds no migration, so its files fold to an empty model, not the suite's:
@@ -46,17 +46,17 @@ defmodule Hologram.Sync.Lens.ForHashTest do
   # placed only along a history that leads to the running model, and nothing is kept, since
   # generating the migration changes the files without changing the model.
   test "serves nothing and keeps nothing while the release's files fold to another model" do
-    model_hash = record_migration()
+    model_digest = record_migration()
 
-    assert Lens.for_hash(model_hash) == :error
-    assert Lens.for_hash("made-up") == :error
+    assert Lens.for_digest(model_digest) == :error
+    assert Lens.for_digest("made-up") == :error
     assert kept_keys() == []
   end
 
   test "shares an answer not kept for a moment, then works it out again" do
-    key = {History, :history, Model.hash()}
+    key = {History, :history, Model.digest()}
 
-    assert Lens.for_hash("h1") == :error
+    assert Lens.for_digest("h1") == :error
     assert {:recent, _until, {:value, :error}} = :persistent_term.get(key)
 
     # Asked again within the moment, the shared answer is the one given. The moment is set far
@@ -64,14 +64,14 @@ defmodule Hologram.Sync.Lens.ForHashTest do
     far_ahead = System.monotonic_time(:millisecond) + 60_000
     :persistent_term.put(key, {:recent, far_ahead, {:value, :shared}})
 
-    assert Lens.for_hash("h1") == :shared
+    assert Lens.for_digest("h1") == :shared
     assert {:recent, ^far_ahead, _outcome} = :persistent_term.get(key)
 
     # Once the moment is over, it is worked out again.
     past = System.monotonic_time(:millisecond) - 1_000
     :persistent_term.put(key, {:recent, past, {:value, :error}})
 
-    assert Lens.for_hash("h1") == :error
+    assert Lens.for_digest("h1") == :error
     assert {:recent, later, {:value, :error}} = :persistent_term.get(key)
     assert later > past
   end
@@ -79,7 +79,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
   # An old tab is answered by its stream's process, whose heap is capped, and reading a history
   # lists every module of the release.
   test "answers a stream running under the heap cap" do
-    model_hash = record_migration()
+    model_digest = record_migration()
 
     test_pid = self()
 
@@ -88,7 +88,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
         Process.put(:"$callers", [test_pid])
         :ok = SSE.configure_backpressure_safety_net()
 
-        send(test_pid, {:answer, Lens.for_hash(model_hash)})
+        send(test_pid, {:answer, Lens.for_digest(model_digest)})
       end)
 
     assert_receive {:DOWN, ^ref, :process, ^stream, reason}, 5_000
@@ -102,14 +102,14 @@ defmodule Hologram.Sync.Lens.ForHashTest do
     {:ok, _result} =
       Connection.query(~s(ALTER TABLE "hologram_system"."migration" RENAME TO "migration_away"))
 
-    assert_raise Postgrex.Error, fn -> Lens.for_hash("h1") end
+    assert_raise Postgrex.Error, fn -> Lens.for_digest("h1") end
   end
 
   test "drops the history it read on a reset" do
-    :persistent_term.put({History, :history, Model.hash()}, {:ok, %{}})
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, %{}})
 
     Lens.reset_cache()
 
-    assert :persistent_term.get({History, :history, Model.hash()}, nil) == nil
+    assert :persistent_term.get({History, :history, Model.digest()}, nil) == nil
   end
 end

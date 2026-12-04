@@ -27,7 +27,9 @@ defmodule Hologram.DB.OplogTest do
 
   defp delete_model_row do
     {:ok, %Postgrex.Result{num_rows: 1}} =
-      Connection.query(~s|DELETE FROM "hologram_system"."model" WHERE "hash" = $1|, [Model.hash()])
+      Connection.query(~s|DELETE FROM "hologram_system"."model" WHERE "digest" = $1|, [
+        Model.digest()
+      ])
   end
 
   defp next_seqs(count) do
@@ -70,7 +72,7 @@ defmodule Hologram.DB.OplogTest do
 
   defp rows do
     statement = """
-    SELECT "op", "type", "entity_id", "data", "model_hash", "mutation_ref", "actor_id",
+    SELECT "op", "type", "entity_id", "data", "model_digest", "mutation_ref", "actor_id",
            "authority", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
@@ -83,7 +85,7 @@ defmodule Hologram.DB.OplogTest do
                         type,
                         entity_id,
                         data,
-                        model_hash,
+                        model_digest,
                         mutation_ref,
                         actor_id,
                         authority,
@@ -95,7 +97,7 @@ defmodule Hologram.DB.OplogTest do
         authority: authority,
         data: data,
         entity_id: Codec.decode(entity_id, :id),
-        model_hash: model_hash,
+        model_digest: model_digest,
         mutation_ref: mutation_ref,
         old: old,
         op: op,
@@ -123,7 +125,7 @@ defmodule Hologram.DB.OplogTest do
        ) do
     statement = """
     INSERT INTO "hologram_system"."oplog"
-      ("op", "type", "entity_id", "data", "tx", "model_hash", "authority", "revisions", "mutation_ref",
+      ("op", "type", "entity_id", "data", "tx", "model_digest", "authority", "revisions", "mutation_ref",
        "old")
     VALUES ($1, $2, $3, $4, $5, 'seeded', 'framework', $6, $7, $8)
     RETURNING "seq"
@@ -621,7 +623,7 @@ defmodule Hologram.DB.OplogTest do
       assert count_after(0, 1, "seeded") == {1, false}
     end
 
-    # Every row this suite seeds is written under the model hash "seeded".
+    # Every row this suite seeds is written under the model digest "seeded".
     test "answers whether an effect counted was written under another model" do
       seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
@@ -794,7 +796,7 @@ defmodule Hologram.DB.OplogTest do
       assert event.op == :delete
       assert event.type == Module2
       assert event.entity_id == @entity_id
-      assert event.model_hash == "seeded"
+      assert event.model_digest == "seeded"
     end
 
     test "returns the revisions the effect was stored with" do
@@ -901,7 +903,7 @@ defmodule Hologram.DB.OplogTest do
     # indifferent: what reads an op matches it against atoms and leaves an unknown one alone.
     test "keeps an op this build does not know as the label it was written with" do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_digest", "authority")
       VALUES (
         'op_from_a_newer_build', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded',
         'framework'
@@ -1000,7 +1002,7 @@ defmodule Hologram.DB.OplogTest do
                  authority: "framework",
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
                  entity_id: @entity_id,
-                 model_hash: "abc",
+                 model_digest: "abc",
                  mutation_ref: nil,
                  old: %{"owner_id" => nil},
                  op: "update",
@@ -1104,8 +1106,8 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{model_hash: model_hash}] = rows()
-      assert model_hash == Model.hash()
+      assert [%{model_digest: model_digest}] = rows()
+      assert model_digest == Model.digest()
     end
 
     test "records the model the values were written under when it isn't recorded" do
@@ -1115,9 +1117,9 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{model_hash: model_hash}] = rows()
+      assert [%{model_digest: model_digest}] = rows()
 
-      assert ModelHistory.fetch_model(model_hash) ==
+      assert ModelHistory.fetch_model(model_digest) ==
                {:ok,
                 %{
                   hologram_version: to_string(Application.spec(:hologram, :vsn)),
@@ -1133,31 +1135,31 @@ defmodule Hologram.DB.OplogTest do
       assert {:error, :undo} =
                Connection.transaction(fn ->
                  append([effect])
-                 assert {:ok, _fetched} = ModelHistory.fetch_model(Model.hash())
+                 assert {:ok, _fetched} = ModelHistory.fetch_model(Model.digest())
 
                  Connection.rollback(:undo)
                end)
 
-      assert ModelHistory.fetch_model(Model.hash()) == :error
+      assert ModelHistory.fetch_model(Model.digest()) == :error
       assert rows() == []
 
       # The rollback took the row with it, and the next write puts it back.
       assert append([effect]) == :ok
-      assert {:ok, _fetched} = ModelHistory.fetch_model(Model.hash())
+      assert {:ok, _fetched} = ModelHistory.fetch_model(Model.digest())
     end
 
     test "leaves a recorded model as it is" do
       {:ok, _result} =
         Connection.query(
-          ~s|UPDATE "hologram_system"."model" SET "hologram_version" = '0.0.1' WHERE "hash" = $1|,
-          [Model.hash()]
+          ~s|UPDATE "hologram_system"."model" SET "hologram_version" = '0.0.1' WHERE "digest" = $1|,
+          [Model.digest()]
         )
 
       effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
-      assert {:ok, %{hologram_version: "0.0.1"}} = ModelHistory.fetch_model(Model.hash())
+      assert {:ok, %{hologram_version: "0.0.1"}} = ModelHistory.fetch_model(Model.digest())
     end
 
     test "records no model for no effects" do
@@ -1165,7 +1167,7 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([]) == :ok
 
-      assert ModelHistory.fetch_model(Model.hash()) == :error
+      assert ModelHistory.fetch_model(Model.digest()) == :error
     end
 
     test "records the acting user" do

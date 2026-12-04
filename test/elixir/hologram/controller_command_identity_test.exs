@@ -131,7 +131,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{
@@ -158,7 +158,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, session, %{
         identity_tag: tag_of(session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{
@@ -178,7 +178,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
       FinalSeq.with_pinned(4_216, @log_id, fn ->
         execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
           identity_tag: tag_of(@anonymous_session),
-          model_hash: Model.hash()
+          model_digest: Model.digest()
         })
       end)
 
@@ -191,7 +191,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{"userRow" => %{"put_entity" => %{"Hologram.Test.Fixtures.Entity.Module14" => [row]}}} =
@@ -208,7 +208,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_out, %{}, session, %{
         identity_tag: tag_of(session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -225,7 +225,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_changing_nothing, %{}, session, %{
         identity_tag: tag_of(session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     reply = reply(conn)
@@ -239,7 +239,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_changing_nothing, %{}, session_of(user.id), %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert %{"identityTag" => identity_tag, "userRow" => _user_row} =
@@ -255,7 +255,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     reply = reply(conn)
@@ -270,7 +270,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: "a3f9c2"
+        model_digest: "a3f9c2"
       })
 
     identity = reply(conn)["identity"]
@@ -301,7 +301,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user_id}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -315,7 +315,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: 7}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -329,7 +329,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: "legacy-7"}, @anonymous_session, %{
         identity_tag: tag_of(@anonymous_session),
-        model_hash: Model.hash()
+        model_digest: Model.digest()
       })
 
     assert reply(conn)["identity"] == %{
@@ -342,7 +342,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   # With no query cache, the read of a user's row raises.
   test "replies without the user's row when reading it fails" do
     user = create_user("command_identity_9@example.com")
-    model_hash = Model.hash()
+    model_digest = Model.digest()
 
     :persistent_term.erase(QueryCacheStub.persistent_term_key())
 
@@ -351,7 +351,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
             identity_tag: tag_of(@anonymous_session),
-            model_hash: model_hash
+            model_digest: model_digest
           })
 
         send(self(), {:conn, conn})
@@ -372,7 +372,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     on_exit(&Model.release/0)
 
     user = create_user("command_identity_10@example.com")
-    model_hash = Model.hash()
+    model_digest = Model.digest()
 
     Model.hold()
 
@@ -381,7 +381,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
             identity_tag: tag_of(@anonymous_session),
-            model_hash: model_hash
+            model_digest: model_digest
           })
 
         send(self(), {:conn, conn})

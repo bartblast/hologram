@@ -117,7 +117,7 @@ defmodule Hologram.Mutation.Translation do
   one the later fills of the write can't read either, whatever an update's row holds of it at rest,
   until a later step gives the field a value or deletes it.
 
-  The rewritten batch keeps the batch's own model hash. Anything malformed left in it is passed
+  The rewritten batch keeps the batch's own model digest. Anything malformed left in it is passed
   through as it is, for the parse to refuse. What the rewriting takes out or drops is not parsed, and
   a `same_call` marker is judged by the rewritten batch: one after a dropped write is taken off, and
   one on an edge after a create can join the create's link.

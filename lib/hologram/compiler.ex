@@ -207,7 +207,7 @@ defmodule Hologram.Compiler do
   @type sync_constants :: %{
           entity_types: MapSet.t(module),
           lazy_types: list(module),
-          model_hash: String.t() | nil,
+          model_digest: String.t() | nil,
           page_types: %{module => list(module)},
           policy_hash: String.t() | nil,
           role_modules: list(module),
@@ -2645,12 +2645,12 @@ defmodule Hologram.Compiler do
   one nobody may read, so no row of it ever reaches a client, and the model leaves it out unless a
   page reaches it or reads the session user.
 
-  `:model_hash` is the hash of the project's data model, of every entity type and global role the
-  module info PLT records, whatever the pages reach. It is nil when the PLT records no entity type:
-  the application declares no data model.
+  `:model_digest` is the digest of the project's data model, of every entity type and global role
+  the module info PLT records, whatever the pages reach. It is nil when the PLT records no entity
+  type: the application declares no data model.
 
   `:policy_hash` is the hash of the rules of those same entity types (see `Hologram.Policy.hash/1`),
-  nil with the model hash. A client greets with it, and a server running other rules sends it the
+  nil with the model digest. A client greets with it, and a server running other rules sends it the
   ones it enforces.
 
   `:synced_types` are the entity types sync sends rows of, sorted by name: the types the pages'
@@ -2691,7 +2691,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_sync_constants(%{module => kept_page_reach}, PLT.t()) :: sync_constants
   def build_sync_constants(reach_by_page, module_info_plt) do
-    # One listing, from the module info PLT, for the mentions, the checked set and the model hash.
+    # One listing, from the module info PLT, for the mentions, the checked set and the model digest.
     all_entity_types = Reflection.list_entities(module_info_plt)
     role_modules = Reflection.list_roles(module_info_plt)
 
@@ -2779,7 +2779,7 @@ defmodule Hologram.Compiler do
     %{
       entity_types: entity_types,
       lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
-      model_hash: model_hash(all_entity_types, role_modules),
+      model_digest: model_digest(all_entity_types, role_modules),
       page_types: page_types,
       policy_hash: policy_hash(all_entity_types),
       role_modules: role_modules,
@@ -2792,7 +2792,7 @@ defmodule Hologram.Compiler do
   Builds the JavaScript statement that sets the client's data layer constants,
   `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/2`): the
   global roles with the role modules carrying each, the model of the entity types the client holds,
-  the hash of the project's data model, the hash of the rules it was rendered with, the sync
+  the digest of the project's data model, the hash of the rules it was rendered with, the sync
   protocol version, the entity types sync sends rows of - which a query the browser answers may
   only read - those of them sync sends only the rows of the queries reading them, and the user
   entity type.
@@ -2804,7 +2804,7 @@ defmodule Hologram.Compiler do
   is stale, and a value the current server puts in the page would always agree with the current
   server.
 
-  `null` when the APPLICATION declares no entity type - the sync constants carry no model hash
+  `null` when the APPLICATION declares no entity type - the sync constants carry no model digest
   then (see `build_sync_constants/2`) - which is the fact `application.ex` gates the database
   children on and `Handshake.check/1` refuses sync by. The three answer alike on purpose: the
   bundle claims a data layer exactly when the server has one. Null rather than nothing, so a
@@ -2828,7 +2828,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_sync_constants_js(sync_constants) :: String.t()
   def build_sync_constants_js(sync_constants) do
-    if sync_constants.model_hash == nil do
+    if sync_constants.model_digest == nil do
       ~s/globalThis.Hologram.sync = null;/
     else
       model = render_entity_model(sync_constants.entity_types)
@@ -2849,7 +2849,7 @@ defmodule Hologram.Compiler do
 
       user_entity = render_user_entity(sync_constants.user_entity)
 
-      ~s/globalThis.Hologram.sync = {expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, modelHash: "#{sync_constants.model_hash}", policyHash: #{policy_hash}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
+      ~s/globalThis.Hologram.sync = {expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, modelDigest: "#{sync_constants.model_digest}", policyHash: #{policy_hash}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
     end
   end
 
@@ -4974,14 +4974,14 @@ defmodule Hologram.Compiler do
     |> Enum.map(fn {name, _type, _opts} -> name end)
   end
 
-  # The hash of the data model the given entity type and global role modules declare, or nil for
-  # a project that declares no entity type and so has no data model.
-  defp model_hash([], _role_modules), do: nil
+  # The digest of the data model the given entity type and global role modules declare, or nil
+  # for a project that declares no entity type and so has no data model.
+  defp model_digest([], _role_modules), do: nil
 
-  defp model_hash(entity_types, role_modules) do
+  defp model_digest(entity_types, role_modules) do
     entity_types
     |> Model.from_modules(role_modules)
-    |> Model.hash()
+    |> Model.digest()
   end
 
   # The application Reflection.list_module_applications/0 names for the module: the first loaded
@@ -5067,7 +5067,7 @@ defmodule Hologram.Compiler do
   end
 
   # The hash of the rules of the given entity types, or nil for a project that declares no entity
-  # type, the way its model hash is.
+  # type, the way its model digest is.
   defp policy_hash([]), do: nil
 
   defp policy_hash(entity_types), do: Policy.hash(entity_types)

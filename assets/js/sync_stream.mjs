@@ -77,10 +77,10 @@ export default class SyncStream {
   // same thing, and a tab joining the group is told by the tab that heard it.
   static stopReason = null;
 
-  // The hash of the model the server runs, as its frames last said, or null until one did. A server
-  // of a newer model serves this tab its rows in the shape this bundle reads (see servedAcrossModels),
-  // but the pages it renders are the new build's.
-  static servedModelHash = null;
+  // The digest of the model the server runs, as its frames last said, or null until one did. A
+  // server of a newer model serves this tab its rows in the shape this bundle reads (see
+  // servedAcrossModels), but the pages it renders are the new build's.
+  static servedModelDigest = null;
 
   // Whether a frame or a batch changed rows since the last render, which computed the derived
   // fields from the rows it saw (see DataLayer.rowsChangedSinceRender).
@@ -125,7 +125,7 @@ export default class SyncStream {
     const pageModuleName = Interpreter.moduleExName(pageModule);
 
     const greeting = {
-      model_hash: sync.modelHash,
+      model_digest: sync.modelDigest,
       page: pageModuleName,
       protocol_version: sync.protocolVersion,
     };
@@ -255,7 +255,7 @@ export default class SyncStream {
         return;
       }
 
-      $.markServedBy(frame.model_hash);
+      $.markServedBy(frame.model_digest);
       const written = $.receiveFrame("sync_deltas", frame);
 
       // Behind memory, and only what the STREAM delivered: the rows this frame wrote, and the
@@ -378,7 +378,7 @@ export default class SyncStream {
         return;
       }
 
-      $.markServedBy(frame.model_hash);
+      $.markServedBy(frame.model_digest);
 
       const written = $.receiveFrame("synced", frame);
       const factRemovals = LocalDatabase.takeStoredFactRemovals();
@@ -476,7 +476,7 @@ export default class SyncStream {
         // naming no log enters none.
         LocalDatabase.enterLog(frame.log_id);
 
-        $.noteServedModel(frame.model_hash);
+        $.noteServedModel(frame.model_digest);
 
         const written = Deltas.apply(frame.deltas);
 
@@ -533,7 +533,7 @@ export default class SyncStream {
           $.stopReason = frame.reason;
 
           $.scheduleRender();
-        } else if (frame.reason === "model_hash") {
+        } else if (frame.reason === "model_digest") {
           $.stopReason = frame.reason;
         }
 
@@ -631,7 +631,7 @@ export default class SyncStream {
         // Before the point the marker names is taken, as for a deltas frame.
         LocalDatabase.enterLog(frame.log_id);
 
-        $.noteServedModel(frame.model_hash);
+        $.noteServedModel(frame.model_digest);
 
         // What a frame relayed to this tab left, which only the tab storing that frame takes. Kept,
         // it could take out a pair told again since (see LocalDatabase.takeStoredFactRemovals).
@@ -754,12 +754,15 @@ export default class SyncStream {
 
   // Keeps the model the server says it runs, answering whether that changed what this tab knew. A
   // frame of a build from before frames named it names none, which says nothing.
-  static noteServedModel(modelHash) {
-    if (typeof modelHash !== "string" || modelHash === $.servedModelHash) {
+  static noteServedModel(modelDigest) {
+    if (
+      typeof modelDigest !== "string" ||
+      modelDigest === $.servedModelDigest
+    ) {
       return false;
     }
 
-    $.servedModelHash = modelHash;
+    $.servedModelDigest = modelDigest;
 
     return true;
   }
@@ -770,9 +773,9 @@ export default class SyncStream {
   // rest of the state (see markServed). A model the server names later - the first frame of a
   // returning tab is a resync, which names none, and a reconnect can reach a node of another
   // build - is told with the state again.
-  static markServedBy(modelHash) {
+  static markServedBy(modelDigest) {
     const wasServed = $.served;
-    const changed = $.noteServedModel(modelHash);
+    const changed = $.noteServedModel(modelDigest);
 
     $.markServed();
 
@@ -788,8 +791,8 @@ export default class SyncStream {
   // new build (see DataLayer.stopped), without stopping anything until then.
   static servedAcrossModels() {
     return (
-      $.servedModelHash !== null &&
-      $.servedModelHash !== globalThis.Hologram.sync?.modelHash
+      $.servedModelDigest !== null &&
+      $.servedModelDigest !== globalThis.Hologram.sync?.modelDigest
     );
   }
 

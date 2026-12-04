@@ -43,7 +43,7 @@ defmodule Hologram.Mutation.UnstorableTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => replica_id,
-      "model_hash" => Model.hash(),
+      "model_digest" => Model.digest(),
       "seq" => 1,
       "writes" => writes
     }

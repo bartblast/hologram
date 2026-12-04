@@ -616,7 +616,7 @@ describe("Batches", () => {
 
     // The server translates a batch of an older model its history places.
     it("sends while the server stopped the tab over its model", async () => {
-      SyncStream.stopReason = "model_hash";
+      SyncStream.stopReason = "model_digest";
 
       sendStub.resolves(confirmed());
       sealed(creating("t1", "first"));
@@ -645,7 +645,7 @@ describe("Batches", () => {
       sealed(creating("t2", "second"));
 
       sendStub.callsFake(async () => {
-        SyncStream.stopReason = "model_hash";
+        SyncStream.stopReason = "model_digest";
 
         return confirmed();
       });
@@ -755,7 +755,7 @@ describe("Batches", () => {
 
         await Batches.flush();
 
-        assert.equal(SyncStream.stopReason, "model_hash");
+        assert.equal(SyncStream.stopReason, "model_digest");
 
         // What puts the notice in front of the person.
         assert.isTrue(renderStub.called);
@@ -763,7 +763,7 @@ describe("Batches", () => {
         assert.isTrue(
           posting.calledWithMatch({
             event: "sync_reload",
-            frame: {reason: "model_hash"},
+            frame: {reason: "model_digest"},
             kind: "frame",
           }),
         );
@@ -794,7 +794,7 @@ describe("Batches", () => {
 
       // A stop says nothing about whether the server can place the model, so one write asks.
       it("sends once from a tab stopped over its model, and holds its writes from then on", async () => {
-        SyncStream.stopReason = "model_hash";
+        SyncStream.stopReason = "model_digest";
 
         sealed(creating("t1", "first"));
         sealed(creating("t2", "second"));
@@ -827,7 +827,7 @@ describe("Batches", () => {
         await Batches.flush();
         await Batches.flush();
 
-        assert.equal(SyncStream.stopReason, "model_hash");
+        assert.equal(SyncStream.stopReason, "model_digest");
         assert.isTrue(sendStub.calledOnce);
         assert.equal(Batches.pending[0].state, "pending");
       });
@@ -970,7 +970,7 @@ describe("Batches", () => {
 
         globalThis.Hologram.sync = {
           model: TODO_MODEL,
-          modelHash: "model-a",
+          modelDigest: "model-a",
           protocolVersion: 7,
         };
 
@@ -3427,7 +3427,7 @@ describe("Batches", () => {
 
       // The server translates the batch, so it can refuse its number too.
       it("sends the batch again in a tab stopped over its model", async () => {
-        SyncStream.stopReason = "model_hash";
+        SyncStream.stopReason = "model_digest";
 
         Replica.keepFresh(NEXT);
 
@@ -3444,7 +3444,7 @@ describe("Batches", () => {
 
       // The handshake hands a pair before the stream is greeted, which is where a stop comes from.
       it("asks for a handshake and switches to its pair in a tab stopped over its model", async () => {
-        SyncStream.stopReason = "model_hash";
+        SyncStream.stopReason = "model_digest";
 
         reconnecting.callsFake(() => Replica.keepFresh(NEXT));
 
@@ -4666,7 +4666,7 @@ describe("Batches", () => {
   });
 
   describe("answerFor()", () => {
-    const origin = {modelHash: "a1", replica: {id: "r1", token: "t1"}};
+    const origin = {modelDigest: "a1", replica: {id: "r1", token: "t1"}};
 
     it("answers what the server answers, to a batch sent under the given origin", async () => {
       const batch = new Batch();

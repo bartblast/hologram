@@ -83,7 +83,7 @@ defmodule Hologram.AuthContentionTest do
     %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
-      "model_hash" => Model.hash(),
+      "model_digest" => Model.digest(),
       "replica_id" => Entity.generate_id(),
       "seq" => 1,
       "writes" => writes

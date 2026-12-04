@@ -989,7 +989,7 @@ defmodule Hologram.DB.SchemaReconciler do
   # The database table is the managed-database marker (single row, written by write_marker/1 at
   # the claim) - the schema_object table is the managed-object registry - the migration table
   # records the applied migration versions - the model table keeps the term of each data model
-  # under its hash (see `Hologram.DB.ModelHistory`) -
+  # under its digest (see `Hologram.DB.ModelHistory`) -
   # the oplog table records the effect each write had, written in the writing transaction and read
   # by the dispatcher -
   # the mutation table records each batch of client writes the server ANSWERED, by the
@@ -1027,7 +1027,7 @@ defmodule Hologram.DB.SchemaReconciler do
   # per-row tree descent on a table every entity write appends to. A btree here would put
   # its rightmost page in the path of every write in the system to serve a read nothing does yet.
   #
-  # No foreign key ties a model_hash to the model table: checking one locks the model's row, the
+  # No foreign key ties a model_digest to the model table: checking one locks the model's row, the
   # same row for every write of the fleet.
   #
   # A unique index on the constant true keeps its table at one row, since every row has the same
@@ -1070,7 +1070,7 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE TABLE "#{system_schema}"."migration" (
         "version" text NOT NULL,
         "applied_at" timestamptz NOT NULL,
-        "model_hash" text NOT NULL,
+        "model_digest" text NOT NULL,
         "ops" jsonb NOT NULL,
         "source" text,
         "hologram_version" text NOT NULL,
@@ -1079,7 +1079,7 @@ defmodule Hologram.DB.SchemaReconciler do
       """,
       """
       CREATE TABLE "#{system_schema}"."model" (
-        "hash" text PRIMARY KEY,
+        "digest" text PRIMARY KEY,
         "term" jsonb NOT NULL,
         "hologram_version" text NOT NULL,
         "recorded_at" timestamptz NOT NULL DEFAULT now()
@@ -1109,7 +1109,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "entity_id" uuid NOT NULL,
         "data" jsonb,
         "tx" xid8 NOT NULL DEFAULT pg_current_xact_id(),
-        "model_hash" text NOT NULL,
+        "model_digest" text NOT NULL,
         "mutation_ref" jsonb,
         "revisions" jsonb,
         "old" jsonb,
@@ -1163,7 +1163,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "seq" bigint NOT NULL,
         "batch_id" uuid NOT NULL UNIQUE,
         "actor_id" uuid,
-        "model_hash" text NOT NULL,
+        "model_digest" text NOT NULL,
         "result" jsonb,
         "envelope" jsonb,
         "answered_at" timestamptz NOT NULL DEFAULT now(),

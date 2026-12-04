@@ -104,10 +104,10 @@ defmodule Hologram.Mutation do
       # Checked before anything is parsed: a client built against another model has its batch
       # rewritten into this model's names first, rather than tripping over a field name its model
       # no longer has.
-      not is_binary(raw["model_hash"]) ->
-        {:invalid, "model_hash must be a string"}
+      not is_binary(raw["model_digest"]) ->
+        {:invalid, "model_digest must be a string"}
 
-      raw["model_hash"] != Model.hash() ->
+      raw["model_digest"] != Model.digest() ->
         put_log_id(translate_and_apply(raw, server_struct, clock_allowance_ms))
 
       true ->
@@ -229,7 +229,7 @@ defmodule Hologram.Mutation do
         envelope.seq,
         envelope.batch_id,
         record_actor_id,
-        envelope.model_hash
+        envelope.model_digest
       )
 
       result =
@@ -699,7 +699,7 @@ defmodule Hologram.Mutation do
         batch.seq,
         batch.batch_id,
         actor_id,
-        batch.model_hash,
+        batch.model_digest,
         raw,
         answer
       )
@@ -803,7 +803,7 @@ defmodule Hologram.Mutation do
   defp old_kept(kept, _translation) when kept == %{}, do: %{}
 
   defp old_kept(kept, %{translated: %{"writes" => writes}} = translation) do
-    case Lens.for_hash(translation.raw["model_hash"]) do
+    case Lens.for_digest(translation.raw["model_digest"]) do
       {:ok, lens} ->
         Enum.reduce(kept, %{}, &put_old_kept(&1, &2, lens, writes, translation.info.positions))
 
@@ -1020,7 +1020,7 @@ defmodule Hologram.Mutation do
   end
 
   defp replayed_answer(result, batch, raw, actor_id) do
-    if Map.has_key?(result, "$translation") or raw["model_hash"] != Model.hash() do
+    if Map.has_key?(result, "$translation") or raw["model_digest"] != Model.digest() do
       replay(result, raw, actor_id)
     else
       current_answer(result, Map.get(batch, :writes, []), actor_id)
@@ -1037,7 +1037,7 @@ defmodule Hologram.Mutation do
     stored = %{
       "filled" => translation.info.filled,
       "holds" => translation.info.holds,
-      "model_hash" => Model.hash(),
+      "model_digest" => Model.digest(),
       "names" => translation.info.names,
       "positions" => translation.info.positions
     }
@@ -1137,7 +1137,7 @@ defmodule Hologram.Mutation do
           positions: positions
         }
 
-        case recorded["model_hash"] == Model.hash() && retranslate(raw, positions, actor_id) do
+        case recorded["model_digest"] == Model.digest() && retranslate(raw, positions, actor_id) do
           {translated, writes} ->
             answer
             |> current_answer(writes, actor_id)
@@ -1194,7 +1194,7 @@ defmodule Hologram.Mutation do
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same.
   defp retranslate(raw, positions, actor_id) do
-    with {:ok, steps} <- History.steps_since(raw["model_hash"]),
+    with {:ok, steps} <- History.steps_since(raw["model_digest"]),
          {:ok, translated, %{positions: ^positions}} <-
            Translation.translate(raw, steps, actor_id),
          {:ok, envelope} <- Envelope.parse(translated) do
@@ -1256,9 +1256,9 @@ defmodule Hologram.Mutation do
   # A batch built against an older model is first answered from its record, before anything is
   # rewritten: a resend after a further deploy answers what it answered the first time, even when
   # the model it was built against can no longer be placed. A model that can't be placed is a
-  # build too old - or too new, or one whose hash stands for models that use a name differently - to
-  # say what its writes mean, answered as before. Otherwise the batch is rewritten into the current
-  # model's names and runs as any other, and its answer goes back in its own terms.
+  # build too old - or too new, or one whose digest stands for models that use a name differently -
+  # to say what its writes mean, answered as before. Otherwise the batch is rewritten into the
+  # current model's names and runs as any other, and its answer goes back in its own terms.
   defp translate_and_apply(raw, server_struct, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
@@ -1276,7 +1276,7 @@ defmodule Hologram.Mutation do
   end
 
   defp translate_new(raw, server_struct, clock_allowance_ms) do
-    case History.steps_since(raw["model_hash"]) do
+    case History.steps_since(raw["model_digest"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 

@@ -261,15 +261,15 @@ export default class Durability {
     );
   }
 
-  // `hologram.<layout>.<protocol version>.<model hash>` - a bundle carrying another store layout,
+  // `hologram.<layout>.<protocol version>.<model digest>` - a bundle carrying another store layout,
   // speaking another sync protocol or built against another model opens a database of its own.
   //
   // The framework's half comes first and the app's second, broad before narrow: the layout is
   // Hologram's own and moves when the shape of the store does, the protocol is Hologram's too and
-  // moves when what the stream sends does, and the model hash is the app's and moves on any deploy
-  // that touches an entity. That also leaves the stable half as a prefix - `hologram.<layout>.`
-  // names every database of one shape, which is a prefix test rather than a parse for anything
-  // that ever has to gate on a shape it cannot read.
+  // moves when what the stream sends does, and the model digest is the app's and moves on any
+  // deploy that touches an entity. That also leaves the stable half as a prefix -
+  // `hologram.<layout>.` names every database of one shape, which is a prefix test rather than a
+  // parse for anything that ever has to gate on a shape it cannot read.
   //
   // The protocol is in the name for the group rather than for the store. The server stops serving
   // a tab speaking an older protocol, and a tab loaded after the upgrade would otherwise join that
@@ -284,7 +284,7 @@ export default class Durability {
   static databaseName() {
     const sync = globalThis.Hologram.sync;
 
-    return `hologram.${LAYOUT}.${sync.protocolVersion}.${sync.modelHash}`;
+    return `hologram.${LAYOUT}.${sync.protocolVersion}.${sync.modelDigest}`;
   }
 
   // The group of the given user's tabs over this database, so that two owners the store tells apart
@@ -1064,10 +1064,10 @@ export default class Durability {
     );
   }
 
-  // The databases of older bundles this browser still holds, as `{clock, modelHash, name}`, in the
-  // order the given owner's batches are to be sent: by the first stamp of the first batch waiting,
-  // or by the clock where nothing waits or no write of the batch carries a stamp (a cancel carries
-  // none).
+  // The databases of older bundles this browser still holds, as `{clock, modelDigest, name}`, in
+  // the order the given owner's batches are to be sent: by the first stamp of the first batch
+  // waiting, or by the clock where nothing waits or no write of the batch carries a stamp (a cancel
+  // carries none).
   //
   // Old is last opened before this page opened its own. One opened later can be a newer bundle's,
   // and is left alone by a tab still on this bundle, also once the newer bundle's tabs are closed.
@@ -1087,7 +1087,7 @@ export default class Durability {
     const names = await Durability.#otherNames();
 
     const found = await Promise.all(
-      names.map(({modelHash, name}) =>
+      names.map(({modelDigest, name}) =>
         Durability.#overConnection(name, async (db) => {
           const transaction = db.transaction([META, QUEUE], "readonly");
           const meta = transaction.objectStore(META);
@@ -1105,7 +1105,7 @@ export default class Durability {
           const stamped = first?.writes.find(({stamp}) => stamp !== undefined);
 
           return {
-            database: {clock: clock ?? 0, modelHash, name},
+            database: {clock: clock ?? 0, modelDigest, name},
             order: stamped?.stamp ?? clock ?? 0,
           };
         }),
@@ -2027,7 +2027,7 @@ export default class Durability {
   }
 
   // The databases of other bundles of this store layout, by the name databaseName gives them: the
-  // protocol is an integer and the model hash lowercase hex.
+  // protocol is an integer and the model digest lowercase hex.
   static async #otherNames() {
     let databases;
 
@@ -2064,7 +2064,7 @@ export default class Durability {
           pattern.test(name) &&
           !Durability.#deleting.has(name),
       )
-      .map(({name}) => ({modelHash: pattern.exec(name)[1], name}));
+      .map(({name}) => ({modelDigest: pattern.exec(name)[1], name}));
   }
 
   // Runs the given work over a connection of its own to another bundle's database, and answers what

@@ -21,12 +21,12 @@ export default class Mutations {
   // belongs to, which is what stops a stranger who learns an id from spending its sequence
   // numbers.
   //
-  // A batch an earlier bundle queued goes out under the model hash and the pair it was queued under,
-  // which the caller hands in.
+  // A batch an earlier bundle queued goes out under the model digest and the pair it was queued
+  // under, which the caller hands in.
   static buildPayload(
     batch,
     {
-      modelHash = globalThis.Hologram.sync.modelHash,
+      modelDigest = globalThis.Hologram.sync.modelDigest,
       replica = Replica.current(),
     } = {},
   ) {
@@ -34,7 +34,7 @@ export default class Mutations {
       actor_user_id: batch.actorUserId,
       batch_id: batch.id,
       instance_id: App.instanceId,
-      model_hash: modelHash,
+      model_digest: modelDigest,
       replica_id: replica.id,
       replica_token: replica.token,
       seq: batch.seq,
@@ -84,7 +84,8 @@ export default class Mutations {
   // no-verdict answer, which the loop already keeps pending and tries again. A big body gets longer,
   // since it can't be told from a dead connection while it uploads.
   //
-  // The origin is {modelHash, replica}, each half defaulting to the one in use (see buildPayload).
+  // The origin is {modelDigest, replica}, each half defaulting to the one in use (see
+  // buildPayload).
   static async send(batch, origin) {
     const body = $.encodePayload(batch, origin);
     const controller = new AbortController();

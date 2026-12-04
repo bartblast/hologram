@@ -240,7 +240,7 @@ defmodule HologramSyncBenchmark.Client do
 
   Options: `:base_url`, `:cookie_path` (the page whose render hands out the session cookie, and
   signs the client in when it's a sign-in path), and the greeting: `:page`, and the server's
-  `:model_hash` and `:protocol_version`, read from the server node since the driver never boots
+  `:model_digest` and `:protocol_version`, read from the server node since the driver never boots
   Hologram. The greeting is built here rather than by `Hologram.Test.SyncClient.greeting_params/1`,
   which hashes the model it runs in.
   """
@@ -737,7 +737,7 @@ defmodule HologramSyncBenchmark.Client do
   # A `:policy_hash` travels only when given: a client naming none is served as one holding the
   # current rules, and one naming others is sent the server's.
   defp greeting(opts) do
-    base = Enum.map([:model_hash, :page, :protocol_version], &{&1, Keyword.fetch!(opts, &1)})
+    base = Enum.map([:model_digest, :page, :protocol_version], &{&1, Keyword.fetch!(opts, &1)})
 
     case Keyword.get(opts, :policy_hash) do
       nil -> base

@@ -524,7 +524,7 @@ defmodule Hologram.Policy do
   a lowercase hex string of the truncated SHA-256 of a pinned encoding, so a build and the node
   running it agree across OTP releases.
 
-  It covers what the model hash leaves out on purpose and the rules read: each type's rules as a
+  It covers what the model digest leaves out on purpose and the rules read: each type's rules as a
   browser sees them and the operations they name, each operation the server sends its verdict on
   with the types its rules read, the definitions of the derived fields the rules read, and the
   inverse relationships their chains walk. A derived field or an inverse no rule reads is left out,
@@ -2240,7 +2240,7 @@ defmodule Hologram.Policy do
 
   # What the policy hash covers of the given entity type: its rules, each operation's sorted, the
   # operations its lines name, and what the rules read beyond the row's stored values. A derived
-  # field's declaration and definition and an inverse's declaration are code the model hash never
+  # field's declaration and definition and an inverse's declaration are code the model digest never
   # sees, so a rule reading one changes what it decides when they change - a derived enum's values
   # order what a comparison with one of them decides as much as its body does.
   #

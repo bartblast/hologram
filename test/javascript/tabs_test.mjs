@@ -1506,16 +1506,16 @@ describe("Tabs", () => {
 
         assert.isTrue(await Tabs.join(group, heard));
 
-        say(group, [{...state, servedModelHash: "b7e1d4"}]);
+        say(group, [{...state, servedModelDigest: "b7e1d4"}]);
         await heard.hasHeard;
 
         try {
           Tabs.ready();
 
           assert.deepStrictEqual(heard.seen, [barrier]);
-          assert.equal(SyncStream.servedModelHash, "b7e1d4");
+          assert.equal(SyncStream.servedModelDigest, "b7e1d4");
         } finally {
-          SyncStream.servedModelHash = null;
+          SyncStream.servedModelDigest = null;
         }
       });
 
@@ -1897,7 +1897,7 @@ describe("Tabs", () => {
       LocalDatabase.reset();
       Replica.reset();
 
-      SyncStream.servedModelHash = null;
+      SyncStream.servedModelDigest = null;
       SyncStream.stopReason = null;
       SyncStream.syncCursor = null;
     });
@@ -1911,8 +1911,8 @@ describe("Tabs", () => {
       LocalDatabase.markTypesSynced(["MyApp.Task"]);
       Replica.offer({id: "r-group", token: "statement-group"});
 
-      SyncStream.servedModelHash = "b7e1d4";
-      SyncStream.stopReason = "model_hash";
+      SyncStream.servedModelDigest = "b7e1d4";
+      SyncStream.stopReason = "model_digest";
       SyncStream.syncCursor = "place-1";
       Durability.writeId = "write-1";
       LocalDatabase.enterLog("log-1");
@@ -1930,8 +1930,8 @@ describe("Tabs", () => {
         logId: "log-1",
         replica: {id: "r-group", token: "statement-group"},
         rules: null,
-        servedModelHash: "b7e1d4",
-        stopReason: "model_hash",
+        servedModelDigest: "b7e1d4",
+        stopReason: "model_digest",
         synced: [],
         writeId: "write-1",
       });
@@ -2116,7 +2116,7 @@ describe("Tabs", () => {
 
     // A follower greets with nothing and is told nothing, so this is how it learns.
     it("takes a stop another tab was told about", () => {
-      const frame = {protocol_version: 1, reason: "model_hash"};
+      const frame = {protocol_version: 1, reason: "model_digest"};
 
       Tabs.receive({event: "sync_reload", frame, kind: "frame"});
 
@@ -2613,7 +2613,7 @@ describe("Tabs", () => {
         cursor: null,
         kind: "state",
         replica: {id: null, token: null},
-        servedModelHash: "b7e1d4",
+        servedModelDigest: "b7e1d4",
         stopReason: null,
         completeness: {all: false, types: []},
         synced: [],
@@ -3584,7 +3584,7 @@ describe("Tabs", () => {
 
         await follow();
 
-        Tabs.receive(state("place-2", {stopReason: "model_hash"}));
+        Tabs.receive(state("place-2", {stopReason: "model_digest"}));
         await waitForEventLoop();
 
         assert.equal(SyncStream.syncCursor, "place-1");
@@ -3595,7 +3595,7 @@ describe("Tabs", () => {
           SyncStream.receiveFrame,
           "sync_reload",
           {
-            reason: "model_hash",
+            reason: "model_digest",
           },
         );
       });
@@ -3784,7 +3784,7 @@ describe("Tabs", () => {
             state("place-1", {
               lazyTypes: [],
               replica,
-              servedModelHash: "b7e1d4",
+              servedModelDigest: "b7e1d4",
             }),
           );
 
@@ -4803,7 +4803,7 @@ describe("Tabs", () => {
       lazy: {served, tab},
       replica: null,
       rules: null,
-      servedModelHash: null,
+      servedModelDigest: null,
       stopReason: null,
       synced: [],
     });

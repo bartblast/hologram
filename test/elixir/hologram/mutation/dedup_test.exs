@@ -35,7 +35,7 @@ defmodule Hologram.Mutation.DedupTest do
       "batch_id" => Keyword.get(opts, :batch_id, Entity.generate_id()),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
-      "model_hash" => Model.hash(),
+      "model_digest" => Model.digest(),
       "seq" => Keyword.get(opts, :seq, 1),
       # A batch of no writes: what is under test is the claim rather than anything the writes do, so
       # nothing here needs an entity table.
@@ -57,7 +57,7 @@ defmodule Hologram.Mutation.DedupTest do
   defp find(batch), do: Record.find(batch["replica_id"], batch["seq"], batch["batch_id"])
 
   defp hold_claim(batch, actor_id, test_pid) do
-    Record.claim!(batch["replica_id"], batch["seq"], batch["batch_id"], actor_id, Model.hash())
+    Record.claim!(batch["replica_id"], batch["seq"], batch["batch_id"], actor_id, Model.digest())
 
     send(test_pid, :claimed)
 

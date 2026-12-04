@@ -34,13 +34,13 @@ defmodule Hologram.Sync.CatchupTest do
   # than the cap allows, and seeding those one at a time would dominate the suite.
   defp seed_many(count) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_digest", "authority")
     SELECT 'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2, 'framework'
     FROM generate_series(1, $3) AS i
     RETURNING "seq", "tx", "inserted_at"
     """
 
-    params = [Codec.encode(@entity_id, :id), Model.hash(), count]
+    params = [Codec.encode(@entity_id, :id), Model.digest(), count]
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
@@ -68,14 +68,14 @@ defmodule Hologram.Sync.CatchupTest do
     :ok
   end
 
-  defp seed(tx, model_hash \\ Model.hash()) do
+  defp seed(tx, model_digest \\ Model.digest()) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_digest", "authority")
     VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
 
-    params = [Codec.encode(@entity_id, :id), tx, model_hash]
+    params = [Codec.encode(@entity_id, :id), tx, model_digest]
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
@@ -170,7 +170,7 @@ defmodule Hologram.Sync.CatchupTest do
       place = seed(200)
       seed(201, "written under another model")
 
-      assert check(cursor(place), @policy_hash, @types_hash, 0) == {:full_resync, :model_hash}
+      assert check(cursor(place), @policy_hash, @types_hash, 0) == {:full_resync, :model_digest}
     end
 
     test "sends everything again to a client behind the rebuild" do
@@ -367,7 +367,8 @@ defmodule Hologram.Sync.CatchupTest do
 
       # The gap is refused WHOLE, not up to the deploy: a replay stopping short would leave the
       # client holding rows of one model and a place that says it holds rows of both.
-      assert gap(cursor(place), nil, @policy_hash, @types_hash, 0) == {:full_resync, :model_hash}
+      assert gap(cursor(place), nil, @policy_hash, @types_hash, 0) ==
+               {:full_resync, :model_digest}
     end
 
     test "replays a gap whose effects were all written under the current model" do

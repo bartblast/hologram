@@ -221,7 +221,7 @@ describe("Hologram", () => {
     });
 
     it("resolves at once when the constants are set already", async () => {
-      const sync = {modelHash: "my_model_hash"};
+      const sync = {modelDigest: "my_model_digest"};
       globalThis.Hologram.sync = sync;
 
       await Hologram.defineDataModel();
@@ -249,13 +249,13 @@ describe("Hologram", () => {
     it("defines the data model from a bundle that ran before, once the document has loaded", async () => {
       stubReadyState("complete");
       globalThis.Hologram.pendingDataModel = () => {
-        globalThis.Hologram.sync = {modelHash: "my_model_hash"};
+        globalThis.Hologram.sync = {modelDigest: "my_model_digest"};
       };
 
       await Hologram.defineDataModel();
 
       assert.deepStrictEqual(globalThis.Hologram.sync, {
-        modelHash: "my_model_hash",
+        modelDigest: "my_model_digest",
       });
     });
 

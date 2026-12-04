@@ -185,7 +185,7 @@ defmodule Hologram.MutationTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
-      "model_hash" => Keyword.get(opts, :model_hash, Model.hash()),
+      "model_digest" => Keyword.get(opts, :model_digest, Model.digest()),
       "seq" => Keyword.get(opts, :seq, 1),
       "writes" => writes
     }
@@ -3715,7 +3715,7 @@ defmodule Hologram.MutationTest do
     end
 
     test "names no log in a refusal" do
-      raw = %{envelope([public_write(Entity.generate_id())]) | "model_hash" => "stale"}
+      raw = %{envelope([public_write(Entity.generate_id())]) | "model_digest" => "stale"}
 
       assert {:ok, %{"status" => "rejected"} = answer} =
                FinalSeq.with_pinned(4_216, "log-1", fn -> run(raw, server()) end)
@@ -3875,7 +3875,7 @@ defmodule Hologram.MutationTest do
       replica_id = Entity.generate_id()
       write = create_write(Module2, id, %{"c" => "x"})
 
-      raw = envelope([write], replica_id: replica_id, model_hash: "other")
+      raw = envelope([write], replica_id: replica_id, model_digest: "other")
 
       assert run(raw, server()) == rejected(nil, :stale_build)
 
@@ -3888,9 +3888,9 @@ defmodule Hologram.MutationTest do
                {:invalid, "writes must be a list"}
     end
 
-    test "answers an envelope carrying no model hash with what is wrong" do
-      assert run(%{envelope([]) | "model_hash" => 1}, server()) ==
-               {:invalid, "model_hash must be a string"}
+    test "answers an envelope carrying no model digest with what is wrong" do
+      assert run(%{envelope([]) | "model_digest" => 1}, server()) ==
+               {:invalid, "model_digest must be a string"}
     end
   end
 end

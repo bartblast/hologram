@@ -331,7 +331,7 @@ defmodule Hologram.Controller do
       # doesn't send.
       client_identity = %{
         identity_tag: Map.get(payload, :identity_tag),
-        model_hash: Map.get(payload, :model_hash)
+        model_digest: Map.get(payload, :model_digest)
       }
 
       if caller_owns_instance_id?(conn, instance_id) do
@@ -1606,7 +1606,7 @@ defmodule Hologram.Controller do
 
     {user_rows, log_id} =
       Renderer.try_session_user_rows(user_id, fn ->
-        client_identity.model_hash == Model.hash()
+        client_identity.model_digest == Model.digest()
       end)
 
     identity_with_row =

@@ -29,7 +29,7 @@ defmodule Hologram.DB.Oplog do
     "type",
     "entity_id",
     "data",
-    "model_hash",
+    "model_digest",
     "actor_id",
     "authority",
     "revisions",
@@ -45,7 +45,7 @@ defmodule Hologram.DB.Oplog do
   @max_rows_per_insert div(65_535, length(@columns))
 
   # The columns every read of effects ends with, after the seq, op, type, id and data.
-  @event_tail ~s|"tx", "model_hash", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
+  @event_tail ~s|"tx", "model_digest", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
 
   @relationship_ops [:add_relationship, :delete_relationship]
 
@@ -115,18 +115,18 @@ defmodule Hologram.DB.Oplog do
   def append([]), do: :ok
 
   def append(effects) do
-    {model_hash, model} = Model.identified()
+    {model_digest, model} = Model.identified()
     actor_id = Codec.encode(Context.actor_entity_id(), :id)
     authority = Authority.get()
     mutation_ref = Ref.get()
 
     effects
     |> Stream.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
-    |> insert_all(model_hash, actor_id, authority, mutation_ref)
+    |> insert_all(model_digest, actor_id, authority, mutation_ref)
 
-    if not notify(model_hash) do
+    if not notify(model_digest) do
       hologram_version = to_string(Application.spec(:hologram, :vsn))
-      ModelHistory.record_model(model_hash, model, hologram_version)
+      ModelHistory.record_model(model_digest, model, hologram_version)
     end
 
     :ok
@@ -139,16 +139,16 @@ defmodule Hologram.DB.Oplog do
   module here that could say how to encode them. The `:data` of a relationship op holds its
   `:relationship` and its `:target_id`.
 
-  The given model hash is the one of the model the migration leaves, which the running model can be
-  past. The caller records that model in the same transaction. The entries carry no actor and no
+  The given model digest is the one of the model the migration leaves, which the running model can
+  be past. The caller records that model in the same transaction. The entries carry no actor and no
   batch of client writes, and their authority is the framework's.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
-  def append_encoded([], _model_hash), do: :ok
+  def append_encoded([], _model_digest), do: :ok
 
-  def append_encoded(effects, model_hash) do
-    insert_all(effects, model_hash, nil, :framework, nil)
-    notify(model_hash)
+  def append_encoded(effects, model_digest) do
+    insert_all(effects, model_digest, nil, :framework, nil)
+    notify(model_digest)
 
     :ok
   end
@@ -462,16 +462,16 @@ defmodule Hologram.DB.Oplog do
 
   @doc """
   Returns how many effects have a seq above the given one, counting no further than `limit`,
-  and whether any of the ones counted was written under a model other than the given hash's - the
+  and whether any of the ones counted was written under a model other than the given digest's - the
   two things a returning client's resume is decided by, in one statement, with none of the effects
   read back.
   """
   @spec count_after(non_neg_integer, pos_integer, String.t()) :: {non_neg_integer, boolean}
-  def count_after(seq, limit, model_hash) do
+  def count_after(seq, limit, model_digest) do
     statement = """
-    SELECT count(*), coalesce(bool_or("model_hash" <> $3), false)
+    SELECT count(*), coalesce(bool_or("model_digest" <> $3), false)
     FROM (
-      SELECT "model_hash"
+      SELECT "model_digest"
       FROM "#{Mapper.system_schema()}"."oplog"
       WHERE "seq" > $1
       ORDER BY "seq"
@@ -480,7 +480,7 @@ defmodule Hologram.DB.Oplog do
     """
 
     %Postgrex.Result{rows: [[count, other_model?]]} =
-      Connection.query!(statement, [seq, limit, model_hash])
+      Connection.query!(statement, [seq, limit, model_digest])
 
     {count, other_model?}
   end
@@ -668,7 +668,7 @@ defmodule Hologram.DB.Oplog do
          entity_id,
          data,
          tx,
-         model_hash,
+         model_digest,
          actor_id,
          revisions,
          old,
@@ -680,7 +680,7 @@ defmodule Hologram.DB.Oplog do
       data: data,
       entity_id: Codec.decode(entity_id, :id),
       inserted_at: inserted_at,
-      model_hash: model_hash,
+      model_digest: model_digest,
       mutation_ref: mutation_ref,
       old: old,
       op: operation(op),
@@ -703,8 +703,8 @@ defmodule Hologram.DB.Oplog do
   end
 
   # sobelow_skip ["SQL.Query"]
-  defp insert(effects, model_hash, actor_id, authority, mutation_ref) do
-    values = Enum.flat_map(effects, &row(&1, model_hash, actor_id, authority, mutation_ref))
+  defp insert(effects, model_digest, actor_id, authority, mutation_ref) do
+    values = Enum.flat_map(effects, &row(&1, model_digest, actor_id, authority, mutation_ref))
 
     column_list = Enum.map_join(@columns, ", ", &Mapper.quote_identifier/1)
     row_list = row_placeholders(length(effects))
@@ -716,24 +716,24 @@ defmodule Hologram.DB.Oplog do
   end
 
   # Effects encoded by a stream are encoded a statement's worth at a time.
-  defp insert_all(effects, model_hash, actor_id, authority, mutation_ref) do
+  defp insert_all(effects, model_digest, actor_id, authority, mutation_ref) do
     effects
     |> Stream.chunk_every(@max_rows_per_insert)
-    |> Enum.each(&insert(&1, model_hash, actor_id, authority, mutation_ref))
+    |> Enum.each(&insert(&1, model_digest, actor_id, authority, mutation_ref))
   end
 
-  # Wakes the dispatchers and returns whether the model under the given hash is recorded, in one
+  # Wakes the dispatchers and returns whether the model under the given digest is recorded, in one
   # statement, so that asking costs a write no round trip. Asked of the database each time: a cached
   # yes would outlive a rolled back transaction, or a database reset under a running node.
-  defp notify(model_hash) do
+  defp notify(model_digest) do
     statement = """
     SELECT
       pg_notify($1, ''),
-      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "hash" = $2)
+      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "digest" = $2)
     """
 
     {:ok, %Postgrex.Result{rows: [[_notified, recorded?]]}} =
-      Connection.query(statement, [@channel, model_hash])
+      Connection.query(statement, [@channel, model_digest])
 
     recorded?
   end
@@ -744,7 +744,7 @@ defmodule Hologram.DB.Oplog do
 
   defp row(
          %{op: op, entity_type: entity_type, entity_id: entity_id} = effect,
-         model_hash,
+         model_digest,
          actor_id,
          authority,
          mutation_ref
@@ -755,7 +755,7 @@ defmodule Hologram.DB.Oplog do
       Codec.encode_enum_value(entity_type),
       Codec.encode(entity_id, :id),
       Map.get(effect, :data),
-      model_hash,
+      model_digest,
       actor_id,
       Atom.to_string(authority),
       Map.get(effect, :revisions),

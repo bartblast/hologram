@@ -68,22 +68,22 @@ defmodule Hologram.Sync.HandshakeTest do
 
     # Folding to the running model, as a consistent release's files do.
     history = %{
-      Lens.history(%{@old_version => "0ld", @current_version => Model.hash()}, migrations)
-      | model_hash: Model.hash()
+      Lens.history(%{@old_version => "0ld", @current_version => Model.digest()}, migrations)
+      | model_digest: Model.digest()
     }
 
-    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
   end
 
   defp old_greeting(overrides \\ %{}) do
-    greeting(Map.merge(%{model_hash: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
+    greeting(Map.merge(%{model_digest: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
   end
 
   defp greeting(overrides \\ %{}) do
     Map.merge(
       %{
         cursor: nil,
-        model_hash: Model.hash(),
+        model_digest: Model.digest(),
         page: MyApp.BoardPage,
         protocol_version: Frame.protocol_version()
       },
@@ -153,8 +153,8 @@ defmodule Hologram.Sync.HandshakeTest do
                {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
     end
 
-    # The sync mode stays out of the model hash, so a deploy changing only a type's mode leaves the
-    # client's model current.
+    # The sync mode stays out of the model digest, so a deploy changing only a type's mode leaves
+    # the client's model current.
     test "reloads a client whose bundle syncs lazily a type this build syncs whole" do
       assert check(greeting(%{lazy_types: [inspect(Module3)]})) == {:reload, :sync_mode}
     end
@@ -200,18 +200,19 @@ defmodule Hologram.Sync.HandshakeTest do
     test "reloads a client built against a model the history doesn't know" do
       stand_history()
 
-      assert check(greeting(%{model_hash: "a3f9c2", synced_types: []})) == {:reload, :model_hash}
+      assert check(greeting(%{model_digest: "a3f9c2", synced_types: []})) ==
+               {:reload, :model_digest}
     end
 
     test "serves a client built against an earlier point of the history through a lens" do
       stand_history()
 
       assert {:sync, MyApp.BoardPage, nil, @policy_hash, false,
-              %{lens: lens, model_hash: model_hash, types: [Module2]}} =
+              %{lens: lens, model_digest: model_digest, types: [Module2]}} =
                check(old_greeting(%{cursor: nil}))
 
       # The model the lens translates from, which the start checks again.
-      assert model_hash == Model.hash()
+      assert model_digest == Model.digest()
 
       assert Lens.old_type(lens, Module2) == MyApp.OldTask
       assert Lens.old_attribute(lens, Module2, :c) == :title
@@ -236,7 +237,7 @@ defmodule Hologram.Sync.HandshakeTest do
     test "reloads an old client whose greeting says nothing of the types its bundle syncs" do
       stand_history()
 
-      assert check(Map.delete(old_greeting(), :synced_types)) == {:reload, :model_hash}
+      assert check(Map.delete(old_greeting(), :synced_types)) == {:reload, :model_digest}
     end
 
     test "serves an old client whose bundle syncs no type nothing" do
@@ -251,7 +252,7 @@ defmodule Hologram.Sync.HandshakeTest do
       stand_history()
 
       assert check(old_greeting(%{synced_types: ["MyApp.OldTask", "MyApp.Gone"]})) ==
-               {:reload, :model_hash}
+               {:reload, :model_digest}
     end
 
     test "serves an old client whose bundle syncs lazily, under its old name, the type this build does" do
@@ -288,13 +289,13 @@ defmodule Hologram.Sync.HandshakeTest do
     test "reloads an old client across a change renaming can't give back" do
       stand_history([%{op: :delete_attribute, entity: MyApp.OldTask, name: :title}])
 
-      assert check(old_greeting()) == {:reload, :model_hash}
+      assert check(old_greeting()) == {:reload, :model_digest}
     end
 
     # The protocol decides how the rest of the greeting is even spelled, so a version this build
     # does not speak is answered before anything else in it is believed.
     test "reloads on the protocol version before looking at the model" do
-      disagreeing = greeting(%{model_hash: "a3f9c2", protocol_version: 99})
+      disagreeing = greeting(%{model_digest: "a3f9c2", protocol_version: 99})
 
       assert check(disagreeing) == {:reload, :protocol_version}
     end
@@ -303,7 +304,8 @@ defmodule Hologram.Sync.HandshakeTest do
       assert check(%{}) == :no_sync
     end
 
-    # Neither the model nor its hash can be read under a hold, so the answer waits for the release.
+    # Neither the model nor its digest can be read under a hold, so the answer waits for the
+    # release.
     test "holds off a client arriving while the data model is held" do
       on_exit(&Model.release/0)
 

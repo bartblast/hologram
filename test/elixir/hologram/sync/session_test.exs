@@ -137,7 +137,7 @@ defmodule Hologram.Sync.SessionTest do
       data: data,
       entity_id: entity_id,
       inserted_at: @logged_at,
-      model_hash: "h",
+      model_digest: "h",
       mutation_ref: mutation_ref,
       old: nil,
       op: op,
@@ -1430,7 +1430,7 @@ defmodule Hologram.Sync.SessionTest do
     # its user's away - an entry of the gap naming it, at its place.
     defp logged_grant_delete(grant) do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_hash", "authority")
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_digest", "authority")
       VALUES ('delete', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
       RETURNING "seq"
       """
@@ -5153,7 +5153,7 @@ defmodule Hologram.Sync.SessionTest do
       {:ok, lens} =
         Lens.build(Model.empty(), [%{op: :rename_entity, from: MyApp.OldLazy, to: LazyModule}])
 
-      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_hash: Model.hash()}
+      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_digest: Model.digest()}
       session = start_lazy_session!(lens: resolved)
 
       {held, deltas} =
@@ -5418,7 +5418,7 @@ defmodule Hologram.Sync.SessionTest do
 
       resolved = Lens.resolve(lens, [Module2, Module39, Module40, PolicyModule1, RoleGrant])
 
-      %{resolved | model_hash: Model.hash()}
+      %{resolved | model_digest: Model.digest()}
     end
 
     defp create_member(kind) do
@@ -5470,7 +5470,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(lens: tab_lens(), synced_types: [Module2])
       await_fill()
 
-      :sys.replace_state(session, fn state -> put_in(state.lens.model_hash, "0ld") end)
+      :sys.replace_state(session, fn state -> put_in(state.lens.model_digest, "0ld") end)
       ref = Process.monitor(session)
 
       DB.update!(Module2, task.id, c: "after")
@@ -5892,7 +5892,7 @@ defmodule Hologram.Sync.SessionTest do
       ]
 
       {:ok, lens} = Lens.build(Model.empty(), ops)
-      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
 
       opts
       |> Keyword.merge(lens: resolved, synced_types: [LazyOrder])
@@ -7851,7 +7851,7 @@ defmodule Hologram.Sync.SessionTest do
   # it can stand where the test needs it among the effects the test makes up.
   defp overtake(row, log_seq, batch_seq) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_hash", "authority", "mutation_ref")
+    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_digest", "authority", "mutation_ref")
     VALUES ($1, 'update', $2, $3, 'h', 'framework', $4)
     """
 

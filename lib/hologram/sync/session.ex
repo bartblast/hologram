@@ -440,7 +440,7 @@ defmodule Hologram.Sync.Session do
 
   # The final limit moved in a round with nothing to read, so the numbers up to it are final, and
   # the client is told so in a frame of its own (see `Hologram.Sync.Live.route/4`). Telling it reads
-  # the model's hash, which a hold refuses, as for a part.
+  # the model's digest, which a hold refuses, as for a part.
   def handle_info({:final, final_seq}, state) do
     state
     |> tell_final(final_seq)
@@ -1661,8 +1661,8 @@ defmodule Hologram.Sync.Session do
   # lens of the model before, the part's rows would reach the client under the wrong names - so
   # the session ends as under a hold, and the client comes back through the doors to a lens of the
   # model now running.
-  defp tell_client(%{lens: %Lens{model_hash: model_hash}} = state, message) do
-    if model_hash == Model.hash(),
+  defp tell_client(%{lens: %Lens{model_digest: model_digest}} = state, message) do
+    if model_digest == Model.digest(),
       do: put_message(state, message),
       else: cut(state, {:shutdown, :model_held})
   end

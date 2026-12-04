@@ -71,12 +71,12 @@ defmodule Hologram.MigratorTest do
   end
 
   defp recorded_models do
-    {:ok, %{rows: rows}} = Connection.query(~s|SELECT "hash" FROM "hologram_system"."model"|)
+    {:ok, %{rows: rows}} = Connection.query(~s|SELECT "digest" FROM "hologram_system"."model"|)
 
-    Map.new(rows, fn [hash] ->
-      {:ok, fetched} = ModelHistory.fetch_model(hash)
+    Map.new(rows, fn [digest] ->
+      {:ok, fetched} = ModelHistory.fetch_model(digest)
 
-      {hash, fetched}
+      {digest, fetched}
     end)
   end
 
@@ -185,7 +185,7 @@ defmodule Hologram.MigratorTest do
              ]
     end
 
-    test "records each file under the hash of the model that file produces" do
+    test "records each file under the digest of the model that file produces" do
       create =
         migration("20260813091522", [
           %{op: :create_entity, entity: MyApp.Task, line: 3},
@@ -217,11 +217,11 @@ defmodule Hologram.MigratorTest do
       apply_pending([create, add], Model.empty(), @context)
 
       statement =
-        ~s(SELECT "model_hash" FROM "hologram_system"."migration" ORDER BY "version")
+        ~s(SELECT "model_digest" FROM "hologram_system"."migration" ORDER BY "version")
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      assert rows == [[Model.hash(mid_model)], [Model.hash(post_model)]]
+      assert rows == [[Model.digest(mid_model)], [Model.digest(post_model)]]
     end
 
     test "records the model each file produces" do
@@ -256,8 +256,8 @@ defmodule Hologram.MigratorTest do
       apply_pending([create, add], Model.empty(), @context)
 
       assert recorded_models() == %{
-               Model.hash(mid_model) => %{hologram_version: "0.5.0", model: mid_model},
-               Model.hash(post_model) => %{hologram_version: "0.5.0", model: post_model}
+               Model.digest(mid_model) => %{hologram_version: "0.5.0", model: mid_model},
+               Model.digest(post_model) => %{hologram_version: "0.5.0", model: post_model}
              }
     end
 
@@ -736,7 +736,7 @@ defmodule Hologram.MigratorTest do
       assert "title" in table_columns("my_app_task")
 
       assert recorded_models() == %{
-               Model.hash(model) => %{hologram_version: "0.5.0", model: model}
+               Model.digest(model) => %{hologram_version: "0.5.0", model: model}
              }
     end
 
@@ -1487,7 +1487,7 @@ defmodule Hologram.MigratorTest do
         |> Map.put(:source, "the file's text")
 
       post_model = Model.fold(Model.empty(), migration.ops)
-      model_hash = Model.hash(post_model)
+      model_digest = Model.digest(post_model)
 
       assert record_applied(migration, @context.timestamp, "0.6.0", post_model) == :ok
 
@@ -1495,7 +1495,7 @@ defmodule Hologram.MigratorTest do
                %{
                  applied_at: @context.timestamp,
                  hologram_version: "0.6.0",
-                 model_hash: model_hash,
+                 model_digest: model_digest,
                  ops: migration.ops,
                  source: "the file's text",
                  version: "20260813091522"
@@ -1503,7 +1503,7 @@ defmodule Hologram.MigratorTest do
              ]
 
       assert recorded_models() == %{
-               model_hash => %{hologram_version: "0.6.0", model: post_model}
+               model_digest => %{hologram_version: "0.6.0", model: post_model}
              }
     end
 

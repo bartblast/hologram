@@ -110,9 +110,9 @@ defmodule Hologram.Sync.Catchup do
          :ok <- check_retention(place, log_id) do
       limit = gap_limit()
 
-      case Oplog.count_after(seq, limit + 1, Model.hash()) do
+      case Oplog.count_after(seq, limit + 1, Model.digest()) do
         {count, _other_model?} when count > limit -> {:full_resync, :gap_too_large}
-        {_count, true} -> {:full_resync, :model_hash}
+        {_count, true} -> {:full_resync, :model_digest}
         {_count, false} -> :ok
       end
     end
@@ -168,12 +168,12 @@ defmodule Hologram.Sync.Catchup do
   # A gap spanning a deploy is refused whole rather than in part: the client's bundle reads rows of
   # one model, and half a replay would hand it rows of two.
   defp check_model(effects) do
-    model_hash = Model.hash()
+    model_digest = Model.digest()
 
-    if Enum.all?(effects, &(&1.model_hash == model_hash)) do
+    if Enum.all?(effects, &(&1.model_digest == model_digest)) do
       {:ok, effects}
     else
-      {:full_resync, :model_hash}
+      {:full_resync, :model_digest}
     end
   end
 

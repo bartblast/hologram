@@ -82,7 +82,7 @@ describe("Durability", () => {
   let raw = [];
 
   beforeEach(async () => {
-    globalThis.Hologram.sync = {modelHash: "model-a", protocolVersion: 7};
+    globalThis.Hologram.sync = {modelDigest: "model-a", protocolVersion: 7};
 
     Clock.reset();
     LocalDatabase.reset();
@@ -1446,7 +1446,7 @@ describe("Durability", () => {
         await openAt(2_000);
 
         assert.deepStrictEqual(await Durability.oldDatabases("u1"), [
-          {clock: 5, modelHash: "a1", name: OLD_NAME},
+          {clock: 5, modelDigest: "a1", name: OLD_NAME},
         ]);
       });
 
@@ -1487,12 +1487,12 @@ describe("Durability", () => {
         await openAt(2_000);
 
         assert.deepStrictEqual(await Durability.oldDatabases("u1"), [
-          {clock: 0, modelHash: "a1", name: OLD_NAME},
+          {clock: 0, modelDigest: "a1", name: OLD_NAME},
         ]);
       });
 
       it("leaves out this page's own database", async () => {
-        globalThis.Hologram.sync.modelHash = "a1";
+        globalThis.Hologram.sync.modelDigest = "a1";
 
         await openAt(2_000);
         await writeMeta({openedAt: 1_000}, OLD_NAME);
@@ -3603,7 +3603,7 @@ describe("Durability", () => {
             applied_seq: null,
             cursor: "place-1",
             deltas: {},
-            model_hash: "model-a",
+            model_digest: "model-a",
             protocol_version: 7,
           }),
         });
@@ -3616,7 +3616,7 @@ describe("Durability", () => {
         assert.equal(await readMeta("write"), message.writeId);
       } finally {
         SyncStream.served = false;
-        SyncStream.servedModelHash = null;
+        SyncStream.servedModelDigest = null;
         SyncStream.syncCursor = null;
       }
     });
@@ -5640,7 +5640,7 @@ describe("Durability", () => {
     it("finds nothing under another model, and leaves the old model's database alone", async () => {
       await seedPreviousLoad();
 
-      globalThis.Hologram.sync = {modelHash: "model-b"};
+      globalThis.Hologram.sync = {modelDigest: "model-b"};
 
       await Durability.open();
       await Durability.load();
