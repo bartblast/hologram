@@ -4,6 +4,7 @@ alias Hologram.Assets.PageDigestRegistry
 alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
 alias Hologram.Commons.PLT
 alias Hologram.Compiler
+alias Hologram.Compiler.Esbuild
 alias Hologram.DB.QueryCache
 alias Hologram.LiveReload
 alias Hologram.Reflection
@@ -12,6 +13,9 @@ alias Hologram.Sync.PageTypes, as: SyncPageTypes
 
 # Create tmp dir if it doesn't exist yet.
 File.mkdir_p!(Reflection.tmp_dir())
+
+# Install the esbuild binary the tests bundle with, if it isn't installed yet.
+Esbuild.install!(Reflection.esbuild_dir())
 
 System.put_env(
   "SECRET_KEY_BASE",
@@ -79,9 +83,9 @@ ExUnit.start(exclude: exclude_opts)
 {:ok, _spawn_mark_pid} = Hologram.Auth.SpawnMark.start_link([])
 
 # A run that excludes the database tests (the modules of DatabaseCase and ScratchDatabaseCase,
-# and the tests tagged :database by hand) needs no server. It still needs the mapping and the
-# clock, which code that never touches a server reads. Every other run boots the database
-# here, before the first test, and the boot sets up both.
+# and the tests tagged :database by hand) needs no server. It still needs the mapping, which code
+# that never touches a server reads. Every other run boots the database here, before the first
+# test, and the boot sets up the mapping.
 if :database in excluded_tags do
   Hologram.DB.put_boot_facts()
 else

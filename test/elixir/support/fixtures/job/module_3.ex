@@ -137,8 +137,9 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
 
     :ok = EntityOperations.update(__MODULE__, job.id, %{attempt: job.attempt, status: :running})
 
-    # The clock behind this time ticks in milliseconds, or coarser, and the two creates can land
-    # on one tick here, as they couldn't with a run that had lost its lock in between.
+    # The clock behind this time can be coarse (Windows ticks it about every 16 ms), and the two
+    # creates can land on one tick here, as they couldn't with a run that had lost its lock in
+    # between.
     {:ok, _result} =
       Connection.query(
         ~s|UPDATE "hologram_data"."#{Mapper.table_name(__MODULE__)}" | <>

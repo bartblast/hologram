@@ -454,7 +454,7 @@ export default class Overlay {
   // Reached only while the base holds no such row - once one is there, it is the server's own
   // copy and stands on its own.
   static #created(type, write) {
-    const timestamp = Model.wireDateTime(Clock.wallClockMs(write.stamp));
+    const timestamp = Model.wireDateTime(write.stamp);
 
     const revisions = Object.fromEntries(
       Model.settableFields(type).map((field) => [field, write.stamp]),
@@ -700,7 +700,7 @@ export default class Overlay {
       return row;
     }
 
-    const writtenAt = Model.wireDateTime(Clock.wallClockMs(write.stamp));
+    const writtenAt = Model.wireDateTime(write.stamp);
     const heldAt = row.updated_at ?? null;
 
     // updated_at never goes back, as on the server: a later one the row holds stays.
@@ -736,8 +736,8 @@ export default class Overlay {
   // rather than checked. A client stamps above every revision it has observed, and based_on is
   // what it observed, so a column that has not moved passes the stamp comparison by construction.
   //
-  // A column the base holds no revision for reads as revision zero: never set by anyone, so
-  // nothing can have moved past it. The same reading the server makes.
+  // A row the server stored has a revision for every column a write can set. A column the base
+  // holds no revision for is one this client received none of, and reads as revision zero.
   static #wins(row, write, field) {
     return write.stamp > Overlay.#revision(row["$revisions"], field);
   }

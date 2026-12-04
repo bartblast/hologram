@@ -189,7 +189,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
 
     chunk = """
     event: sync_deltas
-    data: {"cursor":null,"deltas":{"add_relationship":{"HologramSyncTests.Entities.Card":[{"id":"c","relationship":"tags","target_id":"t2"}]},"put_entity":{"HologramSyncTests.Entities.Tag":[{"cards":["c"],"id":"t","name":"t"}]}}}
+    data: {"cursor":null,"deltas":{"put_relationship":{"HologramSyncTests.Entities.Card":[{"id":"c","relationship":"tags","target_id":"t2"}]},"put_entity":{"HologramSyncTests.Entities.Tag":[{"cards":["c"],"id":"t","name":"t"}]}}}
 
     """
 
@@ -202,6 +202,40 @@ defmodule HologramSyncTests.Consistency.ClientTest do
       |> Enum.map(&{&1.type, &1.id, &1.named})
 
     assert named == [{Card, "c", [{Tag, "t2"}]}, {Tag, "t", [{Card, "c"}]}]
+  end
+
+  test "a client takes a pair it's told to drop out of the row's set", %{
+    users: [member | _users]
+  } do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    request_id = request_id(client)
+
+    send_frame(client, request_id, "sync_deltas", %{
+      cursor: nil,
+      deltas: %{
+        put_entity: %{
+          "HologramSyncTests.Entities.Card" => [%{id: "c", tags: ["t1", "t2"], title: "c"}]
+        }
+      }
+    })
+
+    assert Client.store(client)[Card]["c"]["tags"] == ["t1", "t2"]
+
+    send_frame(client, request_id, "sync_deltas", %{
+      cursor: nil,
+      deltas: %{
+        unsync_relationship: %{
+          "HologramSyncTests.Entities.Card" => [%{id: "c", relationship: "tags", target_id: "t1"}]
+        }
+      }
+    })
+
+    assert Client.store(client)[Card]["c"]["tags"] == ["t2"]
+    assert Client.failures(client) == []
   end
 
   # Only a batch's last frame carries a place, and the batch's rows were read after every
@@ -789,7 +823,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
   end
 
   defp pair_frame?([%{frame: "sync_deltas", ops: ops} | _events]) do
-    Enum.any?(ops, &match?({"add_relationship", _type, _count}, &1))
+    Enum.any?(ops, &match?({"put_relationship", _type, _count}, &1))
   end
 
   defp pair_frame?(_events), do: false

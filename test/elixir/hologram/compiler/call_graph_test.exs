@@ -981,6 +981,23 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, Module2, {Module2, :__route__, 0})
     end
 
+    test "module definition IR, error page module gets no route edge" do
+      error_page = Hologram.Test.Fixtures.Compiler.CallGraph.NoSuchErrorPage
+      module_info = %{page?: true, error_statuses: [404]}
+      module_info_plt = PLT.put(PLT.start(), error_page, module_info)
+      call_graph = start(module_info_plt: module_info_plt)
+
+      ir = %IR.ModuleDefinition{
+        module: %IR.AtomType{value: error_page},
+        body: %IR.Block{expressions: []}
+      }
+
+      build(call_graph, ir)
+
+      assert has_edge?(call_graph, error_page, {error_page, :__params__, 0})
+      refute has_vertex?(call_graph, {error_page, :__route__, 0})
+    end
+
     test "module definition IR, component module adds component-specific edges", %{
       empty_call_graph: call_graph
     } do
@@ -2961,6 +2978,46 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "calls the page when there is no PLT" do
       assert list_page_entry_mfas(Module19, nil) == page_entry_mfas(Module19, Module20)
+    end
+
+    test "leaves out the route of an error page, read from the PLT without calling the page" do
+      error_page = Hologram.Test.Fixtures.Compiler.CallGraph.NoSuchErrorPage
+      module_info = %{error_statuses: :any, layout_module: Module20}
+      module_info_plt = PLT.put(PLT.start(), error_page, module_info)
+
+      assert list_page_entry_mfas(error_page, module_info_plt) ==
+               error_page
+               |> page_entry_mfas(Module20)
+               |> List.delete({error_page, :__route__, 0})
+    end
+
+    test "asks the page whether it is an error page when the PLT does not say" do
+      # Inline fixture used, because a file fixture would be an error page of the app the
+      # compile.hologram Mix task tests compile.
+      defmodule InlineErrorPageFixture do
+        use Hologram.ErrorPage
+
+        status 404
+
+        layout Module20
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      expected =
+        InlineErrorPageFixture
+        |> page_entry_mfas(Module20)
+        |> List.delete({InlineErrorPageFixture, :__route__, 0})
+
+      assert list_page_entry_mfas(InlineErrorPageFixture, PLT.start()) == expected
+      assert list_page_entry_mfas(InlineErrorPageFixture, nil) == expected
+
+      module_info = %{error_statuses: nil, layout_module: nil, route: nil}
+      module_info_plt = PLT.put(PLT.start(), InlineErrorPageFixture, module_info)
+      assert list_page_entry_mfas(InlineErrorPageFixture, module_info_plt) == expected
     end
   end
 

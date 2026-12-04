@@ -85,8 +85,8 @@ export default class Deltas {
           }
         }
 
-        if (op === "del_entity" || op === "unsync_entity") {
-          dropped.set(type, new Set([...(dropped.get(type) ?? []), ...items]));
+        if (op === "unsync_entity") {
+          dropped.set(type, new Set(items));
         }
       }
     }
@@ -107,12 +107,12 @@ export default class Deltas {
     switch (op) {
       // An edge names its SOURCE row, which is the row whose relationships changed - the same row
       // a batch's edge write names.
-      case "add_relationship":
+      case "put_relationship":
         LocalDatabase.addFact(type, item.relationship, item.id, item.target_id);
 
         return item.id;
 
-      case "del_relationship":
+      case "unsync_relationship":
         LocalDatabase.deleteFact(
           type,
           item.relationship,
@@ -122,10 +122,8 @@ export default class Deltas {
 
         return item.id;
 
-      // A row gone and a row out of reach are told apart nowhere on this side: both mean the
-      // client no longer holds it. The server sends only the second - the first is what offline
-      // writes will need the difference for.
-      case "del_entity":
+      // A deleted row and one out of reach are both told this way: either means the client no
+      // longer holds it.
       case "unsync_entity":
         LocalDatabase.deleteRow(type, item);
 

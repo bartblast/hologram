@@ -35,7 +35,7 @@ defmodule Hologram.Sync.CatchupTest do
   defp seed_many(count) do
     statement = """
     INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
-    SELECT 'del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2, 'framework'
+    SELECT 'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2, 'framework'
     FROM generate_series(1, $3) AS i
     RETURNING "seq", "tx", "inserted_at"
     """
@@ -49,11 +49,13 @@ defmodule Hologram.Sync.CatchupTest do
     |> Enum.sort()
   end
 
-  # What a crash or a promoted standby does to the server's run, which can lose commits the
-  # client holds although its entry is still in the log.
+  # What a crash or a promoted standby does to the database's incarnation, which can lose
+  # commits the client holds although its entry is still in the log.
   defp crash_server do
     {:ok, _result} =
-      Connection.query(~s|UPDATE "hologram_system"."server_run" SET "run" = gen_random_uuid()|)
+      Connection.query(
+        ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|
+      )
 
     :ok
   end
@@ -69,7 +71,7 @@ defmodule Hologram.Sync.CatchupTest do
   defp seed(tx, model_hash \\ Model.hash()) do
     statement = """
     INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
-    VALUES ('del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3, 'framework')
+    VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
 
@@ -133,10 +135,10 @@ defmodule Hologram.Sync.CatchupTest do
       assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
     end
 
-    test "sends everything again while the server names no run" do
+    test "sends everything again while the database names no incarnation" do
       cursor = cursor(seed(200))
 
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."server_run"|)
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
 
       assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
     end

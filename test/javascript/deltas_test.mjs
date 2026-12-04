@@ -478,15 +478,15 @@ describe("Deltas", () => {
               id: "t1",
               title: "Draft copy",
               $revisions: {
-                done: nowMs * 1024 + 5000,
-                title: nowMs * 1024 + 9000,
+                done: nowMs * 1000 + 5000,
+                title: nowMs * 1000 + 9000,
               },
             },
           ],
         },
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024 + 9001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 9001);
     });
 
     it("advances past every revision a patch carries", () => {
@@ -500,13 +500,13 @@ describe("Deltas", () => {
             {
               id: "t1",
               title: "Ship it",
-              $revisions: {title: nowMs * 1024 + 7000},
+              $revisions: {title: nowMs * 1000 + 7000},
             },
           ],
         },
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024 + 7001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 7001);
     });
 
     // The rule is about what arrived, not about what was kept. Neither this case nor the carried
@@ -520,13 +520,13 @@ describe("Deltas", () => {
             {
               id: "t9",
               title: "Ship it",
-              $revisions: {title: nowMs * 1024 + 3000},
+              $revisions: {title: nowMs * 1000 + 3000},
             },
           ],
         },
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024 + 3001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 3001);
     });
 
     it("advances past the revisions of a carried row it leaves alone", () => {
@@ -542,7 +542,7 @@ describe("Deltas", () => {
                 done: false,
                 id: "t1",
                 title: "Carried copy",
-                $revisions: {title: nowMs * 1024 + 4000},
+                $revisions: {title: nowMs * 1000 + 4000},
               },
             ],
           },
@@ -551,7 +551,7 @@ describe("Deltas", () => {
       );
 
       assert.equal(LocalDatabase.getRow(TASK, "t1").title, "Draft copy");
-      assert.equal(Clock.stamp(), nowMs * 1024 + 4001);
+      assert.equal(Clock.stamp(), nowMs * 1000 + 4001);
     });
 
     it("leaves the clock alone for a row carrying no revisions", () => {
@@ -559,7 +559,7 @@ describe("Deltas", () => {
         put_entity: {[TASK]: [{done: false, id: "t1", title: "Draft copy"}]},
       });
 
-      assert.equal(Clock.stamp(), nowMs * 1024);
+      assert.equal(Clock.stamp(), nowMs * 1000);
     });
   });
 
@@ -575,7 +575,7 @@ describe("Deltas", () => {
         data: {done: false, title: "Mine, unsent"},
         id: "t9",
         op: "create",
-        stamp: 1024,
+        stamp: 1000,
         type: TASK,
       });
 
@@ -656,18 +656,6 @@ describe("Deltas", () => {
 
         assert.deepEqual(
           LocalDatabase.baseTargetIds(TASK, "owners", "t1"),
-          new Set(),
-        );
-      });
-
-      it("takes the pairs of rows a frame both deleted and unsynced", () => {
-        Deltas.apply({
-          del_entity: {[TASK]: ["t1"]},
-          unsync_entity: {[TASK]: ["t2"]},
-        });
-
-        assert.deepEqual(
-          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
           new Set(),
         );
       });
@@ -850,7 +838,7 @@ describe("Deltas", () => {
       Deltas.apply(hashedDrop(TASK, ["t9"]));
 
       Deltas.apply({
-        del_relationship: {
+        unsync_relationship: {
           [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t1"}],
         },
         unsync_entity: {[TASK]: ["t1"]},
@@ -1184,24 +1172,10 @@ describe("Deltas", () => {
     });
   });
 
-  // Never sent in v1 - a row gone and a row out of reach are both told as unsync until offline
-  // writes need them apart.
-  describe("apply() - del_entity", () => {
-    it("drops the row the way an unsync does", () => {
-      Deltas.apply({
-        put_entity: {[TASK]: [{done: false, id: "t1", title: "Draft copy"}]},
-      });
-
-      Deltas.apply({del_entity: {[TASK]: ["t1"]}});
-
-      assert.isNull(LocalDatabase.getRow(TASK, "t1"));
-    });
-  });
-
-  describe("apply() - add_relationship", () => {
+  describe("apply() - put_relationship", () => {
     it("records the pair", () => {
       Deltas.apply({
-        add_relationship: {
+        put_relationship: {
           [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t3"}],
         },
       });
@@ -1218,7 +1192,7 @@ describe("Deltas", () => {
       });
 
       Deltas.apply({
-        add_relationship: {
+        put_relationship: {
           [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t3"}],
         },
       });
@@ -1230,7 +1204,7 @@ describe("Deltas", () => {
     });
   });
 
-  describe("apply() - del_relationship", () => {
+  describe("apply() - unsync_relationship", () => {
     it("removes the pair, keeping the source's others", () => {
       Deltas.apply({
         put_entity: {
@@ -1239,7 +1213,7 @@ describe("Deltas", () => {
       });
 
       Deltas.apply({
-        del_relationship: {
+        unsync_relationship: {
           [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t1"}],
         },
       });
@@ -1258,7 +1232,7 @@ describe("Deltas", () => {
       });
 
       Deltas.apply({
-        add_relationship: {
+        put_relationship: {
           [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t3"}],
         },
         patch_entity: {[TASK]: [{id: "t1", title: "Ship it"}]},
@@ -1298,26 +1272,26 @@ describe("Deltas", () => {
       new Set(LocalDatabase.getTargetIds(PROJECT, "tasks", "p1"));
 
     it("lands the same facts whichever way round an added pair is applied", () => {
-      Deltas.apply({add_relationship: edge, put_entity: rowHoldingBoth});
+      Deltas.apply({put_relationship: edge, put_entity: rowHoldingBoth});
 
       const edgeFirst = targetIds();
 
       LocalDatabase.reset();
 
-      Deltas.apply({put_entity: rowHoldingBoth, add_relationship: edge});
+      Deltas.apply({put_entity: rowHoldingBoth, put_relationship: edge});
 
       assert.deepEqual(edgeFirst, new Set(["t1", "t2"]));
       assert.deepEqual(targetIds(), edgeFirst);
     });
 
     it("lands the same facts whichever way round a removed pair is applied", () => {
-      Deltas.apply({del_relationship: edge, put_entity: rowHoldingOne});
+      Deltas.apply({unsync_relationship: edge, put_entity: rowHoldingOne});
 
       const edgeFirst = targetIds();
 
       LocalDatabase.reset();
 
-      Deltas.apply({put_entity: rowHoldingOne, del_relationship: edge});
+      Deltas.apply({put_entity: rowHoldingOne, unsync_relationship: edge});
 
       assert.deepEqual(edgeFirst, new Set(["t1"]));
       assert.deepEqual(targetIds(), edgeFirst);
@@ -1346,14 +1320,6 @@ describe("Deltas", () => {
       assert.deepStrictEqual(written, new Set([`${TASK} t1`]));
     });
 
-    it("names a row it deleted", () => {
-      LocalDatabase.putRow(TASK, {id: "t1", title: "Draft copy"});
-
-      const written = Deltas.apply({del_entity: {[TASK]: ["t1"]}});
-
-      assert.deepStrictEqual(written, new Set([`${TASK} t1`]));
-    });
-
     it("names a row it unsynced", () => {
       LocalDatabase.putRow(TASK, {id: "t1", title: "Draft copy"});
 
@@ -1375,7 +1341,7 @@ describe("Deltas", () => {
     // write names - so the two match up.
     it("names an edge's source row rather than its target", () => {
       const written = Deltas.apply({
-        add_relationship: {
+        put_relationship: {
           [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t1"}],
         },
       });
@@ -1385,7 +1351,7 @@ describe("Deltas", () => {
 
     it("names an edge's source row when the pair is removed", () => {
       const written = Deltas.apply({
-        del_relationship: {
+        unsync_relationship: {
           [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t1"}],
         },
       });

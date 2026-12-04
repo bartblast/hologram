@@ -63,8 +63,16 @@ defmodule Hologram.Router do
 
   post "/hologram/page/:module_str" do
     page_module = Module.safe_concat([module_str])
-    maybe_await_model()
-    Controller.handle_subsequent_page_request(conn, page_module)
+
+    # An error page is rendered only in place of an error response, never requested on its own.
+    if error_page?(page_module) do
+      conn
+      |> send_resp(404, "")
+      |> halt()
+    else
+      maybe_await_model()
+      Controller.handle_subsequent_page_request(conn, page_module)
+    end
   end
 
   get "/hologram/ping" do
@@ -115,6 +123,11 @@ defmodule Hologram.Router do
 
   defp bind_to_test(conn) do
     if Store.running?(), do: Request.bind(conn), else: {:ok, conn}
+  end
+
+  defp error_page?(page_module) do
+    Code.ensure_loaded?(page_module) and
+      function_exported?(page_module, :__error_statuses__, 0)
   end
 
   # In dev, a save holds the data model until its live reload pass has compiled it (see

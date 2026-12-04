@@ -6,6 +6,7 @@ defmodule Hologram.DB.QueryRunner do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.QueryCompiler
+  alias Hologram.DB.Revisions
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Metadata
   alias Hologram.Policy
@@ -209,7 +210,7 @@ defmodule Hologram.DB.QueryRunner do
       object
       |> Map.fetch!(revisions_column.name)
       |> decode_embedded_value(revisions_column.type)
-      |> revisions_from_row(target_mapping.columns)
+      |> effective_revisions(target_mapping.columns, base_fields.created_at)
 
     struct!(
       sub_term.entity,
@@ -329,7 +330,7 @@ defmodule Hologram.DB.QueryRunner do
     revisions =
       revisions_value
       |> Codec.decode(revisions_column.type)
-      |> revisions_from_row(entity_mapping.columns)
+      |> effective_revisions(entity_mapping.columns, base_fields.created_at)
 
     struct!(
       term.entity,
@@ -337,6 +338,12 @@ defmodule Hologram.DB.QueryRunner do
       |> Map.merge(include_fields)
       |> Map.put(:__meta__, %Metadata{revisions: revisions, waiting: waiting})
     )
+  end
+
+  defp effective_revisions(stored, columns, created_at) do
+    columns
+    |> Revisions.effective(stored, created_at)
+    |> Map.new(fn {column, revision} -> {field_name(column), revision} end)
   end
 
   defp field_name(%{source: :system, name: name}), do: String.to_existing_atom(name)
@@ -405,19 +412,6 @@ defmodule Hologram.DB.QueryRunner do
   defp resolve_param(:final_seq, _actor_user_id, limit), do: limit
 
   defp resolve_param({:value, encoded_value}, _actor_user_id, _limit), do: encoded_value
-
-  # The same reading EntityOperations.revisions_from_row/2 does for a by-id read, beside the
-  # field_name/1 clauses this module already keeps its own copy of.
-  defp revisions_from_row(revisions, columns) do
-    revisions
-    |> Enum.flat_map(fn {name, revision} ->
-      case Enum.find(columns, &(&1.name == name)) do
-        nil -> []
-        column -> [{field_name(column), revision}]
-      end
-    end)
-    |> Map.new()
-  end
 
   # Every reader's verdicts start from the read verdict, true for every one of them, and from the
   # answers of the rules answering an operation the same for everyone. A reader is among an

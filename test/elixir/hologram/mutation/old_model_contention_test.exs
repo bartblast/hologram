@@ -26,7 +26,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   @old_hash "0ld"
 
   # A minute, as stamps count it.
-  @minute 60 * 1000 * 1024
+  @minute 60 * 1_000_000
 
   defp create!(entity_type, values) do
     values

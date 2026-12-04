@@ -15,9 +15,7 @@ defmodule Hologram.DB.SchemaReconcilerEncodingTest do
 
   @context %{
     otp_app: "hologram",
-    env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-07-20 12:30:00.000000Z]
+    env: "test"
   }
 
   @message "the configured database's encoding is LATIN1 - Hologram needs a UTF8 database, and a database's encoding can't change after it's created - create a UTF8 database and point the config at it"

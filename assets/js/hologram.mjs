@@ -29,6 +29,7 @@ import PerformanceTimer from "./performance_timer.mjs";
 import Renderer from "./renderer.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Serializer from "./serializer.mjs";
+import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
@@ -255,10 +256,21 @@ export default class Hologram {
   static isEtsRestored = false;
   static #registeredPageModules = new Set();
 
+  // The page that was asked for when the page this tab shows is an error page rendered in its
+  // place, with its params. Null on any other page.
+  static #requestedPage = null;
+
   // For each snapshot restore in flight, the chunks it waits for (see #loadSnapshotChunks).
   static #restoresInFlight = new Set();
 
   static #scrollPosition = null;
+
+  // The lines of the server exception the page about to mount is shown for, which the server sends
+  // only with an error page and only in dev and test. Held apart from the mount data, since a
+  // document whose page is restored from a snapshot reads none, and its error page is shown for an
+  // exception all the same.
+  static #serverError = null;
+
   static #shouldLoadMountData = true;
 
   // Numbers the snapshots saved, in the order they were made (see #writePageSnapshot).
@@ -629,9 +641,9 @@ export default class Hologram {
 
   // Made public to make tests easier
   //
-  // What a prefetch found instead of a page: a denial, or a response the page's middleware wrote
-  // itself. The entry is kept rather than dropped, so that a click hands the target straight to
-  // the browser instead of fetching it again.
+  // What a prefetch found instead of a page: a denial that has no error page, or a response the
+  // page's middleware or init/3 wrote itself. The entry is kept rather than dropped, so that a click
+  // hands the target straight to the browser instead of fetching it again.
   static handlePrefetchPageNotPage(mapKey) {
     const mapValue = Hologram.prefetchedPages.get(mapKey);
 
@@ -858,10 +870,11 @@ export default class Hologram {
   // Whether the snapshot of the history entry a new document is loaded for can be restored into
   // it: only when the document was loaded by Back or Forward; only for the identity the server
   // has just rendered the document for, since a snapshot taken for another can hold another
-  // user's state; and only into the code it was taken with, as a snapshot that does not fit
-  // mounts from the state the server has just rendered instead. The snapshot is the one found under
-  // the URL the document was loaded under (see #getPageSnapshot). A Back or Forward load the server
-  // redirected has none to restore: in Chrome and Firefox it carries no id to look one up under.
+  // user's state; and only into the page and the code it was taken with, as a snapshot that does
+  // not fit mounts from the state the server has just rendered instead. The snapshot is the one
+  // found under the URL the document was loaded under (see #getPageSnapshot). A Back or Forward load
+  // the server redirected has none to restore: in Chrome and Firefox it carries no id to look one up
+  // under.
   //
   // Any other load that finds the entry's id renders what the server has just sent: a reload, or
   // a link or location.assign() to the URL the tab already shows, which Chrome makes a load of the
@@ -875,6 +888,7 @@ export default class Hologram {
       pageSnapshot !== null &&
       isBackForwardLoad &&
       IdentityTracker.isCurrentTag(pageSnapshot.identityTag) &&
+      $.#isSnapshotOfDocumentPage(pageSnapshot) &&
       LiveReload.snapshotFits(
         pageSnapshot,
         globalThis.Hologram.initialPageDigest,
@@ -1015,8 +1029,8 @@ export default class Hologram {
   //
   // Hands the navigation to the browser instead of doing it in the app, which is how Hologram answers
   // anything it does not mount itself: a target outside the app, or a response a page's middleware
-  // wrote itself. The browser then gets the same answer a typed-in URL would have got, address bar
-  // and history included: the document is loaded afresh and a history entry is added.
+  // or init/3 wrote itself. The browser then gets the same answer a typed-in URL would have got,
+  // address bar and history included: the document is loaded afresh and a history entry is added.
   static navigateBrowserTo(url) {
     window.location.assign(url);
   }
@@ -1088,6 +1102,7 @@ export default class Hologram {
   // Made public to make tests easier
   static readBootData() {
     $.#bootData = null;
+    $.#serverError = null;
 
     const blocks = Array.from(
       document.querySelectorAll(
@@ -1125,6 +1140,7 @@ export default class Hologram {
     globalThis.Hologram.replicaToken = bootData.replicaToken;
 
     $.#bootData = bootData;
+    $.#serverError = bootData.serverError ?? null;
   }
 
   // Made public to make tests easier
@@ -1305,6 +1321,11 @@ export default class Hologram {
       })),
       (digest) => $.#handleScriptFailure(digest),
     );
+  }
+
+  // The module of the page asked for when this tab shows an error page in its place, else null.
+  static requestedPageModule() {
+    return Hologram.#requestedPage?.pageModule ?? null;
   }
 
   // Made public to make tests easier
@@ -1657,6 +1678,7 @@ export default class Hologram {
       pageDigest: bootData.pageDigest,
       pageModule: Deserializer.deserialize(bootData.pageModule),
       pageParams: Deserializer.deserialize(bootData.pageParams),
+      requestedPage: $.#deserializeRequestedPage(bootData.requestedPage),
       selfEchoes: Deserializer.deserialize(bootData.selfEchoes),
       subReceiptAdds: Deserializer.deserialize(bootData.subReceiptAdds),
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
@@ -1965,6 +1987,19 @@ export default class Hologram {
     );
   }
 
+  // The requested page of an error page's payload or boot data, which carry none for any other
+  // page.
+  static #deserializeRequestedPage(requestedPage) {
+    if (requestedPage === undefined) {
+      return null;
+    }
+
+    return {
+      pageModule: Deserializer.deserialize(requestedPage.pageModule),
+      pageParams: Deserializer.deserialize(requestedPage.pageParams),
+    };
+  }
+
   // Everything the page being left armed is dropped at the boundary: a debounce or throttle
   // timer, every registry listener - a <window>/<document> binding, a click_outside, a reach or
   // resize observer - and the elements its refs named. A timer outlives the page that armed it,
@@ -1980,6 +2015,9 @@ export default class Hologram {
     Throttler.cancelAll();
     EventListenerRegistry.detachAll();
     ElementRefRegistry.clear();
+
+    // A page left before it mounted never showed its exception.
+    $.#serverError = null;
 
     // Nothing of the destination is on screen yet, whichever way it arrives.
     $.isPageShown = false;
@@ -2831,14 +2869,54 @@ export default class Hologram {
     );
   }
 
+  // Whether the snapshot is of the page the server sent in this document. One URL can be answered
+  // with the page it names and with an error page in its place, so the document of an entry gone
+  // back or forward to can hold another page than the one that was left there, and lacks that
+  // page's bundle. An error page for several statuses is another page under another status, its
+  // only param. A document with no boot data has no page.
+  static #isSnapshotOfDocumentPage(pageSnapshot) {
+    const bootData = $.#bootData;
+
+    if (bootData === null) {
+      return false;
+    }
+
+    const pageModule = Deserializer.deserialize(bootData.pageModule);
+    const requestedPage = $.#deserializeRequestedPage(bootData.requestedPage);
+
+    if (
+      pageSnapshot.pageModule.value !== pageModule.value ||
+      pageSnapshot.requestedPage?.pageModule.value !==
+        requestedPage?.pageModule.value
+    ) {
+      return false;
+    }
+
+    return (
+      requestedPage === null ||
+      Interpreter.isStrictlyEqual(
+        pageSnapshot.pageParams,
+        Deserializer.deserialize(bootData.pageParams),
+      )
+    );
+  }
+
   // Whether a snapshot Back or Forward is about to restore was taken with code other than the
   // page's current one, or the tab holds the page's code in an older version: either way, the
   // page is loaded afresh instead. Asks the server which bundle serves the page now, which is worth
   // a round trip only where live reload runs; if no answer comes, the snapshot is restored as it
   // always was.
+  //
+  // An error page's snapshot is always outdated where live reload runs. The page it stands in for
+  // decided to deny the request, and the snapshot doesn't hold which code of that page decided, so
+  // the requested page is asked for again, which also runs its middleware with its current code.
   static async #isSnapshotOutdated(pageSnapshot) {
     if (!globalThis.Hologram.config.liveReload) {
       return false;
+    }
+
+    if (pageSnapshot.requestedPage) {
+      return true;
     }
 
     let currentPageDigest;
@@ -2923,10 +3001,10 @@ export default class Hologram {
     const {hash, pathname, search} = window.location;
     const pagePath = `${pathname}${search}${hash}`;
 
-    const toParam = Type.tuple([
-      pageSnapshot.pageModule,
-      pageSnapshot.pageParams,
-    ]);
+    // The entry of an error page is asked for by the page requested in the first place, whose
+    // middleware then runs again.
+    const {pageModule, pageParams} = pageSnapshot.requestedPage ?? pageSnapshot;
+    const toParam = Type.tuple([pageModule, pageParams]);
 
     try {
       await Client.fetchPage(
@@ -2998,6 +3076,7 @@ export default class Hologram {
 
     Hologram.#pageModule = mountData.pageModule;
     Hologram.#pageParams = mountData.pageParams;
+    Hologram.#requestedPage = mountData.requestedPage;
 
     $.pageIdentityPeriod = mountData.identityPeriod ?? null;
     $.#recordReceiptsPeriod($.pageIdentityPeriod);
@@ -3077,6 +3156,11 @@ export default class Hologram {
 
     ActionQueue.append(waitingEntries);
 
+    // Taken here rather than in the frame below, by which time a later navigation may have put its
+    // own in place.
+    const serverError = $.#serverError;
+    $.#serverError = null;
+
     window.requestAnimationFrame(() => {
       // The render below is what puts the mounted page's markup on screen (see the top of
       // #mountPage), so the displayed epoch catches up here. Before the render rather than after
@@ -3085,6 +3169,10 @@ export default class Hologram {
       // epoch. A navigation started since may have moved the displayed epoch further on, and
       // keeps it.
       $.domEpoch = Math.max($.domEpoch, epoch);
+
+      // A restored page replaces the markup of the page left only here. Before the render, as in
+      // #showNewPage.
+      ServerErrorOverlay.hide();
 
       // The registry arrives with every struct's props empty - this render is what writes them, so
       // that the payload doesn't carry each prop value a second time - which is one more reason
@@ -3097,6 +3185,17 @@ export default class Hologram {
         // either way. Leaving it set would hold every action from here on.
         $.isMounting = false;
         $.isPageShown = false;
+
+        // After the render, so that the patch can't touch the overlay, and also when the render
+        // raised, since the server's exception is still the first thing to look at. A navigation
+        // that has put another page on screen since leaves nothing to show it over.
+        if (
+          serverError !== null &&
+          $.domEpoch === epoch &&
+          globalThis.Hologram.config.errorOverlay
+        ) {
+          ServerErrorOverlay.show(serverError);
+        }
       }
 
       if ($.#scrollPosition) {
@@ -3205,6 +3304,9 @@ export default class Hologram {
           {
             pageModule: $.#mountData?.pageModule ?? $.#pageModule,
             pageParams: $.#mountData?.pageParams ?? $.#pageParams,
+            requestedPage: $.#mountData
+              ? $.#mountData.requestedPage
+              : $.#requestedPage,
           },
           Math.max($.domEpoch, $.registryEpoch),
           navigation,
@@ -3321,7 +3423,7 @@ export default class Hologram {
     return `/hologram/page-${Interpreter.moduleExName(pageModule)}-${pageDigest}.js`;
   }
 
-  // Goes where a page's middleware said to go instead, by asking for the page it named.
+  // Goes where a page's middleware or init/3 said to go instead, by asking for the page it named.
   //
   // A target outside the app carries no page to ask for, so the browser takes it. The hop limit is
   // there because a redirect can point at a page that redirects again: a cycle would otherwise
@@ -3366,7 +3468,7 @@ export default class Hologram {
     }
 
     return $.#fetchNextPage(
-      payload.requestedPage,
+      payload.fetchedPage,
       pagePath,
       hopCount,
       historyEntryId,
@@ -3486,6 +3588,7 @@ export default class Hologram {
       pageDigest: payload.pageDigest,
       pageModule: pageModule,
       pageParams: Deserializer.deserialize(payload.pageParams),
+      requestedPage: $.#deserializeRequestedPage(payload.requestedPage),
       selfEchoes: Deserializer.deserialize(payload.selfEchoes),
       subReceiptAdds: Deserializer.deserialize(payload.subReceiptAdds),
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
@@ -3497,6 +3600,8 @@ export default class Hologram {
       syncRebuildSeq: payload.syncRebuildSeq,
       syncRows: payload.syncRows,
     };
+
+    $.#serverError = payload.serverError ?? null;
 
     // See: docs/navigation_payload_wire_format.md
     const tree = Renderer.decodeTree(payload.tree);
@@ -3510,6 +3615,10 @@ export default class Hologram {
     // on both sides of every element it keeps, and leaves focus alone.
     Renderer.isPageArrival = true;
     Renderer.resetFocusCandidates();
+
+    // The overlay belongs to the page being left. Taken down before the patch, since taking it down
+    // gives the body back the scrolling that page had, and the patch may set the destination's.
+    ServerErrorOverlay.hide();
 
     Hologram.virtualDocument = Vdom.patchVirtualDocument(
       Hologram.virtualDocument,
@@ -3857,6 +3966,7 @@ export default class Hologram {
       instanceId,
       pageModule,
       pageParams,
+      requestedPage,
       scrollPosition,
       subscriptionReceipts,
     } = pageSnapshot;
@@ -3877,6 +3987,9 @@ export default class Hologram {
 
     Hologram.#pageModule = pageModule;
     Hologram.#pageParams = pageParams;
+
+    // A snapshot taken before snapshots saved the requested page has none.
+    Hologram.#requestedPage = requestedPage ?? null;
 
     $.pageIdentityPeriod = identityPeriod;
     $.#recordReceiptsPeriod(identityPeriod);
@@ -4041,6 +4154,7 @@ export default class Hologram {
       pageDigest: LiveReload.heldPageDigest(pageModule),
       pageModule: pageModule,
       pageParams: Hologram.#pageParams,
+      requestedPage: Hologram.#requestedPage,
       runtimeDigest: $.#runtimeDigest(),
       // A restored page is scrolled to its own position in the frame of its first render. Until
       // then the document still holds the left page's.

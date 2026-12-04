@@ -457,7 +457,11 @@ export default class Sse {
       Hologram.dataLayer?.listenToStream($.eventSource);
 
       $.eventSource.addEventListener("reload", (event) => {
-        LiveReload.handleReload(JSON.parse(event.data), Hologram.pageModule());
+        LiveReload.handleReload(
+          JSON.parse(event.data),
+          Hologram.pageModule(),
+          Hologram.requestedPageModule(),
+        );
       });
 
       $.eventSource.onopen = () => {

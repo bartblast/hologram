@@ -217,8 +217,8 @@ defmodule Hologram.Migration do
   the row moved, other than when each value last changed, see below. They get no role grants, and no
   access rule is asked. The row that points at each keeps its `updated_at`, while its
   `server_updated_at` and its serial are new. So is the revision of a reference that was there before.
-  One the op adds has none, other than where every given value is nil and no row is made. There it has
-  the newest of the values' times, counted as for any other backfill, see below.
+  One the op adds has the row's `created_at`, other than where every given value is nil and no row is
+  made. There it has the newest of the values' times, counted as for any other backfill, see below.
 
   A tab open on the older code keeps working, with what `old_clients_get:` says in place of the
   attributes moved, as in the deletes of `street` and `city` above. A row it creates
@@ -295,13 +295,14 @@ defmodule Hologram.Migration do
   left nil. A fill leaves `updated_at` and `server_updated_at` alone, other than what a `create`
   writes.
 
-  A filled value keeps the time its field last changed. So of two edits of a field made before the
-  migration the newer one wins, also when the older one arrives after it. A value made from several
-  fields has the newest of their times. Only the row's own fields and references count, so `address.city`
-  has the time of `address`, and a constant, `count(users)` or `updated_at` has none. That way the fill
-  alone doesn't make the row look changed to a delete made before the migration and arriving after it. A
-  backfill that's only a `most_common` over the rows pointing at this one has the newest of their times.
-  A member that only has its nils filled keeps the time it had.
+  A filled value keeps the time its field last changed, which is the row's `created_at` when nothing
+  changed it since. So of two edits of a field made before the migration the newer one wins, also when
+  the older one arrives after it. A value made from several fields has the newest of their times. Only
+  the row's own fields and references count, so `address.city` has the time of `address`, and a
+  constant, `count(users)` or `updated_at` counts as unchanged since the row was created. That way the
+  fill alone doesn't make the row look changed to a delete made before the migration and arriving after
+  it. A backfill that's only a `most_common` over the rows pointing at this one has the newest of their
+  times. A member that only has its nils filled keeps the time it had.
 
   In a row a `create` makes, the fields a path leads to count too, and a constant, a `count`, a
   `most_common` over a to-many and a value made from `updated_at` count as changed when the migration

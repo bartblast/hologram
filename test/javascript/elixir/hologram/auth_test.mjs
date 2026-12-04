@@ -6792,7 +6792,7 @@ describe("a grant written into a batch", () => {
   const ENTITY_TYPE = "Hologram.Test.Fixtures.Policy.Module2";
   const GRANT_ID = "1Lf1ua2cLkzFFU7EXpk9WA";
   const NOW_MS = 1_756_100_000_123;
-  const STAMP = NOW_MS * 1024;
+  const STAMP = NOW_MS * 1000;
 
   const ACTOR_ID = "02y1zRviSAYGVwSyzxs4q9";
   const RESOURCE_ID = "02y1zRviSAYGVwSyzxs4q8";
@@ -7072,7 +7072,7 @@ describe("grant_role/3", () => {
   const can = Elixir_Hologram_Auth["can?/3"];
 
   const NOW_MS = 1_756_100_000_123;
-  const STAMP = NOW_MS * 1024;
+  const STAMP = NOW_MS * 1000;
 
   const document = () =>
     Type.struct(GATED_DOCUMENT, [[Type.atom("id"), Type.bitstring(GATED_DOC)]]);
@@ -7534,7 +7534,7 @@ describe("revoke_role/3", () => {
   const can = Elixir_Hologram_Auth["can?/3"];
 
   const NOW_MS = 1_756_100_000_123;
-  const STAMP = NOW_MS * 1024;
+  const STAMP = NOW_MS * 1000;
   const REVISIONS = {entity_id: 7, entity_type: 7, role: 7, user_id: 7};
 
   const document = () =>

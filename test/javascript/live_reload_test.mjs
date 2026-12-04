@@ -50,12 +50,36 @@ describe("LiveReload", () => {
       sinon.assert.calledOnce(reloadStub);
     });
 
+    it("reloads when the page an error page is shown in place of is among the rebuilt ones", () => {
+      const reloadStub = sinon.stub(LiveReload, "reload");
+
+      LiveReload.handleReload(
+        ["Elixir.MyApp.Page2", "Elixir.MyApp.Page3"],
+        currentPageModule,
+        Type.atom("Elixir.MyApp.Page3"),
+      );
+
+      sinon.assert.calledOnce(reloadStub);
+    });
+
     it("does not reload when the page shown was not rebuilt", () => {
       const reloadStub = sinon.stub(LiveReload, "reload");
 
       LiveReload.handleReload(
         ["Elixir.MyApp.Page2", "Elixir.MyApp.Page3"],
         currentPageModule,
+      );
+
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("does not reload when neither the error page shown nor the page it is shown in place of was rebuilt", () => {
+      const reloadStub = sinon.stub(LiveReload, "reload");
+
+      LiveReload.handleReload(
+        ["Elixir.MyApp.Page2"],
+        currentPageModule,
+        Type.atom("Elixir.MyApp.Page3"),
       );
 
       sinon.assert.notCalled(reloadStub);

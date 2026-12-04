@@ -71,7 +71,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(RestockItem),
       "id" => Entity.generate_id(),
       "data" => %{"amount" => amount, "item_id" => item_id},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -95,7 +95,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(HoldRun),
       "id" => Entity.generate_id(),
       "data" => %{"label" => label},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -105,7 +105,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(KillRun),
       "id" => Entity.generate_id(),
       "data" => %{"label" => label},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -115,7 +115,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(FlakyRun),
       "id" => Entity.generate_id(),
       "data" => %{"label" => label, "succeeds_on" => succeeds_on},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -125,7 +125,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(SlowRun),
       "id" => Entity.generate_id(),
       "data" => %{"label" => label},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -135,7 +135,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(User),
       "id" => id,
       "based_on" => %{},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -156,7 +156,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(Note),
       "id" => Entity.generate_id(),
       "data" => %{"body" => body, "author_id" => author_id},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -205,7 +205,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(Item),
       "id" => id,
       "deltas" => %{"stock" => amount},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -216,7 +216,7 @@ defmodule HologramFeatureTests.MutationsTest do
       "id" => id,
       "data" => %{"pinned" => true},
       "based_on" => %{},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 

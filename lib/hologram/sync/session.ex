@@ -892,7 +892,7 @@ defmodule Hologram.Sync.Session do
   end
 
   # Whether the gap deletes a grant held by the given user. Grants are only ever created and
-  # deleted, never patched, so a deleted one is all that takes one away. Asked of the log about the
+  # deleted, never updated, so a deleted one is all that takes one away. Asked of the log about the
   # gap's grant deletes alone, without reading their payloads back, so it costs what those few
   # effects cost whatever the size of the gap. A delete records the row as decoded from its columns,
   # so a grant names its user in the one spelling an id decodes to, which
@@ -900,7 +900,7 @@ defmodule Hologram.Sync.Session do
   defp grant_lost?(_gap, nil), do: false
 
   defp grant_lost?(gap, actor_user_id) do
-    seqs = for %{op: :del_entity, seq: seq, type: RoleGrant} <- gap, do: seq
+    seqs = for %{op: :delete, seq: seq, type: RoleGrant} <- gap, do: seq
 
     Oplog.any_data_match?(seqs, %{"user_id" => Auth.canonical_id(actor_user_id)})
   end
@@ -2408,7 +2408,7 @@ defmodule Hologram.Sync.Session do
     own_seq = state.replica_id && Map.get(part.own_seqs, state.replica_id)
     overtaking_seq = state.replica_id && Map.get(part.overtaking_seqs, state.replica_id)
 
-    created = own_puts(part, state.replica_id)
+    created = own_creates(part, state.replica_id)
 
     placed = %{
       state
@@ -2498,9 +2498,9 @@ defmodule Hologram.Sync.Session do
 
   # The rows the client's own batches in the part created, which it files once each batch is
   # confirmed (see `Hologram.Sync.Pot.decide/3`). A stream serving no replica has none.
-  defp own_puts(_part, nil), do: %{}
+  defp own_creates(_part, nil), do: %{}
 
-  defp own_puts(part, replica_id), do: Map.get(part.own_puts, replica_id, %{})
+  defp own_creates(part, replica_id), do: Map.get(part.own_creates, replica_id, %{})
 
   # Read as they stand, rather than taken from what the session holds of them: a grant the client's
   # own write made meanwhile - a creator's, which the browser files the moment its write is

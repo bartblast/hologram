@@ -1692,7 +1692,7 @@ defmodule Hologram.Realtime.SSETest do
                "actor_user_id" => "i8",
                "identity_tag" => "1.tag",
                "log_id" => nil,
-               "protocol_version" => 3
+               "protocol_version" => 4
              }
     end
 

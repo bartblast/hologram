@@ -2169,9 +2169,9 @@ defmodule Hologram.Sync.LensTest do
         type: label(Module30)
       }
 
-      assert deltas(lens, [put | edge_deltas(:add_relationship, ["follows", "followers"])]) == [
+      assert deltas(lens, [put | edge_deltas(:put_relationship, ["follows", "followers"])]) == [
                %{put | data: %{followers: [@id_2], id: @id_1, likes: [@id_2]}}
-               | edge_deltas(:add_relationship, ["likes", "followers"])
+               | edge_deltas(:put_relationship, ["likes", "followers"])
              ]
     end
 
@@ -2186,9 +2186,9 @@ defmodule Hologram.Sync.LensTest do
         type: label(Module30)
       }
 
-      assert deltas(lens, [put | edge_deltas(:add_relationship, ["follows", "followers"])]) == [
+      assert deltas(lens, [put | edge_deltas(:put_relationship, ["follows", "followers"])]) == [
                %{put | data: %{followers: [@id_2], id: @id_1}}
-               | edge_deltas(:add_relationship, ["followers"])
+               | edge_deltas(:put_relationship, ["followers"])
              ]
     end
 
@@ -2202,7 +2202,7 @@ defmodule Hologram.Sync.LensTest do
 
       assert put.data.followers == [@id_2]
       assert [%{data: %{followers: []}}] = sent(lens, put, row)
-      assert deltas(lens, edge_deltas(:add_relationship, ["followers"])) == []
+      assert deltas(lens, edge_deltas(:put_relationship, ["followers"])) == []
     end
 
     test "the links among held rows go under the old names of their types and relationships" do
@@ -2212,10 +2212,10 @@ defmodule Hologram.Sync.LensTest do
           %{op: :rename_entity, from: @trip, to: Module30}
         ])
 
-      links = edge_deltas(:add_relationship, ["follows", "followers"])
+      links = edge_deltas(:put_relationship, ["follows", "followers"])
 
       old_links =
-        for link <- edge_deltas(:add_relationship, ["likes", "followers"]),
+        for link <- edge_deltas(:put_relationship, ["likes", "followers"]),
             do: %{link | type: label(@trip)}
 
       assert message(lens, {:sync_query, {:held, %{"MyApp.Old" => [@id_1]}, links}}) ==
@@ -2228,7 +2228,7 @@ defmodule Hologram.Sync.LensTest do
           %{op: :add_relationship, entity: Module30, name: :follows, type: [Module30], opts: []}
         ])
 
-      links = edge_deltas(:add_relationship, ["follows", "followers"])
+      links = edge_deltas(:put_relationship, ["follows", "followers"])
 
       assert message(lens, {:sync_query, {:held, %{}, links}}) == {:sync_query, {:held, %{}, []}}
     end
@@ -2246,7 +2246,7 @@ defmodule Hologram.Sync.LensTest do
         type: label(Module30)
       }
 
-      edges = edge_deltas(:del_relationship, ["follows", "followers"])
+      edges = edge_deltas(:unsync_relationship, ["follows", "followers"])
 
       assert deltas(lens, [put | edges]) == [%{put | data: %{body: "hi", id: @id_1}}]
     end

@@ -183,7 +183,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
   # A grant on the given row as an old tab sends it: under the type and role labels its model had,
   # and the id those labels derive.
-  defp old_grant(op, user_id, resource, role, stamp \\ System.os_time(:millisecond) * 1024) do
+  defp old_grant(op, user_id, resource, role, stamp \\ System.os_time(:microsecond)) do
     entity_type = Codec.encode_enum_value(@old_shared)
     role = Atom.to_string(role)
 
@@ -209,7 +209,7 @@ defmodule Hologram.Mutation.OldModelTest do
       |> Map.values()
       |> Enum.max()
 
-    max(System.os_time(:millisecond) * 1024, highest + 1)
+    max(System.os_time(:microsecond), highest + 1)
   end
 
   defp update_write(row, data, opts \\ []) do
@@ -242,6 +242,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(Task),
       "id" => task.id,
       "relationship" => "tags",
+      "stamp" => System.os_time(:microsecond),
       "target_id" => label.id
     }
 
@@ -316,7 +317,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(@old_note),
       "id" => id,
       "data" => %{"kind" => "ex", "title" => "old"},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     assert run(envelope([write]), server()) ==
@@ -334,7 +335,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(@old_job),
       "id" => id,
       "data" => %{},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     assert run(envelope([write]), server(user.id)) ==
@@ -450,6 +451,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "type" => inspect(@old_ticket),
         "id" => ticket.id,
         "relationship" => "tags",
+        "stamp" => stamp_above(ticket),
         "target_id" => tag.id,
         "same_call" => true
       }
@@ -686,7 +688,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(@old_gone),
       "id" => Entity.generate_id(),
       "data" => %{},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     raw = envelope([update_write(task, %{"stage" => "review"}), create])
@@ -707,7 +709,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(@old_gone),
       "id" => Entity.generate_id(),
       "data" => %{},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     raw =
@@ -730,7 +732,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "op" => "delete",
       "type" => inspect(@old_gone),
       "id" => Entity.generate_id(),
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     assert run(envelope([delete, update_write(task, %{"stage" => "review"})]), server()) ==
@@ -765,6 +767,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "type" => inspect(@old_ticket),
         "id" => ticket.id,
         "relationship" => "tags",
+        "stamp" => stamp_above(ticket),
         "target_id" => tag.id,
         "same_call" => true
       }
@@ -938,7 +941,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(Topic),
       "id" => id,
       "data" => %{"channel_id" => channel.id},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
@@ -1076,7 +1079,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(Topic),
       "id" => Entity.generate_id(),
       "data" => %{"channel_id" => "x-y"},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
@@ -1143,7 +1146,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(@old_note),
       "id" => id,
       "data" => data,
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -1312,7 +1315,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "id" => id,
       "data" => data,
       "based_on" => Keyword.get(opts, :based_on, %{}),
-      "stamp" => Keyword.get_lazy(opts, :stamp, fn -> System.os_time(:millisecond) * 1024 end)
+      "stamp" => Keyword.get_lazy(opts, :stamp, fn -> System.os_time(:microsecond) end)
     }
   end
 
@@ -1395,7 +1398,10 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert translated(writes) == {:rejected, 0, :unfillable}
 
-    set = %{channel_update(channel, %{"spare" => "set"}) | "stamp" => stamp_above(channel) + 1024}
+    set = %{
+      channel_update(channel, %{"spare" => "set"})
+      | "stamp" => stamp_above(channel) + 1_000
+    }
 
     assert {:ok, [created], _left_out} = translated(Enum.concat(writes, [set]))
     assert created["data"]["summary"] == "set"
@@ -1581,6 +1587,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "type" => inspect(Task),
         "id" => task.id,
         "relationship" => "tags",
+        "stamp" => System.os_time(:microsecond),
         "target_id" => label.id
       }
     end
@@ -1801,6 +1808,7 @@ defmodule Hologram.Mutation.OldModelTest do
             "type" => inspect(@old_note),
             "id" => note_id,
             "relationship" => "topics",
+            "stamp" => System.os_time(:microsecond),
             "target_id" => id
           }
         end
@@ -1927,6 +1935,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(@old_note),
       "id" => write["id"],
       "relationship" => "topics",
+      "stamp" => System.os_time(:microsecond),
       "target_id" => topic.id
     }
 
@@ -2952,7 +2961,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(Task),
       "id" => "x-y",
       "data" => %{"tags_id" => label.id},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
@@ -3070,7 +3079,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(Module21),
       "id" => Entity.generate_id(),
       "data" => %{"label" => "a"},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
@@ -3232,7 +3241,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(Task),
       "id" => Entity.generate_id(),
       "data" => data,
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 
@@ -3801,7 +3810,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
   test "refuses an old write for its clock at its place in the batch as sent" do
     task = create_task()
-    ahead = (System.os_time(:millisecond) + 1_000) * 1024
+    ahead = (System.os_time(:millisecond) + 1_000) * 1000
     batch = envelope([update_write(task, %{"stage" => "review"}, stamp: ahead)])
 
     assert run(batch, server(), clock_allowance_ms: -30_000) == rejected(0, :clock)
@@ -4021,7 +4030,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "role" => "member",
         "user_id" => user.id
       },
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
 
     # Answered by a node running the model the batch was built against: the grant is held already.
@@ -5638,11 +5647,12 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stop = create_stop(%{city: "Oslo"})
     visit = create_visit(%{stop_id: stop.id, title: "Old"})
-    minute = 60 * 1000 * 1024
+    minute = 60 * 1_000_000
     edited = stamp_above(visit) - minute
     write = &visit_update(visit, %{"city" => &1}, based_on: %{"city" => &2}, stamp: edited)
 
-    # As the migration leaves them: the city has the time it had, the added to-one has none.
+    # As the migration leaves them: the city has the time it had, the added to-one the visit's created_at.
+    set_created_at(Visit, visit.id, DateTime.from_unix!(edited - 2 * minute, :microsecond))
     set_revisions(Visit, visit.id, %{"title" => edited - minute})
     set_revisions(Stop, stop.id, %{"city" => edited + div(minute, 2)})
 

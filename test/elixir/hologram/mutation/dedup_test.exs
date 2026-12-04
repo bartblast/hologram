@@ -25,9 +25,7 @@ defmodule Hologram.Mutation.DedupTest do
 
   @context %{
     otp_app: "hologram",
-    env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    env: "test"
   }
 
   @confirmed %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
@@ -108,7 +106,7 @@ defmodule Hologram.Mutation.DedupTest do
       "type" => inspect(Module8),
       "id" => "not-an-entity-id",
       "data" => %{"title" => "x"},
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => System.os_time(:microsecond)
     }
   end
 

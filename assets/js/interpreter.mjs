@@ -13,8 +13,6 @@ import StringOrder from "./string_order.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
-import uniqWith from "lodash/uniqWith.js";
-
 // Sentinel returned by the rescue/catch clause evaluators when no clause matched.
 // A unique value (not false/null) so that a clause body returning a falsy Elixir
 // term (nil/false) is never mistaken for "no clause matched".
@@ -423,7 +421,7 @@ export default class Interpreter {
     );
 
     if (unique) {
-      items = uniqWith(items, Interpreter.isStrictlyEqual);
+      items = Utils.uniqWith(items, Interpreter.isStrictlyEqual);
     }
 
     return Elixir_Enum["into/2"](Type.list(items), collectable);
@@ -448,7 +446,7 @@ export default class Interpreter {
     );
 
     if (unique) {
-      items = uniqWith(items, Interpreter.isStrictlyEqual);
+      items = Utils.uniqWith(items, Interpreter.isStrictlyEqual);
     }
 
     return Elixir_Enum["into/2"](Type.list(items), collectable);

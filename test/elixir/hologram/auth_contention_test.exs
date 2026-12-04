@@ -309,15 +309,15 @@ defmodule Hologram.AuthContentionTest do
   defp signed(key), do: key
 
   # A stamp above every revision the row holds - the applier refuses a stamp that is not above the
-  # revisions its write was based on, and a row written this millisecond can already carry one above
-  # the raw wall clock.
+  # revisions its write was based on, and the wall clock may not have moved since the row was
+  # written.
   defp stamp_above(row) do
     highest_revision =
       row.__meta__.revisions
       |> Map.values()
       |> Enum.max()
 
-    max(System.os_time(:millisecond) * 1024, highest_revision + 1)
+    max(System.os_time(:microsecond), highest_revision + 1)
   end
 
   # A batch applied on a session of its own under the given user, as a request applies it.

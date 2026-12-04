@@ -14,6 +14,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
+  alias Hologram.DB.Oplog
   alias Hologram.DB.Schema
   alias Hologram.DB.SortKey
   alias Hologram.Entity.Model
@@ -32,17 +33,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-07-20 12:30:00.000000Z]
+    hologram_version: "0.5.0"
   }
 
   @marker %{
     otp_app: "hologram",
     env: "test",
     managed_by: "reconciliation",
-    hologram_version: "0.5.0",
-    system_schema_version: 1,
-    last_reconciled_at: ~U[2026-07-20 12:30:00.000000Z]
+    system_schema_version: 1
   }
 
   @module2_table ~s("hologram_data"."test_fixtures_entity_module2")
@@ -525,13 +523,59 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["database"],
+               ["database_incarnation"],
                ["migration"],
                ["model"],
                ["mutation"],
                ["oplog"],
-               ["schema_object"],
-               ["server_run"]
+               ["schema_object"]
              ]
+    end
+
+    test "gives the incarnation's table its id as the only column" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'database_incarnation' AND a.attnum > 0
+      ORDER BY a.attname
+      """
+
+      assert {:ok, %{rows: [["id", "uuid", true]]}} = Connection.query(statement)
+    end
+
+    test "keeps the incarnation's table at one row" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               Connection.query(
+                 ~s|INSERT INTO "hologram_system"."database_incarnation" DEFAULT VALUES|
+               )
+
+      assert postgres.code == :unique_violation
+      assert postgres.constraint == "database_incarnation_$uidx"
+    end
+
+    test "keeps the marker table at one row" do
+      drop_hologram_schemas()
+      assert ensure_managed!(@context) == :claimed
+
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               Connection.query(
+                 ~s(INSERT INTO "hologram_system"."database" SELECT * FROM "hologram_system"."database")
+               )
+
+      assert postgres.code == :unique_violation
+      assert postgres.constraint == "database_$uidx"
     end
 
     test "names this copy of the database in a view a restore fills again" do
@@ -548,6 +592,80 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       """
 
       assert {:ok, %{rows: [[true]]}} = Connection.query(statement)
+    end
+
+    # The serials start over, so a cursor from the dropped database would read as a place in the new
+    # log.
+    test "gives a database dropped and claimed again another log id" do
+      log_id = Oplog.log_id()
+
+      drop_hologram_schemas()
+      assert ensure_managed!(@context) == :claimed
+
+      claimed_log_id = Oplog.log_id()
+
+      assert claimed_log_id =~ ~r/\A[0-9a-f]{32}\z/
+      refute claimed_log_id == log_id
+    end
+
+    test "gives the marker table the columns the guard and the local database rebuilds need" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'database' AND a.attnum > 0
+      ORDER BY a.attname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["env", "text", true],
+               ["local_database_rebuild_enabled", "boolean", true],
+               ["local_database_rebuild_seq", "integer", true],
+               ["managed_by", ~s(hologram_system."database_managed_by_$enum"), true],
+               ["otp_app", "text", true],
+               ["system_schema_version", "integer", true]
+             ]
+    end
+
+    test "gives the marker's managed_by type the two ways a database is managed" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT e.enumlabel
+      FROM pg_catalog.pg_enum e
+      JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'hologram_system' AND t.typname = 'database_managed_by_$enum'
+      ORDER BY e.enumsortorder
+      """
+
+      assert {:ok, %{rows: [["migrations"], ["reconciliation"]]}} = Connection.query(statement)
+    end
+
+    test "refuses a marker managed by anything else" do
+      drop_hologram_schemas()
+      assert ensure_managed!(@context) == :claimed
+
+      marker = read_marker()
+
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               Connection.query(
+                 ~s(UPDATE "hologram_system"."database" SET "managed_by" = 'migration')
+               )
+
+      assert postgres.code == :invalid_text_representation
+      assert read_marker() == marker
     end
 
     test "gives the oplog the indexes reading it forward and by time need" do
@@ -707,8 +825,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       insert = """
       INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
-      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
-             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
+      VALUES ('create', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
+             ('delete', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
       """
 
       {:ok, _result} = Connection.query(insert)
@@ -734,9 +852,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                otp_app: "hologram",
                env: "test",
                managed_by: "reconciliation",
-               hologram_version: "0.5.0",
-               system_schema_version: 1,
-               last_reconciled_at: ~U[2026-07-20 12:30:00.000000Z]
+               system_schema_version: 1
              }
 
       assert registry() == MapSet.new()
@@ -1003,30 +1119,21 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert result.status == :claimed
       assert Introspection.schema() == expected_schema(context)
       assert {:table, "", "test_fixtures_entity_module1"} in registry()
-      assert read_marker().last_reconciled_at == @context.timestamp
+      assert read_marker().managed_by == "reconciliation"
     end
 
-    test "refreshes the marker and leaves its layout version as it was" do
+    test "leaves the marker as it was" do
       reconcile(reconcile_context([Module1]))
       set_system_schema_version(0)
 
       context =
         [Module1]
         |> reconcile_context()
-        |> Map.merge(%{
-          hologram_version: "0.6.0",
-          timestamp: ~U[2026-07-21 08:00:00.000000Z],
-          system_upgrades: []
-        })
+        |> Map.put(:system_upgrades, [])
 
       reconcile(context)
 
-      assert read_marker() == %{
-               @marker
-               | hologram_version: "0.6.0",
-                 system_schema_version: 0,
-                 last_reconciled_at: ~U[2026-07-21 08:00:00.000000Z]
-             }
+      assert read_marker() == %{@marker | system_schema_version: 0}
     end
 
     test "upgrades the system tables of a database at an older layout, step by step" do
@@ -2962,13 +3069,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     test "replaces the previous marker row" do
       write_marker(@marker)
-      write_marker(%{@marker | env: "dev", last_reconciled_at: ~U[2026-07-20 13:00:00.000000Z]})
+      write_marker(%{@marker | env: "dev"})
 
-      assert read_marker() == %{
-               @marker
-               | env: "dev",
-                 last_reconciled_at: ~U[2026-07-20 13:00:00.000000Z]
-             }
+      assert read_marker() == %{@marker | env: "dev"}
     end
   end
 end

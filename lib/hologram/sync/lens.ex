@@ -1103,7 +1103,7 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp translate_data(%{op: op, data: data} = delta, wire)
-       when op in [:add_relationship, :del_relationship] do
+       when op in [:put_relationship, :unsync_relationship] do
     case Map.get(wire.edges, data.relationship, data.relationship) do
       @new -> []
       old -> [%{delta | data: %{data | relationship: old}}]

@@ -2,44 +2,28 @@ alias Hologram.Benchmarks.Fixtures.Page1
 alias Hologram.Benchmarks.Fixtures.UnusedModule
 alias Hologram.Commons.FileUtils
 alias Hologram.Commons.PLT
-alias Hologram.Compiler
 alias Hologram.Compiler.Cache
+alias Hologram.Compiler.Esbuild
 alias Hologram.Compiler.Tracer
 alias Hologram.Reflection
 
 benchmark_tmp_dir = Path.join([Reflection.tmp_dir(), "benchmarks", "mix", "compile.hologram"])
 
-lib_assets_dir = Path.join(Reflection.root_dir(), "assets")
-lib_package_json_path = Path.join(lib_assets_dir, "package.json")
-
-assets_dir = Path.join(benchmark_tmp_dir, "assets")
-package_json_path = Path.join(assets_dir, "package.json")
 build_dir = Path.join(benchmark_tmp_dir, "build")
 static_dir = Path.join(benchmark_tmp_dir, "static")
 tmp_dir = Path.join(benchmark_tmp_dir, "tmp")
 
-# The file maybe_install_js_deps/2 keeps in the build dir to tell whether the deps are installed.
-package_json_digest_path = Path.join(build_dir, "package_json_digest.bin")
-
+# The esbuild binary is installed once, outside every scenario: no scenario measures its download.
 opts = [
-  assets_dir: assets_dir,
   build_dir: build_dir,
-  esbuild_bin_path: Path.join([assets_dir, "node_modules", ".bin", "esbuild"]),
+  esbuild_bin_path: Esbuild.install!(Reflection.esbuild_dir()),
   force?: true,
-  js_dir: Path.join(lib_assets_dir, "js"),
+  js_dir: Path.join([Reflection.root_dir(), "assets", "js"]),
   static_dir: static_dir,
   tmp_dir: tmp_dir
 ]
 
-# The deps are installed once, outside every scenario: no scenario measures the install -
-# Hologram.Compiler.maybe_install_js_deps/2 has a benchmark of its own.
 FileUtils.recreate_dir(benchmark_tmp_dir)
-File.mkdir!(assets_dir)
-File.mkdir!(build_dir)
-File.cp!(lib_package_json_path, package_json_path)
-Compiler.maybe_install_js_deps(assets_dir, build_dir)
-
-package_json_digest = File.read!(package_json_digest_path)
 
 # A build lib dir with one manifest, which the two scenarios with Hologram off read: an edit is faked
 # by rewriting the manifest, which the real build's manifests must not be.
@@ -78,7 +62,7 @@ System.put_env("HOLOGRAM_START", "1")
 
 # The seven states a compile is run in.
 #
-# Cold: nothing on disk but the deps and nothing kept in the VM, as the first build of a project.
+# Cold: nothing on disk but the esbuild binary and nothing kept in the VM, as the first build of a project.
 # The task keeps its call graph, its IR and the state of every bundle between compiles in one VM,
 # so emptying the build dir is not enough - the cache is reset too.
 #
@@ -113,9 +97,6 @@ Benchee.run(
          FileUtils.recreate_dir(build_dir)
          FileUtils.recreate_dir(static_dir)
          FileUtils.recreate_dir(tmp_dir)
-
-         # Put back, since the build dir it lives in was just emptied: the deps are in place.
-         File.write!(package_json_digest_path, package_json_digest)
 
          Cache.reset()
 

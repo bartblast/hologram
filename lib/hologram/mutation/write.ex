@@ -2,12 +2,12 @@ defmodule Hologram.Mutation.Write do
   @moduledoc false
 
   # One write of a batch, as the server holds it once the envelope has been parsed: the op, the
-  # entity type module, the id of the row it acts on, and what the op carries - values keyed by
-  # field and decoded to the terms the model declares, the amounts to move counters by, the
-  # revisions the writer saw, and the stamp its writer authored - or, for an edge, the relationship
-  # and the row at the other end. A cancel of a job carries nothing more than the row. An edge also
-  # says whether it came from the same call as the write before it: one update/1 sends its values
-  # and each of its edges as writes of their own.
+  # entity type module, the id of the row it acts on, the stamp its writer authored, and what the op
+  # carries - values keyed by field and decoded to the terms the model declares, the amounts to move
+  # counters by and the revisions the writer saw - or, for an edge, the relationship and the row at
+  # the other end. A cancel of a job carries nothing more than the row, not even a stamp. An edge
+  # also says whether it came from the same call as the write before it: one update/1 sends its
+  # values and each of its edges as writes of their own.
   #
   # The create of a row made for an older build's update says which reference of which row it was made
   # for, and the fields the batch sent, each with its stamp. The applier sets it from the rewriting,
@@ -135,6 +135,8 @@ defmodule Hologram.Mutation.Write do
     struct!(write.entity_type, id: write.id, __meta__: %Metadata{claim: :client})
   end
 
+  # An edge's stamp stays off the metadata: the executor reads it as the revision of the row's
+  # columns and as its updated_at, and an edge changes neither.
   def to_entity(write) do
     metadata = %Metadata{claim: :client, relationship_ops: Map.new([edge_op(write)])}
 

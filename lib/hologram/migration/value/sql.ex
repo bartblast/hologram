@@ -10,6 +10,7 @@ defmodule Hologram.Migration.Value.SQL do
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCompiler
+  alias Hologram.DB.Revisions
   alias Hologram.DB.WordSQL
   alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Resolver
@@ -30,9 +31,9 @@ defmodule Hologram.Migration.Value.SQL do
   @fixed_columns ["created_at", "id", "server_created_at", "server_created_seq"]
 
   @typedoc """
-  When what a value is made from last changed: the SQL of the revision of each field it reads, NULL
-  for a field with none, and `:migration` when it also reads what has no revision to tell. A constant
-  has none.
+  When what a value is made from last changed: the SQL of the revision of each field it reads, which is
+  NULL only for `most_common` over no rows, and `:migration` when it also reads what has no revision to
+  tell. A constant has none.
   """
   @type times :: list(String.t() | :migration)
 
@@ -157,18 +158,29 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   @doc """
+  Returns the SQL of the revision the given column of the row under the given quoted alias gets from the
+  given times, the newest of them, or NULL where the one it has stays. An update's own newer revision
+  stays. So does created_at, which a column no update set has, where no field read was set by one either.
+  """
+  @spec filled_revision_sql(String.t(), String.t(), list(String.t())) :: String.t()
+  def filled_revision_sql(row, column, [_time | _times] = times) do
+    listed = ~s|(#{row}."$revisions"->>#{revision_key(column)})::int8|
+
+    "NULLIF(#{newest_sql([listed | times])}, #{revision_sql(row, column)})"
+  end
+
+  @doc """
   Returns what a statement setting the given column of the row under the given quoted alias adds to its
-  `SET` to store the newest of the given times as the column's revision. A column with a newer revision
-  keeps it, and nothing is stored where no field read has one. Returns an empty string when there are no
-  times.
+  `SET` to store the column's revision, see `filled_revision_sql/3`. Returns an empty string when there
+  are no times.
   """
   @spec set_revision_sql(String.t(), String.t(), list(String.t())) :: String.t()
   def set_revision_sql(_row, _column, []), do: ""
 
   def set_revision_sql(row, column, times) do
-    newest = newest_sql([revision_sql(row, column) | times])
+    revision = revision_object(column, filled_revision_sql(row, column, times))
 
-    ~s/, "$revisions" = #{row}."$revisions" || jsonb_strip_nulls(#{revision_object(column, newest)})/
+    ~s/, "$revisions" = #{row}."$revisions" || jsonb_strip_nulls(#{revision})/
   end
 
   @doc """
@@ -179,36 +191,26 @@ defmodule Hologram.Migration.Value.SQL do
 
   A row is stored as a normal create stores it: both pairs of timestamps hold the given moment,
   both sequence numbers hold one serial of the row's own. A field made from others has the newest of
-  its given times as its revision, or none when no field it's made from has one. Every other field,
-  given or not, has the given stamp. The companions are left NULL.
+  its given times as its revision, or the source row's created_at when nothing it's made from gives one.
+  No other field, given or not, has a revision listed, so it has the row's created_at. The companions
+  are left NULL.
   """
   @spec insert_statement(
           String.t(),
           %{atom => any},
           {list({String.t(), String.t()}), String.t(), list},
           String.t(),
-          %{
-            stamp: pos_integer,
-            times: {%{String.t() => times}, String.t()},
-            written_at: DateTime.t()
-          }
+          %{times: {%{String.t() => times}, String.t()}, written_at: DateTime.t()}
         ) :: {String.t(), list}
   def insert_statement(source_table, entry, {values, joins, params}, relation, written) do
-    %{stamp: stamp, times: {times, time_joins}, written_at: written_at} = written
+    %{times: {times, time_joins}, written_at: written_at} = written
     value_sqls = Map.new(values)
     written_at_slot = "$#{length(params) + 1}::timestamptz"
 
     copied =
       for {name, [_time | _rest] = column_times} <- Enum.sort(times), do: {name, column_times}
 
-    revisions =
-      for %{source: {kind, _name}, name: name} <- entry.columns,
-          kind in [:attribute, :relationship],
-          not List.keymember?(copied, name, 0),
-          into: %{},
-          do: {name, stamp}
-
-    revisions_sql = inserted_revisions_sql("$#{length(params) + 2}::jsonb", copied, stamp)
+    revisions_sql = inserted_revisions_sql(copied, DateTime.to_unix(written_at, :microsecond))
 
     inserted =
       for column <- entry.columns,
@@ -228,7 +230,7 @@ defmodule Hologram.Migration.Value.SQL do
         ~s|JOIN "$new" ON "$new"."source_id" = "$r0"."id"| <>
         Enum.map_join([joins, time_joins], &if(&1 == "", do: "", else: " #{&1}"))
 
-    {statement, Enum.concat(params, [written_at, revisions])}
+    {statement, Enum.concat(params, [written_at])}
   end
 
   @doc """
@@ -460,11 +462,11 @@ defmodule Hologram.Migration.Value.SQL do
 
   defp inserted_sql(column, value_sqls, _written_at, _revisions), do: value_sqls[column.name]
 
-  # A key is left out where no field the value is made from has a revision. Each is an object of its own,
+  # One equal to the stamp is left out, as an unlisted field has it anyway. Each is an object of its own,
   # as PostgreSQL takes no more than 50 pairs in one call.
-  defp inserted_revisions_sql(slot, [], _stamp), do: slot
+  defp inserted_revisions_sql([], _stamp), do: "'{}'::jsonb"
 
-  defp inserted_revisions_sql(slot, copied, stamp) do
+  defp inserted_revisions_sql(copied, stamp) do
     objects =
       Enum.map_join(copied, " || ", fn {name, times} ->
         newest =
@@ -472,10 +474,12 @@ defmodule Hologram.Migration.Value.SQL do
           |> Enum.map(&if(&1 == :migration, do: "#{stamp}::int8", else: &1))
           |> newest_sql()
 
-        revision_object(name, newest)
+        revision = ~s|COALESCE(#{newest}, #{Revisions.created_sql(~s("$r0".))})|
+
+        revision_object(name, "NULLIF(#{revision}, #{stamp}::int8)")
       end)
 
-    "#{slot} || jsonb_strip_nulls(#{objects})"
+    "jsonb_strip_nulls(#{objects})"
   end
 
   defp join_on(query, name) do
@@ -604,7 +608,11 @@ defmodule Hologram.Migration.Value.SQL do
 
   defp revision_object(column, sql), do: "jsonb_build_object(#{revision_key(column)}, #{sql})"
 
-  defp revision_sql(row, column), do: ~s|(#{row}."$revisions"->>#{revision_key(column)})::int8|
+  defp revision_sql(row, column) do
+    column
+    |> revision_key()
+    |> Revisions.stored_sql("#{row}.")
+  end
 
   defp row_alias(%{depth: depth}), do: Mapper.quote_identifier("$r#{depth}")
 

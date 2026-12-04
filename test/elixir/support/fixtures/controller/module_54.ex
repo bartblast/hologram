@@ -1,19 +1,23 @@
+# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module54 do
-  use Hologram.Page
+  use Hologram.Component
 
-  # Sets a user id the server refuses, which is what the tests check.
-  @dialyzer {:nowarn_function, init: 3}
+  middleware :record_params
 
-  route "/hologram-test-fixtures-controller-module54"
-
-  layout Hologram.Test.Fixtures.LayoutFixture
-
-  @impl Page
-  def init(_params, component, server) do
-    {component, %{server | user_id: false}}
+  def record_params(server, _opts) do
+    put_stash(server, :middleware_params, server.params)
   end
 
-  @impl Page
+  @impl Component
+  def command(:my_command_a, _params, server) do
+    put_action(server, :my_action_a, middleware_params: get_stash(server, :middleware_params))
+  end
+
+  def command(:my_command_b, params, server) do
+    put_action(server, :my_action_b, params: params, server_params: server.params)
+  end
+
+  @impl Component
   def template do
     ~HOLO""
   end

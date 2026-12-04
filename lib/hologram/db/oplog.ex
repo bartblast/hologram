@@ -37,7 +37,7 @@ defmodule Hologram.DB.Oplog do
     "mutation_ref"
   ]
 
-  @data_ops [:del_entity, :patch_entity, :put_entity]
+  @data_ops [:create, :delete, :update]
 
   # PostgreSQL binds at most 65,535 parameters per statement, and each row takes one per column -
   # so a write appending more effects than that allows, like the delete of a row with thousands of
@@ -47,7 +47,7 @@ defmodule Hologram.DB.Oplog do
   # The columns every read of effects ends with, after the seq, op, type, id and data.
   @event_tail ~s|"tx", "model_hash", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
 
-  @relationship_ops [:add_relationship, :del_relationship]
+  @relationship_ops [:add_relationship, :delete_relationship]
 
   @type log_entry :: %{inserted_at: DateTime.t(), seq: pos_integer, tx: non_neg_integer}
 
@@ -76,11 +76,11 @@ defmodule Hologram.DB.Oplog do
   model ahead of the writes.
 
   An effect names its `:op`, the `:entity_type` and `:entity_id` it happened to, and what the op
-  carries: `:data` for `:put_entity` (every attribute), `:patch_entity` (the changed ones) and
-  `:del_entity` (every attribute the row held when it was removed), `:relationship` and
-  `:target_id` for the relationship ops.
+  carries: `:data` for `:create` (every attribute), `:update` (the changed ones) and `:delete`
+  (every attribute the row held when it was removed), `:relationship` and `:target_id` for the
+  relationship ops.
 
-  A put says what a row became and a delete says what it was, so a row that is gone stays
+  A create says what a row became and a delete says what it was, so a row that is gone stays
   readable for as long as the log keeps its entry.
 
   An effect of a create or an update carries the `:revisions` it set - the stamp per column, keyed
@@ -90,7 +90,7 @@ defmodule Hologram.DB.Oplog do
   the row's number names its entry in the log. An edge or a delete has no row number to match and
   takes a serial here.
 
-  A `:patch_entity` may carry `:old`, the value each to-one reference it changed held before it,
+  An `:update` may carry `:old`, the value each to-one reference it changed held before it,
   keyed by field - what points a reader at the rows the move took the row away from. An effect
   without it, which is every other op and an update changing no reference, stores none.
 
@@ -166,23 +166,23 @@ defmodule Hologram.DB.Oplog do
   def serial_lock_key, do: @serial_lock_key
 
   @doc """
-  Puts the row the server's run is read from back, after a crash or a failover emptied it. A row
-  already there is left alone.
+  Puts the row naming the database's incarnation back, after a crash or a failover emptied its
+  table. The row put back names a new incarnation. A row already there is left alone.
 
-  Naming the key makes PostgreSQL refuse the insert while the key is missing, as it is during a
+  Naming the index makes PostgreSQL refuse the insert while the index is missing, as it is during a
   restore. A row added then would collide with the restored one and leave the table with two, so
-  this returns `:no_key` and adds nothing.
+  this returns `:no_index` and adds nothing.
   """
-  @spec ensure_server_run() :: :ok | :no_key
-  def ensure_server_run do
+  @spec ensure_database_incarnation() :: :ok | :no_index
+  def ensure_database_incarnation do
     statement = """
-    INSERT INTO "#{Mapper.system_schema()}"."server_run" DEFAULT VALUES
-    ON CONFLICT ("only_row") DO NOTHING
+    INSERT INTO "#{Mapper.system_schema()}"."database_incarnation" DEFAULT VALUES
+    ON CONFLICT ((true)) DO NOTHING
     """
 
     case Connection.query(statement) do
       {:ok, _result} -> :ok
-      {:error, %Postgrex.Error{postgres: %{code: :invalid_column_reference}}} -> :no_key
+      {:error, %Postgrex.Error{postgres: %{code: :invalid_column_reference}}} -> :no_index
       # Raised as it came, so the dispatcher can retry it on its next round.
       {:error, error} -> raise error
     end
@@ -253,12 +253,13 @@ defmodule Hologram.DB.Oplog do
   Postgres drops a save's lock after its commit is visible, so once a save is gone from this list a
   new read sees what it wrote.
 
-  The run names one life of the server: the log id (see `log_id/0`), whose part a row in an
-  unlogged table gives, which PostgreSQL empties after a crash and leaves empty on a promoted
-  standby, and the time the server started, which a clean restart moves (see `run_log_id/1`). Each
-  statement reads it itself, since one statement can't span a crash: two reads naming one run
-  happened in one life of the server. Nil means the row is gone, or the two reads were in
-  different runs.
+  The run names one life of the server: the log id (see `log_id/0`) and the time the server started,
+  which a clean restart moves (see `run_log_id/1`). Part of the log id is the database's
+  incarnation, a row in an unlogged table, which PostgreSQL empties after a crash and leaves empty
+  on a promoted standby. A loss Hologram finds itself starts a new incarnation too (see
+  `rotate_log_id/1`). Each statement reads the run itself, since one statement can't span a crash:
+  two reads naming one run happened in one life of the server. Nil means the incarnation's row is
+  gone, or the two reads were in different runs.
   """
   @spec serials_in_flight() :: {non_neg_integer, MapSet.t(String.t()), String.t() | nil}
   def serials_in_flight do
@@ -286,17 +287,17 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Returns the id this log goes by, as 32 hex digits, or nil for a database with no marker or no
-  server run (see `serials_in_flight/0`). A place is a place in the log only beside the id it was
-  taken under.
+  Returns the id this log goes by, as 32 hex digits, or nil while the table naming the database's
+  incarnation is empty (see `ensure_database_incarnation/0`). A place is a place in the log only
+  beside the id it was taken under.
 
   The id changes whenever the server may have lost commits a client was sent: a crash and a
-  promoted standby name a new run, a restored dump a new copy of the database (see
-  `populate_database_copy/0`), a reload of the log in place a new file for it, and a database
-  dropped and claimed again, which starts its serials over, a new marker. A clean restart loses
-  nothing, and keeps it. A client holds rows sent above the place it claims, so only a new id
-  reaches every one that holds a lost commit, offline ones included (see `rotate_log_id/1` for a
-  loss found otherwise).
+  promoted standby start a new incarnation of the database, a restored dump is a new copy of it (see
+  `populate_database_copy/0`), a reload of the log in place gives it a new file, and a database
+  dropped and claimed again, which starts its serials over, has a new incarnation and is a new copy.
+  A clean restart loses nothing, and keeps it. A client holds rows sent above the place it claims,
+  so only a new id reaches every one that holds a lost commit, offline ones included (see
+  `rotate_log_id/1` for a loss found otherwise).
 
   Anything else that rewrites the log's file loses nothing but changes the id too, so every client
   is sent everything again: `VACUUM FULL`, `CLUSTER`, `TRUNCATE`, a column change that rewrites the
@@ -316,14 +317,12 @@ defmodule Hologram.DB.Oplog do
   """
   @spec rotate_log_id(String.t()) :: :ok
   def rotate_log_id(log_id) do
-    schema = Mapper.system_schema()
-
-    # The marker's own column, not a read of the table it updates: every update evaluating a
+    # The updated row's own id, not a read of the table it updates: every update evaluating a
     # subquery over it sees the id before any of them, so each would rotate it.
     statement = """
-    UPDATE "#{schema}"."database"
-    SET "log_id" = gen_random_uuid()
-    WHERE #{log_id_expression(~s|"database"."log_id"|, ~s|(SELECT "run" FROM "#{schema}"."server_run")|)} = $1
+    UPDATE "#{Mapper.system_schema()}"."database_incarnation"
+    SET "id" = gen_random_uuid()
+    WHERE #{log_id_expression()} = $1
     """
 
     {:ok, _result} = Connection.query(statement, [log_id])
@@ -430,7 +429,7 @@ defmodule Hologram.DB.Oplog do
   **`data` is read for edges alone.** History is used as an index of ids: it says which rows
   moved, and the values come from reading those rows as they now stand. Leaving the payload behind
   is what keeps an effect here a FIXED size, so a count is an honest bound on what a gap costs to
-  hold - a wide entity's `put_entity` carries several times a narrow one's, and a reader that
+  hold - a wide entity's `create` carries several times a narrow one's, and a reader that
   fetched it could not tell from the count how much memory it had asked for. An edge's payload is
   the exception, since it names a second row that moved - the target, whose inverse of the
   relationship holds the edge too - and it is two short strings whatever the entity, so the size
@@ -444,7 +443,7 @@ defmodule Hologram.DB.Oplog do
   def read_after(seq, limit) do
     statement = """
     SELECT "seq", "op", "type", "entity_id",
-           CASE WHEN "op" IN ('add_relationship', 'del_relationship') THEN "data" END AS "data",
+           CASE WHEN "op" IN ('add_relationship', 'delete_relationship') THEN "data" END AS "data",
            #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" > $1
@@ -541,7 +540,7 @@ defmodule Hologram.DB.Oplog do
   the values are the whole point of asking.
 
   The order can't say whether a row stands now. An insert takes its serial before it waits for a
-  delete of the same id, so that delete can sit above the put that outlived it.
+  delete of the same id, so that delete can sit above the create that outlived it.
 
   Deliberately unlimited. It is read for a gap whose size has already been decided, over the same
   range - so it can answer no more rows than that gap holds, and a limit here would be a second
@@ -649,7 +648,7 @@ defmodule Hologram.DB.Oplog do
   defp old(_effect), do: nil
 
   # An op this build does not know stays the label it was written with, the same as an entity type
-  # it has never compiled. A newer peer writing a seventh op is a thing a rolling deploy produces,
+  # it has never compiled. A newer peer writing a sixth op is a thing a rolling deploy produces,
   # and raising here would take the dispatcher down mid-round - it restarts with no cursor and
   # resumes at the log's edge, so everything between would be skipped rather than retried.
   defp operation(label) do
@@ -799,21 +798,19 @@ defmodule Hologram.DB.Oplog do
   end
 
   # The copy of the database names a restored dump, into this cluster or another, which carries the
-  # marker and the run over and can land the log on the same file. The log's file names a reload
-  # in place, a data-only one into the truncated tables leaving the copy as it was.
-  defp log_id_expression(marker_id, run) do
+  # incarnation over and can land the log on the same file. The log's file names a reload in place,
+  # a data-only one into the truncated tables leaving the copy as it was. The incarnation is the id
+  # of the database_incarnation row the statement around it reads or updates.
+  defp log_id_expression do
     schema = Mapper.system_schema()
 
-    ~s|md5(replace(#{marker_id}::text, '-', '') \|\| '/' \|\| #{run}::text \|\| '/' \|\| | <>
+    ~s|md5("database_incarnation"."id"::text \|\| '/' \|\| | <>
       ~s|(SELECT "id" FROM "#{schema}"."database_copy")::text \|\| '/' \|\| | <>
       ~s|pg_catalog.pg_relation_filenode('"#{schema}"."oplog"'::pg_catalog.regclass)::text)|
   end
 
   defp log_id_sql do
-    schema = Mapper.system_schema()
-
-    ~s|(SELECT #{log_id_expression(~s|"database"."log_id"|, ~s|"server_run"."run"|)} | <>
-      ~s|FROM "#{schema}"."database" CROSS JOIN "#{schema}"."server_run")|
+    ~s|(SELECT #{log_id_expression()} FROM "#{Mapper.system_schema()}"."database_incarnation")|
   end
 
   # The log id and the start time as a number, since its text form follows each session's

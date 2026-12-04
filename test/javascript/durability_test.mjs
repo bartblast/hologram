@@ -1575,7 +1575,7 @@ describe("Durability", () => {
             {
               ...batchRecord(1),
               writes: [
-                {id: "t1", op: "add_fact", type: "MyApp.Task"},
+                {id: "j1", op: "cancel", type: "MyApp.Job"},
                 {id: "t1", op: "delete", stamp: 20, type: "MyApp.Task"},
               ],
             },
@@ -1732,7 +1732,7 @@ describe("Durability", () => {
 
       it("passes over a clock too far ahead", async () => {
         await seedOld(OLD_NAME, {
-          meta: {clock: (Date.now() + 3_600_000) * 1024},
+          meta: {clock: (Date.now() + 3_600_000) * 1000},
           records: [batchRecord(1)],
         });
 
@@ -2111,7 +2111,7 @@ describe("Durability", () => {
       });
 
       it("moves the clock past the database's and writes it down first", async () => {
-        const clock = (Date.now() + 60_000) * 1024;
+        const clock = (Date.now() + 60_000) * 1000;
 
         await seedClosed({meta: {clock}});
         await openAt(2_000);
@@ -2130,7 +2130,7 @@ describe("Durability", () => {
       });
 
       it("leaves the clock where the database's is too far ahead", async () => {
-        await seedClosed({meta: {clock: (Date.now() + 600_000) * 1024}});
+        await seedClosed({meta: {clock: (Date.now() + 600_000) * 1000}});
         await openAt(2_000);
 
         assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
@@ -2237,8 +2237,8 @@ describe("Durability", () => {
     describe("observeOldClock()", () => {
       const NOW = 1_756_100_000_000;
 
-      // The last stamp of the furthest millisecond the server takes.
-      const FURTHEST = (NOW + 300_000) * 1024 + 1023;
+      // The furthest stamp the server takes.
+      const FURTHEST = (NOW + 300_000) * 1000;
 
       beforeEach(() => {
         sinon.stub(Date, "now").returns(NOW);
@@ -2258,7 +2258,7 @@ describe("Durability", () => {
 
       it("never moves the clock back", () => {
         Clock.observe(FURTHEST);
-        Durability.observeOldClock(NOW * 1024);
+        Durability.observeOldClock(NOW * 1000);
 
         assert.equal(Clock.last(), FURTHEST);
       });
@@ -2266,7 +2266,7 @@ describe("Durability", () => {
 
     describe("observeOldClocks()", () => {
       it("moves the clock past every other database's", async () => {
-        const ahead = (Date.now() + 60_000) * 1024;
+        const ahead = (Date.now() + 60_000) * 1000;
 
         await seedOld(OLD_NAME, {meta: {clock: ahead + 1}});
         await seedOld(OTHER_NAME, {meta: {clock: ahead}});
@@ -2281,7 +2281,7 @@ describe("Durability", () => {
       // The server would refuse every write stamped above it.
       it("passes over a clock too far ahead, and takes the rest", async () => {
         await seedOld(OLD_NAME, {
-          meta: {clock: (Date.now() + 3_600_000) * 1024},
+          meta: {clock: (Date.now() + 3_600_000) * 1000},
         });
 
         await seedOld(OTHER_NAME, {meta: {clock: 5}});
@@ -5317,7 +5317,7 @@ describe("Durability", () => {
     // stamps inside one millisecond runs ahead of the wall clock, and a clock set back leaves
     // every earlier stamp above it.
     it("answers the stored counter and lifts the clock above it", async () => {
-      const stored = Date.now() * 1024 + 10_000_000;
+      const stored = Date.now() * 1000 + 10_000_000;
 
       await seedPreviousLoad({clock: stored});
       await Durability.open();

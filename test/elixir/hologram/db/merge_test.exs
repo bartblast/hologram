@@ -22,7 +22,7 @@ defmodule Hologram.DB.MergeTest do
       assert resolve(%{a: true}, %{a: 5}, 9, %{a: 9}) == {%{}, [:a]}
     end
 
-    test "reads a column the row holds no revision of as never set" do
+    test "reads a column neither side holds a revision of as revision 0" do
       assert resolve(%{a: true}, %{}, 1, %{}) == {%{a: true}, []}
     end
 

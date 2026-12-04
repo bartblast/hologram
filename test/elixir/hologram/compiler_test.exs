@@ -5,14 +5,13 @@ defmodule Hologram.CompilerTest do
   import Hologram.Compiler
 
   alias Hologram.Auth.RoleGrant
-  alias Hologram.Commons.CryptographicUtils
-  alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -133,8 +132,8 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Policy.Readers.Module28, as: ReadersParcel
   alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
-  alias Hologram.Test.Fixtures.Template.Renderer.Module131, as: SessionUserPage
   alias Hologram.Test.Fixtures.Template.Renderer.Module138, as: SessionUserComponent
+  alias Hologram.Test.Fixtures.Template.Renderer.Module205, as: SessionUserPage
 
   alias Hologram.Test.Fixtures.Compiler.Module1
   alias Hologram.Test.Fixtures.Compiler.Module11
@@ -180,8 +179,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module9
 
   @root_dir Reflection.root_dir()
-  @assets_dir Path.join(@root_dir, "assets")
-  @js_dir Path.join(@assets_dir, "js")
+  @js_dir Path.join([@root_dir, "assets", "js"])
   @erlang_js_dir Path.join(@js_dir, "erlang")
 
   @fixtures_compiler_dir Path.join(@fixtures_dir, "compiler")
@@ -248,13 +246,11 @@ defmodule Hologram.CompilerTest do
   # js dir of its own, and returns the inputs the bundle recorded. Each file written through
   # write_js_input/3 gets an mtime in the past, so that none counts as written during the bundling.
   defp bundle_js_inputs(test_subdir, entry_js) do
-    node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
 
     opts = [
-      esbuild_bin_path: esbuild_bin_path(node_modules_path),
+      esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
       js_dir: Path.join(test_tmp_dir, "hologram_js"),
-      node_modules_path: node_modules_path,
       static_dir: Path.join(test_tmp_dir, "static"),
       tmp_dir: Path.join(test_tmp_dir, "tmp")
     ]
@@ -274,12 +270,10 @@ defmodule Hologram.CompilerTest do
   # static dir. The tmp dir is relative to the working dir, so that an entry file in it takes the
   # same share of the command line esbuild is started with on every machine.
   defp bundling_opts(test_subdir) do
-    node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
     tmp_dir = Path.join(["tmp", "tests", "compiler", test_subdir])
 
     opts = [
-      esbuild_bin_path: esbuild_bin_path(node_modules_path),
-      node_modules_path: node_modules_path,
+      esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
       static_dir: Path.join(tmp_dir, "static"),
       tmp_dir: tmp_dir
     ]
@@ -523,38 +517,17 @@ defmodule Hologram.CompilerTest do
     Enum.reject(mfas, fn {module, _function, _arity} -> Reflection.js_imports?(module) end)
   end
 
-  # A copy of Hologram's JavaScript sources and package.json, so that a test can edit them.
+  # A copy of Hologram's JavaScript sources, so that a test can edit them.
   defp setup_bundle_inputs_test(test_subdir) do
     on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
 
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
-    assets_dir = Path.join(test_tmp_dir, "assets")
-    js_dir = Path.join(assets_dir, "js")
+    js_dir = Path.join(test_tmp_dir, "js")
 
     clean_dir(test_tmp_dir)
-    File.mkdir_p!(assets_dir)
     File.cp_r!(@js_dir, js_dir)
-    package_json_path = Path.join(assets_dir, "package.json")
 
-    @assets_dir
-    |> Path.join("package.json")
-    |> File.cp!(package_json_path)
-
-    [opts: [assets_dir: assets_dir, js_dir: js_dir]]
-  end
-
-  defp setup_js_deps_test(test_subdir) do
-    test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
-    assets_dir = Path.join(test_tmp_dir, "assets")
-
-    clean_dir(test_tmp_dir)
-    File.mkdir_p!(assets_dir)
-
-    lib_package_json_path = Path.join(@assets_dir, "package.json")
-    fixture_package_json_path = Path.join(assets_dir, "package.json")
-    File.cp!(lib_package_json_path, fixture_package_json_path)
-
-    [assets_dir: assets_dir]
+    [opts: [js_dir: js_dir]]
   end
 
   # A module info PLT holding Module1, Module2, Module3 and Hologram.JS, the module of the manually
@@ -1201,14 +1174,6 @@ defmodule Hologram.CompilerTest do
       assert build_bundle_inputs(opts).js_sources != bundle_inputs.js_sources
     end
 
-    test "changes when package.json changes", %{opts: opts} do
-      bundle_inputs = build_bundle_inputs(opts)
-      package_json_path = Path.join(opts[:assets_dir], "package.json")
-      File.write!(package_json_path, "\n", [:append])
-
-      assert build_bundle_inputs(opts).package_json_digest != bundle_inputs.package_json_digest
-    end
-
     test "is equal for two calls with nothing changed", %{opts: opts} do
       assert build_bundle_inputs(opts) == build_bundle_inputs(opts)
     end
@@ -1257,6 +1222,10 @@ defmodule Hologram.CompilerTest do
 
       Application.put_env(:hologram, :client_stacktraces, false)
       assert build_bundle_inputs(opts).client_stacktraces? == false
+    end
+
+    test "names the version of esbuild", %{opts: opts} do
+      assert build_bundle_inputs(opts).esbuild_version == Esbuild.version()
     end
   end
 
@@ -6027,12 +5996,10 @@ defmodule Hologram.CompilerTest do
 
   describe "bundle/2" do
     test "bundles each entry file" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
       tmp_dir = Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_2"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6191,8 +6158,8 @@ defmodule Hologram.CompilerTest do
     end
 
     # With these paths each entry file takes 76 of the command line's 8191 characters, and what the
-    # command line holds besides the entry files 311 and the path esbuild is installed at. So 100
-    # entry files fit for a path of up to 280 characters, and 150 never do.
+    # command line holds besides the entry files 300 and the path esbuild is installed at. So 100
+    # entry files fit for a path of up to 291 characters, and 150 never do.
     test "bundles the chunks that fit the bound of the command line in one esbuild process" do
       opts = bundling_opts("bundle_2_one_chunk_group")
 
@@ -6234,14 +6201,11 @@ defmodule Hologram.CompilerTest do
 
   describe "bundle/4" do
     test "valid entry file" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_valid_entry_file"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6295,14 +6259,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "no entry name" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_no_entry_name"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6324,14 +6285,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "string entry name" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_string_entry_name"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6356,14 +6314,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "string entry names keep the bundles of one bundle name apart" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_string_entry_names"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6397,14 +6352,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "the same entry file bundles to the same digest" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_same_digest"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6420,14 +6372,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "a bundle left in the output dir by an earlier run is not picked up" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_stale_output"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6450,14 +6399,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "invalid entry file" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_invalid_entry_file"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6478,14 +6424,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "raises when the generated bundle exceeds the specified :max_bundle_size (and does not copy the bundle to the static dir in such case) " do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_exceeds_max_size"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6512,14 +6455,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "does not apply :max_bundle_size to a chunk" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_chunk_max_size"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -6754,12 +6694,9 @@ defmodule Hologram.CompilerTest do
       test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "bundle_chunks_2_inputs"])
       clean_dir(test_tmp_dir)
 
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         js_dir: Path.join(test_tmp_dir, "hologram_js"),
-        node_modules_path: node_modules_path,
         static_dir: Path.join(test_tmp_dir, "static"),
         tmp_dir: Path.join(test_tmp_dir, "tmp")
       ]
@@ -7891,53 +7828,6 @@ defmodule Hologram.CompilerTest do
     } do
       assert encode_reachable_functions([], ir_plt, encode_plt, MapSet.new(), module_info_plt) ==
                :ok
-    end
-  end
-
-  describe "esbuild_bin_path/1" do
-    setup do
-      node_modules_path =
-        Path.join([@tmp_dir, "tests", "compiler", "esbuild_bin_path_1", "node_modules"])
-
-      clean_dir(node_modules_path)
-
-      [node_modules_path: node_modules_path]
-    end
-
-    test "the binary of the one installed Windows platform package", %{
-      node_modules_path: node_modules_path
-    } do
-      binary_path = Path.join([node_modules_path, "@esbuild", "win32-x64", "esbuild.exe"])
-      FileUtils.write_p!(binary_path, "")
-
-      assert esbuild_bin_path(node_modules_path) == binary_path
-    end
-
-    test "the launcher when no Windows platform package is installed", %{
-      node_modules_path: node_modules_path
-    } do
-      other_binary_path =
-        Path.join([node_modules_path, "@esbuild", "darwin-arm64", "bin", "esbuild"])
-
-      FileUtils.write_p!(other_binary_path, "")
-
-      launcher_path = Path.join([node_modules_path, ".bin", "esbuild"])
-
-      assert esbuild_bin_path(node_modules_path) == launcher_path
-    end
-
-    test "the launcher when several Windows platform packages are installed", %{
-      node_modules_path: node_modules_path
-    } do
-      ia32_binary_path = Path.join([node_modules_path, "@esbuild", "win32-ia32", "esbuild.exe"])
-      FileUtils.write_p!(ia32_binary_path, "")
-
-      x64_binary_path = Path.join([node_modules_path, "@esbuild", "win32-x64", "esbuild.exe"])
-      FileUtils.write_p!(x64_binary_path, "")
-
-      launcher_path = Path.join([node_modules_path, ".bin", "esbuild"])
-
-      assert esbuild_bin_path(node_modules_path) == launcher_path
     end
   end
 
@@ -9507,112 +9397,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "install_js_deps/1" do
-    setup do
-      setup_js_deps_test("install_js_deps_1")
-    end
-
-    @tag timeout: 300_000
-    test "installs deps in node_modules dir and creates package-lock.json file", %{
-      assets_dir: assets_dir
-    } do
-      install_js_deps(assets_dir)
-
-      node_modules_dir = Path.join(assets_dir, "node_modules")
-      assert File.exists?(node_modules_dir)
-
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      assert File.exists?(package_lock_json_path)
-    end
-
-    @tag timeout: 300_000
-    test "creates a file containing the digest of package.json in the node_modules dir", %{
-      assets_dir: assets_dir
-    } do
-      install_js_deps(assets_dir)
-
-      expected_digest =
-        assets_dir
-        |> Path.join("package.json")
-        |> File.read!()
-        |> CryptographicUtils.digest(:sha256, :binary)
-
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
-
-      assert File.read!(package_json_digest_path) == expected_digest
-    end
-
-    @tag timeout: 300_000
-    test "installs the deps an existing package-lock.json file names", %{assets_dir: assets_dir} do
-      lib_package_lock_json_path = Path.join(@assets_dir, "package-lock.json")
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      File.cp!(lib_package_lock_json_path, package_lock_json_path)
-
-      install_js_deps(assets_dir)
-
-      esbuild_package_json_path =
-        Path.join([assets_dir, "node_modules", "esbuild", "package.json"])
-
-      assert File.exists?(esbuild_package_json_path)
-    end
-
-    test "leaves an existing package-lock.json file as it was", %{assets_dir: assets_dir} do
-      package_json_path = Path.join(assets_dir, "package.json")
-      File.write!(package_json_path, ~s({"name":"fixture","version":"1.0.0"}))
-
-      # A plain npm install rewrites it, since its root version doesn't match package.json.
-      package_lock_json =
-        ~s({"name":"fixture","version":"0.9.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.9.0"}}})
-
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      File.write!(package_lock_json_path, package_lock_json)
-
-      install_js_deps(assets_dir)
-
-      assert File.read!(package_lock_json_path) == package_lock_json
-    end
-
-    test "removes the record of the last install when npm install command fails", %{
-      assets_dir: assets_dir
-    } do
-      link_lib_js_deps(assets_dir)
-
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
-
-      assets_dir
-      |> Path.join("package.json")
-      |> File.rm!()
-
-      assert_raise RuntimeError, "npm install command failed", fn ->
-        install_js_deps(assets_dir)
-      end
-
-      refute File.exists?(package_json_digest_path)
-    end
-
-    test "raises RuntimeError if npm install command fails", %{assets_dir: assets_dir} do
-      fixture_package_json_path = Path.join(assets_dir, "package.json")
-      File.rm!(fixture_package_json_path)
-
-      assert_raise RuntimeError, "npm install command failed", fn ->
-        install_js_deps(assets_dir)
-      end
-
-      node_modules_dir = Path.join(assets_dir, "node_modules")
-      refute File.exists?(node_modules_dir)
-
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      assert File.exists?(package_lock_json_path)
-
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
-
-      refute File.exists?(package_json_digest_path)
-    end
-  end
-
   describe "js_inputs_changed?/2" do
     test "recorded inputs that match the files now" do
       refute js_inputs_changed?(
@@ -10368,77 +10152,6 @@ defmodule Hologram.CompilerTest do
                diff,
                context.template_modules
              ) == []
-    end
-  end
-
-  describe "maybe_install_js_deps/1" do
-    setup do
-      [assets_dir: assets_dir] = setup_js_deps_test("maybe_install_js_deps_1")
-
-      # The record an install leaves, without one: the deps are the lib's.
-      link_lib_js_deps(assets_dir)
-
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
-
-      [assets_dir: assets_dir, package_json_digest_path: package_json_digest_path]
-    end
-
-    @tag timeout: 300_000
-    test "the record of the last install doesn't exist", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      File.rm!(package_json_digest_path)
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.exists?(package_json_digest_path)
-    end
-
-    @tag timeout: 300_000
-    test "node_modules dir doesn't exist", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      assets_dir
-      |> Path.join("node_modules")
-      |> File.rm_rf!()
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.exists?(package_json_digest_path)
-    end
-
-    @tag timeout: 300_000
-    test "package-lock.json file doesn't exist", %{assets_dir: assets_dir} do
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      File.rm!(package_lock_json_path)
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.exists?(package_lock_json_path)
-    end
-
-    @tag timeout: 300_000
-    test "package.json file changed", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      package_json_digest = File.read!(package_json_digest_path)
-
-      package_json_path = Path.join(assets_dir, "package.json")
-      File.write!(package_json_path, "{}")
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.read!(package_json_digest_path) != package_json_digest
-    end
-
-    test "install is not needed", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      package_json_digest_mtime = File.stat!(package_json_digest_path).mtime
-
-      assert maybe_install_js_deps(assets_dir) == nil
-      assert File.stat!(package_json_digest_path).mtime == package_json_digest_mtime
     end
   end
 
@@ -12509,6 +12222,17 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "validate_page_modules/2" do
+    # An error page's module info PLT entry. Nothing is asked from the page, so it needs no module.
+    defp error_page_entry(module, statuses) do
+      info = %{
+        route: nil,
+        error_statuses: statuses,
+        layout_module: Hologram.Test.Fixtures.LayoutFixture
+      }
+
+      {module, info}
+    end
+
     # The module info PLT entries of the given pages: the fixture PLT's for file fixtures, and the
     # given ones for pages defined in a test, which are compiled without debug info.
     defp page_module_info_plt(module_info_plt, file_pages, inline_entries) do
@@ -12543,7 +12267,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
           {InlinePageModuleFixture1,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       expected_msg =
@@ -12572,7 +12296,11 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
           {InlinePageModuleFixture2,
-           %{route: "/hologram-compilertest-inline-page-module-fixture-2", layout_module: nil}}
+           %{
+             route: "/hologram-compilertest-inline-page-module-fixture-2",
+             error_statuses: nil,
+             layout_module: nil
+           }}
         ])
 
       expected_msg =
@@ -12588,7 +12316,12 @@ defmodule Hologram.CompilerTest do
     } do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
-          {Module9, %{route: :admin, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+          {Module9,
+           %{
+             route: :admin,
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
         ])
 
       expected_msg =
@@ -12621,7 +12354,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [], [
           {InlinePageModuleFixture3,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       assert validate_page_modules([InlinePageModuleFixture3], plt) == :ok
@@ -12647,7 +12380,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [], [
           {InlinePageModuleFixture4,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       expected_msg =
@@ -12655,6 +12388,129 @@ defmodule Hologram.CompilerTest do
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_page_modules([InlinePageModuleFixture4], plt)
+      end
+    end
+
+    test "accepts an error page without a route" do
+      plt =
+        PLT.start(items: [error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [404])])
+
+      assert validate_page_modules([Hologram.Test.Fixtures.Compiler.ErrorPage1], plt) == :ok
+    end
+
+    test "accepts error pages that name different statuses, :any among them" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [401, 404]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, [403]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage3, :any)
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      assert validate_page_modules(page_modules, plt) == :ok
+    end
+
+    test "raises error if an error page doesn't have a layout specified" do
+      # Inline fixture used, because file fixture would raise error in compile.hologram Mix task tests.
+      defmodule InlinePageModuleFixture5 do
+        use Hologram.ErrorPage
+
+        status 404
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      plt =
+        PLT.start(
+          items: [
+            {InlinePageModuleFixture5, %{route: nil, error_statuses: [404], layout_module: nil}}
+          ]
+        )
+
+      expected_msg =
+        "page 'Hologram.CompilerTest.InlinePageModuleFixture5' doesn't have a layout module specified (use the layout/1 macro to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([InlinePageModuleFixture5], plt)
+      end
+    end
+
+    test "raises error if two error pages name the same status, the same one in any order" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [403, 404, 410]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, [404, 410])
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      expected_msg =
+        "error pages 'Hologram.Test.Fixtures.Compiler.ErrorPage1' and 'Hologram.Test.Fixtures.Compiler.ErrorPage2' name the same status: 404 (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules(page_modules, plt)
+      end
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        page_modules
+        |> Enum.reverse()
+        |> validate_page_modules(plt)
+      end
+    end
+
+    test "asks the page for statuses its entry does not hold" do
+      # Inline fixture used, because file fixture would raise error in compile.hologram Mix task tests.
+      defmodule InlinePageModuleFixture6 do
+        use Hologram.ErrorPage
+
+        status 404
+
+        layout Hologram.Test.Fixtures.LayoutFixture
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      error_page = Hologram.Test.Fixtures.Compiler.ErrorPage1
+
+      plt =
+        PLT.start(
+          items: [
+            error_page_entry(InlinePageModuleFixture6, nil),
+            error_page_entry(error_page, [404])
+          ]
+        )
+
+      assert validate_page_modules([InlinePageModuleFixture6], plt) == :ok
+
+      expected_msg =
+        "error pages 'Hologram.CompilerTest.InlinePageModuleFixture6' and 'Hologram.Test.Fixtures.Compiler.ErrorPage1' name the same status: 404 (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([InlinePageModuleFixture6, error_page], plt)
+      end
+    end
+
+    test "raises error if two error pages name :any" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, :any),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, :any)
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      expected_msg =
+        "error pages 'Hologram.Test.Fixtures.Compiler.ErrorPage1' and 'Hologram.Test.Fixtures.Compiler.ErrorPage2' name the same status: :any (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules(page_modules, plt)
       end
     end
   end

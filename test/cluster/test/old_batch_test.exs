@@ -127,7 +127,7 @@ defmodule HologramClusterTests.OldBatchTest do
     %{address: stored_address(peer, address.id), trip: stored_trip(peer, trip.id)}
   end
 
-  defp stamp(age_ms \\ 0), do: (System.os_time(:millisecond) - age_ms) * 1024
+  defp stamp(age_ms \\ 0), do: System.os_time(:microsecond) - age_ms * 1000
 
   defp stored_address(peer, id), do: rpc(peer, EntityOperations, :get, [Address, id])
 

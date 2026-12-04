@@ -5,6 +5,7 @@ defmodule Hologram.Migration.Value.SQLTest do
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Revisions
   alias Hologram.Entity.Model
 
   @uuid "018f0000-0000-7000-8000-000000000000"
@@ -73,6 +74,8 @@ defmodule Hologram.Migration.Value.SQLTest do
 
     {sql, params}
   end
+
+  defp stored(row, column), do: Revisions.stored_sql("'#{column}'", "#{row}.")
 
   describe "render/4" do
     test "reads a column of the row" do
@@ -373,11 +376,19 @@ defmodule Hologram.Migration.Value.SQLTest do
     end
   end
 
+  describe "filled_revision_sql/3" do
+    test "gives the newest of the listed revision and the times, or NULL when it's the one there" do
+      assert filled_revision_sql(~s("$u"), "title", ["a", "b"]) ==
+               ~s/NULLIF(GREATEST(("$u"."$revisions"->>'title')::int8, a, b), / <>
+                 stored(~s("$u"), "title") <> ")"
+    end
+  end
+
   describe "insert_statement/5" do
     @relation ~s(pg_temp."$created")
 
     setup do
-      [written: %{stamp: 7, times: {%{}, ""}, written_at: ~U[2026-01-01 00:00:00.000000Z]}]
+      [written: %{times: {%{}, ""}, written_at: ~U[2026-01-01 00:00:00.000000Z]}]
     end
 
     test "writes each column of the row, leaving the ones not given and the companions out", %{
@@ -398,29 +409,18 @@ defmodule Hologram.Migration.Value.SQLTest do
                  ~s|"server_updated_at", "server_updated_seq", "updated_at", "$revisions") | <>
                  ~s|SELECT "$new"."id", $1::text, "$r0"."owner_id", $2::timestamptz, | <>
                  ~s|$2::timestamptz, "$new"."n", $2::timestamptz, "$new"."n", | <>
-                 ~s|$2::timestamptz, $3::jsonb | <>
+                 ~s|$2::timestamptz, '{}'::jsonb | <>
                  ~s|FROM "hologram_data"."my_app_trip" AS "$r0" | <>
                  ~s|JOIN "$new" ON "$new"."source_id" = "$r0"."id"|
     end
 
-    test "binds the moment and every field's revision after the values", %{written: written} do
+    test "binds the moment after the values", %{written: written} do
       rendered = {[{"street", "$1::text"}], "", ["a"]}
 
       {_statement, params} =
         insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
 
-      assert params == [
-               "a",
-               written.written_at,
-               %{
-                 "city" => 7,
-                 "owner_id" => 7,
-                 "rank" => 7,
-                 "state" => 7,
-                 "street" => 7,
-                 "trip_id" => 7
-               }
-             ]
+      assert params == ["a", written.written_at]
     end
 
     test "puts the joins the values read through at the end", %{written: written} do
@@ -442,7 +442,9 @@ defmodule Hologram.Migration.Value.SQLTest do
       assert String.ends_with?(statement, ~s|= "$r0"."id" LEFT JOIN x LEFT JOIN y|)
     end
 
-    test "gives each column with times the newest, and the others the stamp", %{written: written} do
+    test "lists the newest of its times for each column with some, and nothing for the others", %{
+      written: written
+    } do
       rendered =
         {[{"city", "$1::text"}, {"rank", "$2::int8"}, {"street", "$3::text"}], "",
          ["Rome", 2, "Main"]}
@@ -455,17 +457,16 @@ defmodule Hologram.Migration.Value.SQLTest do
           | times: {times, ""}
         })
 
-      assert statement =~
-               ~s/$4::timestamptz, $5::jsonb || jsonb_strip_nulls(jsonb_build_object('city', a) || / <>
-                 ~s/jsonb_build_object('rank', GREATEST(7::int8, b))) FROM/
+      created = Revisions.created_sql(~s("$r0".))
+      stamp = "#{DateTime.to_unix(written.written_at, :microsecond)}::int8"
 
-      assert params == [
-               "Rome",
-               2,
-               "Main",
-               written.written_at,
-               %{"owner_id" => 7, "state" => 7, "street" => 7, "trip_id" => 7}
-             ]
+      assert statement =~
+               "$4::timestamptz, jsonb_strip_nulls(" <>
+                 "jsonb_build_object('city', NULLIF(COALESCE(a, #{created}), #{stamp})) || " <>
+                 "jsonb_build_object('rank', " <>
+                 "NULLIF(COALESCE(GREATEST(#{stamp}, b), #{created}), #{stamp}))) FROM"
+
+      assert params == ["Rome", 2, "Main", written.written_at]
     end
   end
 
@@ -693,8 +694,8 @@ defmodule Hologram.Migration.Value.SQLTest do
              ) ==
                {%{
                   "city" => [],
-                  "owner_id" => [~s|("$r0"."$revisions"->>'owner_id')::int8|],
-                  "street" => [~s|("$r0"."$revisions"->>'title')::int8|]
+                  "owner_id" => [stored(~s("$r0"), "owner_id")],
+                  "street" => [stored(~s("$r0"), "title")]
                 }, ""}
     end
 
@@ -703,9 +704,9 @@ defmodule Hologram.Migration.Value.SQLTest do
       trip = ~s|FROM "hologram_data"."my_app_trip" AS "$r1" WHERE "$r1"."id" = "$r0"."parent_id"|
 
       assert created_times({:name, [:parent, :owner, :name], :string}) == [
-               ~s|("$r0"."$revisions"->>'parent_id')::int8|,
-               ~s|(SELECT ("$r1"."$revisions"->>'owner_id')::int8 #{trip})|,
-               ~s|(SELECT (SELECT ("$r2"."$revisions"->>'name')::int8 #{user}) #{trip})|
+               stored(~s("$r0"), "parent_id"),
+               "(SELECT #{stored(~s("$r1"), "owner_id")} #{trip})",
+               "(SELECT (SELECT #{stored(~s("$r2"), "name")} #{user}) #{trip})"
              ]
     end
 
@@ -724,7 +725,7 @@ defmodule Hologram.Migration.Value.SQLTest do
 
     test "gives the reference's and the migration's for a path to a field with no revision" do
       assert created_times({:name, [:parent, :updated_at], :datetime}) ==
-               [~s|("$r0"."$revisions"->>'parent_id')::int8|, :migration]
+               [stored(~s("$r0"), "parent_id"), :migration]
     end
 
     test "joins the newest of the rows pointing at the row once, also inside an expression" do
@@ -771,15 +772,15 @@ defmodule Hologram.Migration.Value.SQLTest do
                MyApp.Trip,
                mapping()
              ) == [
-               ~s|("$r0"."$revisions"->>'title')::int8|,
-               ~s|("$r0"."$revisions"->>'parent_id')::int8|
+               stored(~s("$r0"), "title"),
+               stored(~s("$r0"), "parent_id")
              ]
     end
   end
 
   describe "render_times/3" do
-    @parent_time ~s|("$r0"."$revisions"->>'parent_id')::int8|
-    @title_time ~s|("$r0"."$revisions"->>'title')::int8|
+    @parent_time Revisions.stored_sql("'parent_id'", ~s("$r0".))
+    @title_time Revisions.stored_sql("'title'", ~s("$r0".))
 
     defp times(term), do: render_times(%{term: term}, MyApp.Trip, mapping())
 
@@ -789,7 +790,7 @@ defmodule Hologram.Migration.Value.SQLTest do
 
     test "gives the revision of the reference read" do
       assert times({:name, [:owner_id], :uuid}) ==
-               {[~s|("$r0"."$revisions"->>'owner_id')::int8|], ""}
+               {[stored(~s("$r0"), "owner_id")], ""}
     end
 
     test "gives none for a constant" do
@@ -819,22 +820,23 @@ defmodule Hologram.Migration.Value.SQLTest do
       state = {:name, [:state], @state}
 
       assert times({:coalesce, [{:concat, [title, {:value, "a", :string}]}, title, state]}) ==
-               {[@title_time, ~s|("$r0"."$revisions"->>'state')::int8|], ""}
+               {[@title_time, stored(~s("$r0"), "state")], ""}
     end
 
     test "gives the times of an Elixir fn's arguments" do
       assert times({:function, MyApp.Migration, :fill, [:title, :owner_id, :id], :string}) ==
-               {[@title_time, ~s|("$r0"."$revisions"->>'owner_id')::int8|], ""}
+               {[@title_time, stored(~s("$r0"), "owner_id")], ""}
     end
 
     test "joins the newest of the rows pointing at the row" do
+      row = ~s("hologram_data"."my_app_trip")
       most_common = {:most_common, {:referencing, MyApp.Trip, :parent}, :title, :string, nil}
 
       assert times(most_common) ==
                {[~s|"$t0".t|],
                 ~s|LEFT JOIN (SELECT "parent_id" AS k, MAX(GREATEST(| <>
-                  ~s|("hologram_data"."my_app_trip"."$revisions"->>'parent_id')::int8, | <>
-                  ~s|("hologram_data"."my_app_trip"."$revisions"->>'title')::int8)) AS t | <>
+                  ~s|#{stored(row, "parent_id")}, | <>
+                  ~s|#{stored(row, "title")})) AS t | <>
                   ~s|FROM "hologram_data"."my_app_trip" WHERE "parent_id" IS NOT NULL | <>
                   ~s|GROUP BY "parent_id") AS "$t0" ON "$t0".k = "$r0"."id"|}
     end
@@ -867,11 +869,11 @@ defmodule Hologram.Migration.Value.SQLTest do
   end
 
   describe "set_revision_sql/3" do
-    test "stores the newest of the column's own revision and the times" do
+    test "stores the column's revision, leaving the one it has when that stays" do
       assert set_revision_sql(~s("$u"), "title", ["a", "b"]) ==
                ~s/, "$revisions" = "$u"."$revisions" || jsonb_strip_nulls(/ <>
-                 ~s/jsonb_build_object('title', / <>
-                 ~s/GREATEST(("$u"."$revisions"->>'title')::int8, a, b)))/
+                 "jsonb_build_object('title', " <>
+                 filled_revision_sql(~s("$u"), "title", ["a", "b"]) <> "))"
     end
 
     test "stores nothing when there are no times" do

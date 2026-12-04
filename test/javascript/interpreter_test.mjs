@@ -380,6 +380,30 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("removes duplicate results when the unique flag is set", async () => {
+      // for x <- [1, 2, 1], uniq: true, do: x
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: async (_context) =>
+          Type.list([Type.integer(1), Type.integer(2), Type.integer(1)]),
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator],
+        Type.list(),
+        true,
+        async (context) => context.vars.x,
+        context,
+      );
+
+      const expected = Type.list([Type.integer(1), Type.integer(2)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   describe("asyncComprehensionReduce()", () => {

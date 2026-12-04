@@ -365,7 +365,7 @@ defmodule Hologram.Sync.SessionTest do
   defp assert_told_from_edge(edge_seq, final_seq) do
     routed = create("routed")
 
-    [live_effect(:put_entity, Module2, routed.id, %{"a" => true, "c" => "routed"})]
+    [live_effect(:create, Module2, routed.id, %{"a" => true, "c" => "routed"})]
     |> Enum.map(&Map.merge(&1, %{inserted_at: @logged_at, seq: final_seq, tx: @logged_tx}))
     |> Live.route(at_seq(edge_seq), nil, final_seq)
 
@@ -509,7 +509,7 @@ defmodule Hologram.Sync.SessionTest do
 
     test "names the rebuild it was started with in the places it hands over" do
       renamed = create("renamed")
-      gap = [logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301)]
+      gap = [logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301)]
 
       start_session!(gap: gap, rebuild_seq: 4)
 
@@ -524,8 +524,8 @@ defmodule Hologram.Sync.SessionTest do
       renamed = create("renamed twice")
 
       gap = [
-        logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed once"}, 301),
-        logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed twice"}, 302)
+        logged(:update, Module2, renamed.id, %{"c" => "renamed once"}, 301),
+        logged(:update, Module2, renamed.id, %{"c" => "renamed twice"}, 302)
       ]
 
       start_session!(gap: gap)
@@ -558,7 +558,7 @@ defmodule Hologram.Sync.SessionTest do
 
       start_session!(
         actor_user_id: user.id,
-        gap: [logged(:put_entity, RoleGrant, grant["id"], grant, 301)]
+        gap: [logged(:create, RoleGrant, grant["id"], grant, 301)]
       )
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :put_entity}], _seq, _final_seq}
@@ -574,7 +574,7 @@ defmodule Hologram.Sync.SessionTest do
       data = %{"a" => true, "b" => nil, "c" => "deleted while away", "id" => gone.id}
 
       start_session!(
-        gap: [logged(:del_entity, Module2, gone.id, data, 301)],
+        gap: [logged(:delete, Module2, gone.id, data, 301)],
         read_ids: held_ids(%{Module2 => [gone.id]})
       )
 
@@ -597,7 +597,7 @@ defmodule Hologram.Sync.SessionTest do
 
       start_session!(
         actor_user_id: user.id,
-        gap: [logged(:del_entity, RoleGrant, grant["id"], grant, 301)],
+        gap: [logged(:delete, RoleGrant, grant["id"], grant, 301)],
         read_ids: held_ids(%{PolicyModule1 => [hidden.id]})
       )
 
@@ -648,9 +648,9 @@ defmodule Hologram.Sync.SessionTest do
       second = create("second")
 
       gap = [
-        logged(:patch_entity, Module2, first.id, %{"c" => "first"}, 301),
-        logged(:patch_entity, Module2, second.id, %{"c" => "second"}, 302),
-        logged(:patch_entity, Module2, first.id, %{"c" => "first"}, 303)
+        logged(:update, Module2, first.id, %{"c" => "first"}, 301),
+        logged(:update, Module2, second.id, %{"c" => "second"}, 302),
+        logged(:update, Module2, first.id, %{"c" => "first"}, 303)
       ]
 
       start_session!(gap: gap)
@@ -675,8 +675,8 @@ defmodule Hologram.Sync.SessionTest do
       renamed = create("renamed")
 
       gap = [
-        logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301),
-        logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 302)
+        logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301),
+        logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 302)
       ]
 
       start_session!(gap: gap, edge: 300)
@@ -692,7 +692,7 @@ defmodule Hologram.Sync.SessionTest do
       moved = create("moved while away")
 
       gap = [
-        logged(:patch_entity, Module2, moved.id, %{"c" => "moved"}, 301, ref(@replica_id, 9))
+        logged(:update, Module2, moved.id, %{"c" => "moved"}, 301, ref(@replica_id, 9))
       ]
 
       start_session!(applied_seq: 3, gap: gap, replica_id: @replica_id)
@@ -709,7 +709,7 @@ defmodule Hologram.Sync.SessionTest do
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
-      gap = [logged(:patch_entity, Module2, moved.id, %{"c" => "moved"}, 301)]
+      gap = [logged(:update, Module2, moved.id, %{"c" => "moved"}, 301)]
 
       start_session!(applied_seq: :unread, gap: gap, replica_id: @replica_id)
 
@@ -722,7 +722,7 @@ defmodule Hologram.Sync.SessionTest do
       moved = create("moved while away")
       overtake(moved, 250, 7)
 
-      gap = [logged(:patch_entity, Module2, moved.id, %{"c" => "moved"}, 301)]
+      gap = [logged(:update, Module2, moved.id, %{"c" => "moved"}, 301)]
 
       start_session!(applied_seq: 3, edge: 200, gap: gap, replica_id: @replica_id)
 
@@ -737,8 +737,8 @@ defmodule Hologram.Sync.SessionTest do
       moved = create("moved while away")
 
       gap = [
-        logged(:patch_entity, Module2, moved.id, %{"c" => "x"}, 301, ref(@replica_id, 4)),
-        logged(:patch_entity, Module2, moved.id, %{"c" => "y"}, 302, ref(@replica_id, 5))
+        logged(:update, Module2, moved.id, %{"c" => "x"}, 301, ref(@replica_id, 4)),
+        logged(:update, Module2, moved.id, %{"c" => "y"}, 302, ref(@replica_id, 5))
       ]
 
       overtake(moved, 302, 5)
@@ -756,7 +756,7 @@ defmodule Hologram.Sync.SessionTest do
 
       gap = [
         logged(
-          :put_entity,
+          :create,
           PolicyModule1,
           hidden.id,
           %{"public" => false},
@@ -847,7 +847,7 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive :reading, 1_000
       DB.update!(Module2, task.id, c: "after")
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})], 1)
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})], 1)
       send(session, :routed)
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
@@ -866,12 +866,12 @@ defmodule Hologram.Sync.SessionTest do
     test "passes over a batch routed during the catch-up that committed wholly below the edge" do
       row = create("before")
 
-      batch = [logged(:patch_entity, Module2, row.id, %{"c" => "before"}, 101)]
+      batch = [logged(:update, Module2, row.id, %{"c" => "before"}, 101)]
       part = Live.part_now(batch, nil, Edges.index(), QueryCache.synced_types(), at_seq(100), 100)
 
       DB.update!(Module2, row.id, c: "after")
 
-      gap = [logged(:patch_entity, Module2, row.id, %{"c" => "after"}, 151)]
+      gap = [logged(:update, Module2, row.id, %{"c" => "after"}, 151)]
 
       session =
         start_session!(
@@ -903,8 +903,8 @@ defmodule Hologram.Sync.SessionTest do
       row = create("before")
 
       batch = [
-        logged(:patch_entity, Module2, row.id, %{"c" => "before"}, 191),
-        logged(:patch_entity, Module2, row.id, %{"c" => "before"}, 201)
+        logged(:update, Module2, row.id, %{"c" => "before"}, 191),
+        logged(:update, Module2, row.id, %{"c" => "before"}, 201)
       ]
 
       part = Live.part_now(batch, nil, Edges.index(), QueryCache.synced_types(), at_seq(190), 190)
@@ -912,8 +912,8 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(Module2, row.id, c: "after")
 
       gap = [
-        logged(:patch_entity, Module2, row.id, %{"c" => "after"}, 195),
-        logged(:patch_entity, Module2, row.id, %{"c" => "before"}, 201)
+        logged(:update, Module2, row.id, %{"c" => "after"}, 195),
+        logged(:update, Module2, row.id, %{"c" => "before"}, 201)
       ]
 
       session =
@@ -943,7 +943,7 @@ defmodule Hologram.Sync.SessionTest do
     test "tells a batch routed during the catch-up read from the edge" do
       row = create("after")
 
-      batch = [logged(:patch_entity, Module2, row.id, %{"c" => "after"}, 201)]
+      batch = [logged(:update, Module2, row.id, %{"c" => "after"}, 201)]
       part = Live.part_now(batch, nil, Edges.index(), QueryCache.synced_types(), at_seq(200), 200)
 
       start_session!(
@@ -1027,7 +1027,7 @@ defmodule Hologram.Sync.SessionTest do
         "user_id" => user.id
       }
 
-      effects = [logged(:put_entity, RoleGrant, grant["id"], grant, 301)]
+      effects = [logged(:create, RoleGrant, grant["id"], grant, 301)]
       synced_types = QueryCache.synced_types()
       part = Live.part_now(effects, user.id, Edges.index(), synced_types, at_seq(301), 301)
 
@@ -1172,7 +1172,7 @@ defmodule Hologram.Sync.SessionTest do
       child: child,
       parent: parent
     } do
-      gap = [logged(:patch_entity, PolicyModule1, parent.id, %{"public" => false}, 301)]
+      gap = [logged(:update, PolicyModule1, parent.id, %{"public" => false}, 301)]
 
       start_session!(applied_seq: 3, gap: gap, replica_id: @replica_id)
 
@@ -1227,7 +1227,7 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive :reading
       DB.update!(PolicyModule1, parent.id, public: false)
-      route([live_effect(:patch_entity, PolicyModule1, parent.id, %{"public" => false})], 1)
+      route([live_effect(:update, PolicyModule1, parent.id, %{"public" => false})], 1)
       send(session, :routed)
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
@@ -1271,7 +1271,7 @@ defmodule Hologram.Sync.SessionTest do
         read_part.(effects, actor_user_id, edges, synced_types, place, above)
       end
 
-      gap = [logged(:patch_entity, PolicyModule1, parent.id, %{"public" => false}, 301)]
+      gap = [logged(:update, PolicyModule1, parent.id, %{"public" => false}, 301)]
 
       session = start_session!(gap: gap, read_part: read_part_after_move)
 
@@ -1279,7 +1279,7 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(PolicyModule5, child.id, parent_id: other_parent.id)
 
       moved = %{
-        live_effect(:patch_entity, PolicyModule5, child.id, %{"parent_id" => other_parent.id})
+        live_effect(:update, PolicyModule5, child.id, %{"parent_id" => other_parent.id})
         | old: %{"parent_id" => parent.id}
       }
 
@@ -1302,8 +1302,8 @@ defmodule Hologram.Sync.SessionTest do
       put_sync_limits(rows_per_frame: 1)
 
       gap = [
-        logged(:patch_entity, PolicyModule1, parent.id, %{"public" => false}, 301),
-        logged(:patch_entity, PolicyModule1, parent.id, %{"public" => false}, 302)
+        logged(:update, PolicyModule1, parent.id, %{"public" => false}, 301),
+        logged(:update, PolicyModule1, parent.id, %{"public" => false}, 302)
       ]
 
       start_session!(gap: gap)
@@ -1322,7 +1322,7 @@ defmodule Hologram.Sync.SessionTest do
     test "tells nothing of a row its user never could read whose rename is in the gap", %{
       parent: parent
     } do
-      gap = [logged(:patch_entity, PolicyModule1, parent.id, %{"priority" => 5}, 301)]
+      gap = [logged(:update, PolicyModule1, parent.id, %{"priority" => 5}, 301)]
 
       start_session!(gap: gap)
 
@@ -1333,7 +1333,7 @@ defmodule Hologram.Sync.SessionTest do
       created = DB.create!(PolicyModule1.new())
       data = %{"id" => created.id, "public" => false}
 
-      start_session!(gap: [logged(:put_entity, PolicyModule1, created.id, data, 301)])
+      start_session!(gap: [logged(:create, PolicyModule1, created.id, data, 301)])
 
       frames = await_frames()
 
@@ -1369,8 +1369,8 @@ defmodule Hologram.Sync.SessionTest do
       own_ref = ref(@replica_id, 4)
 
       gap = [
-        logged(:patch_entity, Module2, id, %{"c" => "created"}, 301),
-        logged(:put_entity, Module2, id, %{"a" => true, "c" => "created"}, 302, own_ref)
+        logged(:update, Module2, id, %{"c" => "created"}, 301),
+        logged(:create, Module2, id, %{"a" => true, "c" => "created"}, 302, own_ref)
       ]
 
       {deltas, held_ids} = come_back(gap, Module2)
@@ -1388,8 +1388,8 @@ defmodule Hologram.Sync.SessionTest do
       own_ref = ref(@replica_id, 4)
 
       gap = [
-        logged(:patch_entity, LazyModule, id, %{"name" => "shoes"}, 301),
-        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
+        logged(:update, LazyModule, id, %{"name" => "shoes"}, 301),
+        logged(:create, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
       ]
 
       {deltas, held_ids} = come_back(gap, LazyModule)
@@ -1407,8 +1407,8 @@ defmodule Hologram.Sync.SessionTest do
       own_ref = ref(@replica_id, 4)
 
       gap = [
-        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 301),
-        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
+        logged(:create, LazyModule, id, %{"name" => "shoes"}, 301),
+        logged(:create, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
       ]
 
       {deltas, held_ids} = come_back(gap, LazyModule)
@@ -1442,14 +1442,14 @@ defmodule Hologram.Sync.SessionTest do
     defp logged_grant_delete(grant) do
       statement = """
       INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_hash", "authority")
-      VALUES ('del_entity', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
+      VALUES ('delete', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
       RETURNING "seq"
       """
 
       {:ok, %Postgrex.Result{rows: [[seq]]}} =
         Connection.query(statement, [Codec.encode(grant["id"], :id), grant])
 
-      logged(:del_entity, RoleGrant, grant["id"], grant, seq)
+      logged(:delete, RoleGrant, grant["id"], grant, seq)
     end
 
     defp type_grant(user) do
@@ -1477,8 +1477,8 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(
         actor_user_id: user.id,
         gap: [
-          logged(:put_entity, RoleGrant, grant["id"], grant, 301),
-          logged(:put_entity, RoleGrant, grant["id"], grant, 302)
+          logged(:create, RoleGrant, grant["id"], grant, 301),
+          logged(:create, RoleGrant, grant["id"], grant, 302)
         ]
       )
 
@@ -1569,8 +1569,8 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(
         actor_user_id: user.id,
         gap: [
-          logged(:put_entity, RoleGrant, elem(first_hidden, 0), elem(first_hidden, 1), 301),
-          logged(:put_entity, RoleGrant, elem(second_hidden, 0), elem(second_hidden, 1), 302)
+          logged(:create, RoleGrant, elem(first_hidden, 0), elem(first_hidden, 1), 301),
+          logged(:create, RoleGrant, elem(second_hidden, 0), elem(second_hidden, 1), 302)
         ]
       )
 
@@ -1645,14 +1645,14 @@ defmodule Hologram.Sync.SessionTest do
         actor_user_id: user.id,
         gap: [
           logged(
-            :put_entity,
+            :create,
             RoleGrant,
             other_grant.id,
             grant_data.(other_grant.id, other.id),
             301
           ),
           logged(
-            :del_entity,
+            :delete,
             RoleGrant,
             made_meanwhile,
             grant_data.(made_meanwhile, user.id),
@@ -1741,8 +1741,8 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(
         actor_user_id: user.id,
         gap: [
-          logged(:put_entity, RoleGrant, grant["id"], grant, 301),
-          logged(:patch_entity, PolicyModule1, hidden.id, %{"priority" => 4}, 302)
+          logged(:create, RoleGrant, grant["id"], grant, 301),
+          logged(:update, PolicyModule1, hidden.id, %{"priority" => 4}, 302)
         ]
       )
 
@@ -1806,7 +1806,7 @@ defmodule Hologram.Sync.SessionTest do
         |> PolicyModule1.new()
         |> DB.create!()
 
-      start_session!(gap: [pair_effect(:del_relationship, parent, removed, 301)])
+      start_session!(gap: [pair_effect(:delete_relationship, parent, removed, 301)])
 
       deltas = await_fill()
 
@@ -1967,7 +1967,7 @@ defmodule Hologram.Sync.SessionTest do
     test "names the log the edge is in on every frame a returning client is sent" do
       renamed = create("renamed")
       log_id = "0123456789abcdef0123456789abcdef"
-      gap = [logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301)]
+      gap = [logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301)]
 
       start_session!(
         gap: gap,
@@ -2245,7 +2245,7 @@ defmodule Hologram.Sync.SessionTest do
     test "sends a returning client none of the gap's rows" do
       renamed = create("renamed")
 
-      assert_cut(gap: [logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301)])
+      assert_cut(gap: [logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301)])
 
       refute_told()
     end
@@ -2265,8 +2265,8 @@ defmodule Hologram.Sync.SessionTest do
       # The gap's check, then one with each chunk's read.
       assert_cut(
         gap: [
-          logged(:patch_entity, Module2, first.id, %{"c" => "first"}, 301),
-          logged(:patch_entity, Module2, second.id, %{"c" => "second"}, 302)
+          logged(:update, Module2, first.id, %{"c" => "first"}, 301),
+          logged(:update, Module2, second.id, %{"c" => "second"}, 302)
         ],
         read_log_id: log_ids([@log_id, @log_id, @other_log_id])
       )
@@ -2329,7 +2329,7 @@ defmodule Hologram.Sync.SessionTest do
         "user_id" => user.id
       }
 
-      effects = [logged(:put_entity, RoleGrant, grant["id"], grant, 301)]
+      effects = [logged(:create, RoleGrant, grant["id"], grant, 301)]
       synced_types = QueryCache.synced_types()
       part = Live.part_now(effects, user.id, Edges.index(), synced_types, at_seq(301), 301)
 
@@ -2363,7 +2363,7 @@ defmodule Hologram.Sync.SessionTest do
       # The held ids of each type are read before the chunk, and the type's rows after its check.
       assert_cut(
         actor_user_id: user.id,
-        gap: [logged(:put_entity, RoleGrant, grant["id"], grant, 301)],
+        gap: [logged(:create, RoleGrant, grant["id"], grant, 301)],
         read_fill: fn entity_type, actor_user_id, replica_id, synced_types ->
           Agent.update(log_id, fn _log_id -> @other_log_id end)
 
@@ -2418,7 +2418,7 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_cut(
         actor_user_id: user.id,
-        gap: [logged(:put_entity, RoleGrant, hidden_grant.id, data, 301)],
+        gap: [logged(:create, RoleGrant, hidden_grant.id, data, 301)],
         read_ids: read_ids,
         read_log_id: fn -> Agent.get(log_id, & &1) end
       )
@@ -3078,7 +3078,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       task = create("created")
-      route([live_effect(:put_entity, Module2, task.id, %{"a" => true, "c" => "created"})])
+      route([live_effect(:create, Module2, task.id, %{"a" => true, "c" => "created"})])
 
       assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :put_entity}], nil,
                       _final_seq}
@@ -3096,7 +3096,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(Module2, task.id, c: "after")
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "whatever the log said"})])
+      route([live_effect(:update, Module2, task.id, %{"c" => "whatever the log said"})])
 
       assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :patch_entity}], nil,
                       _final_seq}
@@ -3117,7 +3117,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(PolicyModule1, gated.id, public: false)
-      route([live_effect(:patch_entity, PolicyModule1, gated.id, %{"public" => false})])
+      route([live_effect(:update, PolicyModule1, gated.id, %{"public" => false})])
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :unsync_entity}], nil, _final_seq}
       assert id == gated.id
@@ -3134,7 +3134,7 @@ defmodule Hologram.Sync.SessionTest do
         |> PolicyModule1.new()
         |> DB.create!()
 
-      route([live_effect(:put_entity, PolicyModule1, hidden.id, %{"public" => false})])
+      route([live_effect(:create, PolicyModule1, hidden.id, %{"public" => false})])
 
       # The frame says only how far the numbers are final.
       assert_receive {:sync_deltas, _cursor, [], nil, _final_seq}
@@ -3155,7 +3155,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route([
         live_effect(
-          :put_entity,
+          :create,
           PolicyModule1,
           hidden.id,
           %{"public" => false},
@@ -3180,7 +3180,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route([
         live_effect(
-          :put_entity,
+          :create,
           PolicyModule1,
           hidden.id,
           %{"public" => false},
@@ -3208,7 +3208,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route([
         live_effect(
-          :put_entity,
+          :create,
           PolicyModule1,
           hidden.id,
           %{"public" => false},
@@ -3229,7 +3229,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(Module2, task.id, c: "after")
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})], 199)
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})], 199)
       await_live(session)
 
       refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
@@ -3245,7 +3245,7 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(Module2, task.id, c: "after")
 
       effect =
-        live_effect(:patch_entity, Module2, task.id, %{"c" => "after"}, ref(@replica_id, 7))
+        live_effect(:update, Module2, task.id, %{"c" => "after"}, ref(@replica_id, 7))
 
       route([effect])
 
@@ -3262,7 +3262,7 @@ defmodule Hologram.Sync.SessionTest do
       flush_messages()
 
       DB.update!(Module2, task.id, c: "after")
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})], 300)
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})], 300)
 
       assert_receive {:sync_deltas, cursor, _deltas, _applied_seq, _final_seq}
       assert cursor == cursor_at(300)
@@ -3525,7 +3525,7 @@ defmodule Hologram.Sync.SessionTest do
       overtake(task, batch_seq + 1, 8)
 
       effect =
-        live_effect(:patch_entity, Module2, task.id, %{"c" => "after"}, ref(@replica_id, 7))
+        live_effect(:update, Module2, task.id, %{"c" => "after"}, ref(@replica_id, 7))
 
       route([effect], batch_seq)
 
@@ -3538,7 +3538,7 @@ defmodule Hologram.Sync.SessionTest do
 
       # Batch 8 overtakes the next batch too, and the session still holds 7, so it goes out whole.
       overtake(task, batch_seq + 2, 8)
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})], batch_seq + 1)
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})], batch_seq + 1)
 
       assert_receive {:sync_deltas, _cursor, [%{id: ^id, op: :put_entity}], 8, _final_seq}
     end
@@ -3554,7 +3554,7 @@ defmodule Hologram.Sync.SessionTest do
       batch_seq = Oplog.last_serial() + 1
       overtake(task, batch_seq + 1, 8)
 
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})], batch_seq)
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})], batch_seq)
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :put_entity}], 8, _final_seq}
       assert id == task.id
@@ -3572,7 +3572,7 @@ defmodule Hologram.Sync.SessionTest do
       batch_seq = Oplog.last_serial() + 1
       overtake(task, batch_seq + 1, 8)
 
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})], batch_seq)
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})], batch_seq)
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :patch_entity}], 9, _final_seq}
       assert id == task.id
@@ -3588,7 +3588,7 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(Module2, task.id, c: "after")
 
       route([
-        live_effect(:patch_entity, Module2, task.id, %{"c" => "after"}, ref(@other_replica, 9))
+        live_effect(:update, Module2, task.id, %{"c" => "after"}, ref(@other_replica, 9))
       ])
 
       assert_receive {:sync_deltas, _cursor, _deltas, 5, _final_seq}, 1_000
@@ -3596,7 +3596,7 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(Module2, task.id, c: "again")
 
       route([
-        live_effect(:patch_entity, Module2, task.id, %{"c" => "again"}, ref(@replica_id, 2))
+        live_effect(:update, Module2, task.id, %{"c" => "again"}, ref(@replica_id, 2))
       ])
 
       assert_receive {:sync_deltas, _cursor, _deltas, 5, _final_seq}, 1_000
@@ -3610,7 +3610,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(Module2, task.id, c: "after")
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})], 201)
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})], 201)
 
       assert_receive {:sync_deltas, _cursor, [%{id: id}], _applied_seq, _final_seq}
       assert id == task.id
@@ -3632,8 +3632,8 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(PolicyModule1, gated.id, public: false)
 
       created
-      |> Enum.map(&live_effect(:put_entity, Module2, &1.id, %{"a" => true, "c" => &1.c}))
-      |> Enum.concat([live_effect(:patch_entity, PolicyModule1, gated.id, %{"public" => false})])
+      |> Enum.map(&live_effect(:create, Module2, &1.id, %{"a" => true, "c" => &1.c}))
+      |> Enum.concat([live_effect(:update, PolicyModule1, gated.id, %{"public" => false})])
       |> route()
 
       assert_receive {:sync_deltas, _cursor, first, _applied_seq, _final_seq}
@@ -3655,7 +3655,7 @@ defmodule Hologram.Sync.SessionTest do
 
       1..3
       |> Enum.map(&create("row #{&1}"))
-      |> Enum.map(&live_effect(:put_entity, Module2, &1.id, %{"a" => true, "c" => &1.c}))
+      |> Enum.map(&live_effect(:create, Module2, &1.id, %{"a" => true, "c" => &1.c}))
       |> route()
 
       assert_receive {:sync_deltas, first_cursor, _first, _applied_seq, _final_seq}
@@ -3687,7 +3687,7 @@ defmodule Hologram.Sync.SessionTest do
 
       # A batch queued during the fill holds transactions that finished before its edge, so it is
       # told without trusting what the session holds.
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "during"})], 1)
+      route([live_effect(:update, Module2, task.id, %{"c" => "during"})], 1)
       send(session, :routed)
 
       await_fill()
@@ -3781,7 +3781,7 @@ defmodule Hologram.Sync.SessionTest do
         final_seq: Oplog.last_serial() + 1,
         moved: %{},
         overtaking_seqs: %{},
-        own_puts: %{},
+        own_creates: %{},
         own_seqs: %{},
         pair_effects: %{},
         pairs: %{},
@@ -4963,13 +4963,13 @@ defmodule Hologram.Sync.SessionTest do
                %{
                  data: %{relationship: "items", target_id: item.id},
                  id: holder.id,
-                 op: :add_relationship,
+                 op: :put_relationship,
                  type: Codec.encode_enum_value(LazyHolder)
                },
                %{
                  data: %{relationship: "holders", target_id: holder.id},
                  id: item.id,
-                 op: :add_relationship,
+                 op: :put_relationship,
                  type: Codec.encode_enum_value(LazyItem)
                }
              ]
@@ -5017,7 +5017,7 @@ defmodule Hologram.Sync.SessionTest do
       present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
 
       DB.update!(LazyModule, row.id, name: "boots")
-      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "boots"})])
+      route([live_effect(:update, LazyModule, row.id, %{"name" => "boots"})])
 
       id = row.id
 
@@ -5304,8 +5304,8 @@ defmodule Hologram.Sync.SessionTest do
       page_types(%{})
 
       gap = [
-        logged(:put_entity, PolicyModule1, row.id, %{"public" => true}, 101),
-        logged(:put_entity, Module2, task.id, %{"a" => true, "c" => "missed"}, 102)
+        logged(:create, PolicyModule1, row.id, %{"public" => true}, 101),
+        logged(:create, Module2, task.id, %{"a" => true, "c" => "missed"}, 102)
       ]
 
       start_session!(gap: gap, synced_types: [Module2])
@@ -5385,14 +5385,14 @@ defmodule Hologram.Sync.SessionTest do
         |> PolicyModule1.new()
         |> DB.create!()
 
-      route([live_effect(:put_entity, PolicyModule1, row.id, %{"public" => true})])
+      route([live_effect(:create, PolicyModule1, row.id, %{"public" => true})])
 
       # The frame says only how far the numbers are final.
       assert_receive {:sync_deltas, _cursor, [], nil, _final_seq}
       refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
 
       task = create("created")
-      route([live_effect(:put_entity, Module2, task.id, %{"a" => true, "c" => "created"})])
+      route([live_effect(:create, Module2, task.id, %{"a" => true, "c" => "created"})])
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :put_entity}], nil, _final_seq}
       assert id == task.id
@@ -5431,7 +5431,7 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(Module2, task.id, changes)
       data = Map.new(changes, fn {name, value} -> {Atom.to_string(name), value} end)
 
-      route([live_effect(:patch_entity, Module2, task.id, data)])
+      route([live_effect(:update, Module2, task.id, data)])
     end
 
     setup do
@@ -5721,8 +5721,8 @@ defmodule Hologram.Sync.SessionTest do
       unranked = create_ranked("second", nil)
 
       gap = [
-        logged(:patch_entity, Module2, ranked.id, %{"b" => 3}, 101),
-        logged(:patch_entity, Module2, unranked.id, %{"b" => nil}, 102)
+        logged(:update, Module2, ranked.id, %{"b" => 3}, 101),
+        logged(:update, Module2, unranked.id, %{"b" => nil}, 102)
       ]
 
       start_session!(gap: gap, lens: giving_lens(%{rank: rank()}), synced_types: [Module2])
@@ -5778,7 +5778,7 @@ defmodule Hologram.Sync.SessionTest do
       ref = Process.monitor(session)
 
       task = create("first")
-      route([live_effect(:put_entity, Module2, task.id, %{"c" => "first"})])
+      route([live_effect(:create, Module2, task.id, %{"c" => "first"})])
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
       refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
@@ -5801,7 +5801,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(Module2, task.id, c: "after")
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})])
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})])
 
       assert_receive {:sync_deltas, _cursor, [%{data: data, op: :patch_entity}], nil, _final_seq}
       assert data.title == "after"
@@ -5819,7 +5819,7 @@ defmodule Hologram.Sync.SessionTest do
       ref = Process.monitor(session)
 
       DB.update!(Module2, task.id, c: "after")
-      route([live_effect(:patch_entity, Module2, task.id, %{"c" => "after"})])
+      route([live_effect(:update, Module2, task.id, %{"c" => "after"})])
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
       refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
@@ -5868,7 +5868,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(Module39, member.id, kind: :staff)
-      route([live_effect(:patch_entity, Module39, member.id, %{"kind" => "staff"})])
+      route([live_effect(:update, Module39, member.id, %{"kind" => "staff"})])
 
       assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :patch_entity}], nil,
                       _final_seq}
@@ -5884,13 +5884,13 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(Module39, member.id, kind: :staff)
-      route([live_effect(:patch_entity, Module39, member.id, %{"kind" => "staff"})])
+      route([live_effect(:update, Module39, member.id, %{"kind" => "staff"})])
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :unsync_entity}], nil, _final_seq}
       assert id == member.id
 
       DB.update!(Module39, member.id, kind: :guest)
-      route([live_effect(:patch_entity, Module39, member.id, %{"kind" => "guest"})])
+      route([live_effect(:update, Module39, member.id, %{"kind" => "guest"})])
 
       assert_receive {:sync_deltas, _cursor, [%{data: data, id: ^id, op: :put_entity}], nil,
                       _final_seq}
@@ -5907,7 +5907,7 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
 
       DB.update!(Module39, member.id, kind: :guest)
-      route([live_effect(:patch_entity, Module39, member.id, %{"kind" => "guest"})])
+      route([live_effect(:update, Module39, member.id, %{"kind" => "guest"})])
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :put_entity}], nil, _final_seq}
       assert id == member.id
@@ -5916,7 +5916,7 @@ defmodule Hologram.Sync.SessionTest do
     test "tells a returning client to drop a row that took a value its model lacks while it was away" do
       member = create_member(:staff)
 
-      gap = [logged(:patch_entity, Module39, member.id, %{"kind" => "staff"}, 101)]
+      gap = [logged(:update, Module39, member.id, %{"kind" => "staff"}, 101)]
 
       start_session!(gap: gap, lens: tab_lens(), synced_types: [Module39])
 
@@ -5961,8 +5961,8 @@ defmodule Hologram.Sync.SessionTest do
       member = create_member(:staff)
 
       gap = [
-        logged(:patch_entity, Module39, member.id, %{"kind" => "staff"}, 101),
-        logged(:patch_entity, Module39, member.id, %{"score" => 2}, 102)
+        logged(:update, Module39, member.id, %{"kind" => "staff"}, 101),
+        logged(:update, Module39, member.id, %{"score" => 2}, 102)
       ]
 
       start_session!(gap: gap, lens: tab_lens(), synced_types: [Module39])
@@ -5977,7 +5977,7 @@ defmodule Hologram.Sync.SessionTest do
       assert drops == [member.id]
 
       DB.update!(Module39, member.id, kind: :guest)
-      route([live_effect(:patch_entity, Module39, member.id, %{"kind" => "guest"})])
+      route([live_effect(:update, Module39, member.id, %{"kind" => "guest"})])
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :put_entity}], nil, _final_seq}
       assert id == member.id
@@ -6353,7 +6353,7 @@ defmodule Hologram.Sync.SessionTest do
 
     defp remove_tag(trip, tag) do
       :ok = EntityOperations.delete_relationship(RelatedTrip, trip.id, :tags, tag.id)
-      pair_effect(:del_relationship, trip, tag)
+      pair_effect(:delete_relationship, trip, tag)
     end
 
     defp create_related(entity_type, fields) do
@@ -6392,7 +6392,7 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(entity_type, id, changes)
       data = Map.new(changes, fn {name, value} -> {Atom.to_string(name), value} end)
 
-      live_effect(:patch_entity, entity_type, id, data)
+      live_effect(:update, entity_type, id, data)
     end
 
     # What the client is sent for the batch, up to the next message the session handles.
@@ -6430,7 +6430,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {trip, _place} = create_trip()
       id = trip.id
-      created = live_effect(:put_entity, RelatedTrip, id, %{"name" => "trip"})
+      created = live_effect(:create, RelatedTrip, id, %{"name" => "trip"})
 
       assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] = deltas_for(session, [created])
 
@@ -6538,7 +6538,7 @@ defmodule Hologram.Sync.SessionTest do
       data = %{"place_id" => place.id, "user_id" => user.id}
 
       assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] =
-               deltas_for(session, [live_effect(:put_entity, PlaceMember, member.id, data)])
+               deltas_for(session, [live_effect(:create, PlaceMember, member.id, data)])
     end
 
     test "patches a row as rows enter and leave a set it reads, by access alone too" do
@@ -6562,7 +6562,7 @@ defmodule Hologram.Sync.SessionTest do
       :ok = EntityOperations.delete_relationship(RelatedTrip, trip.id, :tags, tag.id)
 
       assert [%{data: %{tag_count: 1}, op: :patch_entity}] =
-               deltas_for(session, [pair_effect(:del_relationship, trip, tag)])
+               deltas_for(session, [pair_effect(:delete_relationship, trip, tag)])
     end
 
     test "fills with the only link of a to-one turned into a to-many the user may read" do
@@ -6682,14 +6682,14 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       item = create_related(RelatedItem, %{trip_id: trip.id})
-      created = live_effect(:put_entity, RelatedItem, item.id, %{"trip_id" => trip.id})
+      created = live_effect(:create, RelatedItem, item.id, %{"trip_id" => trip.id})
 
       assert [%{data: %{item_count: 1}, op: :patch_entity}] = deltas_for(session, [created])
 
       DB.update!(RelatedItem, item.id, trip_id: other_trip.id)
 
       data = %{"trip_id" => other_trip.id}
-      effect = live_effect(:patch_entity, RelatedItem, item.id, data)
+      effect = live_effect(:update, RelatedItem, item.id, data)
       moved = %{effect | old: %{"trip_id" => trip.id}}
 
       counts =
@@ -6720,7 +6720,7 @@ defmodule Hologram.Sync.SessionTest do
 
       refute Enum.any?(flush_deltas(), &(&1[:id] == trip.id))
 
-      patch = live_effect(:patch_entity, RelatedTrip, trip.id, %{"name" => "trip"})
+      patch = live_effect(:update, RelatedTrip, trip.id, %{"name" => "trip"})
 
       assert [%{data: %{city: "Rome", name: "trip"}, op: :put_entity}] =
                deltas_for(session, [patch])
@@ -6754,11 +6754,11 @@ defmodule Hologram.Sync.SessionTest do
       tag = add_tag(counted_trip)
 
       gap = [
-        logged(:patch_entity, RelatedPlace, moved_place.id, %{"city" => "Bern"}, 101),
-        logged(:patch_entity, RelatedPlace, hidden_place.id, %{"open" => false}, 102),
-        logged(:patch_entity, RelatedPlace, opened_place.id, %{"open" => true}, 103),
-        logged(:patch_entity, RelatedTag, tag.id, %{"open" => true}, 104),
-        logged(:patch_entity, RelatedTrip, own_trip.id, %{"place_id" => own_place.id}, 105)
+        logged(:update, RelatedPlace, moved_place.id, %{"city" => "Bern"}, 101),
+        logged(:update, RelatedPlace, hidden_place.id, %{"open" => false}, 102),
+        logged(:update, RelatedPlace, opened_place.id, %{"open" => true}, 103),
+        logged(:update, RelatedTag, tag.id, %{"open" => true}, 104),
+        logged(:update, RelatedTrip, own_trip.id, %{"place_id" => own_place.id}, 105)
       ]
 
       start_reading_session!([city_member(), tag_count_member()], gap: gap)
@@ -7001,7 +7001,7 @@ defmodule Hologram.Sync.SessionTest do
       DB.update!(LazyOrder, order.id, status: status)
       data = %{"status" => Atom.to_string(status)}
 
-      route([live_effect(:patch_entity, LazyOrder, order.id, data)])
+      route([live_effect(:update, LazyOrder, order.id, data)])
     end
 
     # The tab's model: the orders were purchases, their `title` was `name`, and their `status` gained
@@ -7131,7 +7131,7 @@ defmodule Hologram.Sync.SessionTest do
       assert {^key, [], []} = await_ready()
 
       order = create_order("a", :paid, parent)
-      route([live_effect(:put_entity, LazyOrder, order.id, %{"title" => "a"})])
+      route([live_effect(:create, LazyOrder, order.id, %{"title" => "a"})])
 
       id = order.id
       assert {^key, [^id], [%{data: data, id: ^id}]} = await_ready()
@@ -7181,7 +7181,7 @@ defmodule Hologram.Sync.SessionTest do
                await_ready()
 
       DB.update!(LazyOrder, parent.id, title: "renamed")
-      route([live_effect(:patch_entity, LazyOrder, parent.id, %{"title" => "renamed"})])
+      route([live_effect(:update, LazyOrder, parent.id, %{"title" => "renamed"})])
       await_live(session)
 
       assert [%{data: data, id: ^id, op: :patch_entity}] = flush_deltas()
@@ -7310,7 +7310,7 @@ defmodule Hologram.Sync.SessionTest do
       refute_received {:sync_query, {:count, ^key, _count, nil}}
 
       added = create_order("c", :sent)
-      route([live_effect(:put_entity, LazyOrder, added.id, %{"title" => "c"})])
+      route([live_effect(:create, LazyOrder, added.id, %{"title" => "c"})])
       assert_receive {:sync_query, {:count, ^key, 3, nil}}, 1_000
     end
 
@@ -7392,7 +7392,7 @@ defmodule Hologram.Sync.SessionTest do
       flush_messages()
 
       order = create_order("a", :paid, parent)
-      route([live_effect(:put_entity, LazyOrder, order.id, %{"title" => "a"})])
+      route([live_effect(:create, LazyOrder, order.id, %{"title" => "a"})])
 
       id = order.id
       assert {^key, [^id], [%{id: ^id}]} = await_ready()
@@ -7415,7 +7415,7 @@ defmodule Hologram.Sync.SessionTest do
     defp route_title(order, title) do
       DB.update!(LazyOrder, order.id, title: title)
 
-      route([live_effect(:patch_entity, LazyOrder, order.id, %{"title" => title})])
+      route([live_effect(:update, LazyOrder, order.id, %{"title" => title})])
     end
 
     test "fills a page past the rows with no value computed for the tab" do
@@ -7756,7 +7756,7 @@ defmodule Hologram.Sync.SessionTest do
     # claim it and the marker does.
     test "dates a catch-up's end by the published limit when it is above the edge" do
       renamed = create("renamed")
-      gap = [logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301)]
+      gap = [logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301)]
 
       start_session!([gap: gap] ++ ordered_reads(300, 309))
 
@@ -7785,8 +7785,8 @@ defmodule Hologram.Sync.SessionTest do
 
       route(
         [
-          live_effect(:put_entity, Module2, first.id, %{"a" => true, "c" => "first"}),
-          live_effect(:put_entity, Module2, second.id, %{"a" => true, "c" => "second"})
+          live_effect(:create, Module2, first.id, %{"a" => true, "c" => "first"}),
+          live_effect(:create, Module2, second.id, %{"a" => true, "c" => "second"})
         ],
         seq
       )
@@ -7812,7 +7812,7 @@ defmodule Hologram.Sync.SessionTest do
 
       seq = Oplog.last_serial() + 1
 
-      route([live_effect(:put_entity, PolicyModule1, hidden.id, %{"public" => false})], seq)
+      route([live_effect(:create, PolicyModule1, hidden.id, %{"public" => false})], seq)
 
       assert_receive {:sync_deltas, cursor, [], nil, ^seq}
       assert cursor == cursor_at(seq)
@@ -7830,7 +7830,7 @@ defmodule Hologram.Sync.SessionTest do
         |> DB.create!()
 
       seq = Oplog.last_serial() + 1
-      effect = live_effect(:put_entity, PolicyModule1, hidden.id, %{"public" => false})
+      effect = live_effect(:create, PolicyModule1, hidden.id, %{"public" => false})
 
       route([effect], seq)
       assert_receive {:sync_deltas, _cursor, [], nil, ^seq}
@@ -7878,7 +7878,7 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     # The client lands its own create once the server's row reaches it, and has to tell it apart
-    # from a row someone else's batch put under the same id.
+    # from a row someone else's batch created under the same id.
     test "marks a row the client's own batch created as its own" do
       page_types(%{})
 
@@ -7889,7 +7889,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route([
         live_effect(
-          :put_entity,
+          :create,
           Module2,
           task.id,
           %{"a" => true, "c" => "created"},
@@ -7912,7 +7912,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route([
         live_effect(
-          :put_entity,
+          :create,
           Module2,
           task.id,
           %{"a" => true, "c" => "created"},
@@ -7962,7 +7962,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       data = %{"relationship" => "labels", "target_id" => never_sent_id}
-      route([live_effect(:del_relationship, PolicyProject, project.id, data)])
+      route([live_effect(:delete_relationship, PolicyProject, project.id, data)])
 
       assert_receive {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq}
 
@@ -7970,7 +7970,7 @@ defmodule Hologram.Sync.SessionTest do
                %{
                  data: %{relationship: "labels", target_id: never_sent_id},
                  id: project.id,
-                 op: :del_relationship,
+                 op: :unsync_relationship,
                  type: "Hologram.Test.Fixtures.Policy.Module17"
                }
              ]
@@ -7993,8 +7993,8 @@ defmodule Hologram.Sync.SessionTest do
 
       route(
         [
-          live_effect(:put_entity, PolicyProject, other.id, %{"public" => true}),
-          live_effect(:patch_entity, PolicyProject, project.id, %{"name" => "renamed"})
+          live_effect(:create, PolicyProject, other.id, %{"public" => true}),
+          live_effect(:update, PolicyProject, project.id, %{"name" => "renamed"})
         ],
         1
       )
@@ -8089,8 +8089,8 @@ defmodule Hologram.Sync.SessionTest do
     # The deltas of every frame that arrives until none has for a while.
     defp names?(deltas, id), do: inspect(deltas, limit: :infinity) =~ id
 
-    defp subject_patch(task, subject) do
-      live_effect(:patch_entity, PolicyTask, task.id, %{"subject" => subject})
+    defp subject_update(task, subject) do
+      live_effect(:update, PolicyTask, task.id, %{"subject" => subject})
     end
 
     test "drops by id a row a set read first named and its type's read left out" do
@@ -8115,7 +8115,7 @@ defmodule Hologram.Sync.SessionTest do
       {row_frames, [_drop_frame]} = Enum.split(frames, -1)
       assert Enum.all?(row_frames, &match?({:sync_deltas, nil, _deltas, 7, nil}, &1))
 
-      route([subject_patch(open, "closed")], 1)
+      route([subject_update(open, "closed")], 1)
       await_live(session)
 
       refute names?(flush_deltas(), tag.id)
@@ -8138,8 +8138,8 @@ defmodule Hologram.Sync.SessionTest do
 
       DB.update!(PolicyTask, task.id, subject: "closed")
 
-      route([subject_patch(task, "open")], 1)
-      route([subject_patch(task, "closed")], 1)
+      route([subject_update(task, "open")], 1)
+      route([subject_update(task, "closed")], 1)
       await_live(session)
 
       refute names?(flush_deltas(), tag.id)
@@ -8161,7 +8161,7 @@ defmodule Hologram.Sync.SessionTest do
       assert List.last(fill_frames()) ==
                {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
 
-      route([subject_patch(second, "open")], 1)
+      route([subject_update(second, "open")], 1)
       await_live(session)
 
       deltas = flush_deltas()
@@ -8181,7 +8181,7 @@ defmodule Hologram.Sync.SessionTest do
       assert %{
                data: %{relationship: "tags", target_id: tag.id},
                id: first.id,
-               op: :add_relationship,
+               op: :put_relationship,
                type: Codec.encode_enum_value(PolicyTask)
              } in deltas
     end
@@ -8205,7 +8205,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route(
         [
-          live_effect(:put_entity, PolicyTag, tag.id, %{"name" => "tag"}, ref(@replica_id, 4)),
+          live_effect(:create, PolicyTag, tag.id, %{"name" => "tag"}, ref(@replica_id, 4)),
           live_effect(:add_relationship, PolicyTask, task.id, data, ref(@replica_id, 4))
         ],
         1
@@ -8279,7 +8279,7 @@ defmodule Hologram.Sync.SessionTest do
       overtake(label, batch_seq + 1, 8)
 
       effect =
-        live_effect(:patch_entity, Module29, label.id, %{"name" => "after"}, ref(@replica_id, 7))
+        live_effect(:update, Module29, label.id, %{"name" => "after"}, ref(@replica_id, 7))
 
       route([effect], batch_seq)
 
@@ -8289,7 +8289,7 @@ defmodule Hologram.Sync.SessionTest do
       assert Enum.map(row_deltas, &{&1.op, &1.id}) == [{:put_entity, label.id}]
 
       assert [%{data: data, id: holder_id, op: op}] = pair_deltas
-      assert {op, holder_id, data.target_id} == {:add_relationship, message.id, label.id}
+      assert {op, holder_id, data.target_id} == {:put_relationship, message.id, label.id}
 
       assert {rows_applied, pairs_applied} == {8, 7}
 
@@ -8339,7 +8339,7 @@ defmodule Hologram.Sync.SessionTest do
         final_seq: seq,
         moved: %{},
         overtaking_seqs: %{},
-        own_puts: %{},
+        own_creates: %{},
         own_seqs: %{},
         pair_effects: %{},
         pairs: %{},
@@ -8357,7 +8357,7 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [%{id: label_id, op: :put_entity}], 8, _final_seq}
       assert label_id == label.id
 
-      assert_receive {:sync_deltas, _cursor, [%{id: holder_id, op: :add_relationship}], 7,
+      assert_receive {:sync_deltas, _cursor, [%{id: holder_id, op: :put_relationship}], 7,
                       _final_seq}
 
       assert holder_id == message.id
@@ -8397,7 +8397,7 @@ defmodule Hologram.Sync.SessionTest do
       await_fill()
 
       DB.update!(PolicyLabel, loose.id, name: "still loose")
-      route([live_effect(:patch_entity, PolicyLabel, loose.id, %{"name" => "still loose"})])
+      route([live_effect(:update, PolicyLabel, loose.id, %{"name" => "still loose"})])
 
       # The frame says only how far the numbers are final.
       assert_receive {:sync_deltas, _cursor, [], nil, _final_seq}
@@ -8431,7 +8431,7 @@ defmodule Hologram.Sync.SessionTest do
 
       part = %{
         whole_type_part()
-        | own_puts: %{@replica_id => %{PolicyProject => PackedIds.pack([created.id])}}
+        | own_creates: %{@replica_id => %{PolicyProject => PackedIds.pack([created.id])}}
       }
 
       send(session, {:live, part})
@@ -8744,12 +8744,12 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     defp route_created(row, mutation_ref \\ nil) do
-      route([live_effect(:put_entity, LazyModule, row.id, %{"name" => row.name}, mutation_ref)])
+      route([live_effect(:create, LazyModule, row.id, %{"name" => row.name}, mutation_ref)])
     end
 
     defp rename(row, name) do
       DB.update!(LazyModule, row.id, name: name)
-      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => name})])
+      route([live_effect(:update, LazyModule, row.id, %{"name" => name})])
     end
 
     test "hands over a row that came to answer a query, then says it is ready again" do
@@ -8809,7 +8809,7 @@ defmodule Hologram.Sync.SessionTest do
       start_subscribed!(named("shoes"), "named", ["shoes"])
 
       DB.delete!(LazyModule, row.id)
-      route([live_effect(:del_entity, LazyModule, row.id, %{"name" => "shoes"})])
+      route([live_effect(:delete, LazyModule, row.id, %{"name" => "shoes"})])
 
       kept_id = kept.id
       assert_receive {:sync_query, {:ready, _key, [^kept_id], nil}}, 1_000
@@ -8950,7 +8950,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_subscribed!(LazyModule, "all", [], read_query: watched_read())
 
       task = create("task")
-      route([live_effect(:put_entity, Module2, task.id, %{"c" => "task"})])
+      route([live_effect(:create, Module2, task.id, %{"c" => "task"})])
       await_live(session)
 
       refute_received {:read_query, _read_term}
@@ -8998,7 +8998,7 @@ defmodule Hologram.Sync.SessionTest do
 
       DB.update!(LazyModule, row.id, name: "two")
       ref = ref(@replica_id, 5)
-      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "two"}, ref)])
+      route([live_effect(:update, LazyModule, row.id, %{"name" => "two"}, ref)])
       await_live(session)
 
       refute_received {:sync_query, _scope}
@@ -9010,7 +9010,7 @@ defmodule Hologram.Sync.SessionTest do
 
       DB.update!(LazyModule, row.id, name: "hats")
       ref = ref(@replica_id, 5)
-      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "hats"}, ref)])
+      route([live_effect(:update, LazyModule, row.id, %{"name" => "hats"}, ref)])
 
       id = row.id
       assert_receive {:sync_query, {:ready, _key, [^id], 5}}, 1_000
@@ -9022,7 +9022,7 @@ defmodule Hologram.Sync.SessionTest do
 
       DB.update!(LazyModule, row.id, name: "hats")
       ref = ref(@other_replica, 5)
-      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "hats"}, ref)])
+      route([live_effect(:update, LazyModule, row.id, %{"name" => "hats"}, ref)])
       await_live(session)
 
       refute_received {:sync_query, _scope}
@@ -9220,7 +9220,7 @@ defmodule Hologram.Sync.SessionTest do
 
       session =
         start_session!(
-          gap: [logged(:put_entity, LazyModule, row.id, %{"name" => "shoes"}, 5)],
+          gap: [logged(:create, LazyModule, row.id, %{"name" => "shoes"}, 5)],
           read_ids: fn _entity_type, _actor_user_id ->
             send(test_pid, :reading_ids)
 
@@ -9441,7 +9441,7 @@ defmodule Hologram.Sync.SessionTest do
   defp overtake(row, log_seq, batch_seq) do
     statement = """
     INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_hash", "authority", "mutation_ref")
-    VALUES ($1, 'patch_entity', $2, $3, 'h', 'framework', $4)
+    VALUES ($1, 'update', $2, $3, 'h', 'framework', $4)
     """
 
     params = [
@@ -9494,7 +9494,7 @@ defmodule Hologram.Sync.SessionTest do
       checked: %{PolicyProject => PackedIds.pack([project.id])},
       final_seq: elem(place, 0),
       overtaking_seqs: %{},
-      own_puts: %{},
+      own_creates: %{},
       own_seqs: %{},
       pair_effects: %{},
       pairs: %{},
@@ -9516,7 +9516,7 @@ defmodule Hologram.Sync.SessionTest do
       checked: %{},
       final_seq: elem(place, 0),
       overtaking_seqs: %{},
-      own_puts: %{},
+      own_creates: %{},
       own_seqs: %{},
       pair_effects: %{},
       pairs: %{},

@@ -8,7 +8,6 @@ defmodule Hologram.DB do
 
   alias Hologram.Auth.Context
   alias Hologram.Component.Derived.QueryCheck
-  alias Hologram.DB.Clock
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -536,8 +535,9 @@ defmodule Hologram.DB do
   The name is the module path snake-cased with the app's root namespace stripped
   (`MyApp.Chat.Message` is `chat_message`), a module from another root keeps its whole path,
   framework types are pinned (`hologram_role_grant`), and a name past PostgreSQL's 63-byte limit is
-  cut to a prefix and a hash. The name follows the model: renaming the entity type moves it, so
-  code that asks for it keeps working where a name written out would break.
+  cut to a prefix and a hash. Acronyms in capitals don't matter in the root namespace
+  (`MyAPI.Project` is `project` in the `:my_api` app). The name follows the model: renaming the
+  entity type moves it, so code that asks for it keeps working where a name written out would break.
 
   Raises Hologram.MisuseError when the argument is not an entity type module.
   """
@@ -923,9 +923,8 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Derives and caches the mapping and creates the node's clock: what the database sets up
-  before it has a server, and what code reading the mapping or stamping a write needs
-  whether or not one is running. Returns :ok.
+  Derives and caches the mapping: what the database sets up before it has a server, and what
+  code reading the mapping needs whether or not one is running. Returns :ok.
   """
   @spec put_boot_facts() :: :ok
   def put_boot_facts do
@@ -934,10 +933,6 @@ defmodule Hologram.DB do
     # other column.
     mapping = Mapper.derive!(Model.entity_types(), Model.roles())
     :persistent_term.put(@mapping_key, mapping)
-
-    # The clock every server-tier write stamps its column revisions from - a boot-time fact like
-    # the mapping, and read the same way.
-    Clock.init()
   end
 
   @doc """
@@ -956,8 +951,8 @@ defmodule Hologram.DB do
   @doc """
   Returns the context for a schema reconciliation run: the cached mapping, the index plan
   over it (see `Hologram.DB.IndexPlan.plan/2`), the term of the data model (see
-  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings), and the marker
-  diagnostics (the Hologram version and the current UTC timestamp).
+  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings), and the
+  Hologram version the model is recorded under.
   """
   @spec reconciliation_context() :: %{atom => any}
   def reconciliation_context do
@@ -969,8 +964,7 @@ defmodule Hologram.DB do
       model: Model.current(),
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      timestamp: DateTime.utc_now(:microsecond)
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
     }
   end
 

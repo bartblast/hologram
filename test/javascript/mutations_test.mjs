@@ -26,7 +26,7 @@ describe("Mutations", () => {
           data: {title: "alpha"},
           id: "02wLIRxqmq3AUo6vl2OW37",
           op: "create",
-          stamp: 1_798_246_400_125_952,
+          stamp: 1_756_100_000_123_000,
           type: "MyApp.Task",
         },
       ],

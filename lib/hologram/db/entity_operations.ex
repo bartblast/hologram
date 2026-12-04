@@ -18,6 +18,7 @@ defmodule Hologram.DB.EntityOperations do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
+  alias Hologram.DB.Revisions
   alias Hologram.DB.SetLock
   alias Hologram.DB.SortKey
   alias Hologram.Entity
@@ -64,7 +65,7 @@ defmodule Hologram.DB.EntityOperations do
   end
 
   # Every column gets the write's stamp as its revision, but for the given ones, by field, which get the
-  # given revision, 0 for none.
+  # given revision.
   @doc false
   @spec create(struct, %{atom => non_neg_integer}) ::
           {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
@@ -81,7 +82,7 @@ defmodule Hologram.DB.EntityOperations do
           Connection.transaction(fn ->
             {stamped_entity, %Postgrex.Result{rows: [[seq]]}} = insert(entity, "", revisions)
 
-            Oplog.append([put_effect(stamped_entity, seq)])
+            Oplog.append([create_effect(stamped_entity, seq)])
 
             # The grants ride in the create's own transaction rather than opening one each -
             # a row never exists without its creator's roles, and a nested transaction per
@@ -140,16 +141,18 @@ defmodule Hologram.DB.EntityOperations do
       |> Enum.split_with(fn {column, _value} -> column.source == :revisions end)
 
     fields =
-      Enum.map(field_pairs, fn {column, value} ->
+      Map.new(field_pairs, fn {column, value} ->
         {field_name(column), Codec.decode(value, column.type)}
       end)
 
-    revisions =
-      revisions_value
-      |> Codec.decode(revisions_column.type)
-      |> revisions_from_row(columns)
+    stored_revisions = Codec.decode(revisions_value, revisions_column.type)
 
-    struct!(entity_type, [{:__meta__, %Metadata{revisions: revisions}} | fields])
+    revisions =
+      columns
+      |> Revisions.effective(stored_revisions, fields.created_at)
+      |> Map.new(fn {column, revision} -> {field_name(column), revision} end)
+
+    struct!(entity_type, Map.put(fields, :__meta__, %Metadata{revisions: revisions}))
   end
 
   @doc false
@@ -197,7 +200,7 @@ defmodule Hologram.DB.EntityOperations do
     encoded_target_id = Codec.encode(target_id, :id)
 
     effect = %{
-      op: :del_relationship,
+      op: :delete_relationship,
       entity_type: entity_type,
       entity_id: id,
       relationship: relationship_name,
@@ -374,7 +377,7 @@ defmodule Hologram.DB.EntityOperations do
           set_columns =
             set_entries
             |> Enum.map(fn {{column, _value}, _form} -> column end)
-            |> Enum.filter(&settable?/1)
+            |> Enum.filter(&Revisions.settable?/1)
 
           revisions_assignment = revisions_assignment(set_columns, stamp_placeholder)
 
@@ -884,10 +887,8 @@ defmodule Hologram.DB.EntityOperations do
 
     column_revisions =
       for column <- columns,
-          settable?(column),
-          revision = Map.get(given_revisions, field_name(column), stamp),
-          revision > 0,
-          do: {column, revision}
+          Revisions.settable?(column),
+          do: {column, Map.get(given_revisions, field_name(column), stamp)}
 
     revisions =
       Map.new(column_revisions, fn {column, revision} -> {field_name(column), revision} end)
@@ -910,8 +911,13 @@ defmodule Hologram.DB.EntityOperations do
       columns
       |> Enum.reject(&Mapper.sequence?/1)
       |> Enum.map(fn
+        # A column without a given revision has created_at as its own, so it isn't listed - see
+        # Hologram.DB.Revisions.
         %{source: :revisions} ->
-          Map.new(column_revisions, fn {column, revision} -> {column.name, revision} end)
+          for {column, revision} <- column_revisions,
+              revision != stamp,
+              into: %{},
+              do: {column.name, revision}
 
         column ->
           encoded_column_value(stamped_entity, column)
@@ -976,7 +982,7 @@ defmodule Hologram.DB.EntityOperations do
     # nothing - an effect recorded for it would be a change clients never saw happen.
     case result.rows do
       [[seq]] ->
-        Oplog.append([put_effect(stamped_entity, seq)])
+        Oplog.append([create_effect(stamped_entity, seq)])
 
         :created
 
@@ -1068,12 +1074,25 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  # A delete says what the row WAS, the way a put says what it became - so a row that is gone
+  # What the entity now is, as the oplog records it, with the revisions the write set, under the
+  # serial the row's numbers hold.
+  defp create_effect(entity, seq) do
+    %{
+      op: :create,
+      entity_type: entity.__struct__,
+      entity_id: entity.id,
+      data: effect_data(entity),
+      revisions: entity.__meta__.revisions,
+      seq: seq
+    }
+  end
+
+  # A delete says what the row WAS, the way a create says what it became - so a row that is gone
   # stays readable for as long as the log keeps its entry. No revisions: the stamps went with
   # the row, and a deletion sets no column.
   defp delete_effect(entity) do
     %{
-      op: :del_entity,
+      op: :delete,
       entity_type: entity.__struct__,
       entity_id: entity.id,
       data: effect_data(entity)
@@ -1104,19 +1123,6 @@ defmodule Hologram.DB.EntityOperations do
     Map.update(violations, field, [reason], &Enum.sort([reason | &1]))
   end
 
-  # What the entity now is, as the oplog records it, with the revisions the write set, under the
-  # serial the row's numbers hold.
-  defp put_effect(entity, seq) do
-    %{
-      op: :put_entity,
-      entity_type: entity.__struct__,
-      entity_id: entity.id,
-      data: effect_data(entity),
-      revisions: entity.__meta__.revisions,
-      seq: seq
-    }
-  end
-
   # An edge the database already had, or already lacked, is not a change: the statement wrote
   # nothing, and an effect for it would name a moment that never happened.
   defp run_edge_change!(statement, params, effect) do
@@ -1134,8 +1140,9 @@ defmodule Hologram.DB.EntityOperations do
 
   defp run_update!(statement, params, entity_type, id, data, old, set_columns, delta_columns) do
     case Connection.query(statement, params) do
-      # The stored map comes back rather than the stamp that was sent: a column already past the
-      # stamp keeps its own revision, so what the row now holds is the only true answer.
+      # The stored map comes back rather than the stamp that was sent: a column already at or past
+      # the stamp has its own revision raised by one, so what the row now holds is the only true
+      # answer.
       {:ok,
        %Postgrex.Result{
          num_rows: 1,
@@ -1150,7 +1157,7 @@ defmodule Hologram.DB.EntityOperations do
 
         # A moved column is judged on the value the statement LEFT, which only the statement can
         # answer - a refused result rolls the statement back with the same field-keyed map a
-        # refused put gets, and nothing is recorded.
+        # refused create gets, and nothing is recorded.
         case Entity.validate(entity_type, results) do
           :ok ->
             stored_data =
@@ -1160,12 +1167,12 @@ defmodule Hologram.DB.EntityOperations do
 
             Oplog.append([
               %{
-                op: :patch_entity,
+                op: :update,
                 entity_type: entity_type,
                 entity_id: id,
                 data: stored_data,
                 old: old,
-                revisions: revisions_from_row(stored_revisions, set_columns),
+                revisions: Map.new(set_columns, &{field_name(&1), stored_revisions[&1.name]}),
                 seq: seq
               }
             ])
@@ -1307,9 +1314,6 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  # The stored map is keyed by COLUMN name, so it is read back through the columns rather than by
-  # making atoms of its keys. A key naming no current column belonged to a declaration that has
-  # since been dropped - it reads as nothing, the way a column never set does.
   # GREATEST is the never-decrease invariant, stated in SQL: a node whose clock runs behind
   # another's cannot lower a revision that node or a client already stored, and a lowered one
   # could equal a revision an older read still holds and so read as unmoved.
@@ -1318,7 +1322,7 @@ defmodule Hologram.DB.EntityOperations do
       Enum.map_join(set_columns, ", ", fn column ->
         literal = column_literal(column.name)
 
-        ~s|#{literal}, GREATEST($#{stamp_placeholder}::int8, COALESCE(("$revisions"->>#{literal})::int8, 0) + 1)|
+        ~s|#{literal}, GREATEST($#{stamp_placeholder}::int8, #{Revisions.stored_sql(literal)} + 1)|
       end)
 
     "\"$revisions\" = \"$revisions\" || jsonb_build_object(#{entries})"
@@ -1330,30 +1334,13 @@ defmodule Hologram.DB.EntityOperations do
     |> Enum.sort()
     |> Enum.map(fn target_id ->
       %{
-        op: :del_relationship,
+        op: :delete_relationship,
         entity_type: entity_type,
         entity_id: id,
         relationship: relationship_name,
         target_id: target_id
       }
     end)
-  end
-
-  defp revisions_from_row(revisions, columns) do
-    revisions
-    |> Enum.flat_map(fn {name, revision} ->
-      case Enum.find(columns, &(&1.name == name)) do
-        nil -> []
-        column -> [{field_name(column), revision}]
-      end
-    end)
-    |> Map.new()
-  end
-
-  # The columns a client can write, which is what a revision is kept for - the system ones and
-  # the derived companions are nobody's to set.
-  defp settable?(column) do
-    match?({:attribute, _name}, column.source) or match?({:relationship, _name}, column.source)
   end
 
   # The row being updated is excluded the way the unique index excludes it, so a resubmitted
@@ -1555,20 +1542,12 @@ defmodule Hologram.DB.EntityOperations do
   defp write_violations!(_entity_type, violations), do: violations
 
   # A row carries two pairs of timestamps. created_at and updated_at are the moment its WRITER
-  # made it, which the stamp already carries in its upper bits - so a note written offline on
-  # Monday and synced on Wednesday is filed as Monday, rather than as the moment the batch
-  # happened to arrive. A client cannot send either column, and does not need to: the number it
-  # authored says when. An update moves updated_at only forward, so Monday's note synced after
-  # someone's Tuesday edit of the same row leaves it at Tuesday.
-  #
-  # A stamp holds milliseconds, so the microseconds below them are zero. Two rows written in the
-  # same millisecond therefore carry the same timestamp where they once differed - the stamps
-  # still order them, but an ordering read from these columns alone sees a tie.
-  defp written_at(stamp) do
-    microseconds = Clock.wall_clock_ms(stamp) * 1000
-
-    DateTime.from_unix!(microseconds, :microsecond)
-  end
+  # made it, which is what the stamp says - so a note written offline on Monday and synced on
+  # Wednesday is filed as Monday, rather than as the moment the batch happened to arrive. A client
+  # cannot send either column, and does not need to: the number it authored says when. An update
+  # moves updated_at only forward, so Monday's note synced after someone's Tuesday edit of the same
+  # row leaves it at Tuesday.
+  defp written_at(stamp), do: DateTime.from_unix!(stamp, :microsecond)
 
   # server_created_at and server_updated_at are the moment the row reached THIS tier, from the
   # node's own clock. The writer's pair cannot answer what arrived since someone last looked -
@@ -1576,8 +1555,8 @@ defmodule Hologram.DB.EntityOperations do
   # be faked, since a writer's clock may run as far back as it likes. A write the server authored
   # has no other moment, so it takes its own writer's timestamp and the two pairs agree exactly,
   # unless the row already holds a later updated_at; a stamp authored elsewhere is the writer's
-  # alone, and the node's clock answers beside it. The same shape of number either way,
-  # milliseconds of a stamp, so the two pairs compare cleanly.
+  # alone, and the node's clock answers beside it. Both are the microseconds of a stamp, so the two
+  # pairs compare cleanly.
   defp server_written_at(given_stamp, own_written_at, clock_stamp \\ nil)
 
   defp server_written_at(nil = _given_stamp, own_written_at, _clock_stamp), do: own_written_at

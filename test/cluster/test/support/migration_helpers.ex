@@ -102,7 +102,8 @@ defmodule HologramClusterTests.MigrationHelpers do
   end
 
   @doc """
-  Returns the guard facts and marker diagnostics of a production instance of this app.
+  Returns the context of a migrator run by a production instance of this app: the guard
+  facts, plus the Hologram version and the timestamp the migration rows record.
 
   The otp_app and env must be what a peer running as `:prod` derives for itself, or
   the marker this writes would refuse the peer that finds it.
@@ -120,9 +121,9 @@ defmodule HologramClusterTests.MigrationHelpers do
   @doc """
   Returns the context of a schema reconciliation run against the migrations database.
 
-  Mirrors the shape `Hologram.DB.reconciliation_context/0` builds: the derived mapping
-  plus the guard facts and marker diagnostics. Used to claim the database for the OTHER
-  mechanism, which is a state production must refuse rather than adopt.
+  Carries the derived mapping and the guard facts, but no model, so the run records none.
+  Used to claim the database for the OTHER mechanism, which is a state production must
+  refuse rather than adopt.
 
   The app and env are the booting node's own, so what refuses is the marker's MECHANISM
   rather than its identity - a mismatched app or env is refused a step earlier, by a
@@ -133,9 +134,7 @@ defmodule HologramClusterTests.MigrationHelpers do
     %{
       mapping: Mapper.derive!(Reflection.list_entities(), Reflection.list_roles()),
       otp_app: "hologram_cluster_tests",
-      env: "prod",
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      timestamp: DateTime.utc_now(:microsecond)
+      env: "prod"
     }
   end
 

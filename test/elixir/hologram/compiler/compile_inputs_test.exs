@@ -8,29 +8,23 @@ defmodule Hologram.Compiler.CompileInputsTest do
 
   @test_dir Path.join([Reflection.tmp_dir(), "tests", "compiler", "compile_inputs"])
 
-  @assets_dir Path.join(@test_dir, "assets")
   @build_lib_dir Path.join(@test_dir, "build_lib")
-  @js_dir Path.join(@assets_dir, "js")
+  @js_dir Path.join(@test_dir, "js")
   @manifest_path Path.join([@build_lib_dir, "hologram", ".mix", "compile.elixir"])
   @static_dir Path.join(@test_dir, "static")
 
-  @lib_assets_dir Path.join(Reflection.root_dir(), "assets")
-  @lib_js_dir Path.join(@lib_assets_dir, "js")
-  @lib_package_json_path Path.join(@lib_assets_dir, "package.json")
+  @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
 
   @imported_js_path Path.join(@test_dir, "imported.mjs")
   @manifest_dir Path.dirname(@manifest_path)
   @static_file_path Path.join(@static_dir, "page-Module1-ABC.js")
-  @package_json_path Path.join(@assets_dir, "package.json")
 
   setup_all do
     clean_dir(@test_dir)
-    File.mkdir_p!(@assets_dir)
     File.mkdir_p!(@manifest_dir)
     File.mkdir_p!(@static_dir)
 
     File.cp_r!(@lib_js_dir, @js_dir)
-    File.cp!(@lib_package_json_path, @package_json_path)
 
     File.write!(@imported_js_path, "export const a = 1;\n")
     File.write!(@manifest_path, "manifest 1")
@@ -42,7 +36,6 @@ defmodule Hologram.Compiler.CompileInputsTest do
     end
 
     opts = [
-      assets_dir: @assets_dir,
       build_lib_dir: @build_lib_dir,
       js_dir: @js_dir,
       static_dir: @static_dir

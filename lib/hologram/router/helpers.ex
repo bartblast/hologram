@@ -50,6 +50,7 @@ defmodule Hologram.Router.Helpers do
 
   @doc """
   Builds relative URL for the given page module and params.
+  Raises if the page module is an error page, which has no route.
   """
   @spec page_path(module, keyword | map) :: String.t()
 
@@ -59,7 +60,7 @@ defmodule Hologram.Router.Helpers do
 
   def page_path(page_module, params) do
     required_params = page_module.__params__()
-    initial_acc = {params, page_module.__route__()}
+    initial_acc = {params, route!(page_module)}
 
     {remaining_params, path} =
       Enum.reduce(required_params, initial_acc, &process_param(&1, &2, page_module, params))
@@ -99,5 +100,23 @@ defmodule Hologram.Router.Helpers do
     new_params = Keyword.drop(params_acc, [key])
 
     {new_params, new_path}
+  end
+
+  # A loaded page with no route is an error page. The route is called rather than looked for with
+  # function_exported?/3, because a live reload can unload a page at any moment, and a call loads it
+  # again. A page that can't be loaded, because a recompile removed its beam, keeps its own error. Nor
+  # can __error_statuses__/0 be looked for, because the client doesn't have it on the pages that only
+  # link to the error page.
+  defp route!(page_module) do
+    page_module.__route__()
+  rescue
+    error in UndefinedFunctionError ->
+      if match?(%{module: ^page_module, function: :__route__, arity: 0}, error) and
+           Code.ensure_loaded?(page_module) do
+        message = ~s/error page "#{Reflection.module_name(page_module)}" has no route/
+        reraise ArgumentError, [message: message], __STACKTRACE__
+      else
+        reraise error, __STACKTRACE__
+      end
   end
 end

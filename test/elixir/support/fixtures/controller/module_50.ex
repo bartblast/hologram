@@ -1,29 +1,26 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module50 do
-  use Hologram.Component
+  use Hologram.Page
 
-  alias Hologram.Auth
-  alias Hologram.Auth.Context
+  alias Hologram.Test.Fixtures.LayoutFixture
 
-  middleware :capture_actor
+  route "/hologram-test-fixtures-controller-module50/:aaa/:bbb"
 
-  def capture_actor(server, _opts) do
+  param :aaa, :integer
+  param :bbb, :string
+
+  layout LayoutFixture
+
+  middleware :show_params
+
+  def show_params(server, _opts) do
     server
-    |> put_stash(:actor, Auth.user_id())
-    |> put_stash(:in_session, Context.session?())
+    |> put_response_body(inspect(server.params))
+    |> put_status(:ok)
   end
 
-  @impl Component
-  def command(:my_command_reporting_middleware_actor, _params, server) do
-    put_action(server, :my_action, actor: get_stash(server, :actor))
-  end
-
-  def command(:my_command_reporting_middleware_session, _params, server) do
-    put_action(server, :my_action, in_session: get_stash(server, :in_session))
-  end
-
-  @impl Component
+  @impl Page
   def template do
-    ~HOLO""
+    ~HOLO"Module50"
   end
 end

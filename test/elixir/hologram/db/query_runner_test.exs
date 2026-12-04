@@ -833,6 +833,12 @@ defmodule Hologram.DB.QueryRunnerTest do
       set_revisions(Module2, first.id, %{"a" => 3, "c" => 2})
       set_revisions(Module2, second.id, %{"c" => 5})
 
+      created_at = ~U[2026-03-04 05:06:07.123457Z]
+      set_created_at(Module2, first.id, created_at)
+      set_created_at(Module2, second.id, created_at)
+
+      created_revision = DateTime.to_unix(created_at, :microsecond)
+
       term = Stage.normalize(Module2)
 
       revisions =
@@ -840,8 +846,8 @@ defmodule Hologram.DB.QueryRunnerTest do
         |> run(@mapping)
         |> Map.new(&{&1.id, &1.__meta__.revisions})
 
-      assert revisions[first.id] == %{a: 3, c: 2}
-      assert revisions[second.id] == %{c: 5}
+      assert revisions[first.id] == %{a: 3, b: created_revision, c: 2}
+      assert revisions[second.id] == %{a: created_revision, b: created_revision, c: 5}
     end
 
     test "fills the metadata of an included row" do
@@ -859,13 +865,18 @@ defmodule Hologram.DB.QueryRunnerTest do
 
       set_revisions(Module2, included_target.id, %{"a" => 3, "c" => 2})
 
+      created_at = ~U[2026-03-04 05:06:07.123457Z]
+      set_created_at(Module2, included_target.id, created_at)
+
       term =
         Module3
         |> include(b)
         |> Stage.normalize()
 
       assert [%Module3{b: %Module2{} = embedded_entity}] = run(term, @mapping)
-      assert embedded_entity.__meta__.revisions == %{a: 3, c: 2}
+
+      assert embedded_entity.__meta__.revisions ==
+               %{a: 3, b: DateTime.to_unix(created_at, :microsecond), c: 2}
     end
 
     test "embeds an included row the read policy hides from an acting user" do

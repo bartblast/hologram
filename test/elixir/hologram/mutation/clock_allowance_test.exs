@@ -28,7 +28,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
     %{answer: answer, batch: batch}
   end
 
-  defp a_second_ahead, do: (System.os_time(:millisecond) + 1_000) * 1024
+  defp a_second_ahead, do: (System.os_time(:millisecond) + 1_000) * 1000
 
   defp clock_rejection do
     {:ok,

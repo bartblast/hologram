@@ -91,7 +91,7 @@ defmodule Hologram.Sync.LiveTest do
   defp log_batch(row, tx, replica_id, seq) do
     statement = """
     INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority", "mutation_ref")
-    VALUES ('patch_entity', $1, $2, $3::text::xid8, 'h', 'framework', $4)
+    VALUES ('update', $1, $2, $3::text::xid8, 'h', 'framework', $4)
     RETURNING "seq"
     """
 
@@ -179,9 +179,9 @@ defmodule Hologram.Sync.LiveTest do
   end
 
   describe "parts/7" do
-    test "checks the row a patch wrote, and gives it to whoever may read it", context do
+    test "checks the row an update wrote, and gives it to whoever may read it", context do
       project = create!(PolicyModule17, public: true)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
@@ -194,19 +194,19 @@ defmodule Hologram.Sync.LiveTest do
       end
     end
 
-    test "moves a row a patch wrote an attribute of that its read rule reads", context do
+    test "moves a row an update wrote an attribute of that its read rule reads", context do
       project = create!(PolicyModule17)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"public" => false})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"public" => false})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
       assert unpacked(parts[nil].moved) == %{PolicyModule17 => ids([project])}
     end
 
-    test "moves nothing of a row a patch wrote no attribute of that its read rule reads",
+    test "moves nothing of a row an update wrote no attribute of that its read rule reads",
          context do
       project = create!(PolicyModule17)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
@@ -218,8 +218,8 @@ defmodule Hologram.Sync.LiveTest do
       deleted_id = Entity.generate_id()
 
       effects = [
-        effect(:put_entity, PolicyModule17, created.id, %{"name" => nil, "public" => false}),
-        effect(:del_entity, PolicyModule17, deleted_id, %{"name" => nil, "public" => false})
+        effect(:create, PolicyModule17, created.id, %{"name" => nil, "public" => false}),
+        effect(:delete, PolicyModule17, deleted_id, %{"name" => nil, "public" => false})
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -234,7 +234,7 @@ defmodule Hologram.Sync.LiveTest do
       membership = create!(PolicyModule18, project_id: project.id, user_id: context.alice)
 
       effects = [
-        effect(:patch_entity, PolicyModule18, membership.id, %{"user_id" => context.bob})
+        effect(:update, PolicyModule18, membership.id, %{"user_id" => context.bob})
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -246,7 +246,7 @@ defmodule Hologram.Sync.LiveTest do
       project = create!(PolicyModule17)
       create!(PolicyModule18, project_id: project.id, user_id: context.alice)
 
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
@@ -264,7 +264,7 @@ defmodule Hologram.Sync.LiveTest do
         create!(PolicyModule18, project_id: project.id, seat: "full", user_id: context.bob)
 
       data = %{"project_id" => project.id, "seat" => "full", "user_id" => context.bob}
-      effects = [effect(:put_entity, PolicyModule18, membership.id, data)]
+      effects = [effect(:create, PolicyModule18, membership.id, data)]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
@@ -282,8 +282,8 @@ defmodule Hologram.Sync.LiveTest do
       deleted_id = Entity.generate_id()
 
       effects = [
-        effect(:del_entity, PolicyModule17, deleted_id, %{"name" => nil, "public" => true}),
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "kept"})
+        effect(:delete, PolicyModule17, deleted_id, %{"name" => nil, "public" => true}),
+        effect(:update, PolicyModule17, project.id, %{"name" => "kept"})
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -299,7 +299,7 @@ defmodule Hologram.Sync.LiveTest do
 
       effects = [
         pair_effect(:add_relationship, project, :labels, label),
-        pair_effect(:del_relationship, project, :labels, label),
+        pair_effect(:delete_relationship, project, :labels, label),
         pair_effect(:add_relationship, project, :labels, label)
       ]
 
@@ -324,8 +324,8 @@ defmodule Hologram.Sync.LiveTest do
       link!(project, :labels, kept_label)
 
       effects = [
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"}),
-        pair_effect(:del_relationship, project, :labels, removed_label)
+        effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}),
+        pair_effect(:delete_relationship, project, :labels, removed_label)
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -354,7 +354,7 @@ defmodule Hologram.Sync.LiveTest do
 
     test "dates every part's numbers as final up to the given seq", context do
       project = create!(PolicyModule17, public: true)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place, nil, 250)
 
@@ -365,7 +365,7 @@ defmodule Hologram.Sync.LiveTest do
 
     test "dates every part's numbers as final up to its place given no seq", context do
       project = create!(PolicyModule17, public: true)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
@@ -378,7 +378,7 @@ defmodule Hologram.Sync.LiveTest do
 
       effects = [
         pair_effect(:add_relationship, project, :labels, label),
-        effect(:patch_entity, PolicyModule19, label.id, %{"name" => "renamed"})
+        effect(:update, PolicyModule19, label.id, %{"name" => "renamed"})
       ]
 
       synced = [PolicyModule17, PolicyModule18]
@@ -390,7 +390,7 @@ defmodule Hologram.Sync.LiveTest do
     end
 
     test "passes over an effect of an entity type this node doesn't know", context do
-      effects = [effect(:patch_entity, "MyApp.Unknown", Entity.generate_id(), %{"a" => 1})]
+      effects = [effect(:update, "MyApp.Unknown", Entity.generate_id(), %{"a" => 1})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
       part = Map.fetch!(parts, nil)
@@ -400,15 +400,15 @@ defmodule Hologram.Sync.LiveTest do
     end
 
     # What a migration of a newer build logs of the rows it makes and the rows it points at them.
-    test "passes over a put of a type this build doesn't know and an attribute it doesn't declare",
+    test "passes over a create of a type this build doesn't know and an attribute it doesn't declare",
          context do
       project = create!(PolicyModule17, public: true)
       id = Entity.generate_id()
 
       effects = [
-        effect(:put_entity, MyApp.KnownOnlyAsAtom, id, %{"id" => id, "street" => "Main"}),
-        effect(:put_entity, "MyApp.Unknown", id, %{"id" => id, "street" => "Main"}),
-        effect(:patch_entity, PolicyModule17, project.id, %{"unknown_address_id" => id},
+        effect(:create, MyApp.KnownOnlyAsAtom, id, %{"id" => id, "street" => "Main"}),
+        effect(:create, "MyApp.Unknown", id, %{"id" => id, "street" => "Main"}),
+        effect(:update, PolicyModule17, project.id, %{"unknown_address_id" => id},
           old: %{"unknown_address_id" => nil}
         )
       ]
@@ -434,7 +434,7 @@ defmodule Hologram.Sync.LiveTest do
 
     test "gives the users of several sessions one part each", context do
       project = create!(PolicyModule17, public: true)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       sessions = [{self(), context.alice}, {self(), context.alice}, {self(), nil}]
 
@@ -452,8 +452,8 @@ defmodule Hologram.Sync.LiveTest do
       project = create!(PolicyModule17, public: true)
 
       effects = [
-        effect(:patch_entity, PolicyModule17, project.id, %{"public" => true}, seq: 101),
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"}, seq: 100)
+        effect(:update, PolicyModule17, project.id, %{"public" => true}, seq: 101),
+        effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: 100)
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -473,16 +473,16 @@ defmodule Hologram.Sync.LiveTest do
       project = create!(PolicyModule17, public: true)
 
       effects = [
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "a"},
+        effect(:update, PolicyModule17, project.id, %{"name" => "a"},
           mutation_ref: %{"replica_id" => "replica_a", "seq" => 3}
         ),
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "b"},
+        effect(:update, PolicyModule17, project.id, %{"name" => "b"},
           mutation_ref: %{"replica_id" => "replica_a", "seq" => 7}
         ),
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "c"},
+        effect(:update, PolicyModule17, project.id, %{"name" => "c"},
           mutation_ref: %{"replica_id" => "replica_b", "seq" => 2}
         ),
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "d"})
+        effect(:update, PolicyModule17, project.id, %{"name" => "d"})
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -491,19 +491,19 @@ defmodule Hologram.Sync.LiveTest do
       assert part.own_seqs == %{"replica_a" => 7, "replica_b" => 2}
     end
 
-    test "names the rows each replica's batches put, per entity type", context do
+    test "names the rows each replica's batches created, per entity type", context do
       project_1 = create!(PolicyModule17)
       project_2 = create!(PolicyModule17)
       label = create!(PolicyModule19)
 
       effects = [
-        effect(:put_entity, PolicyModule17, project_1.id, %{"name" => nil, "public" => false},
+        effect(:create, PolicyModule17, project_1.id, %{"name" => nil, "public" => false},
           mutation_ref: %{"replica_id" => "replica_a", "seq" => 1}
         ),
-        effect(:put_entity, PolicyModule19, label.id, %{"name" => nil},
+        effect(:create, PolicyModule19, label.id, %{"name" => nil},
           mutation_ref: %{"replica_id" => "replica_a", "seq" => 2}
         ),
-        effect(:put_entity, PolicyModule17, project_2.id, %{"name" => nil, "public" => false},
+        effect(:create, PolicyModule17, project_2.id, %{"name" => nil, "public" => false},
           mutation_ref: %{"replica_id" => "replica_b", "seq" => 1}
         )
       ]
@@ -511,7 +511,9 @@ defmodule Hologram.Sync.LiveTest do
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
       part = Map.fetch!(parts, nil)
 
-      assert Map.new(part.own_puts, fn {replica_id, puts} -> {replica_id, unpacked(puts)} end) ==
+      assert Map.new(part.own_creates, fn {replica_id, creates} ->
+               {replica_id, unpacked(creates)}
+             end) ==
                %{
                  "replica_a" => %{
                    PolicyModule17 => ids([project_1]),
@@ -521,34 +523,34 @@ defmodule Hologram.Sync.LiveTest do
                }
     end
 
-    test "names no row a replica's batches patched, deleted or put of a type sync doesn't send",
+    test "names no row a replica's batches updated, deleted or created of a type sync doesn't send",
          context do
       project = create!(PolicyModule17)
       label = create!(PolicyModule19)
       ref = %{"replica_id" => "replica_a", "seq" => 1}
 
       effects = [
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "a"}, mutation_ref: ref),
-        effect(:del_entity, PolicyModule17, Entity.generate_id(), %{}, mutation_ref: ref),
-        effect(:put_entity, PolicyModule19, label.id, %{"name" => nil}, mutation_ref: ref)
+        effect(:update, PolicyModule17, project.id, %{"name" => "a"}, mutation_ref: ref),
+        effect(:delete, PolicyModule17, Entity.generate_id(), %{}, mutation_ref: ref),
+        effect(:create, PolicyModule19, label.id, %{"name" => nil}, mutation_ref: ref)
       ]
 
       synced = [PolicyModule17, PolicyModule18]
       parts = parts(effects, context.sessions, context.edges, synced, @place)
 
-      assert Map.fetch!(parts, nil).own_puts == %{}
+      assert Map.fetch!(parts, nil).own_creates == %{}
     end
 
-    test "names no row a put with no batch made", context do
+    test "names no row a create with no batch made", context do
       project = create!(PolicyModule17)
 
       effects = [
-        effect(:put_entity, PolicyModule17, project.id, %{"name" => nil, "public" => false})
+        effect(:create, PolicyModule17, project.id, %{"name" => nil, "public" => false})
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
-      assert Map.fetch!(parts, nil).own_puts == %{}
+      assert Map.fetch!(parts, nil).own_creates == %{}
     end
 
     # Module17's archive rule reads none(label <- labels, label.name == "locked"), which a browser
@@ -563,8 +565,8 @@ defmodule Hologram.Sync.LiveTest do
       DB.update!(PolicyModule19, label.id, name: "locked")
 
       effects = [
-        effect(:patch_entity, PolicyModule19, label.id, %{"name" => "locked"}),
-        effect(:patch_entity, PolicyModule17, other_project.id, %{"name" => "renamed"})
+        effect(:update, PolicyModule19, label.id, %{"name" => "locked"}),
+        effect(:update, PolicyModule17, other_project.id, %{"name" => "renamed"})
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -588,7 +590,7 @@ defmodule Hologram.Sync.LiveTest do
       board = create!(ReadersModule15)
       create!(ReadersModule16, author_id: context.alice, board_id: board.id)
 
-      effects = [effect(:patch_entity, ReadersModule15, board.id, %{"name" => "renamed"})]
+      effects = [effect(:update, ReadersModule15, board.id, %{"name" => "renamed"})]
       parts = parts(effects, context.sessions, Edges.derive(synced), synced, @place)
 
       for user_id <- [context.alice, context.bob, nil] do
@@ -608,7 +610,7 @@ defmodule Hologram.Sync.LiveTest do
       create!(ReadersModule16, author_id: context.alice, board_id: board.id)
 
       other_spelling = Entity.id_to_uuid(context.alice)
-      effects = [effect(:patch_entity, ReadersModule15, board.id, %{"name" => "renamed"})]
+      effects = [effect(:update, ReadersModule15, board.id, %{"name" => "renamed"})]
 
       parts =
         parts(
@@ -628,7 +630,7 @@ defmodule Hologram.Sync.LiveTest do
 
     test "gives verdicts of the rows its user may read alone", context do
       project = create!(PolicyModule17, public: false)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       create!(PolicyModule18, project_id: project.id, seat: "full", user_id: context.alice)
 
@@ -650,7 +652,7 @@ defmodule Hologram.Sync.LiveTest do
       batch_seq = log_batch(project, 2_002, "replica_a", 8)
 
       effects = [
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"}, seq: batch_seq)
+        effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: batch_seq)
       ]
 
       place = {place_seq, 2_000, 1_700_000_000_000_000}
@@ -688,7 +690,7 @@ defmodule Hologram.Sync.LiveTest do
       insert_copies(row, 5_000)
 
       edges = Edges.derive([LazyPolicy])
-      effects = [effect(:patch_entity, PolicyModule1, top.id, %{"public" => true})]
+      effects = [effect(:update, PolicyModule1, top.id, %{"public" => true})]
 
       parts = parts(effects, context.sessions, edges, [LazyPolicy], @place)
 
@@ -713,7 +715,7 @@ defmodule Hologram.Sync.LiveTest do
         "user_id" => context.alice
       }
 
-      effects = [effect(:put_entity, RoleGrant, Entity.generate_id(), data)]
+      effects = [effect(:create, RoleGrant, Entity.generate_id(), data)]
 
       parts = parts(effects, context.sessions, edges, @synced, @place)
 
@@ -736,7 +738,7 @@ defmodule Hologram.Sync.LiveTest do
 
     test "leaves out of the verdicts a type sync doesn't send", context do
       project = create!(PolicyModule17, public: true)
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       parts = parts(effects, context.sessions, context.edges, [PolicyModule18], @place)
       part = Map.fetch!(parts, nil)
@@ -745,7 +747,7 @@ defmodule Hologram.Sync.LiveTest do
     end
 
     test "passes over an effect whose type names a module that is no entity", context do
-      effects = [effect(:patch_entity, String, Entity.generate_id(), %{"a" => 1})]
+      effects = [effect(:update, String, Entity.generate_id(), %{"a" => 1})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
       part = Map.fetch!(parts, nil)
@@ -755,13 +757,13 @@ defmodule Hologram.Sync.LiveTest do
       assert part.verdicts == %{}
     end
 
-    test "names what a patch or a put wrote, and nothing for a delete", context do
+    test "names what an update or a create wrote, and nothing for a delete", context do
       project = create!(PolicyModule17, public: true)
       other_project = create!(PolicyModule17, public: true)
 
       effects = [
-        effect(:put_entity, PolicyModule17, project.id, %{"name" => nil, "public" => true}),
-        effect(:del_entity, PolicyModule17, other_project.id, %{"name" => nil, "public" => true})
+        effect(:create, PolicyModule17, project.id, %{"name" => nil, "public" => true}),
+        effect(:delete, PolicyModule17, other_project.id, %{"name" => nil, "public" => true})
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -777,7 +779,7 @@ defmodule Hologram.Sync.LiveTest do
       project = create!(PolicyModule17)
       create!(PolicyModule18, project_id: project.id, user_id: context.alice)
 
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
@@ -796,10 +798,10 @@ defmodule Hologram.Sync.LiveTest do
       {[updated], _read_seq} = Fill.read_held_rows_now(LazyModule, [row.id], nil, nil, [])
 
       effects = [
-        effect(:patch_entity, LazyModule, row.id, %{"name" => "boots"},
+        effect(:update, LazyModule, row.id, %{"name" => "boots"},
           seq: updated.server_updated_seq
         ),
-        effect(:patch_entity, LazyModule, behind.id, %{"name" => "hats"}, seq: 1)
+        effect(:update, LazyModule, behind.id, %{"name" => "hats"}, seq: 1)
       ]
 
       parts = parts(effects, context.sessions, context.edges, [LazyModule], @place)
@@ -824,7 +826,7 @@ defmodule Hologram.Sync.LiveTest do
       ref = %{"replica_id" => "replica_a", "seq" => 4}
 
       effects = [
-        effect(:patch_entity, "MyApp.Unknown", Entity.generate_id(), %{}, mutation_ref: ref)
+        effect(:update, "MyApp.Unknown", Entity.generate_id(), %{}, mutation_ref: ref)
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
@@ -843,7 +845,7 @@ defmodule Hologram.Sync.LiveTest do
         projects
         |> Enum.map(& &1.id)
         |> Enum.concat(missing_ids)
-        |> Enum.map(&effect(:patch_entity, PolicyModule17, &1, %{"name" => "renamed"}))
+        |> Enum.map(&effect(:update, PolicyModule17, &1, %{"name" => "renamed"}))
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
       part = Map.fetch!(parts, nil)
@@ -863,7 +865,7 @@ defmodule Hologram.Sync.LiveTest do
       project = create!(PolicyModule17)
       create!(PolicyModule18, project_id: project.id, user_id: context.alice)
 
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       alone = parts(effects, [{self(), context.alice}], context.edges, @synced, @place)
 
@@ -886,7 +888,7 @@ defmodule Hologram.Sync.LiveTest do
       project = create!(PolicyModule17)
       create!(PolicyModule18, project_id: project.id, user_id: context.alice)
 
-      effects = [effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})]
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
 
       part = part(effects, context.alice, context.edges, @synced, @place, 0)
 
@@ -901,7 +903,7 @@ defmodule Hologram.Sync.LiveTest do
       last_seq = log_batch(project, 2_001, "replica_a", 8)
 
       effects = [
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"}, seq: last_seq)
+        effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: last_seq)
       ]
 
       part = part(effects, context.alice, context.edges, @synced, @place, first_seq - 1)
@@ -1071,7 +1073,7 @@ defmodule Hologram.Sync.LiveTest do
 
     test "sends nothing on a node with no session" do
       project = create!(PolicyModule17, public: true)
-      effect = effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})
+      effect = effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})
 
       assert route([effect], @place) == :ok
 
@@ -1082,7 +1084,7 @@ defmodule Hologram.Sync.LiveTest do
       project = create!(PolicyModule17)
       create!(PolicyModule18, project_id: project.id, user_id: context.alice)
 
-      effect = effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})
+      effect = effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})
 
       Sessions.register(context.alice)
       start_forwarding_session(context.bob)
@@ -1109,7 +1111,7 @@ defmodule Hologram.Sync.LiveTest do
       place = create!(RelatedPlace, city: "Rome")
       trip = create!(RelatedTrip, place_id: place.id)
 
-      {effect(:patch_entity, RelatedPlace, place.id, %{"city" => "Rome"}), place, trip}
+      {effect(:update, RelatedPlace, place.id, %{"city" => "Rome"}), place, trip}
     end
 
     # What a tab whose trips have the city of their place is given values read from.
@@ -1199,7 +1201,7 @@ defmodule Hologram.Sync.LiveTest do
 
     test "sends each session a part dated by the given final seq", context do
       project = create!(PolicyModule17, public: true)
-      effect = effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"})
+      effect = effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})
 
       Sessions.register(context.alice)
 
@@ -1236,7 +1238,7 @@ defmodule Hologram.Sync.LiveTest do
       label = create!(PolicyModule19)
       link!(project, :labels, label)
 
-      effect = effect(:patch_entity, PolicyModule19, label.id, %{"name" => "locked"})
+      effect = effect(:update, PolicyModule19, label.id, %{"name" => "locked"})
 
       Sessions.register(context.alice)
 
@@ -1256,7 +1258,7 @@ defmodule Hologram.Sync.LiveTest do
       log_batch(project, 2_003, "replica_d", 9)
 
       effect =
-        effect(:patch_entity, PolicyModule17, project.id, %{"name" => "renamed"}, seq: batch_seq)
+        effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: batch_seq)
 
       Sessions.register(context.alice)
 
@@ -1276,7 +1278,7 @@ defmodule Hologram.Sync.LiveTest do
       label = create!(PolicyModule19)
       link!(project, :labels, label)
 
-      effect = effect(:patch_entity, PolicyModule19, label.id, %{"name" => "locked"})
+      effect = effect(:update, PolicyModule19, label.id, %{"name" => "locked"})
 
       Sessions.register(context.alice)
 

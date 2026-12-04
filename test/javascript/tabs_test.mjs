@@ -3085,7 +3085,7 @@ describe("Tabs", () => {
 
       // A write made over a value it just took up would otherwise weigh as older than that value.
       it("sees the revisions of the rows it takes up", async () => {
-        const revision = Date.now() * 1024 * 2;
+        const revision = Date.now() * 1000 * 2;
 
         sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",
@@ -3389,7 +3389,7 @@ describe("Tabs", () => {
                 deltas: {count: 1},
                 id: "t1",
                 op: "update",
-                stamp: 1_798_246_400_125_952,
+                stamp: 1_756_100_000_123_000,
                 type: "MyApp.Task",
               },
             ],
@@ -6424,7 +6424,7 @@ describe("Tabs", () => {
               deltas: {count: 1},
               id: "t1",
               op: "update",
-              stamp: 1_798_246_400_125_952,
+              stamp: 1_756_100_000_123_000,
               type: "MyApp.Task",
             },
           ],

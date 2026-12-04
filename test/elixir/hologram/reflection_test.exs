@@ -53,6 +53,23 @@ defmodule Hologram.ReflectionTest do
     {module, binary}
   end
 
+  # Error pages are compiled inline rather than from file fixtures, because file fixtures would be
+  # error pages of the app the compile.hologram Mix task tests compile.
+  defp compile_error_page(name, status) do
+    compile_with_debug_info("""
+    defmodule Hologram.Test.Fixtures.Reflection.#{name} do
+      use Hologram.ErrorPage
+
+      status #{status}
+
+      layout Hologram.Test.Fixtures.LayoutFixture
+
+      @impl Page
+      def template, do: ~HOLO""
+    end
+    """)
+  end
+
   defp compile_to_digest(code) do
     beam_info(compile_with_debug_info(code)).digest
   end
@@ -101,6 +118,14 @@ defmodule Hologram.ReflectionTest do
     :ok = :application.load(spec)
 
     on_exit(fn -> :application.unload(app) end)
+  end
+
+  defp otp_app_root_in_app(app) do
+    umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+
+    Mix.Project.in_project(:umbrella_fixture, umbrella_dir, [app: app], fn _module ->
+      otp_app_root()
+    end)
   end
 
   # Puts the key back as it was before the test, set or not.
@@ -197,6 +222,7 @@ defmodule Hologram.ReflectionTest do
                source_path: source_path,
                layout_module: nil,
                route: nil,
+               error_statuses: nil,
                protocol_functions: nil,
                implementation_for: nil,
                implemented_protocol: nil,
@@ -243,7 +269,8 @@ defmodule Hologram.ReflectionTest do
                page?: true,
                component?: false,
                layout_module: Module4,
-               route: "/hologram-test-fixtures-commons-reflection-module2"
+               route: "/hologram-test-fixtures-commons-reflection-module2",
+               error_statuses: nil
              } = beam_info(:code.which(Module2))
     end
 
@@ -299,6 +326,24 @@ defmodule Hologram.ReflectionTest do
         )
 
       assert %{page?: true, route: nil} = beam_info(bytecode)
+    end
+
+    test "error page module with a status" do
+      bytecode = compile_error_page("ErrorPageWithStatus", ":not_found")
+
+      assert %{page?: true, route: nil, error_statuses: [404]} = beam_info(bytecode)
+    end
+
+    test "error page module with a list of statuses" do
+      bytecode = compile_error_page("ErrorPageWithStatuses", "[:forbidden, 401]")
+
+      assert %{page?: true, route: nil, error_statuses: [401, 403]} = beam_info(bytecode)
+    end
+
+    test "error page module with :any status" do
+      bytecode = compile_error_page("ErrorPageWithAnyStatus", ":any")
+
+      assert %{page?: true, route: nil, error_statuses: :any} = beam_info(bytecode)
     end
 
     test "component module" do
@@ -590,6 +635,43 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  describe "error_page?/1" do
+    test "is an error page module" do
+      # Inline fixture used, because a file fixture would be an error page of the app the
+      # compile.hologram Mix task tests compile.
+      defmodule InlineErrorPageFixture do
+        use Hologram.ErrorPage
+
+        status 404
+
+        layout Hologram.Test.Fixtures.LayoutFixture
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      assert error_page?(InlineErrorPageFixture)
+    end
+
+    test "is a page module with a route" do
+      refute error_page?(Module2)
+    end
+
+    test "is not a page module" do
+      refute error_page?(__MODULE__)
+    end
+
+    test "is not a module" do
+      refute error_page?(123)
+    end
+  end
+
+  test "esbuild_dir/0" do
+    assert esbuild_dir() == "#{File.cwd!()}/_build/test/lib/hologram/esbuild"
+  end
+
   describe "exception?/1" do
     test "module which is an exception" do
       assert exception?(ArgumentError)
@@ -860,10 +942,6 @@ defmodule Hologram.ReflectionTest do
 
   test "hologram_dep_dir/0" do
     assert hologram_dep_dir() == File.cwd!() <> "/deps/hologram"
-  end
-
-  test "js_deps_install_lock_file_name/0" do
-    assert js_deps_install_lock_file_name() == "hologram_js_deps_install.lock"
   end
 
   describe "js_imports?/1" do
@@ -1760,6 +1838,59 @@ defmodule Hologram.ReflectionTest do
 
   test "otp_app_priv_dir/0" do
     assert otp_app_priv_dir() == File.cwd!() <> "/_build/test/lib/hologram/priv"
+  end
+
+  describe "otp_app_root/0" do
+    test "is spelled the way the app's modules spell it" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyAPI.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyAPI"
+    end
+
+    test "is the conventional spelling when the app's modules use it" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyApi.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+
+    test "is the conventional spelling when the app's modules use it beside another one" do
+      load_app_with_modules(:my_api, [MyAPI.Project, MyApi.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+
+    test "is the first other spelling in sorted order when the app's modules use several" do
+      load_app_with_modules(:my_api, [MyaPI.Project, MyAPI.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyAPI"
+    end
+
+    test "is the conventional spelling when the app has no module under the root" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyAPIClient.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+  end
+
+  describe "otp_app_root?/1" do
+    test "is the app's root module name" do
+      assert otp_app_root?("Hologram")
+    end
+
+    test "is the app's root module name in other letter case" do
+      umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+
+      result =
+        Mix.Project.in_project(:umbrella_fixture, umbrella_dir, [app: :my_api], fn _module ->
+          otp_app_root?("MyAPI")
+        end)
+
+      assert result == true
+    end
+
+    test "is not the app's root module name" do
+      refute otp_app_root?("HologramClient")
+    end
   end
 
   test "otp_app_static_dir/0" do

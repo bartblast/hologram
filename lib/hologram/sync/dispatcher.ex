@@ -219,9 +219,9 @@ defmodule Hologram.Sync.Dispatcher do
 
     {:ok, advanced}
   rescue
-    # A hot standby can't read the unlogged table naming the server's run, and a restore has the
-    # system tables dropped for a while. Neither moves the log, so the limit stays where it was and
-    # the next round tries again.
+    # A hot standby can't read the unlogged table naming the database's incarnation, and a restore
+    # has the system tables dropped for a while. Neither moves the log, so the limit stays where it
+    # was and the next round tries again.
     error in [DBConnection.ConnectionError, MatchError, Postgrex.Error] ->
       Logger.debug("Hologram: the final limit wasn't worked out: " <> Exception.message(error))
 

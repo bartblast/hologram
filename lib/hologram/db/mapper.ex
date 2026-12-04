@@ -54,8 +54,10 @@ defmodule Hologram.DB.Mapper do
 
   Every table also carries a framework-owned `$revisions` column (source :revisions, type
   :map, a jsonb object): for each settable column - the attributes and the to-one references -
-  the revision of the write that last set it, a stamp the writer authored. Never a struct
-  field: readers route it into the struct's `__meta__`.
+  that an update has set since the row was created, the revision of the write that last set it,
+  a stamp the writer authored. A settable column it doesn't list has the row's `created_at` as its
+  revision (see `Hologram.DB.Revisions`). Never a struct field: readers route the revisions of all
+  the settable columns into the struct's `__meta__`.
 
   Raises Hologram.CompileError when two declarations derive the same column name (an attribute
   named x_id collides with a to-one relationship named x).
@@ -267,9 +269,9 @@ defmodule Hologram.DB.Mapper do
   @doc """
   Returns the table name derived from the given entity type module.
 
-  The name is the snake_cased module path with the leading segment stripped when it matches
-  the primary OTP app's conventional root namespace - modules from other roots (guest apps,
-  libraries) keep their full path. A name over the PostgreSQL identifier limit keeps the
+  The name is the snake_cased module path with the leading segment stripped when it is the
+  primary OTP app's root namespace, with letter case ignored - modules from other roots (guest
+  apps, libraries) keep their full path. A name over the PostgreSQL identifier limit keeps the
   entity's own name, cut when it has to be, followed by a short deterministic hash of the full
   name (see fit_identifier/3).
 
@@ -294,14 +296,9 @@ defmodule Hologram.DB.Mapper do
   def table_segments(Hologram.Auth.RoleGrant), do: ["hologram_role_grant"]
 
   def table_segments(entity_type) do
-    root =
-      Reflection.otp_app()
-      |> Atom.to_string()
-      |> Macro.camelize()
-
     entity_type
     |> Module.split()
-    |> strip_root(root)
+    |> strip_root()
     |> Enum.map(&Macro.underscore/1)
   end
 
@@ -781,9 +778,10 @@ defmodule Hologram.DB.Mapper do
     |> Enum.map(fn {name, target, _opts} -> {name, target} end)
   end
 
-  # Framework-owned, on every table: the revision each settable column was last set at. The
-  # default fills existing rows through the reconciler's add-nullable-fill-tighten path, and is
-  # never a DB DEFAULT - a row written after this reads its revisions from whoever wrote it.
+  # Framework-owned, on every table: the revision each settable column an update set was last set
+  # at. The others have the row's created_at. The default fills existing rows through the
+  # reconciler's add-nullable-fill-tighten path, and is never a DB DEFAULT - an insert gives the
+  # column itself.
   defp revisions_column do
     %{
       name: "$revisions",
@@ -870,9 +868,11 @@ defmodule Hologram.DB.Mapper do
 
   defp sql_type(:uuid, _segments, _name), do: "uuid"
 
-  defp strip_root([root | [_head | _tail] = remainder], root), do: remainder
+  defp strip_root([root | [_head | _tail] = remainder] = segments) do
+    if Reflection.otp_app_root?(root), do: remainder, else: segments
+  end
 
-  defp strip_root(segments, _root), do: segments
+  defp strip_root(segments), do: segments
 
   # The system columns every row carries beside its id, in the system attributes' order. The id
   # column stays the mapper's own (id_column/0).

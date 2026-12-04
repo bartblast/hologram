@@ -695,21 +695,21 @@ defmodule Hologram.DB.WriterTest do
       entity = Module9.new()
 
       assert {:ok, _created} = as_user(user, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "rules", user.id}
+      assert last_oplog_authority(entity.id) == {"create", "rules", user.id}
     end
 
     test "records the rules and no user as a visitor" do
       entity = Module9.new()
 
       assert {:ok, _created} = as_user(nil, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"create", "rules", nil}
     end
 
     test "records the rules and no user under a user id no user entity can have" do
       entity = Module9.new()
 
       assert {:ok, _created} = as_user(7, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"create", "rules", nil}
     end
 
     test "records trust and the user for a trust claim" do
@@ -717,35 +717,35 @@ defmodule Hologram.DB.WriterTest do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = as_user(user, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "trust", user.id}
+      assert last_oplog_authority(entity.id) == {"create", "trust", user.id}
     end
 
     test "records trust and no user for a trust claim as a visitor" do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = as_user(nil, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "trust", nil}
+      assert last_oplog_authority(entity.id) == {"create", "trust", nil}
     end
 
     test "records trust and no user for a trust claim under a user id no user entity can have" do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = as_user(7, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "trust", nil}
+      assert last_oplog_authority(entity.id) == {"create", "trust", nil}
     end
 
     test "records the server outside a session" do
       entity = Module9.new()
 
       assert {:ok, _created} = create(entity)
-      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "server", nil}
     end
 
     test "records the server for a trust claim outside a session" do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = create(entity)
-      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "server", nil}
     end
 
     test "records the server in without_session/1 inside a session" do
@@ -753,14 +753,14 @@ defmodule Hologram.DB.WriterTest do
       entity = Module9.new()
 
       assert {:ok, _created} = in_session_without_one(user, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "server", nil}
     end
 
     test "records the server for a trust claim in a process a session started that carries none" do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = in_session_task(fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "server", nil}
     end
 
     test "records the server for a trust claim in without_session/1 inside a session" do
@@ -768,7 +768,7 @@ defmodule Hologram.DB.WriterTest do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = in_session_without_one(user, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "server", nil}
     end
 
     test "records the rules for a client's write with no session" do
@@ -777,7 +777,7 @@ defmodule Hologram.DB.WriterTest do
       client_entity = %{entity | __meta__: %{metadata | claim: :client}}
 
       assert {:ok, _created} = create(client_entity)
-      assert last_oplog_authority(entity.id) == {"put_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"create", "rules", nil}
     end
 
     test "refuses a client's write the rules refuse, with no session" do
@@ -903,21 +903,21 @@ defmodule Hologram.DB.WriterTest do
       entity = DB.create!(Module26.new())
 
       assert as_user(user, fn -> delete(entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "rules", user.id}
+      assert last_oplog_authority(entity.id) == {"delete", "rules", user.id}
     end
 
     test "records the rules and no user as a visitor" do
       entity = DB.create!(Module26.new())
 
       assert as_user(nil, fn -> delete(entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "rules", nil}
     end
 
     test "records the rules and no user under a user id no user entity can have" do
       entity = DB.create!(Module26.new())
 
       assert as_user(7, fn -> delete(entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "rules", nil}
     end
 
     test "records trust and the user for a trust claim" do
@@ -926,7 +926,7 @@ defmodule Hologram.DB.WriterTest do
       trusted_entity = trust(entity)
 
       assert as_user(user, fn -> delete(trusted_entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "trust", user.id}
+      assert last_oplog_authority(entity.id) == {"delete", "trust", user.id}
     end
 
     test "records trust and no user for a trust claim as a visitor" do
@@ -934,7 +934,7 @@ defmodule Hologram.DB.WriterTest do
       trusted_entity = trust(entity)
 
       assert as_user(nil, fn -> delete(trusted_entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "trust", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "trust", nil}
     end
 
     test "records trust and no user for a trust claim under a user id no user entity can have" do
@@ -942,14 +942,14 @@ defmodule Hologram.DB.WriterTest do
       trusted_entity = trust(entity)
 
       assert as_user(7, fn -> delete(trusted_entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "trust", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "trust", nil}
     end
 
     test "records the server outside a session" do
       entity = DB.create!(Module26.new())
 
       assert delete(entity) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
     end
 
     test "records the server for a trust claim outside a session" do
@@ -957,7 +957,7 @@ defmodule Hologram.DB.WriterTest do
       trusted_entity = trust(entity)
 
       assert delete(trusted_entity) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
     end
 
     test "records the server in without_session/1 inside a session" do
@@ -965,7 +965,7 @@ defmodule Hologram.DB.WriterTest do
       entity = DB.create!(Module26.new())
 
       assert in_session_without_one(user, fn -> delete(entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
     end
 
     test "records the server for a trust claim in a process a session started that carries none" do
@@ -973,7 +973,7 @@ defmodule Hologram.DB.WriterTest do
       trusted_entity = trust(entity)
 
       assert in_session_task(fn -> delete(trusted_entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
     end
 
     test "records one authority on the removed edges and the row" do
@@ -1006,9 +1006,9 @@ defmodule Hologram.DB.WriterTest do
         |> Enum.take(-3)
 
       assert entries == [
-               {"del_relationship", "trust", user.id},
-               {"del_relationship", "trust", user.id},
-               {"del_entity", "trust", user.id}
+               {"delete_relationship", "trust", user.id},
+               {"delete_relationship", "trust", user.id},
+               {"delete", "trust", user.id}
              ]
     end
   end
@@ -1065,28 +1065,28 @@ defmodule Hologram.DB.WriterTest do
       entity = DB.create!(Module26.new())
 
       assert as_user(user, fn -> delete(Module26, entity.id) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "rules", user.id}
+      assert last_oplog_authority(entity.id) == {"delete", "rules", user.id}
     end
 
     test "records the rules and no user as a visitor" do
       entity = DB.create!(Module26.new())
 
       assert as_user(nil, fn -> delete(Module26, entity.id) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "rules", nil}
     end
 
     test "records the rules and no user under a user id no user entity can have" do
       entity = DB.create!(Module26.new())
 
       assert as_user(7, fn -> delete(Module26, entity.id) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "rules", nil}
     end
 
     test "records the server outside a session" do
       entity = DB.create!(Module26.new())
 
       assert delete(Module26, entity.id) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
     end
 
     test "records the server in without_session/1 inside a session" do
@@ -1094,7 +1094,7 @@ defmodule Hologram.DB.WriterTest do
       entity = DB.create!(Module26.new())
 
       assert in_session_without_one(user, fn -> delete(Module26, entity.id) end) == :ok
-      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
     end
   end
 
@@ -1516,7 +1516,7 @@ defmodule Hologram.DB.WriterTest do
       changed = put_attribute(entity, :archived, true)
 
       assert as_user(user, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", user.id}
+      assert last_oplog_authority(entity.id) == {"update", "rules", user.id}
     end
 
     test "records the rules and no user as a visitor" do
@@ -1524,7 +1524,7 @@ defmodule Hologram.DB.WriterTest do
       changed = put_attribute(entity, :archived, true)
 
       assert as_user(nil, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"update", "rules", nil}
     end
 
     test "records the rules and no user under a user id no user entity can have" do
@@ -1532,7 +1532,7 @@ defmodule Hologram.DB.WriterTest do
       changed = put_attribute(entity, :archived, true)
 
       assert as_user(7, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"update", "rules", nil}
     end
 
     test "records trust and the user for a trust claim" do
@@ -1545,7 +1545,7 @@ defmodule Hologram.DB.WriterTest do
         |> trust()
 
       assert as_user(user, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "trust", user.id}
+      assert last_oplog_authority(entity.id) == {"update", "trust", user.id}
     end
 
     test "records trust and no user for a trust claim as a visitor" do
@@ -1557,7 +1557,7 @@ defmodule Hologram.DB.WriterTest do
         |> trust()
 
       assert as_user(nil, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "trust", nil}
+      assert last_oplog_authority(entity.id) == {"update", "trust", nil}
     end
 
     test "records trust and no user for a trust claim under a user id no user entity can have" do
@@ -1569,7 +1569,7 @@ defmodule Hologram.DB.WriterTest do
         |> trust()
 
       assert as_user(7, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "trust", nil}
+      assert last_oplog_authority(entity.id) == {"update", "trust", nil}
     end
 
     test "records the server outside a session" do
@@ -1577,7 +1577,7 @@ defmodule Hologram.DB.WriterTest do
       changed = put_attribute(entity, :archived, true)
 
       assert update(changed) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "server", nil}
     end
 
     test "records the server for a trust claim outside a session" do
@@ -1589,7 +1589,7 @@ defmodule Hologram.DB.WriterTest do
         |> trust()
 
       assert update(changed) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "server", nil}
     end
 
     test "records the server in without_session/1 inside a session" do
@@ -1598,7 +1598,7 @@ defmodule Hologram.DB.WriterTest do
       changed = put_attribute(entity, :archived, true)
 
       assert in_session_without_one(user, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "server", nil}
     end
 
     test "records the server for a trust claim in a process a session started that carries none" do
@@ -1610,7 +1610,7 @@ defmodule Hologram.DB.WriterTest do
         |> trust()
 
       assert in_session_task(fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "server", nil}
     end
 
     test "records one authority on the values and the edges" do
@@ -1640,16 +1640,16 @@ defmodule Hologram.DB.WriterTest do
 
       assert as_user(user, fn -> update(changed) end) == :ok
 
-      [patch_entry | edge_entries] =
+      [update_entry | edge_entries] =
         source.id
         |> entity_oplog_authorities()
         |> Enum.take(-3)
 
-      assert patch_entry == {"patch_entity", "rules", user.id}
+      assert update_entry == {"update", "rules", user.id}
 
       assert Enum.sort(edge_entries) == [
                {"add_relationship", "rules", user.id},
-               {"del_relationship", "rules", user.id}
+               {"delete_relationship", "rules", user.id}
              ]
     end
   end
@@ -1985,7 +1985,7 @@ defmodule Hologram.DB.WriterTest do
     test "judges a late write by the updated_at the row keeps" do
       user = create_user("tracer@example.com")
       task = create_changed_task()
-      stamp = DateTime.to_unix(task.updated_at, :millisecond) * 1024 - 3_600_000 * 1024
+      stamp = DateTime.to_unix(task.updated_at, :microsecond) - 3_600_000_000
 
       traced =
         task
@@ -2353,28 +2353,28 @@ defmodule Hologram.DB.WriterTest do
       entity = DB.create!(Module9.new())
 
       assert as_user(user, fn -> update(Module9, entity.id, archived: true) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", user.id}
+      assert last_oplog_authority(entity.id) == {"update", "rules", user.id}
     end
 
     test "records the rules and no user as a visitor" do
       entity = DB.create!(Module9.new())
 
       assert as_user(nil, fn -> update(Module9, entity.id, archived: true) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"update", "rules", nil}
     end
 
     test "records the rules and no user under a user id no user entity can have" do
       entity = DB.create!(Module9.new())
 
       assert as_user(7, fn -> update(Module9, entity.id, archived: true) end) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+      assert last_oplog_authority(entity.id) == {"update", "rules", nil}
     end
 
     test "records the server outside a session" do
       entity = DB.create!(Module9.new())
 
       assert update(Module9, entity.id, archived: true) == :ok
-      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "server", nil}
     end
 
     test "records the server in without_session/1 inside a session" do
@@ -2384,7 +2384,7 @@ defmodule Hologram.DB.WriterTest do
       assert in_session_without_one(user, fn -> update(Module9, entity.id, archived: true) end) ==
                :ok
 
-      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "server", nil}
     end
   end
 end

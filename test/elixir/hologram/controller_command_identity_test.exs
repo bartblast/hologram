@@ -17,7 +17,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Session
   alias Hologram.Sync.FinalSeq
-  alias Hologram.Test.Fixtures.Controller.Module59
+  alias Hologram.Test.Fixtures.Controller.Module109
   alias Hologram.Test.Fixtures.Entity.Module14
 
   use_module_stub :query_cache
@@ -92,7 +92,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     serialized_map_data = [
       ["ainstance_id", serialize_binary("test-instance-id")],
-      ["amodule", "a#{Module59}"],
+      ["amodule", "a#{Module109}"],
       ["aname", "a#{name}"],
       ["aparams", %{"t" => "m", "d" => serialized_params}],
       ["asub_receipts", %{"t" => "l", "d" => []}],

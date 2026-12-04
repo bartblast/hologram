@@ -42,15 +42,8 @@ This guide will walk you through the installation process step by step.
 - `Elixir` version 1.19 or higher
 - `OTP` version 28.1 or higher
 - A working `Phoenix` application (see Phoenix installation guide: https://hexdocs.pm/phoenix/installation.html#phoenix)
-- `Node.js` version 20 or higher and `npm`, if not already installed, you can get them via `asdf`:
 
-```
-$ asdf plugin add nodejs
-$ asdf install nodejs latest
-$ asdf global nodejs latest
-```
-
-See asdf installation guide (https://asdf-vm.com/guide/getting-started.html) if you need to install asdf first.
+Hologram itself doesn't need `Node.js` or `npm`. You need them only if your app imports npm packages, see Path Resolution in the JavaScript Interop documentation.
 
 #### 1. Add Hologram Package
 
@@ -482,6 +475,8 @@ put_state(component, module: MyButton, heading_tag: "h2")
 
 Nothing beyond the dispatch is new. Once resolved, a dynamic node behaves exactly like the equivalent static one - `<{MyButton} label="x">` is `<MyButton label="x">` and `<{"div"} class="x">` is `<div class="x">`. All prop, attribute, event, void element, spread and slot semantics carry over unchanged.
 
+A `<script>` or `<style>` element can only hold text. When a dynamic tag like `<{"script"}>` renders one with an element or an HTML comment inside, Hologram raises a `Hologram.MisuseError`.
+
 Since dispatch happens per render, changing the module under a given `cid` replaces the component: the outgoing one is unmounted and the incoming one initializes its own state from scratch.
 
 ##### Closing Tags
@@ -563,9 +558,52 @@ An interpolation written without quotes, such as `var x = {@value};`, puts the v
 
 Being valid JavaScript is not the same as being safe. Write a bare interpolation only for code your own application generates, such as a number or a boolean, and never for anything coming from a user, a request or a database. To pass structured data, interpolate into a string and parse it: `JSON.parse("{@json}")`.
 
+###### Inside JSON Script Elements
+
+A `<script>` with a JSON `type` holds data, so Hologram escapes the values in it as JSON instead of JavaScript. The JSON types are `application/json`, `text/json`, `importmap`, `speculationrules` and any type that ends with `+json`, like `application/ld+json` for JSON-LD structured data. In a script of any other type, values keep the JavaScript escaping.
+
+To put a whole document in the script, encode it in `init/3` and interpolate it without quotes:
+
+```elixir
+state :json_ld, :string
+
+def init(_params, component, _server) do
+  json_ld =
+    JSON.encode!(%{
+      "@context" => "https://schema.org",
+      "@type" => "Product",
+      "name" => "Coffee mug"
+    })
+
+  put_state(component, :json_ld, json_ld)
+end
+```
+
+```holo
+<script type="application/ld+json">{@json_ld}</script>
+```
+
+The strings in the document can hold anything, `</script>` included.
+
+You can also write the JSON in the template and interpolate values between double quotes. Escape the braces of the JSON as `\{` and `\}`:
+
+```holo
+<script type="application/ld+json">
+  \{
+    "@context": "https://schema.org",
+    "@type": "Product",
+    "name": "{@name}"
+  \}
+</script>
+```
+
+Parsing the JSON gives back the value exactly as it is, and no value can end its string or the script element.
+
+Without quotes, interpolate only complete JSON that your application encoded, like a document, a number or a boolean. Hologram doesn't check that it's valid, and a value from a user could add keys to the document. Put a user's text between double quotes, or encode it with the rest of the document.
+
 ###### Inside Style Elements
 
-A `<style>` element works the same way, with CSS in place of JavaScript. The browser hands its text to the CSS parser without decoding entities, so the stylesheet reaches the page exactly as the template spells it, child combinators and ampersands included. An interpolated expression there is escaped as the text of a CSS string literal, so between quotes, double or single, the stylesheet receives the value exactly as it is:
+A `<style>` element works like a script that holds JavaScript, with CSS in its place. The browser hands its text to the CSS parser without decoding entities, so the stylesheet reaches the page exactly as the template spells it, child combinators and ampersands included. An interpolated expression there is escaped as the text of a CSS string literal, so between quotes, double or single, the stylesheet receives the value exactly as it is:
 
 ```holo
 <style>
@@ -782,6 +820,8 @@ To output literal curly braces in your template, escape them with a backslash:
 ```holo
 <p>\{@literal\} {@variable}</p>
 ```
+
+Any other backslash reaches the page as you write it, so `"\n"` in a script or `\d` in a regular expression needs no doubling. To output a backslash followed by a brace, write `\\{` or `\\}`.
 
 #### Raw Block
 
@@ -1023,6 +1063,8 @@ def init(_props, component, server) do
 end
 ```
 
+A component is rendered as part of a page, so its `init/3` can't end the request. A status set there with `put_status` or `put_redirect` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
+
 ###### Client-side Initialization (init/2)
 
 Called when the component starts its lifecycle directly on the client. No access to cookies or session data since they are managed through the `Server` struct. It receives two parameters:
@@ -1172,7 +1214,7 @@ Pages are specialized components that serve as entry points for different routes
 
 While pages are built on top of components, they have some unique characteristics:
 
-- They must define a route using the `route/1` macro
+- They must define a route using the `route/1` macro, unless they're error pages (see Error Pages)
 - They must specify a layout component using either `layout/1` or `layout/2` macro, which serves as the root of the component tree and wraps the page's content (see Layouts for more information)
 - They use URL parameters instead of props
 - They are always stateful
@@ -1221,6 +1263,40 @@ end
 
 The `init/3` function is optional. If you don't need to initialize state or perform any preparation, you can omit it entirely - Hologram provides a default implementation that simply returns the `Component` and `Server` structs unchanged.
 
+##### Ending the Request
+
+A page's `init/3` can answer the request instead of rendering the page. Set a status with `put_status` or `put_redirect`, the same way middleware does. The page's template and its layout then don't run. Cookies, session changes and response headers set by then still apply, and queued broadcasts are sent. Queued subscriptions are dropped, since the page never opens.
+
+Use it when the answer depends on data `init/3` loads:
+
+```elixir
+def init(%{slug: slug}, component, server) do
+  case Blog.fetch_post(slug) do
+    {:ok, post} ->
+      put_state(component, :post, post)
+
+    {:moved, new_slug} ->
+      put_redirect(server, MyApp.PostPage, slug: new_slug)
+
+    :error ->
+      put_status(server, :not_found)
+  end
+end
+```
+
+An error status with no body shows the app's error page for that status, if there is one (see Error Pages). To send a body of your own instead, set it together with its content type:
+
+```elixir
+server
+|> put_response_header("content-type", "text/html; charset=utf-8")
+|> put_response_body("<h1>Post not found</h1>")
+|> put_status(:not_found)
+```
+
+This also works when the visitor navigates to the page. A redirect to another page of the app opens that page without reloading the document, and an error page opens the same way. The browser handles any other answer, such as an error body or a redirect outside the app, by leaving the current page.
+
+A component's or layout's `init/3` can't end the request. A status set there raises.
+
 #### Routing and Parameters
 
 Pages must define their URL route using the `route/1` macro.
@@ -1257,6 +1333,10 @@ Supported parameter types:
 Hologram's router uses a search tree rather than ordered routing (like Phoenix or Rails). Static segments are always prioritized over parameterized ones automatically - so `/users` will always match before `/:username`, regardless of the order pages are defined. This eliminates a whole class of route shadowing bugs that are common in ordered routers, where adding a route in the wrong position can silently break another.
 
 The tradeoff is that you can't have two ambiguous parameterized routes at the same level (e.g. `/:username` and `/:post_slug`). In practice, this is a design smell in any framework - the fix is always to give them distinct prefixes, such as `/users/:username` and `/posts/:post_slug`.
+
+#### Error Pages
+
+Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body, or when the request raises an exception. See the Error Pages documentation for how to define one.
 
 #### Component ID
 
@@ -1327,6 +1407,8 @@ defmodule MyApp.MainLayout do
   end
 end
 ```
+
+Like any component, a layout can't end the request. A status set in its `init/3` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
 
 #### Component ID
 
@@ -2166,6 +2248,8 @@ Commands receive three arguments:
 #### Command Results
 
 Commands must return a `%Server{}` struct. This struct not only manages server-side state (session and cookies) but also includes instructions for what happens next through functions that can be called on it. These functions are pure - they don't cause any side effects and simply return a new modified `%Server{}` struct. Since these functions return the modified `%Server{}` struct, they can be chained together using the pipe operator `|>`, allowing for a clean and composable way to combine multiple state changes and behaviors.
+
+A command's reply is Hologram's own, so a command can't set the response status. A status set there with `put_status` or `put_redirect` raises. To deny a single command, check in the command and put an action that shows the user why. To take the visitor to another page, put an action that navigates (see the Navigation documentation). Use middleware for a check that covers all of a page's or component's commands.
 
 Within a command, you can:
 
@@ -3021,7 +3105,7 @@ Component middleware lets a distributable component gate its own commands regard
 
 Middleware operates on a `Server` struct - the same struct `init/3` and `command/3` receive. It has three zones:
 
-- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, and `ip`.
+- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, `params`, and `ip`. `params` holds the params of the request being handled: the page's params, cast to the types the page declares, on a page load, and the command's params, as the client sent them, on a command.
 - **Response** - the response being built: its `status`, headers, and body. A header set here goes out with whatever response the request ends in - the rendered page, a navigation's page data, a command's reply, or a terminal response - the same way cookies and session changes do.
 - **Stash** - a request-scoped scratchpad for passing data to later middleware in the chain and on to `init/3` or `command/3`.
 
@@ -3040,6 +3124,88 @@ defmodule MyApp.Middleware.LoadCurrentUser do
 end
 ```
 
+On a page load, `server.params` is the same map the page's `init/3` gets, so middleware can act on a route param. Here a page that has moved redirects to its new address:
+
+```elixir
+defmodule MyApp.OldProfilePage do
+  use Hologram.Page
+
+  route "/u/:name"
+
+  param :name, :string
+
+  middleware :redirect_to_profile
+
+  def redirect_to_profile(server, _opts) do
+    put_redirect(server, MyApp.ProfilePage, name: server.params.name)
+  end
+
+  # ...
+end
+```
+
+On a command, `server.params` is the same map `command/3` gets. It includes the `event` key when a DOM event triggered the command. A check on `server.params` can cover both a page load and the commands of pages and components:
+
+```elixir
+defmodule MyApp.Middleware.RequireProjectMember do
+  use Hologram.Middleware
+
+  @impl Hologram.Middleware
+  def call(server, _opts) do
+    check_member(server, Projects.member?(server.params.project_id, server.user_id))
+  end
+
+  defp check_member(server, true), do: server
+  defp check_member(server, false), do: put_status(server, :forbidden)
+end
+```
+
+```elixir
+defmodule MyApp.ProjectPage do
+  use Hologram.Page
+
+  route "/projects/:project_id"
+
+  param :project_id, :integer
+
+  middleware MyApp.Middleware.RequireProjectMember
+
+  # ...
+end
+```
+
+```elixir
+defmodule MyApp.DeleteTaskButton do
+  use Hologram.Component
+
+  prop :project_id, :integer
+  prop :task_id, :integer
+
+  middleware MyApp.Middleware.RequireProjectMember
+
+  def template do
+    ~HOLO"""
+    <button $click={command: :delete_task, params: %{project_id: @project_id, task_id: @task_id}}>Delete</button>
+    """
+  end
+
+  def command(:delete_task, params, server) do
+    params.project_id
+    |> Projects.get_task!(params.task_id)
+    |> Projects.delete_task()
+
+    server
+  end
+end
+```
+
+The commands have to fit such a check:
+
+- Send every param the check reads with every command it covers. The page's params don't come along on a command, not even on the page's own.
+- Read a param with `server.params.project_id`, which raises when the param is missing. `server.params[:project_id]` gives the check `nil`.
+- Give a param the same meaning everywhere. Name it `project_id` rather than `id`, because the check can't tell a project's `id` from a task's.
+- A passing check doesn't prove access to the command's own record. The user is a member of the project they sent, but the task they sent can belong to another one. Look the record up within what was checked, as `Projects.get_task!/2` does above.
+
 #### Terminal Responses
 
 Middleware stops the request by producing a response - that is, by setting a `status` on the server. `put_status` sets that field rather than halting on the spot - the middleware runs to completion, and once it returns with a status set, the rest of the chain and the handler are skipped, and the response is built from the status, headers, and body the chain accumulated. Decorations such as cookies and headers set before the stop still apply, so denying and setting a cookie both land.
@@ -3048,7 +3214,9 @@ There is no separate `halt` - the status is the signal, set as an integer status
 
 - `put_redirect(server, MyApp.LoginPage)` - stops and redirects (302 by default).
 - `put_status(server, 403)` - stops with a Forbidden response.
-- `put_status(server, :not_found)` - stops and renders the app's registered 404 page.
+- `put_status(server, :not_found)` - stops with a Not Found response.
+
+When a page request ends with an error status and no body, Hologram shows the app's error page for that status, if there is one. See the Error Pages documentation. A body set with `put_response_body` is sent instead of the error page. A command's middleware never shows one.
 
 ```elixir
 defmodule MyApp.Middleware.RequireAdmin do
@@ -3064,11 +3232,14 @@ defmodule MyApp.Middleware.RequireAdmin do
 end
 ```
 
+A page's `init/3` can end the request the same way, as described in the Pages documentation. A component's or layout's `init/3` and a command can't. A status set there raises. Broadcasts queued before the response are sent. See the Realtime documentation.
+
 #### Proxy and Trust Model
 
 The request fields reflect what the client claimed or what an upstream proxy resolved - they are **not** authenticated.
 
 - **`host` is client-supplied and spoofable**, even with no proxy in front. Validate it against an allowlist before using it for a security decision (for example, tenant routing). **Never** build security-sensitive absolute URLs - password-reset links, emails - from `host` or `request_url/1`. Use a configured canonical URL instead.
+- **`params` come from the client.** A user can send any value the page's param types accept, any params at all on a command, or leave a param out. Check that the user may access what the params name.
 - **`ip` / `scheme` resolution is an ingress concern:**
   - **Embedded mode** (Hologram inside your Phoenix endpoint) - add `RemoteIp` and/or `Plug.RewriteOn` to your endpoint to resolve the real client `ip` / `scheme` behind a proxy. Hologram reads the already-resolved conn and does no resolution of its own. If you do not configure these, `ip` is the proxy's address.
   - **Standalone mode** - Hologram resolves `ip` / `scheme` / `port` out of the box (trusted-proxy-gated when behind a proxy), while still requiring you to validate `host`.
@@ -3096,11 +3267,11 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 - `append_response_header(server, name, value)` - appends a value to the response header `name`, keeping that header's existing value (comma-separated) instead of replacing it like `put_response_header`.
 - `delete_response_header(server, name)` - removes a response header.
 - `get_response_header(server, name)` - reads a header already set on the response.
-- `put_redirect(server, url_or_page)` - a 302 redirect to either a URL string or a page module.
+- `put_redirect(server, url_or_page)` - a 302 redirect to either a URL string or a page module. It sets a status, so it works in the same places as `put_status`.
 - `put_redirect(server, page, params)` - a 302 redirect to a page module with route params.
-- `put_response_body(server, body)` - sets the response body (iodata). Not terminal on its own - pair it with `put_status`.
-- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware ends with `put_status`. Anywhere else it raises.
-- `put_status(server, status)` - sets the response status and stops the chain. `status` is an integer like `403` or an atom alias like `:forbidden` or `:not_found`. An unknown alias or out-of-range integer raises. The full alias set is in Status Aliases below.
+- `put_response_body(server, body)` - sets the response body (iodata). Not terminal on its own - pair it with `put_status`. With an error status, the body is sent instead of the app's error page.
+- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware or a page's `init/3` ends with `put_status`. Anywhere else it raises.
+- `put_status(server, status)` - sets the response status and ends the request. Works in middleware and in a page's `init/3`. On a page request, an error status with no body shows the app's error page for it. In a component's or layout's `init/3` and in a command, a status raises. `status` is an integer like `403` or an atom alias like `:forbidden` or `:not_found`. An unknown alias or out-of-range integer raises. The full alias set is in Status Aliases below.
 
 ##### Identity
 
@@ -3186,6 +3357,89 @@ Each status code and the atom alias `put_status` accepts for it. An unknown alia
 - 508 - :loop_detected
 - 510 - :not_extended
 - 511 - :network_authentication_required
+
+### Error Pages
+
+Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body, or when the request raises an exception. Define one with `use Hologram.ErrorPage` and name its status with the `status/1` macro:
+
+```elixir
+defmodule MyApp.NotFoundPage do
+  use Hologram.ErrorPage
+
+  status :not_found
+
+  layout MyApp.MainLayout
+
+  def template do
+    ~HOLO"""
+    <h1>Error {@status}</h1>
+    <p>There's nothing at this address.</p>
+    """
+  end
+end
+```
+
+With this page in the app, `put_status(server, :not_found)` in any page's middleware or `init/3` shows it. The response keeps the 404 status, and the address bar keeps the URL the visitor asked for. On navigation, the error page opens without reloading the document.
+
+#### Statuses
+
+`status/1` takes a code, an alias, a list of those, or `:any`:
+
+- `status 404`
+- `status :not_found`
+- `status [:unauthorized, :forbidden]`
+- `status :any`
+
+`:any` covers every error status that no other error page names. The error statuses are 400 to 599, and the Middleware documentation lists their aliases. The build fails when an error page names no status, calls `status/1` twice or names a status outside that range, and when two error pages name the same one.
+
+#### Differences from Other Pages
+
+An error page has a layout, state, `init/3`, middleware, actions and commands, like any page. It differs in three ways:
+
+- It has no route, so nothing can link or redirect to it. `page_path` raises for an error page, and so do `Link`, `put_page` and `put_redirect`.
+- It declares no params. The error page's `status`, an integer, is the one value it gets: `@status` in the template, `params.status` in `init/3`, `server.params.status` in its middleware when the page renders, and `component.props.status` in an action. A state entry can't be named `status`.
+- It can't end the request. A status or a redirect set in its `init/3`, or in its middleware when the page renders, raises `Hologram.MisuseError`.
+
+#### What Carries Over from the Requested Page
+
+When middleware or a page's `init/3` set the status, the error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. The requested page's middleware doesn't run again.
+
+Some of it is left out:
+
+- The subscriptions the requested page queued.
+- The headers that describe the body it meant to send: `content-digest`, `content-disposition`, `content-encoding`, `content-length`, `content-location`, `content-md5`, `content-range`, `content-type`, `etag`, `last-modified` and `repr-digest`. A 416 keeps its `content-range`, since it names the size of the resource the request asked a range of.
+- Its `content-security-policy` header. The error page gets the policy from your config, like any page.
+
+Hologram sends the broadcasts the requested page queued once the error page has rendered, and drops them if the error page raises.
+
+#### Exceptions
+
+An exception in a page request shows the error page that covers the status 500, either by naming it or with `status :any`. Hologram catches exceptions in middleware, in every `init/3` and template on the page, and while it builds the response, for example when the state holds a value it can't send to the browser. Throws and exits count too.
+
+The status is always 500, even when the exception declares another one. `Repo.get!` raises `Ecto.NoResultsError`, which declares 404, but the visitor gets the 500 error page. To show the 404 one, use `Repo.get` and call `put_status(server, :not_found)` when it returns `nil`.
+
+The error page starts from the server struct the request started with. Hologram drops the stash, session changes, cookies, user ID, response headers, broadcasts and subscriptions of the failed request. A visitor who was logged in before the request still is. The error page gets the status and nothing about the exception.
+
+After sending the error page, Hologram raises the exception again. It ends up in your server log, and error trackers that wrap the endpoint get it. But the response is already out by then, so `handle_errors/2` of a `Plug.ErrorHandler` around Hologram doesn't run, and Phoenix doesn't emit its `[:phoenix, :error_rendered]` telemetry event.
+
+If that error page raises too, Hologram logs its exception and raises the original one without sending anything. The visitor then gets what they'd get in an app with no error page for 500, such as Phoenix's own error response. An exception in an error page shown for a status from `put_status` doesn't show another error page either.
+
+In `dev` and `test`, an overlay on top of the error page shows the exception's message and stacktrace. Close it to see the error page. The `client_error_overlay` setting turns it off (see Configuration). No other environment sends the exception to the browser.
+
+#### When No Error Page Is Shown
+
+Hologram sends the response as it is when it has a body (an empty string counts as one), when no error page covers its status, and when a command's middleware set the status.
+
+URLs that no route matches don't show an error page, and neither do these exceptions:
+
+- A URL param that can't be cast to its type, like `/posts/abc` when the param is an integer.
+- An exception in a plug that runs before Hologram.
+- An exception in a command or its middleware.
+- An exception while Hologram sends the response, like one in a `before_send` callback.
+
+#### Back and Forward
+
+Back and forward restore an error page the way the visitor left it, like any page. When Hologram can't restore it, it asks for the requested page again, so a visitor who can see that page by then gets it.
 
 ### Session
 
@@ -3630,7 +3884,11 @@ Broadcasts never name a component. The publisher names only the channel, and Hol
 
 The functions you call inside a server-side handler - `put_subscription`, `delete_subscription`, `put_broadcast`, and `put_broadcast_except` - are deferred and transactional. Nothing happens the moment you call them. Hologram records your intent and applies it only after the handler returns successfully. If the handler raises, every queued subscription change and broadcast is discarded along with the rest of the server state, exactly like Hologram's other server-side operations (`put_session`, `put_cookie`, and so on).
 
-That's why a broadcast can't leak from a handler that fails partway through.
+That's why a broadcast can't leak from a handler that fails partway through. On a page request, broadcasts wait until the whole response is built, so an exception in a template or in another component's `init/3` drops them too.
+
+Middleware can broadcast too. Inline middleware calls `put_broadcast` the way a handler does. A `use Hologram.Middleware` module doesn't import it, so call `Hologram.Component.put_broadcast` there.
+
+A response that middleware or a page's `init/3` ends with a status isn't a failure, so the broadcasts queued before it are sent. When Hologram shows an error page for that status, it sends them once the error page has rendered, and drops them if the error page raises. Subscriptions queued before a page request ends this way are dropped, since the requested page never opens. The error page's own subscriptions take effect.
 
 #### Realtime Functions
 
@@ -3745,9 +4003,11 @@ put_broadcast_except(
 
 Yes. With `put_broadcast`, the instance that triggered the broadcast receives it too, on any of its components subscribed to the channel. In the chat example above, the sender sees their own message appear through the same `add_message` handler as everyone else. If you don't want that, exclude your own instance with `put_broadcast_except` and `{:instance, server.instance_id}`.
 
+When middleware or a page's `init/3` ends the request with a status, the instance gets its copy only if it's already connected and still subscribed to the channel. On a first load it isn't connected yet. When Hologram shows an error page, the instance gets its copy on the error page's components subscribed to the channel, as on any page.
+
 ##### Inspecting Queued Broadcasts
 
-`server.broadcasts` is a public field you can read at any point as you thread the struct through a handler and the helpers it calls - for example, to avoid queuing a broadcast that's already there. It holds the broadcasts added with `put_broadcast` / `put_broadcast_except` so far, starting empty in each handler.
+`server.broadcasts` is a public field you can read at any point as you thread the struct through a handler and the helpers it calls - for example, to avoid queuing a broadcast that's already there. It holds the broadcasts added with `put_broadcast` / `put_broadcast_except` so far in the request, including ones that middleware or another `init/3` queued.
 
 ##### A Complete Example
 
@@ -4215,7 +4475,7 @@ js_import :Chart, from: "chart.js", as: :MyChart
 Import paths are resolved as follows:
 
 - **Relative paths** (`./` or `../`) are resolved relative to the Elixir source file that contains the `js_import`. This means you can colocate JS files next to your Elixir modules.
-- **Bare specifiers** (no `./` or `../` prefix) are resolved as npm packages. Make sure the package is installed in your `assets/package.json`.
+- **Bare specifiers** (no `./` or `../` prefix) are resolved as npm packages. Add the package to your `assets/package.json` and install it with `npm install --prefix assets`, which needs `Node.js` and `npm`. Hologram doesn't install your app's npm packages.
 - **Paths from the assets directory** work with relative paths from the caller.
 
 ##### Duplicate Binding Names
@@ -4566,7 +4826,7 @@ end
 
 ```holo
 <script>
-  Hologram.dispatchAction("init_from_js", "page", {value: 99});
+  Hologram.dispatchAction("init_from_js", "page", \{value: 99\});
 </script>
 ```
 
@@ -4794,6 +5054,8 @@ When enabled, an uncaught client error is rendered in the page, on top of the ap
 
 Uncaught errors reach the console in every environment - this setting only decides whether they are also shown in the page. The two reach different people: console output is read by whoever opens the devtools, whereas the overlay is shown to everyone who hits the error. Setting it to `false` alongside enabled stacktraces keeps the server-shaped report in the console, without putting an error screen in front of the app's users.
 
+In `dev` and `test`, this setting also decides whether an exception raised on the server shows on top of the error page for the status 500, with its message and stacktrace (see Error Pages). No other environment shows server exceptions, whatever `client_error_overlay` and `client_stacktraces` are set to.
+
 #### Compilation
 
 ##### max_bundle_size
@@ -4967,7 +5229,7 @@ Under enforcement the browser also refuses a few attributes your templates can w
 - On a page a visit starts on, Hologram sends exactly the policy the config describes. In embedded mode, it replaces any `content-security-policy` header a plug ahead of it set. Hologram leaves a `content-security-policy-report-only` header alone. One without the page's nonce reports every Hologram script.
 - Navigations, commands and the realtime stream carry no policy, since the browser keeps the one of the page the visit started on.
 - With `content_security_policy: false`, Hologram sends no policy. In embedded mode, it leaves alone any policy a plug ahead of it set. Such a policy carries no nonce, so it blocks Hologram's scripts unless it allows them another way.
-- `put_response_header(server, "content-security-policy", ...)` raises in a page, a layout, a component or a command. The policy belongs in config. The browser applies the policy of the page a visit starts on, and Hologram's navigation keeps it, so a policy one page set would hold only when that page came first. A response that middleware ends with `put_status` can carry one.
+- `put_response_header(server, "content-security-policy", ...)` raises in a page, a layout, a component or a command. The policy belongs in config. The browser applies the policy of the page a visit starts on, and Hologram's navigation keeps it, so a policy one page set would hold only when that page came first. A response that middleware or a page's `init/3` ends with `put_status` can carry one, unless Hologram shows an error page in its place.
 
 #### What the Client Can Fake
 

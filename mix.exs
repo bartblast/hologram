@@ -106,7 +106,6 @@ defmodule Hologram.MixProject do
       # (see Hologram.Reflection.bundles_dir/0), so every env would share them again.
       files: [
         "assets/js",
-        "assets/package.json",
         "config",
         "lib",
         ".formatter.exs",
@@ -135,7 +134,7 @@ defmodule Hologram.MixProject do
 
   # Ecto is a test-only dep, and the test env compiles a real repo (Hologram.Test.EctoRepo).
   def plt_add_apps(:test), do: [:ecto, :ecto_sql | plt_add_apps(:dev)]
-  def plt_add_apps(_env), do: [:ex_unit, :iex, :inets, :mix, :wallaby]
+  def plt_add_apps(_env), do: [:ex_unit, :iex, :inets, :mix, :public_key, :ssl, :wallaby]
 
   def project do
     [

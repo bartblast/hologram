@@ -1072,7 +1072,7 @@ describe("QueryKernel", () => {
     const pushed = (write) => {
       const batch = new Batch("tasks");
 
-      batch.append({stamp: 1_756_100_000_123 * 1024, type: TASK, ...write});
+      batch.append({stamp: 1_756_100_000_123 * 1000, type: TASK, ...write});
       Overlay.push(batch);
 
       return batch;
@@ -1244,7 +1244,7 @@ describe("QueryKernel", () => {
           data: {title: "zoe"},
           id: "t1",
           op: "update",
-          stamp: 1_756_100_000_124 * 1024,
+          stamp: 1_756_100_000_124 * 1000,
         }),
       ];
 
@@ -1293,7 +1293,7 @@ describe("QueryKernel", () => {
         pushed({data, id, op: "create", type});
 
       const updateLater = (id, data) =>
-        pushed({data, id, op: "update", stamp: 1_756_100_000_124 * 1024});
+        pushed({data, id, op: "update", stamp: 1_756_100_000_124 * 1000});
 
       const comment = (id, taskId, hidden) =>
         LocalDatabase.putRow(COMMENT, {hidden, id, task_id: taskId});
@@ -1397,7 +1397,7 @@ describe("QueryKernel", () => {
 
       const createAndRename = () => {
         const batch = new Batch("tasks");
-        const stamp = 1_756_100_000_123 * 1024;
+        const stamp = 1_756_100_000_123 * 1000;
 
         batch.append({
           data: {hidden: true, task_id: "t3"},
@@ -1611,7 +1611,7 @@ describe("QueryKernel", () => {
             id: "t4",
             op: "add_relationship",
             relationship: "pins",
-            stamp: 1_756_100_000_123 * 1024,
+            stamp: 1_756_100_000_123 * 1000,
             target_id: targetId,
             type: TASK,
           });
@@ -2217,7 +2217,7 @@ describe("QueryKernel", () => {
         data: {channel_id: "c2"},
         id: "m1",
         op: "update",
-        stamp: 1_756_100_000_123 * 1024,
+        stamp: 1_756_100_000_123 * 1000,
         type: MESSAGE,
       });
 
@@ -2240,6 +2240,7 @@ describe("QueryKernel", () => {
           id: "m1",
           op: "add_relationship",
           relationship: "labels",
+          stamp: 1_756_100_000_123_000,
           target_id: "l1",
           type: MESSAGE,
         },
@@ -2247,6 +2248,7 @@ describe("QueryKernel", () => {
           id: "m2",
           op: "delete_relationship",
           relationship: "labels",
+          stamp: 1_756_100_000_123_000,
           target_id: "l1",
           type: MESSAGE,
         },
@@ -2400,6 +2402,7 @@ describe("QueryKernel", () => {
         id: "p2",
         op: "add_relationship",
         relationship: "follows",
+        stamp: 1_756_100_000_123_000,
         target_id: "p1",
         type: POST,
       });
@@ -4458,7 +4461,7 @@ describe("QueryKernel", () => {
         data: {channel_id: "quiet"},
         id: "bye",
         op: "update",
-        stamp: 1_756_100_000_123 * 1024,
+        stamp: 1_756_100_000_123 * 1000,
         type: MESSAGE,
       });
 

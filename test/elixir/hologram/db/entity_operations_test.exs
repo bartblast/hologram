@@ -10,6 +10,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.Mapper
   alias Hologram.DB.SetLock
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
@@ -132,17 +133,24 @@ defmodule Hologram.DB.EntityOperationsTest do
   defp signed(key), do: key
 
   # The stamp a writer whose clock reads the given moment authors.
-  defp stamp_at(datetime), do: DateTime.to_unix(datetime, :millisecond) * 1024
+  defp stamp_at(datetime), do: DateTime.to_unix(datetime, :microsecond)
+
+  # What the row's $revisions column holds, by column name.
+  defp stored_revisions(entity_type, id) do
+    statement =
+      ~s|SELECT "$revisions" FROM "hologram_data"."#{Mapper.table_name(entity_type)}" WHERE "id" = $1|
+
+    {:ok, %Postgrex.Result{rows: [[revisions]]}} =
+      Connection.query(statement, [Codec.encode(id, :id)])
+
+    revisions
+  end
 
   # The system clock can be coarser than a microsecond (Windows timer granularity reaches
   # ~16ms), making consecutive utc_now readings equal - wait until the clock has visibly
   # advanced, so that a subsequent write provably stamps a later timestamp.
-  #
-  # Both timestamp columns are written from a stamp, which holds milliseconds - so waiting for the
-  # wall clock to pass a microsecond of the same millisecond proves nothing: the next write would
-  # land on the very same value. What has to move is the millisecond.
   defp wait_until_clock_advances_past(datetime) do
-    now = DateTime.utc_now(:millisecond)
+    now = DateTime.utc_now()
 
     if DateTime.compare(now, datetime) == :gt do
       :ok
@@ -324,7 +332,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       stored = get(Module2, created_entity.id)
 
-      assert effect_seqs(created_entity.id) == [{"put_entity", stored.server_created_seq}]
+      assert effect_seqs(created_entity.id) == [{"create", stored.server_created_seq}]
     end
 
     test "gives rows written one after another rising sequence numbers" do
@@ -436,7 +444,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, created_entity} = create(entity)
 
       assert [effect] = oplog_effects()
-      assert effect.op == "put_entity"
+      assert effect.op == "create"
       assert effect.type == "Hologram.Test.Fixtures.Entity.Module2"
       assert effect.entity_id == created_entity.id
 
@@ -507,6 +515,19 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert length(distinct_stamps) == 1
     end
 
+    test "lists no revision in the stored row, which reloads with every one" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      stamp = stamp_at(created_entity.created_at)
+
+      assert stored_revisions(Module2, created_entity.id) == %{}
+      assert created_entity.__meta__.revisions == %{a: stamp, b: stamp, c: stamp}
+      assert get(Module2, created_entity.id).__meta__.revisions == %{a: stamp, b: stamp, c: stamp}
+    end
+
     test "stores a stamp the struct carries as every column's revision" do
       # Far past anything this node's clock would answer, so a stamp taken here rather than given
       # cannot coincide with it.
@@ -524,25 +545,41 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert reloaded_entity.__meta__.revisions == %{a: stamp, b: stamp, c: stamp}
     end
 
-    test "stores the given revisions in place of the stamp, and none for a given 0" do
+    test "stores the given revisions in place of the stamp" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
         |> Map.put(:__meta__, %Metadata{stamp: 5_000})
-        |> create(%{b: 7, c: 0})
+        |> create(%{b: 7})
 
-      assert created_entity.__meta__.revisions == %{a: 5_000, b: 7}
-      assert get(Module2, created_entity.id).__meta__.revisions == %{a: 5_000, b: 7}
+      assert created_entity.__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
+      assert get(Module2, created_entity.id).__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
 
-      assert [%{revisions: %{"a" => 5_000, "b" => 7} = revisions}] = oplog_effects()
-      refute is_map_key(revisions, "c")
+      assert [%{revisions: %{"a" => 5_000, "b" => 7, "c" => 5_000}}] = oplog_effects()
+    end
+
+    test "lists only the given revisions that differ from the stamp" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> Map.put(:__meta__, %Metadata{stamp: 5_000})
+        |> create(%{b: 7, c: 5_000})
+
+      assert {:ok, %{rows: [[%{"b" => 7} = listed]]}} =
+               Connection.query(
+                 ~s|SELECT "$revisions" FROM "hologram_data"."#{Mapper.table_name(Module2)}" | <>
+                   ~s|WHERE "id" = $1|,
+                 [Codec.encode(created_entity.id, :id)]
+               )
+
+      assert map_size(listed) == 1
     end
 
     test "stamps the row from the moment its writer made it" do
       # Months before this node's clock would answer - which is what a row written offline and
       # synced later carries. The moment it arrived is not the moment it was made.
-      written_at = ~U[2026-01-15 10:30:00.000000Z]
-      stamp = DateTime.to_unix(written_at, :millisecond) * 1024
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = stamp_at(written_at)
 
       {:ok, created_entity} =
         %{a: true, c: "abc"}
@@ -556,12 +593,12 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     # The row reached this node now, whenever its writer made it - so the server's pair is read
-    # off this node's clock, bracketed by two stamps for the reason the test below gives.
+    # off this node's clock, between two stamps taken around the write.
     test "stamps the server's pair from this node's clock when its writer authored the stamp" do
-      written_at = ~U[2026-01-15 10:30:00.000000Z]
-      stamp = DateTime.to_unix(written_at, :millisecond) * 1024
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = stamp_at(written_at)
 
-      before_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_before = Clock.stamp()
 
       {:ok, created_entity} =
         %{a: true, c: "abc"}
@@ -569,34 +606,30 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Map.put(:__meta__, %Metadata{stamp: stamp})
         |> create()
 
-      after_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_after = Clock.stamp()
 
       reloaded_entity = get(Module2, created_entity.id)
 
-      assert DateTime.to_unix(created_entity.server_created_at, :millisecond) in before_ms..after_ms
+      assert stamp_at(created_entity.server_created_at) in stamp_before..stamp_after
       assert created_entity.server_updated_at == created_entity.server_created_at
       assert reloaded_entity.server_created_at == created_entity.server_created_at
       assert reloaded_entity.server_updated_at == created_entity.server_created_at
       assert reloaded_entity.created_at == written_at
     end
 
-    # Bracketed against the CLOCK THE WRITE ITSELF READS, not against DateTime.utc_now/0. Two
-    # reasons, and each one alone is enough: Windows ticks its wall clock about every 16 ms, so a
-    # row created between two reads of it carries the same instant as both - and a stamp taken
-    # after 1024 stamps in one millisecond runs a millisecond AHEAD of os_time, so an upper bound
-    # read from outside the clock is not safe either. Between two stamps it is exact on every
-    # platform, because the counter only moves forward.
+    # The bounds are inclusive: Windows ticks its wall clock about every 16 ms, so a row created
+    # between two stamps can carry the same moment as both.
     test "stamps the row from this node's clock when its writer authored none" do
-      before_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_before = Clock.stamp()
 
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
         |> create()
 
-      after_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_after = Clock.stamp()
 
-      assert DateTime.to_unix(created_entity.created_at, :millisecond) in before_ms..after_ms
+      assert stamp_at(created_entity.created_at) in stamp_before..stamp_after
     end
 
     test "answers a struct carrying nothing of the write it made" do
@@ -1172,7 +1205,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Module14.new()
         |> create()
 
-      [{"put_entity", user_seq}] = effect_seqs(user.id)
+      [{"create", user_seq}] = effect_seqs(user.id)
 
       {:ok, _resource} =
         Context.with_actor(user.id, fn ->
@@ -1192,7 +1225,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Module14.new()
         |> create()
 
-      [{"put_entity", user_seq}] = effect_seqs(user.id)
+      [{"create", user_seq}] = effect_seqs(user.id)
 
       trusted_entity = Query.trust(PolicyModule1.new())
 
@@ -1260,7 +1293,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       create_if_absent(grant)
 
-      assert %{op: "put_entity", type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
+      assert %{op: "create", type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
                List.last(oplog_effects())
 
       assert entity_id == grant.id
@@ -1384,7 +1417,7 @@ defmodule Hologram.DB.EntityOperationsTest do
             data: %{"relationship" => "a", "target_id" => target_id},
             entity_id: source_entity.id,
             old: nil,
-            op: "del_relationship",
+            op: "delete_relationship",
             revisions: nil,
             type: "Hologram.Test.Fixtures.Entity.Module3"
           }
@@ -1392,7 +1425,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert [_edge_effect_1, _edge_effect_2, deletion] = recorded
       assert Enum.take(recorded, 2) == edge_effects
-      assert deletion.op == "del_entity"
+      assert deletion.op == "delete"
       assert deletion.entity_id == source_entity.id
     end
 
@@ -1408,7 +1441,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert delete(Module3, source_entity.id) == :ok
 
-      assert [%{op: "del_entity"}] = Enum.drop(oplog_effects(), length(effects_before))
+      assert [%{op: "delete"}] = Enum.drop(oplog_effects(), length(effects_before))
     end
 
     # A delete says what the row WAS, so the row stays readable in the log after it is gone.
@@ -1418,7 +1451,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       delete(Module1, created_entity.id)
 
       assert effect = List.last(oplog_effects())
-      assert effect.op == "del_entity"
+      assert effect.op == "delete"
       assert effect.type == "Hologram.Test.Fixtures.Entity.Module1"
       assert effect.entity_id == created_entity.id
 
@@ -1624,7 +1657,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       delete_relationship(Module3, source_entity.id, :a, target_entity.id)
 
       assert effect = List.last(oplog_effects())
-      assert effect.op == "del_relationship"
+      assert effect.op == "delete_relationship"
       assert effect.entity_id == source_entity.id
       assert effect.data == %{"relationship" => "a", "target_id" => target_entity.id}
     end
@@ -1732,7 +1765,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       refute "RowShareLock" in relation_lock_modes(Module1)
     end
 
-    test "fills the metadata with the row's revisions" do
+    test "fills the metadata with the row's revisions, created_at for a column not listed" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
@@ -1740,10 +1773,13 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       set_revisions(Module2, created_entity.id, %{"a" => 3, "c" => 2})
 
-      assert get(Module2, created_entity.id).__meta__.revisions == %{a: 3, c: 2}
+      created_revision = stamp_at(created_entity.created_at)
+
+      assert get(Module2, created_entity.id).__meta__.revisions ==
+               %{a: 3, b: created_revision, c: 2}
     end
 
-    test "reads a revisions entry naming no column as nothing" do
+    test "ignores a revisions entry naming no column" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
@@ -1751,7 +1787,10 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       set_revisions(Module2, created_entity.id, %{"gone" => 1})
 
-      assert get(Module2, created_entity.id).__meta__.revisions == %{}
+      created_revision = stamp_at(created_entity.created_at)
+
+      assert get(Module2, created_entity.id).__meta__.revisions ==
+               %{a: created_revision, b: created_revision, c: created_revision}
     end
   end
 
@@ -1843,7 +1882,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   end
 
   describe "update/4" do
-    test "moves the updated number to the patch's serial and leaves the created one" do
+    test "moves the updated number to the update's serial and leaves the created one" do
       {:ok, created_entity} = create(Module2.new(a: true, c: "some text"))
       before = get(Module2, created_entity.id)
 
@@ -1855,8 +1894,8 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert stored.server_updated_seq > before.server_updated_seq
 
       assert effect_seqs(created_entity.id) == [
-               {"put_entity", before.server_created_seq},
-               {"patch_entity", stored.server_updated_seq}
+               {"create", before.server_created_seq},
+               {"update", stored.server_updated_seq}
              ]
     end
 
@@ -1950,7 +1989,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert update(Module2, created_entity.id, [c: "after"], clock_stamp: clock_stamp) == :ok
 
       reloaded_entity = get(Module2, created_entity.id)
-      clock_at = ~U[2093-10-13 05:26:40.000000Z]
+      clock_at = ~U[2096-10-02 07:06:40.000000Z]
 
       assert reloaded_entity.__meta__.revisions.c == clock_stamp
       assert reloaded_entity.updated_at == clock_at
@@ -1975,8 +2014,8 @@ defmodule Hologram.DB.EntityOperationsTest do
              ) == :ok
 
       reloaded_entity = get(Module2, created_entity.id)
-      stamp_at = ~U[2090-09-08 22:42:30.000000Z]
-      clock_at = ~U[2093-10-13 05:26:40.000000Z]
+      stamp_at = ~U[2093-08-01 21:20:00.000000Z]
+      clock_at = ~U[2096-10-02 07:06:40.000000Z]
 
       assert reloaded_entity.__meta__.revisions.c == stamp
       assert reloaded_entity.updated_at == stamp_at
@@ -2013,8 +2052,8 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Module2.new()
         |> create()
 
-      # An hour past the row, so the moment can't be one this node's clock would answer.
-      written_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      # Far past the row, so the moment can't be one this node's clock would answer.
+      written_at = ~U[2093-10-13 05:26:40.123456Z]
 
       assert update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at)) == :ok
 
@@ -2060,7 +2099,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(newer_at))
       :ok = update(Module2, created_entity.id, [a: false], stamp: stamp_at(older_at))
 
-      assert %{op: "patch_entity", data: data} = List.last(oplog_effects())
+      assert %{op: "update", data: data} = List.last(oplog_effects())
 
       assert data["a"] == false
       assert data["updated_at"] == DateTime.to_iso8601(newer_at)
@@ -2095,18 +2134,17 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> create()
 
       written_at = DateTime.add(created_entity.updated_at, 1, :hour)
-      before_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_before = Clock.stamp()
 
       assert update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at)) == :ok
 
-      after_ms = Clock.wall_clock_ms(Clock.stamp())
+      stamp_after = Clock.stamp()
 
       reloaded_entity = get(Module2, created_entity.id)
 
       assert reloaded_entity.updated_at == written_at
 
-      assert DateTime.to_unix(reloaded_entity.server_updated_at, :millisecond) in before_ms..after_ms
-
+      assert stamp_at(reloaded_entity.server_updated_at) in stamp_before..stamp_after
       assert reloaded_entity.server_created_at == created_entity.server_created_at
     end
 
@@ -2120,7 +2158,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       reloaded_entity = get(Module2, created_entity.id)
 
-      assert %{op: "patch_entity", type: "Hologram.Test.Fixtures.Entity.Module2"} =
+      assert %{op: "update", type: "Hologram.Test.Fixtures.Entity.Module2"} =
                effect = List.last(oplog_effects())
 
       assert effect.entity_id == created_entity.id
@@ -2238,7 +2276,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       # A revision a day ahead of this node's clock - what a peer whose clock runs fast, or a
       # client stamping its own write, can leave behind.
-      ahead_of_this_node = (System.os_time(:millisecond) + 86_400_000) * 1024
+      ahead_of_this_node = (System.os_time(:millisecond) + 86_400_000) * 1000
 
       set_revisions(Module2, created_entity.id, %{"a" => ahead_of_this_node})
 
@@ -2265,21 +2303,67 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert revisions.c == created_entity.__meta__.revisions.c
     end
 
-    test "never lowers a revision to a given stamp" do
+    test "raises a revision by one for a given stamp that isn't above it" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
         |> create()
 
-      ahead = created_entity.__meta__.revisions.a + 1_000_000
+      stamp = created_entity.__meta__.revisions.a + 1_000_000
 
-      set_revisions(Module2, created_entity.id, %{"a" => ahead})
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp)
+      :ok = update(Module2, created_entity.id, [a: true], stamp: stamp)
 
-      :ok = update(Module2, created_entity.id, [a: false], stamp: ahead - 1)
+      assert get(Module2, created_entity.id).__meta__.revisions.a == stamp + 1
 
-      revisions = get(Module2, created_entity.id).__meta__.revisions
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp - 1)
 
-      assert revisions.a == ahead + 1
+      assert get(Module2, created_entity.id).__meta__.revisions.a == stamp + 2
+    end
+
+    test "lists the revisions of the columns updates set and no others" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      stamp_1 = stamp_at(created_entity.created_at) + 1_000_000
+      stamp_2 = stamp_1 + 1_000_000
+
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp_1)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => stamp_1}
+
+      :ok = update(Module2, created_entity.id, [c: "xyz"], stamp: stamp_2)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => stamp_1, "c" => stamp_2}
+    end
+
+    test "raises a column not listed to one past created_at for a stamp below it" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      created_revision = stamp_at(created_entity.created_at)
+
+      :ok = update(Module2, created_entity.id, [a: false], stamp: created_revision - 5)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => created_revision + 1}
+      assert List.last(oplog_effects()).revisions == %{"a" => created_revision + 1}
+    end
+
+    test "stores a stamp above created_at for a column not listed" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      stamp = stamp_at(created_entity.created_at) + 1_000_000
+
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => stamp}
     end
 
     test "moves an integer attribute by a delta" do
@@ -2326,12 +2410,12 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module10, created_entity.id, %{}, deltas: %{count: 3})
 
-      assert [_put_effect, patch_effect] = oplog_effects()
+      assert [_create_effect, update_effect] = oplog_effects()
 
-      assert patch_effect.op == "patch_entity"
-      assert patch_effect.data["count"] == 8
-      assert Map.has_key?(patch_effect.data, "updated_at")
-      assert Map.keys(patch_effect.revisions) == ["count"]
+      assert update_effect.op == "update"
+      assert update_effect.data["count"] == 8
+      assert Map.has_key?(update_effect.data, "updated_at")
+      assert Map.keys(update_effect.revisions) == ["count"]
     end
 
     test "keeps updated_at when an older move lands late" do
@@ -2412,7 +2496,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert updated_entity.bio == nil
       assert updated_entity.count == 1
-      assert [%{op: "put_entity"}] = oplog_effects()
+      assert [%{op: "create"}] = oplog_effects()
     end
 
     test "refuses a move past what the column can hold" do
@@ -2582,7 +2666,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert update(Module19, second.id, slug: first.slug) == {:error, %{slug: [:unique]}}
 
-      assert Enum.map(oplog_effects(), & &1.op) == ["put_entity", "put_entity"]
+      assert Enum.map(oplog_effects(), & &1.op) == ["create", "create"]
     end
 
     test "reports a value violation and a taken unique value together" do
@@ -2985,7 +3069,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{c_id: second_target.id})
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"c_id" => first_target.id}
     end
 
@@ -3005,7 +3089,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{b_id: nil, c_id: second_target.id})
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"b_id" => optional_target.id, "c_id" => first_target.id}
     end
 
@@ -3024,7 +3108,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{b_id: optional_target.id})
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"b_id" => nil}
     end
 
@@ -3064,7 +3148,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{c_id: target.id})
 
-      assert %{op: "patch_entity", old: nil} = List.last(oplog_effects())
+      assert %{op: "update", old: nil} = List.last(oplog_effects())
     end
 
     test "records no old values for an update moving no reference" do
@@ -3075,7 +3159,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module2, created_entity.id, %{c: "after"})
 
-      assert %{op: "patch_entity", old: nil} = List.last(oplog_effects())
+      assert %{op: "update", old: nil} = List.last(oplog_effects())
     end
 
     # The row is read FOR UPDATE for the set it enters, and the same read answers the old value.
@@ -3090,7 +3174,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert update(PolicyModule27, comment.id, %{space_id: second_space.id}) == :ok
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"space_id" => first_space.id}
     end
 

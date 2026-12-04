@@ -13,7 +13,6 @@ defmodule Hologram.Mutation.Translation.Moved do
   # every value of it.
 
   alias Hologram.Auth
-  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -239,7 +238,7 @@ defmodule Hologram.Mutation.Translation.Moved do
     case stored(id, target, context) do
       {:ok, row, _current_type} ->
         derived_id?(id) and
-          DateTime.to_unix(row.created_at, :millisecond) == Clock.wall_clock_ms(revision)
+          DateTime.to_unix(row.created_at, :microsecond) == revision
 
       _unreadable ->
         false

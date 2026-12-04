@@ -13,6 +13,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   alias Hologram.DB.Clock
   alias Hologram.DB.Connection
   alias Hologram.DB.Merge
+  alias Hologram.DB.Revisions
   alias Hologram.Entity.Model
 
   @add_address """
@@ -49,6 +50,9 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
   # The times are hours apart, so however long a migration takes, their order stays.
 
+  # The rows were made this many seconds before the migration.
+  @created 4 * 60 * 60
+
   # The value was there this many seconds before the migration.
   @written 3 * 60 * 60
 
@@ -59,8 +63,6 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   @edited_later 60 * 60
 
   setup %{scratch: scratch} do
-    Clock.init()
-
     create =
       compile_migration("20260813091522", """
       create_entity MyApp.User do
@@ -101,7 +103,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   end
 
   # The stamp of an edit made the given seconds before now.
-  defp ago(seconds), do: Clock.stamp() - seconds * 1000 * 1024
+  defp ago(seconds), do: Clock.stamp() - seconds * 1_000_000
 
   # Runs the given migration over the rows there are, and returns stamps from right before and after it.
   defp deploy(%{create: create}, body) do
@@ -126,8 +128,8 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         ~s|INSERT INTO "hologram_data"."my_app_#{table}" ("id", "created_at", | <>
           ~s|"server_created_at", "server_created_seq", "server_updated_at", | <>
           ~s|"server_updated_seq", "updated_at", "$revisions"#{columns}) | <>
-          "VALUES (gen_random_uuid(), now(), now(), 0, now(), 0, now(), $1#{placeholders}) " <>
-          ~s|RETURNING "id"|,
+          "SELECT gen_random_uuid(), t, t, 0, t, 0, t, $1#{placeholders} " <>
+          ~s|FROM (SELECT now() - interval '#{@created} seconds' AS t) AS m RETURNING "id"|,
         [revisions | Enum.map(values, &elem(&1, 1))]
       )
 
@@ -135,7 +137,8 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   end
 
   # Whether a delete of the only row of the given table goes through, made the given seconds ago over the
-  # revisions the row had then.
+  # revisions the row had then. The columns it lists no revision for were last set when it was made, before
+  # any delete here, so they never stop one.
   defp deletes?(table, seen, seconds) do
     Merge.resolve_delete(seen, ago(seconds), revisions(table)) == :delete
   end
@@ -143,19 +146,17 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   # Whether an edit of the given column of the only row of the given table lands, made the given seconds
   # ago over the value that was there.
   defp lands?(table, column, written, seconds) do
+    stored = %{column => revision(table, column)}
+
     {winners, _lost} =
-      Merge.resolve(%{column => "Moss"}, %{column => written}, ago(seconds), revisions(table))
+      Merge.resolve(%{column => "Moss"}, %{column => written}, ago(seconds), stored)
 
     winners != %{}
   end
 
   # Whether an edit made the given seconds ago is followed over the given reference of the visit, which a
   # newer reference than the edit stops.
-  defp leads?(column, seconds) do
-    revisions = revisions("visit")
-
-    Map.get(revisions, column, 0) <= ago(seconds)
-  end
+  defp leads?(column, seconds), do: revision("visit", column) <= ago(seconds)
 
   defp migrate(modules) do
     migrations =
@@ -170,6 +171,17 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
     assert run(migrations, model, @context) == :ok
   end
 
+  # The revision the given column of the only row of the given table has, listed or not.
+  defp revision(table, column) do
+    {:ok, %{rows: [[revision]]}} =
+      Connection.query(
+        ~s|SELECT #{Revisions.stored_sql("'#{column}'")} FROM "hologram_data"."my_app_#{table}"|
+      )
+
+    revision
+  end
+
+  # The revisions the only row of the given table lists.
   defp revisions(table) do
     {:ok, %{rows: [[revisions]]}} =
       Connection.query(~s|SELECT "$revisions" FROM "hologram_data"."my_app_#{table}"|)
@@ -424,6 +436,20 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
       end)
     end
 
+    test "is the row's created_at when no row points at it", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        insert("visit", [])
+
+        deploy(
+          context,
+          add_title("fn id -> MyApp.Note |> filter(visit_id == ^id) |> most_common(text) end")
+        )
+
+        assert value("visit", "title") == nil
+        assert revisions("visit") == %{}
+      end)
+    end
+
     test "is the newest of the rows pointing at the row", %{scratch: scratch} = context do
       route(scratch, fn ->
         newest = ago(@edited_later)
@@ -546,11 +572,9 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
           end
           """)
 
-        assert %{"city" => ^city, "full" => ^country, "kind" => stamp, "note" => stamp} =
-                 revisions("stop")
-
-        assert stamp > stamp_before
-        assert stamp < stamp_after
+        assert revisions("stop") == %{"city" => city, "full" => country}
+        assert revision("stop", "kind") in stamp_before..stamp_after
+        assert revision("stop", "note") == revision("stop", "kind")
       end)
     end
 
@@ -574,9 +598,20 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
           end
           """)
 
-        assert %{"city" => ^city, "user_count" => stamp} = revisions("stop")
-        assert stamp > stamp_before
-        assert stamp < stamp_after
+        assert revisions("stop") == %{"city" => city}
+        assert revision("stop", "user_count") in stamp_before..stamp_after
+      end)
+    end
+
+    test "are the source row's created_at for a field copied from one nobody edited",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        insert("visit", city: "Oslo")
+        created = revision("visit", "city")
+        deploy(context, @add_address)
+
+        assert revisions("address") == %{"city" => created}
+        assert lands?("address", "city", created, @edited)
       end)
     end
 
@@ -605,8 +640,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
 
         assert revisions("address")["city"] == written
         assert %{"city" => ^written, "place_id" => stamp} = revisions("visit")
-        assert stamp > stamp_before
-        assert stamp < stamp_after
+        assert stamp in stamp_before..stamp_after
         refute leads?("place_id", @edited)
       end)
     end

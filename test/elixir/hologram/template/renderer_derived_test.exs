@@ -51,7 +51,6 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyMiddle
   alias Hologram.Test.Fixtures.Policy.Module8, as: PolicyChained
   alias Hologram.Test.Fixtures.Template.Renderer.Module126
-  alias Hologram.Test.Fixtures.Template.Renderer.Module131
   alias Hologram.Test.Fixtures.Template.Renderer.Module144
   alias Hologram.Test.Fixtures.Template.Renderer.Module145
   alias Hologram.Test.Fixtures.Template.Renderer.Module146
@@ -94,6 +93,9 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module197
   alias Hologram.Test.Fixtures.Template.Renderer.Module202
   alias Hologram.Test.Fixtures.Template.Renderer.Module203
+  alias Hologram.Test.Fixtures.Template.Renderer.Module205
+  alias Hologram.Test.Fixtures.Template.Renderer.Module206
+  alias Hologram.Test.Fixtures.Template.Renderer.Module207
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -175,7 +177,9 @@ defmodule Hologram.Template.RendererDerivedTest do
         page_digest: PageDigestRegistry.lookup(page_module),
         replica_id: @page_opts[:replica_id],
         replica_token: @page_opts[:replica_token],
+        requested_page: nil,
         self_echoes: [],
+        server_error: nil,
         sub_receipt_adds: [],
         sub_receipt_drops: []
       })
@@ -707,6 +711,12 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       assert result.component_registry["page"].struct.derived == %{prop_1: "ada!", prop_3: "ADA"}
       assert result.mount_data.component_registry["page"].struct.derived == %{}
+    end
+
+    # Its init/3 needn't set the state the fields read.
+    test "computes no fields when its init/3 ends the request" do
+      assert {:terminal, %Server{status: 404}} =
+               render_page(Module206, %{}, @server, initial_page?: true)
     end
   end
 
@@ -1410,7 +1420,8 @@ defmodule Hologram.Template.RendererDerivedTest do
         {Module179, :dummy_module_179_digest},
         {Module182, :dummy_module_182_digest},
         {Module183, :dummy_module_183_digest},
-        {Module194, :dummy_module_194_digest}
+        {Module194, :dummy_module_194_digest},
+        {Module207, :dummy_module_207_digest}
       ])
 
       dump_query_cache(QueryCacheStub)
@@ -1582,7 +1593,7 @@ defmodule Hologram.Template.RendererDerivedTest do
 
     # The render for the new user starts from the struct the first one began with, and the child
     # signs nobody in then.
-    test "keeps the session, cookies, headers and status the init/3 that signed in set", %{
+    test "keeps the session, cookies and headers the init/3 that signed in set", %{
       user: user
     } do
       %{server_struct: server_struct} =
@@ -1591,7 +1602,6 @@ defmodule Hologram.Template.RendererDerivedTest do
       assert server_struct.session["signed_in_by"] == "module_180"
       assert server_struct.cookies["welcome"] == "module_180"
       assert server_struct.response_headers["x-signed-in-by"] == "module_180"
-      assert server_struct.status == 302
       assert server_struct.__meta__.session_ops["signed_in_by"] == {:put, "module_180"}
       assert %{value: "module_180"} = server_struct.__meta__.cookie_ops["welcome"]
     end
@@ -1602,6 +1612,16 @@ defmodule Hologram.Template.RendererDerivedTest do
       %{server_struct: server_struct} =
         render_page(Module179, %{renames_child: true, user_id: user.id}, %Server{}, @page_opts)
 
+      assert server_struct.session["signed_in_by"] == "module_180"
+    end
+
+    test "keeps what the init/3 that signed in set when the page ends the request for the new user",
+         %{user: user} do
+      assert {:terminal, server_struct} =
+               render_page(Module207, %{user_id: user.id}, %Server{}, @page_opts)
+
+      assert server_struct.status == 403
+      assert server_struct.user_id == user.id
       assert server_struct.session["signed_in_by"] == "module_180"
     end
 
@@ -1678,7 +1698,7 @@ defmodule Hologram.Template.RendererDerivedTest do
 
   describe "current-user context" do
     setup do
-      setup_page_rendering([{Module131, :dummy_module_131_digest}])
+      setup_page_rendering([{Module205, :dummy_module_205_digest}])
 
       :ok
     end
@@ -1689,7 +1709,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> Module14.new()
         |> DB.create!()
 
-      html = render_page_html(Module131, %Server{user_id: user.id})
+      html = render_page_html(Module205, %Server{user_id: user.id})
 
       assert String.contains?(html, "current user = renderer_2@example.com")
     end
@@ -1701,7 +1721,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> DB.create!()
 
       %{component_registry: component_registry} =
-        render_page(Module131, %{}, %Server{user_id: user.id}, @page_opts)
+        render_page(Module205, %{}, %Server{user_id: user.id}, @page_opts)
 
       context_user = component_registry["page"].struct.emitted_context[{Hologram, :user}]
 
@@ -1716,7 +1736,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> DB.create!()
 
       %{mount_data: mount_data} =
-        render_page(Module131, %{}, %Server{user_id: user.id}, @page_opts)
+        render_page(Module205, %{}, %Server{user_id: user.id}, @page_opts)
 
       assert [row] = mount_data.sync_rows.put_entity[inspect(Module14)]
       assert row.id == user.id
@@ -1725,7 +1745,7 @@ defmodule Hologram.Template.RendererDerivedTest do
     end
 
     test "carries no user row for an anonymous session" do
-      %{mount_data: mount_data} = render_page(Module131, %{}, %Server{}, @page_opts)
+      %{mount_data: mount_data} = render_page(Module205, %{}, %Server{}, @page_opts)
 
       assert mount_data.sync_rows == %{}
     end
@@ -1733,13 +1753,13 @@ defmodule Hologram.Template.RendererDerivedTest do
     test "carries no user row when no row carries the session user id" do
       server = %Server{user_id: Entity.generate_id()}
 
-      %{mount_data: mount_data} = render_page(Module131, %{}, server, @page_opts)
+      %{mount_data: mount_data} = render_page(Module205, %{}, server, @page_opts)
 
       assert mount_data.sync_rows == %{}
     end
 
     test "exposes nil for an anonymous session" do
-      html = render_page_html(Module131)
+      html = render_page_html(Module205)
 
       assert String.contains?(html, "current user = none")
     end
@@ -1747,13 +1767,13 @@ defmodule Hologram.Template.RendererDerivedTest do
     test "exposes nil when no row carries the session user id" do
       dangling_user_id = Entity.generate_id()
 
-      html = render_page_html(Module131, %Server{user_id: dangling_user_id})
+      html = render_page_html(Module205, %Server{user_id: dangling_user_id})
 
       assert String.contains?(html, "current user = none")
     end
 
     test "exposes nil for a session user id that is not a canonical entity id" do
-      html = render_page_html(Module131, %Server{user_id: 7})
+      html = render_page_html(Module205, %Server{user_id: 7})
 
       assert String.contains?(html, "current user = none")
     end
@@ -1765,7 +1785,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> Module14.new()
         |> DB.create!()
 
-      html = render_page_html(Module131, %Server{user_id: user.id <> "\n"})
+      html = render_page_html(Module205, %Server{user_id: user.id <> "\n"})
 
       assert String.contains?(html, "current user = none")
     end
@@ -1774,7 +1794,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   # What a stream tells a tab whose session changed user.
   describe "session_user_rows/1" do
     setup do
-      setup_page_rendering([{Module131, :dummy_module_131_digest}])
+      setup_page_rendering([{Module205, :dummy_module_205_digest}])
 
       :ok
     end
@@ -1800,7 +1820,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> DB.create!()
 
       %{mount_data: mount_data} =
-        render_page(Module131, %{}, %Server{user_id: user.id}, @page_opts)
+        render_page(Module205, %{}, %Server{user_id: user.id}, @page_opts)
 
       assert session_user_rows(user.id) == mount_data.sync_rows
     end
@@ -1852,7 +1872,7 @@ defmodule Hologram.Template.RendererDerivedTest do
 
   describe "try_session_user_rows/2" do
     setup do
-      setup_page_rendering([{Module131, :dummy_module_131_digest}])
+      setup_page_rendering([{Module205, :dummy_module_205_digest}])
 
       :ok
     end

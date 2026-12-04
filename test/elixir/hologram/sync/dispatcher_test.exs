@@ -77,7 +77,7 @@ defmodule Hologram.Sync.DispatcherTest do
     INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "tx", "model_hash", "authority")
     VALUES (
       COALESCE($3::bigint, #{Oplog.next_seq_sql()}),
-      'del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded', 'framework'
+      'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded', 'framework'
     )
     RETURNING "seq", "tx", "inserted_at"
     """
@@ -116,11 +116,13 @@ defmodule Hologram.Sync.DispatcherTest do
     stop_supervised!(Dispatcher)
   end
 
-  # What a crash or a promoted standby does to the server's run (see
-  # `Hologram.DB.Oplog.serials_in_flight/0`), which names a new log id.
+  # What a crash or a promoted standby does to the database's incarnation (see
+  # `Hologram.DB.Oplog.ensure_database_incarnation/0`), which gives the log a new id.
   defp crash_server do
     {:ok, _result} =
-      Connection.query(~s|UPDATE "hologram_system"."server_run" SET "run" = gen_random_uuid()|)
+      Connection.query(
+        ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|
+      )
 
     :ok
   end
@@ -547,7 +549,7 @@ defmodule Hologram.Sync.DispatcherTest do
       assert_receive {:dispatched, [first, second], _place}, 1_000
 
       assert {first.tx, first.op, first.type, first.entity_id} ==
-               {201, :del_entity, Module2, @entity_id}
+               {201, :delete, Module2, @entity_id}
 
       assert {second.tx, second.entity_id} == {200, @target_id}
 
@@ -1100,8 +1102,8 @@ defmodule Hologram.Sync.DispatcherTest do
       settle(dispatcher)
     end
 
-    # A hot standby can't read the table naming the server's run, and a restore drops the system
-    # tables for a while. Neither moves the log.
+    # A hot standby can't read the table naming the database's incarnation, and a restore drops
+    # the system tables for a while. Neither moves the log.
     test "keeps its place and its limit through a round that can't reach the database" do
       place = seed(200, @entity_id)
 

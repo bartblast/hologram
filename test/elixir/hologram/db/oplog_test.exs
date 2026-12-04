@@ -182,7 +182,7 @@ defmodule Hologram.DB.OplogTest do
 
       refute holds_serial_lock?()
 
-      :ok = append([%{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{}}])
+      :ok = append([%{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{}}])
 
       assert holds_serial_lock?()
       assert [seq] = seqs()
@@ -203,7 +203,7 @@ defmodule Hologram.DB.OplogTest do
   end
 
   describe "log_id/0" do
-    # The test database was claimed when the suite started, so its marker row is there.
+    # The test database was claimed when the suite started, so its incarnation is there.
     test "returns the id of the log as 32 hex digits" do
       assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
     end
@@ -212,22 +212,15 @@ defmodule Hologram.DB.OplogTest do
       assert log_id() == log_id()
     end
 
-    # A crash and a promoted standby leave the run's row empty, and the row put back names a new
-    # run.
-    test "returns another id once the server names a new run" do
+    # A crash and a promoted standby leave the incarnation's table empty, and the row put back names
+    # a new one.
+    test "returns another id once the database has a new incarnation" do
       log_id = log_id()
 
       {:ok, _result} =
-        Connection.query(~s|UPDATE "hologram_system"."server_run" SET "run" = gen_random_uuid()|)
-
-      refute log_id() == log_id
-    end
-
-    test "returns another id once the marker names a new log" do
-      log_id = log_id()
-
-      {:ok, _result} =
-        Connection.query(~s|UPDATE "hologram_system"."database" SET "log_id" = gen_random_uuid()|)
+        Connection.query(
+          ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|
+        )
 
       refute log_id() == log_id
     end
@@ -242,8 +235,8 @@ defmodule Hologram.DB.OplogTest do
       refute log_id() == log_id
     end
 
-    test "returns nil while the server names no run" do
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."server_run"|)
+    test "returns nil while the database names no incarnation" do
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
 
       assert log_id() == nil
     end
@@ -260,22 +253,22 @@ defmodule Hologram.DB.OplogTest do
     test "raises the error a failed read returns" do
       {:ok, _result} =
         Connection.query(
-          ~s|ALTER TABLE "hologram_system"."server_run" RENAME TO "server_run_away"|
+          ~s|ALTER TABLE "hologram_system"."database_incarnation" RENAME TO "database_incarnation_away"|
         )
 
       assert_raise Postgrex.Error, fn -> entry_at(1) end
     end
   end
 
-  describe "ensure_server_run/0" do
+  describe "ensure_database_incarnation/0" do
     # A restore drops the system tables for a while, and the insert fails until they're back.
     test "raises the error a failed insert returns" do
       {:ok, _result} =
         Connection.query(
-          ~s|ALTER TABLE "hologram_system"."server_run" RENAME TO "server_run_away"|
+          ~s|ALTER TABLE "hologram_system"."database_incarnation" RENAME TO "database_incarnation_away"|
         )
 
-      assert_raise Postgrex.Error, fn -> ensure_server_run() end
+      assert_raise Postgrex.Error, fn -> ensure_database_incarnation() end
     end
   end
 
@@ -339,6 +332,15 @@ defmodule Hologram.DB.OplogTest do
 
       assert log_id() == rotated
     end
+
+    test "leaves a database with no incarnation as it is" do
+      log_id = log_id()
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+
+      assert rotate_log_id(log_id) == :ok
+
+      assert log_id() == nil
+    end
   end
 
   describe "run_log_id/1" do
@@ -355,7 +357,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns the entry's seq, transaction and time in microseconds" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       [entry] = read_after(0, 10)
 
@@ -370,7 +372,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "holds the place of an entry it holds" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       [entry] = read_after(0, 10)
 
@@ -378,14 +380,14 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "doesn't hold a place no entry is at" do
-      seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       refute holds_place?({seq + 1, 200, 0})
     end
 
     # Another entry at the place's seq is one a server that lost the first one's commit wrote.
     test "doesn't hold a place another entry is at" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       [entry] = read_after(0, 10)
       {seq, tx, inserted_at} = place(entry)
@@ -406,16 +408,16 @@ defmodule Hologram.DB.OplogTest do
       entity_id = Hologram.Entity.generate_id()
 
       first =
-        seed(200, "patch_entity", "Module2", entity_id, nil, nil, %{
+        seed(200, "update", "Module2", entity_id, nil, nil, %{
           "replica_id" => "a",
           "seq" => 3
         })
 
-      seed(201, "patch_entity", "Module2", entity_id, nil, nil, %{"replica_id" => "a", "seq" => 5})
+      seed(201, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "a", "seq" => 5})
 
-      seed(202, "patch_entity", "Module2", entity_id, nil, nil, %{"replica_id" => "a", "seq" => 4})
+      seed(202, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "a", "seq" => 4})
 
-      seed(201, "patch_entity", "Module2", entity_id, nil, nil, %{"replica_id" => "b", "seq" => 9})
+      seed(201, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "b", "seq" => 9})
 
       assert replica_seqs_after(first - 1) == %{"a" => 5, "b" => 9}
     end
@@ -424,13 +426,13 @@ defmodule Hologram.DB.OplogTest do
       entity_id = Hologram.Entity.generate_id()
 
       first =
-        seed(200, "patch_entity", "Module2", entity_id, nil, nil, %{
+        seed(200, "update", "Module2", entity_id, nil, nil, %{
           "replica_id" => "a",
           "seq" => 3
         })
 
       second =
-        seed(201, "patch_entity", "Module2", entity_id, nil, nil, %{
+        seed(201, "update", "Module2", entity_id, nil, nil, %{
           "replica_id" => "b",
           "seq" => 9
         })
@@ -440,7 +442,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "passes over the effects of no batch" do
-      seq = seed(201, "patch_entity", "Module2", Hologram.Entity.generate_id())
+      seq = seed(201, "update", "Module2", Hologram.Entity.generate_id())
 
       assert replica_seqs_after(seq - 1) == %{}
     end
@@ -449,18 +451,18 @@ defmodule Hologram.DB.OplogTest do
       entity_id = Hologram.Entity.generate_id()
 
       in_range =
-        seed(200, "patch_entity", "Module2", entity_id, nil, nil, %{
+        seed(200, "update", "Module2", entity_id, nil, nil, %{
           "replica_id" => "a",
           "seq" => 3
         })
 
       sent =
-        seed(201, "patch_entity", "Module2", entity_id, nil, nil, %{
+        seed(201, "update", "Module2", entity_id, nil, nil, %{
           "replica_id" => "b",
           "seq" => 9
         })
 
-      seed(202, "patch_entity", "Module2", entity_id, nil, nil, %{"replica_id" => "c", "seq" => 2})
+      seed(202, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "c", "seq" => 2})
 
       assert replica_seqs_after(sent, [{in_range, in_range}]) == %{"a" => 3, "c" => 2}
     end
@@ -472,21 +474,21 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns the effects written after the given seq" do
-      first_seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      first_seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
 
       assert [event] = read_after(first_seq, 10)
       assert event.entity_id == @target_id
     end
 
     test "returns the time the effect was written" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [%{inserted_at: %DateTime{}}] = read_after(0, 10)
     end
 
     test "returns the revisions the effect was stored with" do
-      seed(200, "patch_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, %{a: 5})
+      seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, %{a: 5})
 
       assert [event] = read_after(0, 10)
       assert event.revisions == %{"a" => 5}
@@ -500,7 +502,7 @@ defmodule Hologram.DB.OplogTest do
 
       seed(
         200,
-        "patch_entity",
+        "update",
         "Hologram.Test.Fixtures.Entity.Module3",
         @entity_id,
         data,
@@ -515,7 +517,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns no old references for an effect stored without them" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [event] = read_after(0, 10)
       assert event.old == nil
@@ -527,30 +529,30 @@ defmodule Hologram.DB.OplogTest do
     test "returns the batch the effect was written by" do
       ref = %{"replica_id" => @replica_id, "seq" => 7}
 
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, nil, ref)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, nil, ref)
 
       assert [event] = read_after(0, 10)
       assert event.mutation_ref == ref
     end
 
     test "returns nothing for the batch of an effect no batch wrote" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [event] = read_after(0, 10)
       assert event.mutation_ref == nil
     end
 
     test "leaves out the effect at the given seq, which the reader already has" do
-      seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert read_after(seq, 10) == []
     end
 
-    # The payload is what makes an effect's size vary - a delete carries none, a wide entity's put
-    # carries kilobytes - so leaving it out is what lets the caller bound a gap by counting.
+    # The payload is what makes an effect's size vary - a delete carries none, a wide entity's
+    # create carries kilobytes - so leaving it out is what lets the caller bound a gap by counting.
     test "leaves the payload behind, since a replay reads values from the rows" do
       seq =
-        seed(200, "patch_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+        seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
           "c" => "x"
         })
 
@@ -568,7 +570,7 @@ defmodule Hologram.DB.OplogTest do
       data = %{"relationship" => "a", "target_id" => @target_id}
 
       seed(200, "add_relationship", "Hologram.Test.Fixtures.Entity.Module3", @entity_id, data)
-      seed(200, "del_relationship", "Hologram.Test.Fixtures.Entity.Module3", @entity_id, data)
+      seed(200, "delete_relationship", "Hologram.Test.Fixtures.Entity.Module3", @entity_id, data)
 
       assert [added, removed] = read_after(0, 10)
       assert added.data == data
@@ -579,8 +581,8 @@ defmodule Hologram.DB.OplogTest do
     # an unbounded tail into memory, and its caller reads one past its own cap to learn there is
     # more rather than to fetch it.
     test "returns no more than the limit asks for" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
-      seed(201, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
 
       assert [event] = read_after(0, 1)
       assert event.tx == 200
@@ -589,8 +591,8 @@ defmodule Hologram.DB.OplogTest do
     # Serials are handed out as saves write, so the log's order is theirs, whichever transaction
     # wrote what.
     test "returns the effects in seq order, whatever their transactions" do
-      seed(201, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [first, second] = read_after(0, 10)
       assert first.entity_id == @target_id
@@ -600,29 +602,29 @@ defmodule Hologram.DB.OplogTest do
 
   describe "count_after/3" do
     test "counts the effects written after the given seq" do
-      first_seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
-      seed(201, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      first_seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
 
       assert count_after(first_seq - 1, 10, "seeded") == {2, false}
       assert count_after(first_seq, 10, "seeded") == {1, false}
     end
 
     test "counts no further than the limit" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
-      seed(201, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
 
       assert count_after(0, 1, "seeded") == {1, false}
     end
 
     # Every row this suite seeds is written under the model hash "seeded".
     test "answers whether an effect counted was written under another model" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert count_after(0, 10, "current") == {1, true}
     end
 
     test "answers nothing counted for a seq past every effect" do
-      seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert count_after(seq, 10, "seeded") == {0, false}
     end
@@ -636,8 +638,8 @@ defmodule Hologram.DB.OplogTest do
 
   describe "any_data_match?/2" do
     test "answers whether the data of any effect of the given seqs holds the match" do
-      seed(200, "del_entity", "Hologram.Auth.RoleGrant", @entity_id, %{"user_id" => "a"})
-      seed(200, "del_entity", "Hologram.Auth.RoleGrant", @target_id, %{"user_id" => "b"})
+      seed(200, "delete", "Hologram.Auth.RoleGrant", @entity_id, %{"user_id" => "a"})
+      seed(200, "delete", "Hologram.Auth.RoleGrant", @target_id, %{"user_id" => "b"})
 
       [first_seq, second_seq] =
         0
@@ -649,7 +651,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "matches nothing of a seq the log doesn't hold" do
-      seed(200, "del_entity", "Hologram.Auth.RoleGrant", @entity_id, %{"user_id" => "a"})
+      seed(200, "delete", "Hologram.Auth.RoleGrant", @entity_id, %{"user_id" => "a"})
 
       [%{seq: seq}] = read_after(0, 10)
 
@@ -663,9 +665,9 @@ defmodule Hologram.DB.OplogTest do
 
   describe "read_data/1" do
     test "returns the payload of each effect by its seq" do
-      seed(200, "patch_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{"c" => "x"})
+      seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{"c" => "x"})
 
-      seed(200, "put_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id, %{"c" => "y"})
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", @target_id, %{"c" => "y"})
 
       [first_seq, second_seq] =
         0
@@ -689,7 +691,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "leaves out a seq the log doesn't hold" do
-      seed(200, "patch_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{"c" => "x"})
+      seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{"c" => "x"})
 
       [%{seq: seq}] = read_after(0, 10)
 
@@ -703,31 +705,31 @@ defmodule Hologram.DB.OplogTest do
 
   describe "read_type_after/3" do
     test "returns nothing when the log holds no effects of the given type" do
-      seed(200, "put_entity", "Hologram.Test.Fixtures.Entity.Module14", @entity_id, %{c: "other"})
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module14", @entity_id, %{c: "other"})
 
       assert read_type_after(Module2, 0, %{}) == []
     end
 
     test "returns the effects of the given type since the given seq, in seq order" do
       first_seq =
-        seed(200, "put_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+        seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
           c: "before"
         })
 
-      seed(201, "put_entity", "Hologram.Test.Fixtures.Entity.Module14", @target_id, %{c: "other"})
-      seed(202, "put_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id, %{c: "after"})
+      seed(201, "create", "Hologram.Test.Fixtures.Entity.Module14", @target_id, %{c: "other"})
+      seed(202, "create", "Hologram.Test.Fixtures.Entity.Module2", @target_id, %{c: "after"})
 
-      # A smaller transaction id than the put's, so an order by transaction would swap the two.
-      seed(199, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{c: "gone"})
+      # A smaller transaction id than the create's, so an order by transaction would swap the two.
+      seed(199, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{c: "gone"})
 
-      assert [put, delete] = read_type_after(Module2, first_seq, %{})
+      assert [create, delete] = read_type_after(Module2, first_seq, %{})
 
-      assert put.entity_id == @target_id
-      assert put.op == :put_entity
-      assert put.data == %{"c" => "after"}
+      assert create.entity_id == @target_id
+      assert create.op == :create
+      assert create.data == %{"c" => "after"}
 
       assert delete.entity_id == @entity_id
-      assert delete.op == :del_entity
+      assert delete.op == :delete
       assert delete.data == %{"c" => "gone"}
     end
 
@@ -737,7 +739,7 @@ defmodule Hologram.DB.OplogTest do
 
       seed(
         200,
-        "patch_entity",
+        "update",
         "Hologram.Test.Fixtures.Entity.Module3",
         @entity_id,
         data,
@@ -751,7 +753,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns no old references for an effect stored without them" do
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{c: "gone"})
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{c: "gone"})
 
       assert [effect] = read_type_after(Module2, 0, %{})
       assert effect.old == nil
@@ -759,7 +761,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "returns nothing written at or before the given seq" do
       seq =
-        seed(200, "put_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+        seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
           c: "before"
         })
 
@@ -767,8 +769,8 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns only the effects whose data holds every pair of the given match" do
-      seed(200, "put_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{c: "wanted"})
-      seed(201, "put_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id, %{c: "other"})
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{c: "wanted"})
+      seed(201, "create", "Hologram.Test.Fixtures.Entity.Module2", @target_id, %{c: "other"})
 
       assert [effect] = read_type_after(Module2, 0, %{c: "wanted"})
       assert effect.entity_id == @entity_id
@@ -781,10 +783,10 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns the effects above the highest sent" do
-      seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [event] = read_unsent(seq - 1, [])
-      assert event.op == :del_entity
+      assert event.op == :delete
       assert event.type == Module2
       assert event.entity_id == @entity_id
       assert event.model_hash == "seeded"
@@ -792,7 +794,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "returns the revisions the effect was stored with" do
       seq =
-        seed(200, "patch_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, %{
+        seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, %{
           a: 5
         })
 
@@ -806,7 +808,7 @@ defmodule Hologram.DB.OplogTest do
       seq =
         seed(
           200,
-          "patch_entity",
+          "update",
           "Hologram.Test.Fixtures.Entity.Module3",
           @entity_id,
           nil,
@@ -820,7 +822,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns no old references for an effect stored without them" do
-      seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [event] = read_unsent(seq - 1, [])
       assert event.old == nil
@@ -828,7 +830,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "returns the batch the effect was written under" do
       seq =
-        seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, nil, %{
+        seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, nil, %{
           replica_id: @replica_id,
           seq: 7
         })
@@ -838,14 +840,14 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "returns no batch for an effect written outside one" do
-      seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [event] = read_unsent(seq - 1, [])
       assert event.mutation_ref == nil
     end
 
     test "leaves out the effect at the highest sent, which the reader already has" do
-      seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert read_unsent(seq, []) == []
     end
@@ -854,7 +856,7 @@ defmodule Hologram.DB.OplogTest do
       [first, second, third, fourth, fifth] =
         Enum.map(
           200..204,
-          &seed(&1, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+          &seed(&1, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
         )
 
       assert unsent_seqs(fourth, [{second, third}]) == [second, third, fifth]
@@ -865,7 +867,7 @@ defmodule Hologram.DB.OplogTest do
       seqs =
         Enum.map(
           1..202,
-          &seed(&1, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+          &seed(&1, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
         )
 
       every_other = Enum.take_every(seqs, 2)
@@ -877,18 +879,18 @@ defmodule Hologram.DB.OplogTest do
 
     test "returns the effects in seq order, whatever their transactions" do
       first =
-        seed(201, "put_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{"c" => "x"})
+        seed(201, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{"c" => "x"})
 
-      seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
-      seed(201, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
 
-      assert [put, delete, other_delete] = read_unsent(first - 1, [])
-      assert {put.op, put.tx} == {:put_entity, 201}
-      assert {delete.op, delete.tx} == {:del_entity, 200}
+      assert [create, delete, other_delete] = read_unsent(first - 1, [])
+      assert {create.op, create.tx} == {:create, 201}
+      assert {delete.op, delete.tx} == {:delete, 200}
       assert other_delete.entity_id == @target_id
     end
 
-    # A newer peer writing a seventh op is what a rolling deploy produces, and raising here would
+    # A newer peer writing a sixth op is what a rolling deploy produces, and raising here would
     # take the dispatcher down mid-window - it restarts with no cursor and resumes at the final
     # limit, so everything between would be skipped rather than retried. Downstream is already
     # indifferent: what reads an op matches it against atoms and leaves an unknown one alone.
@@ -913,7 +915,7 @@ defmodule Hologram.DB.OplogTest do
     test "keeps an entity type this node has never compiled as the label it was written with" do
       # A name no test anywhere in the suite writes as an atom LITERAL: one that does makes the
       # atom exist for every test, and this one is about a type whose atom does not exist.
-      seq = seed(200, "del_entity", "MyApp.TypeOnlyThisTestNames", @entity_id)
+      seq = seed(200, "delete", "MyApp.TypeOnlyThisTestNames", @entity_id)
 
       assert [event] = read_unsent(seq - 1, [])
       assert event.type == "MyApp.TypeOnlyThisTestNames"
@@ -921,7 +923,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "keeps data keys as they were written" do
       seq =
-        seed(200, "patch_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+        seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
           "never_compiled" => 1
         })
 
@@ -934,7 +936,7 @@ defmodule Hologram.DB.OplogTest do
     defp encoded_effect(values) do
       Map.merge(
         %{
-          op: :put_entity,
+          op: :create,
           entity_type: MyApp.NeverCompiled,
           entity_id: @entity_id,
           data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
@@ -983,7 +985,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "records the values as given, of a type with no compiled module" do
-      effect = encoded_effect(%{op: :patch_entity, old: %{"owner_id" => nil}})
+      effect = encoded_effect(%{op: :update, old: %{"owner_id" => nil}})
 
       assert append_encoded([effect], "abc") == :ok
 
@@ -996,7 +998,7 @@ defmodule Hologram.DB.OplogTest do
                  model_hash: "abc",
                  mutation_ref: nil,
                  old: %{"owner_id" => nil},
-                 op: "patch_entity",
+                 op: "update",
                  revisions: %{"state" => 5},
                  type: "MyApp.NeverCompiled"
                }
@@ -1016,7 +1018,7 @@ defmodule Hologram.DB.OplogTest do
     test "appends more effects than one statement can bind, in order" do
       effects =
         Enum.map(1..7_300, fn index ->
-          %{op: :patch_entity, entity_type: Module2, entity_id: @entity_id, data: %{b: index}}
+          %{op: :update, entity_type: Module2, entity_id: @entity_id, data: %{b: index}}
         end)
 
       assert Authority.with_authority(:trust, fn -> append(effects) end) == :ok
@@ -1029,7 +1031,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "records an entity's attributes under the type's declared name" do
       effect = %{
-        op: :put_entity,
+        op: :create,
         entity_type: Module2,
         entity_id: @entity_id,
         data: %{a: true, b: 7, c: "xyz"}
@@ -1038,15 +1040,15 @@ defmodule Hologram.DB.OplogTest do
       assert append([effect]) == :ok
 
       assert [row] = rows()
-      assert row.op == "put_entity"
+      assert row.op == "create"
       assert row.type == "Hologram.Test.Fixtures.Entity.Module2"
       assert row.entity_id == @entity_id
       assert row.data == %{"a" => true, "b" => 7, "c" => "xyz"}
     end
 
-    test "records only the attributes a patch changed" do
+    test "records only the attributes an update changed" do
       effect = %{
-        op: :patch_entity,
+        op: :update,
         entity_type: Module2,
         entity_id: @entity_id,
         data: %{c: "updated"}
@@ -1054,15 +1056,15 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{data: %{"c" => "updated"}, op: "patch_entity"}] = rows()
+      assert [%{data: %{"c" => "updated"}, op: "update"}] = rows()
     end
 
     test "records a deletion with the row it removed" do
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
-      assert [%{data: %{"c" => "gone"}, op: "del_entity"}] = rows()
+      assert [%{data: %{"c" => "gone"}, op: "delete"}] = rows()
     end
 
     test "records a relationship op with the edge it moved" do
@@ -1083,17 +1085,17 @@ defmodule Hologram.DB.OplogTest do
 
     test "records each effect of a transaction in the order given" do
       effects = [
-        %{op: :patch_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "first"}},
-        %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+        %{op: :update, entity_type: Module2, entity_id: @entity_id, data: %{c: "first"}},
+        %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
       ]
 
       assert append(effects) == :ok
 
-      assert ["patch_entity", "del_entity"] = Enum.map(rows(), & &1.op)
+      assert ["update", "delete"] = Enum.map(rows(), & &1.op)
     end
 
     test "stamps the model the values were written under" do
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
@@ -1104,7 +1106,7 @@ defmodule Hologram.DB.OplogTest do
     test "records the model the values were written under when it isn't recorded" do
       delete_model_row()
 
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
@@ -1121,7 +1123,7 @@ defmodule Hologram.DB.OplogTest do
     test "records the model in the caller's transaction" do
       delete_model_row()
 
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert {:error, :undo} =
                Connection.transaction(fn ->
@@ -1146,7 +1148,7 @@ defmodule Hologram.DB.OplogTest do
           [Model.hash()]
         )
 
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
@@ -1166,7 +1168,7 @@ defmodule Hologram.DB.OplogTest do
 
       Context.with_actor(user_id, fn ->
         effect = %{
-          op: :del_entity,
+          op: :delete,
           entity_type: Module2,
           entity_id: @entity_id,
           data: %{c: "gone"}
@@ -1179,7 +1181,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "records no actor for a write the framework made itself" do
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
@@ -1187,7 +1189,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "records the authority the write was made under" do
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert Authority.with_authority(:rules, fn -> append([effect]) end) == :ok
 
@@ -1195,7 +1197,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "records the framework's authority for a write made under none" do
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
@@ -1204,7 +1206,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "records the authority on every effect of one append" do
       effects = [
-        %{op: :put_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "x"}},
+        %{op: :create, entity_type: Module2, entity_id: @entity_id, data: %{c: "x"}},
         %{
           op: :add_relationship,
           entity_type: Module3,
@@ -1212,7 +1214,7 @@ defmodule Hologram.DB.OplogTest do
           relationship: :a,
           target_id: @target_id
         },
-        %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+        %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
       ]
 
       assert Authority.with_authority(:trust, fn -> append(effects) end) == :ok
@@ -1221,7 +1223,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "records the batch an effect was written under" do
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert Ref.with_ref(%{replica_id: @replica_id, seq: 7}, fn -> append([effect]) end) == :ok
 
@@ -1229,7 +1231,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "records no batch for an effect written outside one" do
-      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
       assert append([effect]) == :ok
 
@@ -1238,7 +1240,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "stores the revisions an effect carries" do
       effect = %{
-        op: :put_entity,
+        op: :create,
         entity_type: Module2,
         entity_id: @entity_id,
         data: %{a: true},
@@ -1266,9 +1268,9 @@ defmodule Hologram.DB.OplogTest do
       assert revisions == nil
     end
 
-    test "stores the old references a patch carries, an unset one included" do
+    test "stores the old references an update carries, an unset one included" do
       effect = %{
-        op: :patch_entity,
+        op: :update,
         entity_type: Module3,
         entity_id: @entity_id,
         data: %{b_id: @entity_id, c_id: @target_id},
@@ -1282,7 +1284,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "stores no old references for an effect carrying none" do
-      effect = %{op: :patch_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "x"}}
+      effect = %{op: :update, entity_type: Module2, entity_id: @entity_id, data: %{c: "x"}}
 
       assert append([effect]) == :ok
 
@@ -1291,7 +1293,7 @@ defmodule Hologram.DB.OplogTest do
 
     test "stores no old references for an effect whose old references are nil" do
       effect = %{
-        op: :patch_entity,
+        op: :update,
         entity_type: Module2,
         entity_id: @entity_id,
         data: %{c: "x"},
@@ -1311,7 +1313,7 @@ defmodule Hologram.DB.OplogTest do
     # the two rules was violated.
     test "stores the value of a server-only attribute" do
       effect = %{
-        op: :put_entity,
+        op: :create,
         entity_type: Module14,
         entity_id: @entity_id,
         data: %{email: "user@test.com", password_hash: "hashed_secret_v1"}

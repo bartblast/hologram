@@ -31,7 +31,6 @@ defmodule Hologram.Mutation do
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
-  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -494,15 +493,15 @@ defmodule Hologram.Mutation do
     end)
   end
 
-  # Two ways a stamp is one this node cannot vouch for. Its wall clock runs further ahead of this
-  # node's than the allowance, which is a device with the wrong time. Or it is not above a revision
-  # the same write says it was based on - a writer's stamp is above everything it has seen, so this
-  # is a clock that went backwards, and the executor would raise the stamp to the stored revision
-  # plus one on the way in, which is the one rewrite the design forbids.
+  # Two ways a stamp is one this node cannot vouch for. It runs further ahead of this node's clock
+  # than the allowance, which is a device with the wrong time. Or it is not above a revision the
+  # same write says it was based on - a writer's stamp is above everything it has seen, so this is a
+  # clock that went backwards, and the executor would raise the stamp to the stored revision plus
+  # one on the way in, which is the one rewrite the design forbids.
   defp clock_off?(%Write{stamp: nil}, _clock_allowance_ms), do: false
 
   defp clock_off?(%Write{stamp: stamp, based_on: based_on}, clock_allowance_ms) do
-    Clock.wall_clock_ms(stamp) > System.os_time(:millisecond) + clock_allowance_ms or
+    stamp > System.os_time(:microsecond) + clock_allowance_ms * 1000 or
       Enum.any?(based_on, fn {_name, revision} -> stamp <= revision end)
   end
 
@@ -1401,7 +1400,7 @@ defmodule Hologram.Mutation do
 
     for %{mutation_ref: %{"replica_id" => ^replica_id, "seq" => ^seq}, entity_id: id, op: op} <-
           effects,
-        op in [:add_relationship, :del_relationship],
+        op in [:add_relationship, :delete_relationship],
         do: {entity_type, relationship, id}
   end
 
