@@ -240,9 +240,10 @@ defmodule Hologram.Sync.Lens.ReaderTest do
       assert {players, 1} = read_counted(page, %{Member => %{number: @number}})
       assert scores(players) == [1, 2]
 
-      # A clause on the field tells these.
+      # A clause on the field tells these, which the term gets before it comes here. This one has none.
       level = %{@category | opts: [], stand_in: {:reference, :member_id}, type: :id}
-      assert {_players, 1} = read_counted(page, %{Player => %{level: level}})
+      assert {players, 1} = read_counted(page, %{Player => %{level: level}})
+      assert scores(players) == [1, 2]
     end
   end
 
