@@ -99,6 +99,14 @@ defmodule Hologram.Mutation.Translation.Unchanged do
     end
   end
 
+  # A revision the parse refuses, which it wouldn't see with the value taken out.
+  defp malformed_based_on?(%{"based_on" => %{} = revisions}, name)
+       when is_map_key(revisions, name),
+       do: not (is_integer(revisions[name]) and revisions[name] > 0)
+
+  defp malformed_based_on?(entry, _name),
+    do: not (entry["based_on"] == nil or is_map(entry["based_on"]))
+
   # A previous target the parse refuses, which it wouldn't see with the value taken out.
   defp malformed_was?(%{"was" => %{} = targets}, name) when is_map_key(targets, name),
     do: not (targets[name] == nil or Validator.attribute_value_valid?(targets[name], :id))
@@ -174,6 +182,7 @@ defmodule Hologram.Mutation.Translation.Unchanged do
       %{^entity_type => %{^id => row}} ->
         for {name, field} <- fields,
             name not in changed_fields,
+            not malformed_based_on?(entry, name),
             not malformed_was?(entry, name),
             gives?(data[name], field, row),
             do: name

@@ -5326,6 +5326,26 @@ defmodule Hologram.Mutation.OldModelTest do
     end
   end
 
+  test "takes no value for unchanged of an old update with a malformed revision" do
+    stand_mapped_status()
+
+    task = create_task(%{phase: "draft", status: :pending})
+    write = update_write(task, %{"status" => "rejected"}, based_on: %{"status" => 1})
+
+    assert unchanged([write]) == %{"0" => ["status"]}
+
+    for based_on <- [5, false, %{"status" => "5"}, %{"status" => 0}, %{"status" => nil}] do
+      malformed = %{write | "based_on" => based_on}
+
+      assert unchanged([malformed]) == %{}
+
+      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+               run(envelope([malformed]), server())
+
+      assert reason =~ "based_on"
+    end
+  end
+
   test "takes no value for unchanged of a row an old batch created or deleted before" do
     stand_split()
 
