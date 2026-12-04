@@ -1096,7 +1096,7 @@ defmodule Hologram.Migration.Generator do
       for {name, values} <- members, value <- values, is_tuple(value) do
         {"#{inspect(name)}, old_clients_get: #{old_value(kind, value)}",
          "and read it where its values move, once the line moving them is above, with the rows " <>
-           "that have none there hidden from them if it was required"}
+           "that have none there hidden from them if it was required" <> read_back_limits(value)}
       end
 
     values = Enum.flat_map(members, &elem(&1, 1))
@@ -1154,14 +1154,23 @@ defmodule Hologram.Migration.Generator do
 
   defp old_value_outcome(_kind, []), do: "and see none, and what they add to it is left out"
 
-  defp old_value_outcome(_kind, _moved) do
+  defp old_value_outcome(_kind, moved) do
     "and read it where a line above moves its values, when you write that line, with the rows " <>
-      "that have none there hidden from them if it was required"
+      "that have none there hidden from them if it was required" <> read_back_limits(moved)
   end
 
   defp plural_verb([_one]), do: "is"
 
   defp plural_verb(_many), do: "are"
+
+  # What reading the moved values from the rows pointing at this one takes, and what it doesn't give:
+  # an old save follows them only through a to-one.
+  defp read_back_limits({:most_common, target, link, _name}) do
+    ", right only when no other #{inspect(target)} rows have their #{link} set, and what those " <>
+      "tabs save to it is left out"
+  end
+
+  defp read_back_limits(_path), do: ""
 
   defp render_args(args) do
     Enum.map_join(args, ", ", &inspect/1)

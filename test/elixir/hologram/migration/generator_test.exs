@@ -3765,15 +3765,17 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       title = %{op: :delete_attribute, entity: MyApp.Task, name: :title}
+      note = %{op: :delete_attribute, entity: MyApp.Task, name: :note}
       owner = %{op: :delete_relationship, entity: MyApp.Task, name: :owner}
       tags = %{op: :delete_relationship, entity: MyApp.Task, name: :tags}
       role = %{op: :delete_role, entity: MyApp.Task, name: :editor}
       comment = %{op: :delete_entity, entity: MyApp.Comment}
 
       plan = %{
-        ops: [add, title, owner, tags, role, comment],
+        ops: [add, title, note, owner, tags, role, comment],
         questions: [
           delete_question.(title, [{:path, [:page, :title]}, :value]),
+          delete_question.(note, [{:most_common, MyApp.Page, :task, :note}]),
           delete_question.(owner, [:value, nil]),
           delete_question.(tags, [[]]),
           delete_question.(comment, [[]])
@@ -3790,6 +3792,12 @@ defmodule Hologram.Migration.GeneratorTest do
         #   delete_attribute :title, old_clients_get: <value or expression>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included, with the rows it has no value for hidden from them if it was required
         #   delete_attribute :title  - those tabs ask the user to reload
         resolve! :delete, attribute: :title
+
+        # RESOLVE: :note disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Page |> filter(task_id == ^id) |> most_common(note) end  - those tabs keep working and read it where a line above moves its values, when you write that line, with the rows that have none there hidden from them if it was required, right only when no other MyApp.Page rows have their task set, and what those tabs save to it is left out
+        #   delete_attribute :note  - those tabs ask the user to reload
+        resolve! :delete, attribute: :note
 
         # RESOLVE: :owner disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
         # Write the op with one of these, then delete the resolve! line. API:
@@ -3823,7 +3831,10 @@ defmodule Hologram.Migration.GeneratorTest do
         deleted: [:city, :note],
         added: [:body],
         hints: [],
-        old_clients_get: [city: [{:path, [:address, :city]}, :value], note: [:value, nil]],
+        old_clients_get: [
+          city: [{:path, [:address, :city]}, :value],
+          note: [{:most_common, MyApp.Address, :task, :note}, :value, nil]
+        ],
         withheld_ops: []
       }
 
@@ -3834,6 +3845,7 @@ defmodule Hologram.Migration.GeneratorTest do
         #   rename_attribute :old, :new             - the column is renamed, its data kept
         #   delete_attribute :name                  - the column and its data are dropped
         #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above, with the rows that have none there hidden from them if it was required
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Address |> filter(task_id == ^id) |> most_common(note) end  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above, with the rows that have none there hidden from them if it was required, right only when no other MyApp.Address rows have their task set, and what those tabs save to it is left out
         #   delete_attribute :name, old_clients_get: <value or expression>  - the same, but tabs opened before the deploy keep working and get this, a constant or an expression over the row's other fields, with the rows it has no value for hidden from them if it was required
         #   delete_attribute :name, old_clients_get: nil  - the same, but tabs opened before the deploy keep working and see it as empty, for a member that was optional
         #   add_attribute :name, :type, opts        - a new column, empty for existing rows
