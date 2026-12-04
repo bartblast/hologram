@@ -998,11 +998,12 @@ defmodule Hologram.Mutation.Translation do
 
   # An update every value and amount was taken from writes nothing, and is dropped - what it carried
   # goes with the answer, or is written by the edges that came of it. One whose previous targets
-  # aren't all those of references it set is left for the parse to refuse.
+  # aren't all those of references it set is left for the parse to refuse, and so is one with a call
+  # marker.
   defp drop_emptied(walked) do
     writes =
       Enum.reject(walked.writes, fn {entry, index} ->
-        is_map(entry) and entry["op"] == "update" and
+        is_map(entry) and entry["op"] == "update" and not call_marker?(entry) and
           (is_tuple(index) or taken_from?(walked, index)) and
           Enum.all?(["data", "deltas", "was"], &empty_part?(entry[&1]))
       end)

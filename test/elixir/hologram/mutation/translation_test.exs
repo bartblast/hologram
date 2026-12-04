@@ -3110,6 +3110,22 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([marked]), steps([widen(:board)]))
   end
 
+  test "keeps an old update with a call marker that writes nothing, for the parse to refuse" do
+    emptied = [
+      {update(%{"board_id" => nil}, was: %{"board_id" => nil}), widen(:board)},
+      {update(%{"signed_by" => "Ada"}), @delete_signed_by}
+    ]
+
+    for marker <- [true, false], {write, op} <- emptied do
+      marked = Map.put(write, "same_call", marker)
+
+      assert {:ok, %{"writes" => [%{"data" => %{}, "op" => "update", "same_call" => ^marker}]},
+              _info} = translate(batch([marked]), steps([op]))
+
+      assert {:ok, %{"writes" => []}, _info} = translate(batch([write]), steps([op]))
+    end
+  end
+
   # The old model with the attributes a place has, whose rows the moves below make from the tasks'.
   defp place_model(ops \\ []) do
     attributes =
