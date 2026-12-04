@@ -386,10 +386,12 @@ defmodule Hologram.Migration.Generator do
   # no fill of its own, what can end a cycle and can't close one goes above them, as nothing in it is
   # read: a path goes through the asking type's own to-ones. Its deletes go with the relaxations, and
   # its to-ones turning into to-manies below the creations, since one can target a created type.
+  # What the global roles extend changes above all of it when a question asks about those roles.
   defp group_sections(plan) do
     {entity_ops, flat_ops} = Enum.split_with(plan.ops, &block_op?/1)
-    {renames, other_flat_ops} = Enum.split_with(flat_ops, &(&1.op == :rename_entity_type))
     {block_questions, flat_questions} = Enum.split_with(plan.questions, &(entity_of(&1) != nil))
+    {extends_updates, kept_flat_ops} = split_extends_updates(flat_ops, flat_questions)
+    {renames, other_flat_ops} = Enum.split_with(kept_flat_ops, &(&1.op == :rename_entity_type))
 
     read_types =
       for question <- plan.questions, {:path, target} <- move_ends(question), do: target
@@ -442,7 +444,8 @@ defmodule Hologram.Migration.Generator do
 
     # The relaxations and deletes go above the other blocks too, where a retarget can close a cycle
     # one ends. They take away from types that exist, so they need nothing those blocks write.
-    Enum.map(flat_questions, &{:question, note_reads(&1, read_types)}) ++
+    Enum.map(extends_updates, &{:flat, &1}) ++
+      Enum.map(flat_questions, &{:question, note_reads(&1, read_types)}) ++
       Enum.map(renames, &{:flat, &1}) ++
       edge_blocks ++
       created_blocks ++
@@ -530,6 +533,20 @@ defmodule Hologram.Migration.Generator do
     Enum.filter(ops, fn op ->
       (op.op == :delete_relationship or widens?(op)) and op.name not in withheld_fields
     end)
+  end
+
+  # An answer about roles can delete one that a surviving role stops extending, and the replay
+  # refuses the delete of a role still extended, so the ops changing what a role extends go above
+  # the question. They stand there whatever the answer is: a role can extend one that an answer
+  # below creates or renames.
+  defp split_extends_updates(ops, questions) do
+    if Enum.any?(questions, &(&1.kind == :roles)) do
+      Enum.split_with(ops, fn op ->
+        op.op == :update_role and Keyword.has_key?(op.changes, :extends)
+      end)
+    else
+      {[], ops}
+    end
   end
 
   defp split_with_keys(ops, moved_ops) do
@@ -1588,14 +1605,16 @@ defmodule Hologram.Migration.Generator do
   # creation itself is the header, never a member line. Questions come first inside the
   # block, so what needs a human is what a reader meets - after the keys that leave, though:
   # an answer is written where its question sits, and one that brings a member under a name
-  # a leaving key still holds would be refused with the key's delete two lines below it. A
+  # a leaving key still holds would be refused with the key's delete two lines below it. The
+  # changes of what a role extends go above a question about the roles for a like reason. A
   # backfill applies apart from the ops below it, so the fills come last among the questions,
   # below the answers that can take away a member whose column one takes, with the ops freeing
   # such a column right above them. An op a move question's answer replaces comes right below the
   # fills, above the deletes of what the answer reads.
   defp render_section({:block, entity_type, ops, questions}, statements) do
     {creations, member_ops} = Enum.split_with(ops, &(&1.op == :create_entity_type))
-    {key_deletes, other_ops} = Enum.split_with(member_ops, &(&1.op == :delete_unique))
+    {key_deletes, kept_member_ops} = Enum.split_with(member_ops, &(&1.op == :delete_unique))
+    {extends_updates, other_ops} = split_extends_updates(kept_member_ops, questions)
     freed = freeing_ops(questions)
     {freeing_ops, kept_ops} = Enum.split_with(other_ops, &(&1 in freed))
     moved = moved_ops(questions)
@@ -1608,6 +1627,7 @@ defmodule Hologram.Migration.Generator do
     body =
       [
         Enum.map(key_deletes, &"#{@indent}#{render_op(&1)}"),
+        Enum.map(extends_updates, &indent(render_statement(&1, statements))),
         Enum.map(other_questions, &indent(render_question(&1, freeing_ops ++ later_ops))),
         Enum.map(freeing_ops, &indent(render_statement(&1, statements))),
         Enum.map(fills, fn fill ->

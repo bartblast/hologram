@@ -341,7 +341,10 @@ defmodule Hologram.Migration.Diff do
         %{op: :add_role, entity_type: entity_type, name: name, opts: opts}
       end
 
-    delete_ops = Enum.map(deleted, &%{op: :delete_role, entity_type: entity_type, name: &1})
+    delete_ops =
+      deleted
+      |> order_role_deletes(old_members)
+      |> Enum.map(&%{op: :delete_role, entity_type: entity_type, name: &1})
 
     old_by_name = Map.new(old_members)
     update_ops = Enum.flat_map(new_members, &entity_role_update_op(entity_type, old_by_name, &1))
@@ -371,7 +374,10 @@ defmodule Hologram.Migration.Diff do
         %{op: :create_role, role: module, opts: opts}
       end
 
-    delete_ops = Enum.map(deleted, &%{op: :delete_role, role: &1})
+    delete_ops =
+      deleted
+      |> order_role_deletes(replayed.roles)
+      |> Enum.map(&%{op: :delete_role, role: &1})
 
     update_ops =
       for {module, new_opts} <- current.roles,
@@ -864,6 +870,25 @@ defmodule Hologram.Migration.Diff do
   end
 
   defp names_any?(fields, names), do: Enum.any?(fields, &(&1 in names))
+
+  # The replay refuses the delete of a role another one still extends, so a role comes after the
+  # deleted ones extending it. The alphabet decides where that leaves a choice.
+  defp order_role_deletes([], _old_roles), do: []
+
+  defp order_role_deletes(names, old_roles) do
+    extended =
+      for {name, opts} <- old_roles,
+          name in names,
+          target <- List.wrap(opts[:extends]),
+          target != name,
+          do: target
+
+    # Every role left is extended only when hand-written ops made roles extend each other in a
+    # cycle, which the declarations can't hold. The first one is taken then.
+    next = Enum.find(names, hd(names), &(&1 not in extended))
+
+    [next | order_role_deletes(List.delete(names, next), old_roles)]
+  end
 
   defp pair_hint([old], [new]), do: [{:rename, old, new}]
 

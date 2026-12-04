@@ -2864,5 +2864,224 @@ defmodule Hologram.Migration.DiffTest do
                ]
              }
     end
+
+    test "emits the delete of a role after the delete of the role extending it" do
+      replayed =
+        model(%{
+          MyApp.Task => %{roles: [{:editor, []}, {:owner, [extends: [:editor]]}]}
+        })
+
+      current = model(%{MyApp.Task => %{}})
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert ops == [
+               %{op: :delete_role, entity_type: MyApp.Task, name: :owner},
+               %{op: :delete_role, entity_type: MyApp.Task, name: :editor}
+             ]
+
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits the deletes of a chain of roles from the extending end, else by name" do
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            roles: [
+              {:admin, []},
+              {:editor, [extends: [:viewer]]},
+              {:owner, [extends: [:admin, :editor]]},
+              {:reviewer, []},
+              {:viewer, []}
+            ]
+          }
+        })
+
+      current = model(%{MyApp.Task => %{}})
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert Enum.map(ops, & &1.name) == [:owner, :admin, :editor, :reviewer, :viewer]
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits the delete of a role after the surviving role stops extending it" do
+      replayed =
+        model(%{
+          MyApp.Task => %{roles: [{:editor, []}, {:owner, [extends: [:editor]]}]}
+        })
+
+      current = model(%{MyApp.Task => %{roles: [{:owner, []}]}})
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert Enum.map(ops, & &1.op) == [:update_role, :delete_role]
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits ops the replay folds to the current model when roles extend created ones" do
+      replayed = model(%{MyApp.Task => %{roles: [{:owner, []}]}})
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            roles: [
+              {:admin, [extends: [:editor]]},
+              {:editor, []},
+              {:owner, [extends: [:admin]]}
+            ]
+          }
+        })
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert Enum.map(ops, & &1.op) == [:add_role, :add_role, :update_role]
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits a delete for each role of a cycle" do
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            roles: [{:editor, [extends: [:owner]]}, {:owner, [extends: [:editor]]}]
+          }
+        })
+
+      current = model(%{MyApp.Task => %{}})
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+      assert Enum.map(ops, & &1.name) == [:editor, :owner]
+    end
+
+    test "withholds the deletes of roles in the order the replay takes them" do
+      replayed =
+        model(%{
+          MyApp.Task => %{roles: [{:editor, []}, {:owner, [extends: [:editor]]}]}
+        })
+
+      current = model(%{MyApp.Task => %{roles: [{:viewer, []}]}})
+
+      assert %{ops: [], questions: [question]} = diff(replayed, current)
+
+      assert question.deleted == [:editor, :owner]
+
+      assert question.withheld_ops == [
+               %{op: :add_role, entity_type: MyApp.Task, name: :viewer, opts: []},
+               %{op: :delete_role, entity_type: MyApp.Task, name: :owner},
+               %{op: :delete_role, entity_type: MyApp.Task, name: :editor}
+             ]
+
+      assert Model.fold(replayed, question.withheld_ops) == current
+    end
+
+    test "emits the delete of a global role after the delete of the role extending it" do
+      replayed =
+        model(%{}, [
+          {MyApp.Roles.Editor, []},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Editor]]}
+        ])
+
+      current = model(%{})
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert ops == [
+               %{op: :delete_role, role: MyApp.Roles.Owner},
+               %{op: :delete_role, role: MyApp.Roles.Editor}
+             ]
+
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits the deletes of a chain of global roles from the extending end, else by name" do
+      replayed =
+        model(%{}, [
+          {MyApp.Roles.Admin, []},
+          {MyApp.Roles.Editor, [extends: [MyApp.Roles.Viewer]]},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Admin, MyApp.Roles.Editor]]},
+          {MyApp.Roles.Reviewer, []},
+          {MyApp.Roles.Viewer, []}
+        ])
+
+      current = model(%{})
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert Enum.map(ops, & &1.role) == [
+               MyApp.Roles.Owner,
+               MyApp.Roles.Admin,
+               MyApp.Roles.Editor,
+               MyApp.Roles.Reviewer,
+               MyApp.Roles.Viewer
+             ]
+
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits the delete of a global role after the surviving role stops extending it" do
+      replayed =
+        model(%{}, [
+          {MyApp.Roles.Editor, []},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Editor]]}
+        ])
+
+      current = model(%{}, [{MyApp.Roles.Owner, []}])
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert Enum.map(ops, & &1.op) == [:update_role, :delete_role]
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits ops the replay folds to the current model when global roles extend created ones" do
+      replayed = model(%{}, [{MyApp.Roles.Owner, []}])
+
+      current =
+        model(%{}, [
+          {MyApp.Roles.Admin, [extends: [MyApp.Roles.Editor]]},
+          {MyApp.Roles.Editor, []},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Admin]]}
+        ])
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+
+      assert Enum.map(ops, & &1.op) == [:create_role, :create_role, :update_role]
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "emits a delete for each global role of a cycle" do
+      replayed =
+        model(%{}, [
+          {MyApp.Roles.Editor, [extends: [MyApp.Roles.Owner]]},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Editor]]}
+        ])
+
+      current = model(%{})
+
+      assert %{ops: ops, questions: []} = diff(replayed, current)
+      assert Enum.map(ops, & &1.role) == [MyApp.Roles.Editor, MyApp.Roles.Owner]
+    end
+
+    test "withholds the deletes of global roles in the order the replay takes them" do
+      replayed =
+        model(%{}, [
+          {MyApp.Roles.Editor, []},
+          {MyApp.Roles.Owner, [extends: [MyApp.Roles.Editor]]}
+        ])
+
+      current = model(%{}, [{MyApp.Roles.Viewer, []}])
+
+      assert %{ops: [], questions: [question]} = diff(replayed, current)
+
+      assert question.deleted == [MyApp.Roles.Editor, MyApp.Roles.Owner]
+
+      assert question.withheld_ops == [
+               %{op: :create_role, role: MyApp.Roles.Viewer, opts: []},
+               %{op: :delete_role, role: MyApp.Roles.Owner},
+               %{op: :delete_role, role: MyApp.Roles.Editor}
+             ]
+
+      assert Model.fold(replayed, question.withheld_ops) == current
+    end
   end
 end

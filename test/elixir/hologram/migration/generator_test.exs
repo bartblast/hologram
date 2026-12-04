@@ -4046,6 +4046,68 @@ defmodule Hologram.Migration.GeneratorTest do
       assert render(plan, @module) == module_text(@module, expected)
     end
 
+    test "renders the changes of what roles extend above the question about the roles" do
+      old_roles = [{:editor, []}, {:owner, [extends: [:editor]]}, {:viewer, []}]
+
+      new_roles = [
+        {:maintainer, []},
+        {:owner, [extends: [:maintainer]]},
+        {:viewer, [granted_to: :creator]}
+      ]
+
+      old_global_roles = [
+        {MyApp.Roles.Editor, []},
+        {MyApp.Roles.Owner, [extends: [MyApp.Roles.Editor]]}
+      ]
+
+      new_global_roles = [
+        {MyApp.Roles.Maintainer, []},
+        {MyApp.Roles.Owner, [extends: [MyApp.Roles.Maintainer]]}
+      ]
+
+      replayed = %{model(%{MyApp.Task => %{roles: old_roles}}) | roles: old_global_roles}
+      current = %{model(%{MyApp.Task => %{roles: new_roles}}) | roles: new_global_roles}
+
+      draft =
+        replayed
+        |> Diff.diff(current)
+        |> render(@module)
+
+      lines =
+        for line <- String.split(draft, "\n"),
+            trimmed = String.trim(line),
+            trimmed =~ ~r/^(resolve!|update_)/,
+            do: trimmed
+
+      assert lines == [
+               "update_role MyApp.Roles.Owner, extends: [MyApp.Roles.Maintainer]",
+               "resolve! :roles, deleted: [MyApp.Roles.Editor], added: [MyApp.Roles.Maintainer]",
+               "update_entity_type MyApp.Task do",
+               "update_role :owner, extends: [:maintainer]",
+               "resolve! :roles, deleted: [:editor], added: [:maintainer]",
+               "update_role :viewer, granted_to: :creator"
+             ]
+
+      answers = [
+        {"delete_role MyApp.Roles.Editor\ncreate_role MyApp.Roles.Maintainer",
+         "delete_role :editor\nadd_role :maintainer"},
+        {"rename_role MyApp.Roles.Editor, MyApp.Roles.Maintainer",
+         "rename_role :editor, :maintainer"}
+      ]
+
+      for {global_answer, entity_answer} <- answers do
+        module = written_module(random_module())
+
+        draft
+        |> String.replace(inspect(@module), inspect(module))
+        |> String.replace(~r/resolve! :roles, deleted: \[MyApp[^\n]*/, global_answer)
+        |> String.replace(~r/resolve! :roles, deleted: \[:editor[^\n]*/, entity_answer)
+        |> Code.compile_string("app/migrations/20260813091522.ex")
+
+        assert Model.fold(replayed, module.__hologram_migration__().ops) == current
+      end
+    end
+
     test "renders text the loader reads back as the given ops" do
       ops = [
         %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch},
