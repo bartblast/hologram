@@ -84,8 +84,8 @@ defmodule Hologram.DB.SQLQuery do
     # The savepoint is rolled back whether the read succeeded or failed, so a read leaves nothing
     # behind: its statement timeout goes, and so does whatever else read-only allows, like a
     # setting changed with set_config or a pg_notify. A statement that failed leaves the
-    # transaction in the failed state, where a commit answers {:error, :rollback} and loses the
-    # error, so the outcome travels as the rollback's reason.
+    # transaction in the failed state, where a commit raises an error of its own and loses the
+    # statement's, so the outcome travels as the rollback's reason.
     #
     # The exception is a statement that took a transaction-level advisory lock and succeeded. A
     # rollback gives back every lock taken in the savepoint, so this one is released instead, with

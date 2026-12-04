@@ -100,6 +100,20 @@ defmodule Hologram.Job.RunnerTest do
     List.flatten(rows)
   end
 
+  describe "cancel/1" do
+    test "raises the error a failed announcement returns" do
+      job = job(:ok)
+      :ok = EntityOperations.update(Module3, job.id, %{status: :running})
+
+      # The update's own announcement has to pass for the cancel's to be reached.
+      refuse_announcements(cancel_channel())
+
+      assert_raise Postgrex.Error, ~r/announcement refused/, fn ->
+        cancel(%{job | status: :running})
+      end
+    end
+  end
+
   describe "cancel_channel/0" do
     test "returns the channel's name" do
       assert cancel_channel() == "hologram_job_cancel"

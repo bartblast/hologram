@@ -445,6 +445,29 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Has every later `pg_notify` on the given channel in the test's sandbox transaction raise
+  "announcement refused". One on another channel does nothing.
+
+  A function of the same name stands in for it, found before PostgreSQL's own. It's in a schema of its
+  own, so that tests running at once don't wait for each other to create it, and it goes with the
+  sandbox transaction.
+  """
+  @spec refuse_announcements(String.t()) :: :ok
+  def refuse_announcements(channel) do
+    schema = "refuse_announcements_#{System.unique_integer([:positive])}"
+
+    Connection.query!("CREATE SCHEMA #{schema}")
+
+    Connection.query!(
+      "CREATE FUNCTION #{schema}.pg_notify(text, text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN IF $1 = '#{channel}' THEN RAISE EXCEPTION 'announcement refused'; END IF; END $$"
+    )
+
+    Connection.query!("SET LOCAL search_path = #{schema}, pg_catalog")
+
+    :ok
+  end
+
+  @doc """
   Returns the lock modes the calling session holds on the given entity type's table, or on the
   given table of the data schema.
 

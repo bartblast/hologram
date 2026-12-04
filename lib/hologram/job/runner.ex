@@ -324,8 +324,7 @@ defmodule Hologram.Job.Runner do
   end
 
   defp announce_cancel(job_type, id) do
-    {:ok, _result} =
-      Connection.query("SELECT pg_notify($1, $2)", [@cancel_channel, lock_name(job_type, id)])
+    Connection.query!("SELECT pg_notify($1, $2)", [@cancel_channel, lock_name(job_type, id)])
 
     :ok
   end

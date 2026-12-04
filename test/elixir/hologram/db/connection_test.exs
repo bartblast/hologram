@@ -36,6 +36,8 @@ defmodule Hologram.DB.ConnectionTest do
 
   @insert_returning_id_sql ~s|INSERT INTO "hologram_data"."test_fixtures_entity_module1" ("id", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions") VALUES (gen_random_uuid(), now(), now(), 0, now(), 0, now(), '{}') RETURNING "id"|
 
+  @lost_transaction_msg "the transaction was rolled back instead of committed - its connection was closed or a statement in it failed"
+
   @unique_violation_error %Postgrex.Error{
     postgres: %{
       code: :unique_violation,
@@ -63,6 +65,28 @@ defmodule Hologram.DB.ConnectionTest do
 
     {:ok, _result} = query(delete_sql, [id])
     :ok
+  end
+
+  # Runs the function in a transaction with a short time limit, on a connection of its own, since the
+  # driver closes it as the limit passes.
+  defp run_with_time_limit(fun) do
+    connection = start_supervised!({Postgrex, Config.connection_opts(pool_size: 1)})
+
+    with_connection(connection, fn ->
+      # The limit counts from the moment the transaction asks for the connection, so a connect still in
+      # progress would spend it.
+      {:ok, _result} = query("SELECT 1")
+
+      transaction(fun, timeout: 1_000)
+    end)
+  end
+
+  # Waits for the time limit of the transaction the calling process is in to pass and the driver to
+  # close its connection, without sending anything on it.
+  defp wait_until_closed do
+    {:transaction, connection, 1} = Process.get({Hologram.DB.Connection, :transaction})
+
+    wait_until(fn -> DBConnection.status(connection) == :error end, 5_000)
   end
 
   # DB.transaction/2's own tests run in the sandbox, where the outermost transaction is a
@@ -1413,6 +1437,23 @@ defmodule Hologram.DB.ConnectionTest do
       assert transaction(fn -> rollback(:some_reason) end) == {:error, :some_reason}
     end
 
+    # The driver's own answer for a transaction it lost is the same term.
+    test "returns the reason :rollback like any other" do
+      assert transaction(fn -> rollback(:rollback) end) == {:error, :rollback}
+    end
+
+    test "returns the reason when the transaction's connection was closed before it" do
+      {result, _log} =
+        with_log(fn ->
+          run_with_time_limit(fn ->
+            wait_until_closed()
+            rollback(:some_reason)
+          end)
+        end)
+
+      assert result == {:error, :some_reason}
+    end
+
     test "raises outside of a transaction" do
       assert_error MisuseError, "cannot rollback - not inside a transaction", fn ->
         rollback(:some_reason)
@@ -1483,6 +1524,12 @@ defmodule Hologram.DB.ConnectionTest do
         end)
 
       assert result == {:ok, {:ok, "read committed"}}
+    end
+
+    test "raises when a statement failed and the function went on" do
+      assert_error DBConnection.ConnectionError, @lost_transaction_msg, fn ->
+        snapshot(fn -> {:error, _error} = query("SELECT 1 / 0") end)
+      end
     end
   end
 
@@ -1635,6 +1682,32 @@ defmodule Hologram.DB.ConnectionTest do
           raise RuntimeError, "boom"
         end)
       end
+
+      assert count_by_id(Process.get(:inserted_id)) == 0
+    end
+
+    test "raises when a statement failed and the function went on" do
+      assert_error DBConnection.ConnectionError, @lost_transaction_msg, fn ->
+        transaction(fn ->
+          {:ok, %Postgrex.Result{rows: [[id]]}} = query(@insert_returning_id_sql)
+          Process.put(:inserted_id, id)
+          {:error, _error} = query("SELECT 1 / 0")
+        end)
+      end
+
+      assert count_by_id(Process.get(:inserted_id)) == 0
+    end
+
+    test "raises when its time limit passed between statements" do
+      capture_log(fn ->
+        assert_error DBConnection.ConnectionError, @lost_transaction_msg, fn ->
+          run_with_time_limit(fn ->
+            {:ok, %Postgrex.Result{rows: [[id]]}} = query(@insert_returning_id_sql)
+            Process.put(:inserted_id, id)
+            wait_until_closed()
+          end)
+        end
+      end)
 
       assert count_by_id(Process.get(:inserted_id)) == 0
     end
