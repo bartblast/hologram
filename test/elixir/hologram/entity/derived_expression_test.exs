@@ -997,6 +997,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
             {"score", "score > ^-1", "score > -1"},
             {"kind", "kind in ^@kinds", "kind in [:a, :b]"},
             {"kind", "kind not in ^[:a, :b]", "kind not in [:a, :b]"},
+            {"score", "score in ^[-1, +2, 3]", "score in [-1, +2, 3]"},
             {"kind", "kind in [^@label, ^:a, :b]", ~s|kind in ["top", :a, :b]|},
             {"messages", "recent(messages, ^@limit)", "recent(messages, 3)"},
             {"messages", "messages |> MyApp.Queries.recent(^5) |> take(1)",
@@ -1011,6 +1012,13 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
         assert Macro.to_string(pinned_body) == Macro.to_string(plain_body)
       end
+    end
+
+    test "takes a pinned list with a signed number in a stage's arguments" do
+      {_names, body, _builder_call?} =
+        lower("fn messages -> count(filter(messages, position in ^[-1, 1])) end")
+
+      assert Macro.to_string(body) =~ "position in ^[-1, 1]"
     end
 
     test "keeps the pins of a stage's arguments inside query(...)" do

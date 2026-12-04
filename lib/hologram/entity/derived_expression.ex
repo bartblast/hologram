@@ -1003,7 +1003,7 @@ defmodule Hologram.Entity.DerivedExpression do
       module_attribute?(ast) ->
         module_attribute_value(ast, state)
 
-      literal?(ast) or Macro.quoted_literal?(ast) ->
+      written_out?(ast) ->
         Macro.expand_literals(ast, state.env)
 
       path = field_path(ast, state) ->
@@ -1317,7 +1317,7 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   # A struct written out, with nothing in it to compute.
-  defp struct_literal?({:%, _meta, [_module, _fields]} = ast), do: Macro.quoted_literal?(ast)
+  defp struct_literal?({:%, _meta, [_module, _fields]} = ast), do: written_out?(ast)
 
   defp struct_literal?(_ast), do: false
 
@@ -1426,7 +1426,7 @@ defmodule Hologram.Entity.DerivedExpression do
       module_attribute?(expr) ->
         expr
 
-      literal?(expr) or Macro.quoted_literal?(expr) ->
+      written_out?(expr) ->
         Macro.expand_literals(expr, state.env)
 
       field_path(expr, state) ->
@@ -1631,5 +1631,16 @@ defmodule Hologram.Entity.DerivedExpression do
       | functions: List.keydelete(env.functions, Hologram.Query, 0),
         macros: List.keydelete(env.macros, Hologram.Query, 0)
     }
+  end
+
+  # Whether the given code is a value with nothing in it to compute. A signed number is a call to its
+  # sign in the AST, which Elixir doesn't count as a literal.
+  defp written_out?(ast) do
+    ast
+    |> Macro.prewalk(fn
+      {sign, _meta, [number]} when sign in [:+, :-] and is_number(number) -> number
+      node -> node
+    end)
+    |> Macro.quoted_literal?()
   end
 end
