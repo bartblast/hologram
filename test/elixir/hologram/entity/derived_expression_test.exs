@@ -1556,7 +1556,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "says which functions are query words in query(...) when an operator or if calls them without it" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} starts with if, which only a query computes - wrap the whole body in query(...), where count/1 is the query word, not the module's own function"
+        "lib/my_app/channel.ex:12: #{@field} starts with if, which only a query computes - wrap the whole body in query(...), where count/1 is the query word, not the module's own function (rename it to call it there)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn score, messages -> if score > 1, do: count(messages), else: 0 end",
@@ -1650,7 +1650,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         end
 
         expected_mixed_msg =
-          "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: filter(messages, position > 1) - wrap the whole body in query(...), where filter/2 is the query word, not the module's own function, and #{remedy}"
+          "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: filter(messages, position > 1) - wrap the whole body in query(...), where filter/2 is the query word, not the module's own function (rename it to call it there), and #{remedy}"
 
         assert_error Hologram.CompileError, expected_mixed_msg, fn ->
           lower("fn messages -> filter(messages, position > 1) end", opts)
@@ -1923,18 +1923,18 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     test "says which functions named like a query stage query(...) would read as the word" do
       for {body, opts, note} <- [
             {"take(sort(messages, created_at), 2)", [defines?: &(&1 == {:take, 2})],
-             "take/2 is the query word, not the module's own function"},
+             "take/2 is the query word, not the module's own function (rename it to call it there)"},
             {"messages |> count |> recent(sort(messages, created_at))",
              [defines?: &(&1 in [count: 1, recent: 2])],
-             "count/1 is the query word, not the module's own function"},
+             "count/1 is the query word, not the module's own function (rename it to call it there)"},
             {"filter(messages, pinned == true)", [defines?: &(&1 == {:filter, 2})],
-             "filter/2 is the query word, not the module's own function"},
+             "filter/2 is the query word, not the module's own function (rename it to call it there)"},
             {"take(sort(messages, created_at), 2)",
              [env: %{env() | functions: [{Module3, [take: 2]}]}],
-             "take/2 is the query word, not the one imported from #{inspect(Module3)}"},
+             "take/2 is the query word, not the one imported from #{inspect(Module3)} (call that one through its module)"},
             {"messages |> take(2) |> take(3) |> recent(sort(messages, created_at)) |> count()",
              [defines?: &(&1 in [count: 1, recent: 2, take: 2])],
-             "count/1 is the query word, not the module's own function, and take/2 is the query word, not the module's own function"}
+             "count/1 is the query word, not the module's own function (rename it to call it there), and take/2 is the query word, not the module's own function (rename it to call it there)"}
           ] do
         expected_msg =
           "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: #{body} - wrap the whole body in query(...), where #{note}"
@@ -1943,6 +1943,17 @@ defmodule Hologram.Entity.DerivedExpressionTest do
           lower("fn messages -> #{body} end", opts)
         end
       end
+    end
+
+    test "calls an imported function named like a query stage through its module inside query(...)" do
+      {_names, body, builder_call?} =
+        lower(
+          "fn score, messages -> query(if score > 1, do: count(#{inspect(Module3)}.take(messages, 2)), else: 0) end",
+          env: %{env() | functions: [{Module3, [take: 2]}]}
+        )
+
+      assert builder_call?
+      assert emitted(body) =~ "#{inspect(Module3)}.take("
     end
 
     test "raises on a function that is no query builder called with query words" do

@@ -828,14 +828,17 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   # How to write a body that has to be a query as a whole, the given calls in it being to functions named
-  # like a query stage.
+  # like a query stage. Such a call can be meant for the function, so how to call that is told too.
   defp marker_remedy(taken_calls, state) do
     words =
       taken_calls
       |> Enum.map(fn {{name, _meta, args}, taken_by} ->
-        function = if taken_by == :definition, do: "", else: "the one "
+        {function, remedy} =
+          if taken_by == :definition,
+            do: {"", "rename it to call it there"},
+            else: {"the one ", "call that one through its module"}
 
-        "#{name}/#{length(args)} is the query word, not #{function}#{taken_by_description(taken_by)}"
+        "#{name}/#{length(args)} is the query word, not #{function}#{taken_by_description(taken_by)} (#{remedy})"
       end)
       |> Enum.uniq()
       |> Enum.join(", and ")
