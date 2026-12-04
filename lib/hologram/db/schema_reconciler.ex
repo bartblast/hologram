@@ -1009,6 +1009,11 @@ defmodule Hologram.DB.SchemaReconciler do
   # column, defaulted to the writing transaction's own id, and inserted_at tell an entry from a
   # later one given the same seq after the server lost the first's commit.
   #
+  # The migration table's seq is the order the files ran in, which differs from version when an older
+  # file is merged late. It only goes up, since files run one at a time under the migration lock, and
+  # it can have gaps, since a number taken by a transaction that didn't commit isn't used again. What
+  # runs next is still decided by version.
+  #
   # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
   # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
   #
@@ -1067,15 +1072,25 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE UNIQUE INDEX "database_$uidx" ON "#{system_schema}"."database" ((true))
       """,
       """
+      CREATE SEQUENCE "#{system_schema}"."migration_seq_$seq" AS integer
+      """,
+      """
       CREATE TABLE "#{system_schema}"."migration" (
-        "version" text NOT NULL,
+        "version" bigint NOT NULL,
+        "seq" integer NOT NULL
+          DEFAULT pg_catalog.nextval('"#{system_schema}"."migration_seq_$seq"'::pg_catalog.regclass),
         "applied_at" timestamptz NOT NULL,
-        "data_model_digest" text NOT NULL,
-        "ops" jsonb NOT NULL,
-        "source" text,
         "hologram_version" text NOT NULL,
-        PRIMARY KEY ("version")
+        "source_code" text,
+        "ops" jsonb NOT NULL,
+        "data_model_digest" bytea NOT NULL,
+        CONSTRAINT "migration_$pk" PRIMARY KEY ("version"),
+        CONSTRAINT "migration_seq_$uidx" UNIQUE ("seq")
       )
+      """,
+      """
+      ALTER SEQUENCE "#{system_schema}"."migration_seq_$seq"
+      OWNED BY "#{system_schema}"."migration"."seq"
       """,
       """
       CREATE TABLE "#{system_schema}"."model" (

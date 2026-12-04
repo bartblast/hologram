@@ -9,6 +9,7 @@ defmodule Hologram.Migration.History do
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Migration.History.Names
   alias Hologram.Migration.Loader
@@ -465,9 +466,14 @@ defmodule Hologram.Migration.History do
     case Connection.query(statement) do
       {:ok, %Postgrex.Result{rows: rows}} ->
         recorded =
-          Map.new(rows, fn [version, data_model_digest, _at] -> {version, data_model_digest} end)
+          Map.new(rows, fn [version, digest, _at] ->
+            {ModelHistory.decode_version(version), ModelHistory.decode_digest(digest)}
+          end)
 
-        applied = Map.new(rows, fn [version, _data_model_digest, at] -> {version, at} end)
+        applied =
+          Map.new(rows, fn [version, _digest, at] ->
+            {ModelHistory.decode_version(version), at}
+          end)
 
         {:ok, uncapped(fn -> build(recorded, Loader.list!(), applied) end)}
 

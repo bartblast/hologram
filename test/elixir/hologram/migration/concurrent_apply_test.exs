@@ -19,6 +19,7 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
@@ -34,7 +35,7 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version] -> version end)
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   defp marker_count do

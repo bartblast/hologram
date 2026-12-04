@@ -35,7 +35,9 @@ defmodule Hologram.Migration.ApplyTest do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version, applied_at] -> {version, applied_at} end)
+    Enum.map(rows, fn [version, applied_at] ->
+      {ModelHistory.decode_version(version), applied_at}
+    end)
   end
 
   defp delete_model_rows do
@@ -75,6 +77,14 @@ defmodule Hologram.Migration.ApplyTest do
       [[name]] -> name
       [] -> nil
     end
+  end
+
+  defp versions_in_seq_order do
+    statement = ~s(SELECT "version" FROM "hologram_system"."migration" ORDER BY "seq")
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   setup do
@@ -154,6 +164,27 @@ defmodule Hologram.Migration.ApplyTest do
         assert DateTime.compare(time_before, first_at) != :gt
         assert DateTime.before?(first_at, second_at)
         assert DateTime.compare(second_at, time_after) != :gt
+      end)
+    end
+
+    test "gives a file merged late a higher seq than the newer ones applied before it", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      late =
+        migration("20260813120000", [
+          %{op: :create_entity, entity: MyApp.Project, line: 3}
+        ])
+
+      late_chain = List.insert_at(chain, 1, late)
+      late_model = Enum.reduce(late_chain, Model.empty(), &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        assert run(chain, model, @context) == :ok
+        assert run(late_chain, late_model, @context) == :ok
+
+        assert versions_in_seq_order() == ["20260813091522", "20260813142237", "20260813120000"]
       end)
     end
 

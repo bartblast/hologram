@@ -24,10 +24,55 @@ defmodule Hologram.DB.ModelHistoryTest do
     rows
   end
 
+  describe "decode_digest/1" do
+    test "returns the bytes as lowercase hex" do
+      assert decode_digest(<<0, 10, 171, 255>>) == "000aabff"
+    end
+
+    test "gives back an encoded digest" do
+      digest = Model.digest(model())
+
+      assert digest
+             |> encode_digest()
+             |> decode_digest() == digest
+    end
+  end
+
+  describe "decode_version/1" do
+    test "returns the digits of the number" do
+      assert decode_version(20_260_813_091_522) == "20260813091522"
+    end
+
+    test "puts the leading zeros back" do
+      assert decode_version(1) == "00000000000001"
+    end
+  end
+
+  describe "encode_digest/1" do
+    test "returns the bytes the hex text stands for" do
+      assert encode_digest("000aabff") == <<0, 10, 171, 255>>
+    end
+
+    test "raises for text that isn't lowercase hex" do
+      assert_raise ArgumentError, fn -> encode_digest("h1") end
+      assert_raise ArgumentError, fn -> encode_digest("AB") end
+    end
+  end
+
+  describe "encode_version/1" do
+    test "returns the number the digits make" do
+      assert encode_version("20260813091522") == 20_260_813_091_522
+    end
+
+    test "drops the leading zeros" do
+      assert encode_version("00000000000001") == 1
+    end
+  end
+
   describe "fetch_migrations/0" do
     test "returns the recorded migrations ordered by version" do
       ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
-      later = %{version: "20260813142237", ops: [], source: "later"}
+      later = %{version: "20260813142237", ops: [], source_code: "later"}
       earlier = %{version: "20260813091522", ops: ops}
 
       Migrator.record_applied(later, ~U[2026-08-13 14:30:00.000000Z], "0.6.0", model())
@@ -39,7 +84,7 @@ defmodule Hologram.DB.ModelHistoryTest do
                  data_model_digest: Model.digest(Model.empty()),
                  hologram_version: "0.5.0",
                  ops: ops,
-                 source: nil,
+                 source_code: nil,
                  version: "20260813091522"
                },
                %{
@@ -47,7 +92,7 @@ defmodule Hologram.DB.ModelHistoryTest do
                  data_model_digest: Model.digest(model()),
                  hologram_version: "0.6.0",
                  ops: [],
-                 source: "later",
+                 source_code: "later",
                  version: "20260813142237"
                }
              ]
@@ -93,6 +138,14 @@ defmodule Hologram.DB.ModelHistoryTest do
 
       assert [%{term: {:function, ^module, _name, [:title]}}] =
                for(%{name: :slug, opts: opts} <- read_ops, do: opts[:backfill])
+    end
+
+    test "returns a version with its leading zeros" do
+      migration = %{version: "00000000000001", ops: []}
+
+      Migrator.record_applied(migration, DateTime.utc_now(), "0.5.0", Model.empty())
+
+      assert [%{version: "00000000000001"}] = fetch_migrations()
     end
 
     test "returns an empty list for a database with no recorded migration" do

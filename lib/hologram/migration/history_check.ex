@@ -90,8 +90,8 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   defp edited?(row, migration, hologram_version) do
-    recorded_source = row.source
-    source = Map.get(migration, :source)
+    recorded_source = row.source_code
+    source = Map.get(migration, :source_code)
     sources? = recorded_source != nil and source != nil
 
     cond do

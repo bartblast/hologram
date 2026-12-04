@@ -115,7 +115,7 @@ defmodule Hologram.Migrator do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    MapSet.new(rows, fn [version] -> version end)
+    MapSet.new(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   @doc """
@@ -350,7 +350,8 @@ defmodule Hologram.Migrator do
   recorded with it (see `Hologram.DB.ModelHistory`).
 
   The row keeps the migration's ops, and the text of its file when the migration carries it, so what
-  ran here stays readable after the file is edited or removed.
+  ran here stays readable after the file is edited or removed. Its seq is the next one, so a caller
+  holding the migration lock records the order the files ran in.
 
   The digest is of the data model as it stands at that point in the history rather than of the
   current one, so each row pairs a position in the chain with the model shape reached there -
@@ -365,17 +366,17 @@ defmodule Hologram.Migrator do
 
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."migration"
-      ("version", "applied_at", "data_model_digest", "ops", "source", "hologram_version")
-    VALUES ($1, $2, $3, $4::text::jsonb, $5, $6)
+      ("version", "applied_at", "hologram_version", "source_code", "ops", "data_model_digest")
+    VALUES ($1, $2, $3, $4, $5::text::jsonb, $6)
     """
 
     params = [
-      migration.version,
+      ModelHistory.encode_version(migration.version),
       timestamp,
-      data_model_digest,
+      hologram_version,
+      Map.get(migration, :source_code),
       TermCodec.encode(migration.ops),
-      Map.get(migration, :source),
-      hologram_version
+      ModelHistory.encode_digest(data_model_digest)
     ]
 
     {:ok, _result} = Connection.query(statement, params)

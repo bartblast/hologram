@@ -28,6 +28,7 @@ defmodule Hologram.Migration.TailBuildTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
@@ -54,7 +55,7 @@ defmodule Hologram.Migration.TailBuildTest do
 
     %{rows: rows} = Postgrex.query!(session, statement, [])
 
-    Enum.map(rows, fn [version] -> version end)
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   # Whether the database has been claimed at all. The system tables do not exist until the

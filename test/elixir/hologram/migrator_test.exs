@@ -222,7 +222,8 @@ defmodule Hologram.MigratorTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      assert rows == [[Model.digest(mid_model)], [Model.digest(post_model)]]
+      assert Enum.map(rows, fn [digest] -> ModelHistory.decode_digest(digest) end) ==
+               [Model.digest(mid_model), Model.digest(post_model)]
     end
 
     test "records the model each file produces" do
@@ -266,7 +267,7 @@ defmodule Hologram.MigratorTest do
       create =
         "20260813091522"
         |> migration([%{op: :create_entity, entity: MyApp.Task, line: 3}])
-        |> Map.put(:source, "the file's text")
+        |> Map.put(:source_code, "the file's text")
 
       delete =
         migration("20260813142237", [%{op: :delete_entity, entity: MyApp.Task, line: 3}])
@@ -280,13 +281,13 @@ defmodule Hologram.MigratorTest do
                %{
                  hologram_version: "0.5.0",
                  ops: ^create_ops,
-                 source: "the file's text",
+                 source_code: "the file's text",
                  version: "20260813091522"
                },
                %{
                  hologram_version: "0.5.0",
                  ops: ^delete_ops,
-                 source: nil,
+                 source_code: nil,
                  version: "20260813142237"
                }
              ] = ModelHistory.fetch_migrations()
@@ -1036,6 +1037,19 @@ defmodule Hologram.MigratorTest do
       assert applied_versions() == MapSet.new(["20260813091522", "20260813142237"])
     end
 
+    test "returns a version with its leading zeros" do
+      ensure_managed!(@context)
+
+      migration = migration("00000000000001", [])
+      record_applied(migration, @applied_at, "0.5.0", Model.empty())
+
+      assert {:ok, %{rows: [[1]]}} =
+               Connection.query(~s(SELECT "version" FROM "hologram_system"."migration"))
+
+      assert applied_versions() == MapSet.new(["00000000000001"])
+      assert pending([migration], applied_versions()) == []
+    end
+
     test "returns an empty set for a freshly claimed database" do
       ensure_managed!(@context)
 
@@ -1485,7 +1499,7 @@ defmodule Hologram.MigratorTest do
       migration =
         "20260813091522"
         |> migration([%{op: :create_entity, entity: MyApp.Task, line: 4}])
-        |> Map.put(:source, "the file's text")
+        |> Map.put(:source_code, "the file's text")
 
       post_model = Model.fold(Model.empty(), migration.ops)
       data_model_digest = Model.digest(post_model)
@@ -1498,7 +1512,7 @@ defmodule Hologram.MigratorTest do
                  data_model_digest: data_model_digest,
                  hologram_version: "0.6.0",
                  ops: migration.ops,
-                 source: "the file's text",
+                 source_code: "the file's text",
                  version: "20260813091522"
                }
              ]
@@ -1508,13 +1522,32 @@ defmodule Hologram.MigratorTest do
              }
     end
 
-    test "records no source for a migration carrying none" do
+    test "stores the digest as the bytes of its hex text" do
+      ensure_managed!(@context)
+
+      record_applied(migration("20260813091522", []), @applied_at, "0.5.0", Model.empty())
+
+      statement = """
+      SELECT "data_model_digest", encode("data_model_digest", 'hex')
+      FROM "hologram_system"."migration"
+      """
+
+      {:ok, %{rows: [[bytes, hex]]}} = Connection.query(statement)
+
+      assert byte_size(bytes) == 16
+      assert hex == Model.digest(Model.empty())
+    end
+
+    test "records no source code for a migration carrying none" do
       ensure_managed!(@context)
 
       migration = migration("20260813091522", [])
 
       assert record_applied(migration, @applied_at, "0.5.0", Model.empty()) == :ok
-      assert [%{source: nil}] = ModelHistory.fetch_migrations()
+      assert [%{source_code: nil}] = ModelHistory.fetch_migrations()
+
+      assert {:ok, %{rows: [[nil]]}} =
+               Connection.query(~s(SELECT "source_code" FROM "hologram_system"."migration"))
     end
   end
 end

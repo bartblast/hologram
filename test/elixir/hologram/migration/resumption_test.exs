@@ -16,6 +16,7 @@ defmodule Hologram.Migration.ResumptionTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
@@ -31,7 +32,9 @@ defmodule Hologram.Migration.ResumptionTest do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version, applied_at] -> {version, applied_at} end)
+    Enum.map(rows, fn [version, applied_at] ->
+      {ModelHistory.decode_version(version), applied_at}
+    end)
   end
 
   defp insert_task(title) do

@@ -481,7 +481,7 @@ defmodule Hologram.Migration do
 
     version = Path.basename(env.file, ".ex")
     path = Path.relative_to_cwd(env.file)
-    source = read_source(env.file)
+    source_code = read_source_code(env.file)
 
     quote do
       unquote_splicing(functions)
@@ -492,7 +492,7 @@ defmodule Hologram.Migration do
           version: unquote(version),
           path: unquote(path),
           ops: List.flatten(unquote(ops)),
-          source: unquote(source)
+          source_code: unquote(source_code)
         }
       end
     end
@@ -1319,7 +1319,7 @@ defmodule Hologram.Migration do
   # The text of the migration's file, which the database keeps once the migration is applied. A
   # compile of code that is in no file has none. A NUL, which Elixir takes in a literal, PostgreSQL
   # refuses in text, so the deploy would fail on it.
-  defp read_source(file) do
+  defp read_source_code(file) do
     with {:ok, text} <- File.read(file),
          true <- String.valid?(text) and not String.contains?(text, <<0>>) do
       text

@@ -44,6 +44,7 @@ defmodule Hologram.Migration.RefusalTest do
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Introspection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
@@ -57,7 +58,7 @@ defmodule Hologram.Migration.RefusalTest do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version] -> version end)
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   # A file adding an optional enum, and one making it required with a default that the same file

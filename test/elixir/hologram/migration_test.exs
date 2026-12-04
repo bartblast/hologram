@@ -262,21 +262,21 @@ defmodule Hologram.MigrationTest do
                  },
                  %{op: :delete_entity, entity: MyApp.Archive, line: 8}
                ],
-               source: nil
+               source_code: nil
              }
     end
 
     test "returns the text of the file the module is in" do
       {module, source} = compile_migration_file("# Żółty: the comments are kept too.")
 
-      assert module.__hologram_migration__().source == source
+      assert module.__hologram_migration__().source_code == source
     end
 
     test "returns no text of a file holding a NUL, which the database refuses" do
       {module, source} = compile_migration_file(~s(@moduledoc "a) <> <<0>> <> ~s("))
 
       assert source =~ <<0>>
-      assert module.__hologram_migration__().source == nil
+      assert module.__hologram_migration__().source_code == nil
     end
 
     test "returns no ops for a module without any" do

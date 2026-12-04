@@ -670,6 +670,77 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert read_marker() == marker
     end
 
+    test "gives the migration table its columns in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+        pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'migration' AND a.attnum > 0
+      ORDER BY a.attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      seq_default = ~s[nextval('hologram_system."migration_seq_$seq"'::regclass)]
+
+      assert rows == [
+               ["version", "bigint", true, nil],
+               ["seq", "integer", true, seq_default],
+               ["applied_at", "timestamp with time zone", true, nil],
+               ["hologram_version", "text", true, nil],
+               ["source_code", "text", false, nil],
+               ["ops", "jsonb", true, nil],
+               ["data_model_digest", "bytea", true, nil]
+             ]
+    end
+
+    test "keys the migration table by version and keeps its seq unique" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      # Only the key and the unique constraints: PostgreSQL 18 lists NOT NULL ones here too.
+      statement = """
+      SELECT conname, pg_get_constraintdef(oid)
+      FROM pg_catalog.pg_constraint
+      WHERE conrelid = '"hologram_system"."migration"'::regclass AND contype IN ('p', 'u')
+      ORDER BY conname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["migration_$pk", "PRIMARY KEY (version)"],
+               ["migration_seq_$uidx", "UNIQUE (seq)"]
+             ]
+    end
+
+    test "numbers the migrations from an integer sequence the seq column owns" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT format_type(seqtypid, NULL),
+        pg_get_serial_sequence('"hologram_system"."migration"', 'seq')
+      FROM pg_catalog.pg_sequence
+      WHERE seqrelid = '"hologram_system"."migration_seq_$seq"'::regclass
+      """
+
+      assert {:ok, %{rows: [["integer", ~s(hologram_system."migration_seq_$seq")]]}} =
+               Connection.query(statement)
+    end
+
     test "gives the oplog the indexes reading it forward and by time need" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
