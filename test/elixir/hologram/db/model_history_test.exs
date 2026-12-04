@@ -35,6 +35,7 @@ defmodule Hologram.DB.ModelHistoryTest do
     stored_map
     |> stored_entries()
     |> Map.keys()
+    |> Enum.sort()
   end
 
   defp stored_term(statement, params) do
