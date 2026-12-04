@@ -677,9 +677,7 @@ defmodule Hologram.Mutation.Translation.Moved do
       added = later_target_values -- Map.values(kept)
 
       Map.new(later_source_values, fn value ->
-        label = copied[value] || Enum.find(added, &(&1 == value))
-
-        {Codec.encode_enum_value(value), label && Codec.encode_enum_value(label)}
+        {Codec.encode_enum_value(value), encoded_label(value, copied[value], added)}
       end)
     else
       nil -> %{}
@@ -697,8 +695,12 @@ defmodule Hologram.Mutation.Translation.Moved do
          do: {values, enum_values(later_model, later)}
   end
 
+  # The rows at rest take only what a chunk leaves, so a value it deletes and adds again stayed on them.
   defp later_label(value, member, steps) do
-    {value, _member} = Enum.reduce(steps, {value, member}, &follow_value/2)
+    {value, _member} =
+      steps
+      |> Enum.chunk_by(fn {_op, _pre_model, _post_model, chunk_model} -> chunk_model end)
+      |> Enum.reduce({value, member}, &follow_chunk/2)
 
     value
   end
@@ -731,10 +733,25 @@ defmodule Hologram.Mutation.Translation.Moved do
 
   defp later_backfill(_fill, _entity_type, _steps), do: {:constant, nil}
 
+  # A label can be false, so only nil stands for none.
+  defp encoded_label(value, nil, added) do
+    if value in added, do: Codec.encode_enum_value(value)
+  end
+
+  defp encoded_label(_value, label, _added), do: Codec.encode_enum_value(label)
+
+  defp follow_chunk(steps, {value, member}) do
+    case Enum.reduce(steps, {value, member}, &follow_value/2) do
+      {{:deleted, _value}, later_member} -> {nil, later_member}
+      followed -> followed
+    end
+  end
+
   defp follow_value({op, _pre_model, _post_model, _chunk_model} = step, {value, member}),
     do: {later_value(value, member, op), follow(member, step)}
 
-  # A value of an enum goes by what the ops made of it.
+  # A value of an enum goes by what the ops made of it. A deleted one is kept for the rest of its chunk,
+  # which can add it again.
   defp later_value(
          value,
          {type, :attribute, name},
@@ -747,7 +764,14 @@ defmodule Hologram.Mutation.Translation.Moved do
          {type, :attribute, name},
          %{op: :delete_enum_value, entity: type, attribute: name, value: value}
        ),
-       do: nil
+       do: {:deleted, value}
+
+  defp later_value(
+         {:deleted, value},
+         {type, :attribute, name},
+         %{op: :add_enum_value, entity: type, attribute: name, value: value}
+       ),
+       do: value
 
   defp later_value(value, _member, _op), do: value
 end

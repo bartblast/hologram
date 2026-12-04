@@ -4480,6 +4480,40 @@ defmodule Hologram.Mutation.TranslationTest do
       assert made_grade.("high", Enum.take(moved, 3) ++ again.(entity_type)) == "high"
     end
 
+    # A value can be false, renamed to on one side or added on both.
+    to_false = change.(:rename_enum_value, Label, %{from: :low, to: false})
+    add_false = &change.(:add_enum_value, &1, %{value: false, opts: []})
+
+    for {value, ops} <- [{"low", [to_false]}, {"false", [add_false.(Task), add_false.(Label)]}] do
+      assert made_grade.(value, Enum.take(moved, 3) ++ ops) == "false"
+    end
+
+    # The places at rest still hold the value when one chunk deletes it and adds it again.
+    rename = change.(:rename_enum_value, Task, %{from: :high, to: :best})
+
+    added_again =
+      moved
+      |> Enum.take(3)
+      |> Enum.concat([rename | again.(Label)])
+
+    for {one_chunk?, expected} <- [{true, "high"}, {false, nil}] do
+      {earlier, [delete, add]} =
+        added_again
+        |> steps(place_model())
+        |> Enum.split(-2)
+
+      {_op, _pre_model, point, _chunk_model} = add
+      last_steps = if one_chunk?, do: one_chunk([delete, add]), else: [delete, add]
+      writes = [create(%{"grade" => "best"}), update(%{"stage" => "Side"})]
+
+      assert {:ok, %{"writes" => [_task, %{"data" => made}, _update]}, _info} =
+               translate(batch(writes), steps([delete_moved_stage()], point), nil, %{}, fn ->
+                 earlier ++ last_steps
+               end)
+
+      assert made["grade"] == expected
+    end
+
     # One the row can't hold is told of as left out.
     writes = [create(%{}), update(%{"grade" => "odd", "stage" => "Side"})]
     ops = [delete_moved_stage(), delete_given(:delete_attribute, :grade, [:place, :grade])]
