@@ -706,7 +706,7 @@ defmodule Hologram.Entity.DerivedTest do
       end
 
       derived :nested_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards ->
-        include(cards, links.title_tag)
+        include(cards, notes.text_tag)
       end
 
       derived :picked_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards, id ->
@@ -731,6 +731,7 @@ defmodule Hologram.Entity.DerivedTest do
 
       relationship :board, IncludeBoard
       relationship :links, [Hologram.Entity.DerivedTest.IncludeCard]
+      relationship :notes, [Hologram.Entity.DerivedTest.IncludeNote]
       relationship :owners, [IncludeBoard]
 
       derived :board_kind, :string, fn board -> board.kind end
@@ -744,8 +745,16 @@ defmodule Hologram.Entity.DerivedTest do
       derived :title_tag, :string, fn title -> title <> "!" end
     end
 
+    defmodule IncludeNote do
+      use Hologram.Entity
+
+      attribute :text, :string
+
+      derived :text_tag, :string, fn text -> text <> "!" end
+    end
+
     setup do
-      put_derived_definitions([IncludeBoard, IncludeCard, ReadBoard, ReadCard])
+      put_derived_definitions([IncludeBoard, IncludeCard, IncludeNote, ReadBoard, ReadCard])
     end
 
     test "returns the attribute a value is computed from" do
@@ -792,9 +801,8 @@ defmodule Hologram.Entity.DerivedTest do
     end
 
     test "returns what is included under another include, and in a branch of an if" do
-      for name <- [:nested_cards, :picked_cards] do
-        assert {IncludeCard, :title} in stored_reads(IncludeBoard, name)
-      end
+      assert {IncludeNote, :text} in stored_reads(IncludeBoard, :nested_cards)
+      assert {IncludeCard, :title} in stored_reads(IncludeBoard, :picked_cards)
 
       refute {IncludeCard, :title} in stored_reads(IncludeBoard, :plain_cards)
     end
