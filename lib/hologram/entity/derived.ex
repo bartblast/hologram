@@ -367,11 +367,12 @@ defmodule Hologram.Entity.Derived do
   definition leads to.
 
   What its queries include counts, as what the derived fields it includes do in turn. The includes of
-  one it only reads don't: its rows come without them.
+  one it only reads don't: its rows come without them. The same goes for the given field itself with
+  `:read` as the kind, for one that a filter, a sort key or a path reads.
   """
-  @spec stored_reads(module, atom) :: list({module, atom})
-  def stored_reads(entity_type, name) do
-    [{:included, {entity_type, name}}]
+  @spec stored_reads(module, atom, :included | :read) :: list({module, atom})
+  def stored_reads(entity_type, name, kind \\ :included) do
+    [{kind, {entity_type, name}}]
     |> stored_reads_of([])
     |> Enum.uniq()
   end

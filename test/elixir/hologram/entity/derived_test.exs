@@ -689,7 +689,7 @@ defmodule Hologram.Entity.DerivedTest do
     end
   end
 
-  describe "stored_reads/2" do
+  describe "stored_reads/3" do
     alias Hologram.Entity.DerivedTest.ReadBoard
     alias Hologram.Entity.DerivedTest.ReadCard
     alias Hologram.Entity.DerivedTest.ReadTag
@@ -805,6 +805,12 @@ defmodule Hologram.Entity.DerivedTest do
       for name <- [:few_titled_cards, :titled_count] do
         refute {IncludeCard, :title} in stored_reads(IncludeBoard, name)
       end
+    end
+
+    test "returns nothing the given field includes when it's only read" do
+      reads = stored_reads(IncludeBoard, :titled_cards, :read)
+
+      assert Enum.sort(reads) == [{IncludeCard, :board_id}, {IncludeCard, :id}]
     end
 
     test "returns the reference field followed to a related row's derived field" do

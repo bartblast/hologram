@@ -47,7 +47,8 @@ defmodule Hologram.Sync.Lens.Term do
   derived field computed from such an attribute is refused too, whatever the field does with it: the
   tab computes it from the older value. The same goes for a derived field computed from a field the
   tab has another value for (see `Hologram.Sync.Lens.replaced_fields/1`). In both cases that's also
-  through a related row, or a derived field it reads or includes.
+  through a related row, or a derived field it reads or includes. What the rows of a derived field
+  include counts only where the query includes the field, not where it filters by it.
 
   A role grant's entity type and role are values the model supplies. A role takes its old name only
   when every entity type and global role declaring it has it under that name for the tab, and nothing
@@ -100,12 +101,13 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   # A derived field, which the tab computes from the values it has. It gets others than the current
-  # ones where a value goes out as an older one, and where a member is given to it.
-  defp derived_name(lens, entity_type, name) do
+  # ones where a value goes out as an older one, and where a member is given to it. What its rows
+  # include counts only where it's included itself (see `Hologram.Entity.Derived.stored_reads/3`).
+  defp derived_name(lens, entity_type, name, kind) do
     other_fields = Lens.shared_enums(lens) ++ Lens.replaced_fields(lens)
 
     if other_fields != [] do
-      reads = Derived.stored_reads(entity_type, name)
+      reads = Derived.stored_reads(entity_type, name, kind)
 
       if Enum.any?(reads, &(&1 in other_fields)), do: throw(:new_since)
     end
@@ -219,7 +221,7 @@ defmodule Hologram.Sync.Lens.Term do
   defp old_field(lens, entity_type, name) do
     cond do
       Derived.declared?(entity_type, name) ->
-        derived_name(lens, entity_type, name)
+        derived_name(lens, entity_type, name, :read)
 
       relationship_name = referenced(entity_type, name) ->
         known(Lens.old_reference(lens, entity_type, relationship_name))
@@ -249,8 +251,9 @@ defmodule Hologram.Sync.Lens.Term do
     end
   end
 
-  # A relationship, an inverse or a derived field, which an include may name whatever it holds.
-  defp old_hop(lens, entity_type, name) do
+  # A relationship, an inverse or a derived field, which an include may name whatever it holds. The kind
+  # is `:included` for an include, and `:read` for a hop of a path or of a quantifier's source.
+  defp old_hop(lens, entity_type, name, kind) do
     inverse = Entity.inverse_relationship(entity_type, name)
 
     cond do
@@ -259,7 +262,7 @@ defmodule Hologram.Sync.Lens.Term do
         code_name(lens, entity_type, name)
 
       Derived.declared?(entity_type, name) ->
-        derived_name(lens, entity_type, name)
+        derived_name(lens, entity_type, name, kind)
 
       true ->
         known(Lens.old_relationship(lens, entity_type, name))
@@ -274,7 +277,7 @@ defmodule Hologram.Sync.Lens.Term do
         target_type = Derived.related_type(owner_type, hop)
         known(Lens.old_type(lens, target_type))
 
-        {old_hop(lens, owner_type, hop), target_type}
+        {old_hop(lens, owner_type, hop, :read), target_type}
       end)
 
     old_hops
@@ -282,7 +285,7 @@ defmodule Hologram.Sync.Lens.Term do
 
   defp old_include(lens, term) do
     Map.new(term.include, fn {name, sub_term} ->
-      {old_hop(lens, term.entity, name), sub_term && old_term(lens, sub_term)}
+      {old_hop(lens, term.entity, name, :included), sub_term && old_term(lens, sub_term)}
     end)
   end
 

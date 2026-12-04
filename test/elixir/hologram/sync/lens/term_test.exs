@@ -649,8 +649,12 @@ defmodule Hologram.Sync.Lens.TermTest do
       end
     end
 
-    test "names a derived field computed from other fields" do
-      for query <- [filter(Task, heading == "a!"), include(Project, first_tasks)] do
+    test "names a derived field computed from other fields, or only including the enum's" do
+      for query <- [
+            filter(Task, heading == "a!"),
+            filter(Project, any(badged_tasks)),
+            include(Project, first_tasks)
+          ] do
         assert old!(query, [@add_done_as_open]) == Stage.normalize(query)
       end
     end
@@ -703,6 +707,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
       for query <- [
             filter(Task, noted? == true),
+            filter(Project, any(task <- badged_tasks, task.noted? == true)),
             filter(Subtask, task.noted? == true),
             include(Project, badged_tasks),
             include(Task, noted?)
@@ -765,6 +770,8 @@ defmodule Hologram.Sync.Lens.TermTest do
       for query <- [
             filter(Task, heading == "a!"),
             filter(Task, open? == true),
+            filter(Task, any(task <- project.badged_tasks, task.title == "a")),
+            filter(Project, any(badged_tasks)),
             include(Project, first_tasks)
           ] do
         term = Stage.normalize(query)
