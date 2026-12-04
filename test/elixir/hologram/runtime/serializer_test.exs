@@ -185,7 +185,7 @@ defmodule Hologram.Runtime.SerializerTest do
 
       {node_str, creation, id_words} =
         re_pattern_ref
-        |> :erlang.term_to_binary()
+        |> :erlang.term_to_binary(minor_version: 2)
         |> Encoder.parse_reference_binary()
 
       serialized_re_pattern_ref = %{

@@ -328,6 +328,22 @@ defmodule Hologram.Entity.ModelTest do
       assert model_digest == "8cbee4910b4ae457982c9aaf7a5641e6"
     end
 
+    # Erlang stores a map with more than 32 keys in another way, and promises the same bytes for it
+    # from :deterministic only within a major version.
+    test "gives a fixed digest for a data model with more than 32 entity types" do
+      entry = %{attributes: [{:title, :string, []}], relationships: [], roles: [], uniques: []}
+
+      entities =
+        Map.new(1..40, fn number ->
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          {Module.concat(MyApp, "Entity#{number}"), entry}
+        end)
+
+      model = %{empty() | entities: entities, roles: %{}, user_entity: nil}
+
+      assert digest(model) == "52dfd8898acce9aad111bc735bb41272"
+    end
+
     test "tells apart two terms differing only in the role grant store's fixed shape" do
       model = task_model(%{attributes: [{:title, :string, []}]})
 

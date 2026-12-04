@@ -91,7 +91,7 @@ defmodule Hologram.Runtime.Session do
   @doc false
   @spec identity_tag(Plug.Conn.t(), String.t() | nil, Server.identity_id() | nil) :: String.t()
   def identity_tag(conn, session_id, user_id) do
-    data = :erlang.term_to_binary({session_id, user_id}, [:deterministic])
+    data = :erlang.term_to_binary({session_id, user_id}, [:deterministic, minor_version: 2])
 
     digest =
       :sha256

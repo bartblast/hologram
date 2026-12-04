@@ -62,7 +62,7 @@ defmodule Hologram.Runtime.Session.Standalone do
   end
 
   defp encrypt_session_data(data) do
-    serialized_data = :erlang.term_to_binary(data, compressed: 6)
+    serialized_data = :erlang.term_to_binary(data, compressed: 6, minor_version: 2)
     encryption_key = derive_encryption_key()
 
     # last param (sign key) in encrypt/3 is not used
