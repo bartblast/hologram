@@ -18,13 +18,17 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     }
   end
 
-  defp lower(code) do
+  # The module defines every function its body calls, unless told otherwise.
+  defp lower(code, opts \\ []) do
     definition = Code.string_to_quoted!(code, line: 12)
+    env = Keyword.get(opts, :env, env())
+    defines? = Keyword.get(opts, :defines?, fn _function -> true end)
+    attribute_values = Keyword.get(opts, :attribute_values, %{})
 
-    function(:unread_count, definition, env())
+    function(:unread_count, definition, env, defines?, attribute_values)
   end
 
-  describe "function/3" do
+  describe "function/5" do
     test "returns the names the head binds" do
       {names, _body, _builder_call?} = lower("fn channel, last_read_at -> channel end")
 
@@ -66,9 +70,8 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "reports a local call the module imports from another module of the project as a query builder" do
       env = %{env() | functions: [{Module53, [member_messages: 1]}]}
-      definition = Code.string_to_quoted!("fn member -> member_messages(member) end", line: 12)
 
-      {_names, body, builder_call?} = function(:unread_count, definition, env)
+      {_names, body, builder_call?} = lower("fn member -> member_messages(member) end", env: env)
 
       assert builder_call?
 
@@ -78,6 +81,38 @@ defmodule Hologram.Entity.DerivedExpressionTest do
                  Derived.field(MyApp.Channel, [:member])
                )\
                """)
+    end
+
+    test "reports no query builder for a module attribute holding a map" do
+      {_names, body, builder_call?} =
+        lower("fn -> @limits end", attribute_values: %{limits: %{low: 1}})
+
+      refute builder_call?
+      assert Macro.to_string(body) == "%{low: 1}"
+    end
+
+    test "reports no query builder for a signed number" do
+      {_names, _body, builder_call?} = lower("fn -> -1 end")
+
+      refute builder_call?
+    end
+
+    test "reports a query builder called in a branch of if" do
+      for code <- [
+            "fn score, messages -> if score > 1, do: take(recent(messages), 1), else: messages end",
+            "fn score, messages -> if score > 1, do: messages, else: take(recent(messages), 1) end"
+          ] do
+        {_names, _body, builder_call?} = lower(code)
+
+        assert builder_call?
+      end
+    end
+
+    test "reports a query builder called in an operand of <>" do
+      {_names, _body, builder_call?} =
+        lower("fn name, messages -> name <> count(MyApp.Queries.recent(messages)) end")
+
+      assert builder_call?
     end
 
     test "reports no query builder for a body of stages" do
@@ -91,6 +126,32 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         lower("fn messages -> filter(messages, position > ^-1) end")
 
       assert names == [:messages]
+    end
+
+    test "reads a module attribute as the value given for it" do
+      attribute_values = %{high: 5, kinds: [:a, :b], label: "top"}
+
+      {_names, body, _builder_call?} =
+        lower("fn score, kind -> if score > @high and kind in @kinds, do: @label end",
+          attribute_values: attribute_values
+        )
+
+      assert Macro.to_string(body) ==
+               normalize_newlines("""
+               Derived.if_value(
+                 Derived.condition(MyApp.Channel, score: {:>, 5}, kind: {:in, [:a, :b]}),
+                 "top",
+                 nil
+               )\
+               """)
+    end
+
+    test "reads a module attribute pinned in a query as the value given for it" do
+      {_names, body, _builder_call?} =
+        lower("fn messages -> take(messages, ^@limit) end", attribute_values: %{limit: 3})
+
+      assert Macro.to_string(body) ==
+               "take(Derived.field(MyApp.Channel, [:messages]), ^3)"
     end
 
     test "names a backfill word a body calls" do
@@ -277,36 +338,33 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "raises on a query function the module imports that is no stage a derived body calls" do
       env = %{env() | functions: [{Hologram.Query, [trust: 1]}]}
-      definition = Code.string_to_quoted!("fn messages -> trust(messages) end", line: 12)
 
       expected_msg = "lib/my_app/channel.ex:12: #{@field} calls trust/1 - #{@vocabulary_reason}"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        function(:unread_count, definition, env)
+        lower("fn messages -> trust(messages) end", env: env)
       end
     end
 
     test "raises on a query builder the module imports where a value goes" do
       env = %{env() | functions: [{Module53, [capitalized: 1]}]}
-      definition = Code.string_to_quoted!("fn name -> name <> capitalized(name) end", line: 12)
 
       expected_msg =
         "lib/my_app/channel.ex:12: #{@field} calls #{inspect(Module53)}.capitalized/1 where a value goes - a call to another module builds a query, so it stands where a query goes"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        function(:unread_count, definition, env)
+        lower("fn name -> name <> capitalized(name) end", env: env)
       end
     end
 
     test "raises on a query builder the module imports compared with a field" do
       env = %{env() | functions: [{Module53, [constant: 0]}]}
-      definition = Code.string_to_quoted!("fn score -> score == constant() end", line: 12)
 
       expected_msg =
         "lib/my_app/channel.ex:12: #{@field} calls #{inspect(Module53)}.constant/0 where a value goes - a call to another module builds a query, so it stands where a query goes"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        function(:unread_count, definition, env)
+        lower("fn score -> score == constant() end", env: env)
       end
     end
 
@@ -325,6 +383,15 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn -> count(MyApp.Message) end")
+      end
+    end
+
+    test "raises on what an argument of an undefined function holds before the call itself" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls String.upcase/1 - #{@vocabulary_reason}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn name -> recent(String.upcase(name)) end", defines?: fn _function -> false end)
       end
     end
 
@@ -586,9 +653,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         """)
       end
     end
-  end
 
-  describe "validate_own_builders!/1" do
     test "accepts a call to a function the module defines" do
       defmodule InlineEntityFixture165 do
         use Hologram.Entity
@@ -702,9 +767,81 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     end
   end
 
-  describe "stages/0" do
-    test "returns the stages a derived body may call, by arity" do
-      assert stages() == [count: 1, filter: 2, include: 2, one: 1, skip: 2, sort: 2, take: 2]
+  describe "module_attributes/1" do
+    test "returns the first read of each module attribute, by name" do
+      definition =
+        Code.string_to_quoted!("""
+        fn score, messages ->
+          if score in [@low, @high] and score != @low,
+            do: count(filter(messages, position > ^@limit))
+        end
+        """)
+
+      assert %{high: _high, limit: _limit, low: low} = reads = module_attributes(definition)
+
+      assert map_size(reads) == 3
+      assert {:@, [line: 2], [{:low, [line: 2], nil}]} = low
+    end
+
+    test "returns nothing for a function reading no module attribute" do
+      definition = Code.string_to_quoted!("fn score -> score end")
+
+      assert module_attributes(definition) == %{}
+    end
+  end
+
+  describe "qualify_stages/1" do
+    test "calls the stages through Hologram.Query, nested ones included" do
+      {_names, body, _builder_call?} =
+        lower("fn messages -> messages |> filter(position > 1) |> count() end")
+
+      qualified_body = qualify_stages(body)
+
+      assert Macro.to_string(qualified_body) ==
+               normalize_newlines("""
+               Hologram.Query.count(
+                 Hologram.Query.filter(Derived.field(MyApp.Channel, [:messages]), position > 1)
+               )\
+               """)
+    end
+
+    test "leaves the module's own query builder as called" do
+      {_names, body, _builder_call?} = lower("fn messages -> count(recent(messages)) end")
+
+      qualified_body = qualify_stages(body)
+
+      assert Macro.to_string(qualified_body) ==
+               "Hologram.Query.count(recent(Derived.field(MyApp.Channel, [:messages])))"
+    end
+
+    test "leaves a call no lowering read as a stage" do
+      ast = quote do: count(messages)
+
+      assert qualify_stages(ast) == ast
+    end
+  end
+
+  describe "validate_no_unquote!/3" do
+    test "returns :ok for a function without an unquote" do
+      definition =
+        Code.string_to_quoted!("fn messages -> count(filter(messages, score > ^@limit)) end")
+
+      assert validate_no_unquote!(:points, definition, env()) == :ok
+    end
+
+    test "raises on an unquote, wherever it stands" do
+      for {body, name} <- [
+            {"unquote(score)", "unquote"},
+            {"count(filter(messages, score > unquote(limit)))", "unquote"},
+            {"count(filter(messages, channel.unquote(field) == 1))", "unquote"},
+            {"count(filter(messages, score in [unquote_splicing(scores)]))", "unquote_splicing"}
+          ] do
+        definition = Code.string_to_quoted!("fn messages ->\n  #{body}\nend", line: 12)
+
+        assert_error Hologram.CompileError,
+                     ~r/:13: derived field :points in .+ uses #{name} - a derived field's function reads a value of the module body through a module attribute, pinned in a query: \^@name$/,
+                     fn -> validate_no_unquote!(:points, definition, env()) end
+      end
     end
   end
 end

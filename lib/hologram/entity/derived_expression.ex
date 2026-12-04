@@ -53,17 +53,16 @@ defmodule Hologram.Entity.DerivedExpression do
     :{}
   ]
 
-  # The meta key marking a call to the module's own function, a query builder the module must
-  # define - whether it does is known only once the module body has run, so the mark is what
-  # validate_own_builders!/1 looks for then. Its value is where the call stands, :query or :scalar.
-  @own_builder_key :hologram_own_builder
-
   @quantifiers [:all, :any, :none]
 
   # The two-argument functions use Hologram.DB reserves for query words.
   @reserved_names [:average, :inverse, :most_common, :sum]
 
   @search_operators [:contains, :starts_with]
+
+  # The meta key marking a call the lowering read as a query stage, so qualify_stages/1 can tell it
+  # from a call to a function of the same name.
+  @stage_key :hologram_stage
 
   # The query stages a derived body reads its rows with, by the number of arguments each takes.
   @stages [count: 1, filter: 2, include: 2, one: 1, skip: 2, sort: 2, take: 2]
@@ -75,31 +74,49 @@ defmodule Hologram.Entity.DerivedExpression do
   function runs and whether that body calls a query builder - a function of another module, of a
   module the entity type imports it from, or of the entity type's own.
 
-  An argument read in the body becomes a `Hologram.Entity.Derived.field/2` call naming the field, a
-  dot chain on one names the path, a pipe is unpiped, a module attribute an unquote fragment reading
-  its value where the body is escaped with `unquote: true`, and an alias its module. `<>` becomes
-  `Derived.concat/1` over its flattened operands, `if` becomes `Derived.if_value/3`, and a condition
-  - the whole body, or the condition of `if` - becomes `Derived.condition/2` over its comparisons in
-  the filter data form.
+  The env is the declaration's. `defines?` tells whether the module defines the given function,
+  which is known only once its body has run, and `attribute_values` holds what the module attributes
+  the function reads (see `module_attributes/1`) held at the declaration.
 
-  A local call named like a query stage is that stage, and any other is a query builder of the
-  entity type's own, which validate_own_builders!/1 checks the module defines once its body has run.
+  An argument read in the body becomes a `Hologram.Entity.Derived.field/2` call naming the field, a
+  dot chain on one names the path, a pipe is unpiped, a module attribute becomes its value, and an
+  alias its module. `<>` becomes `Derived.concat/1` over its flattened operands, `if` becomes
+  `Derived.if_value/3`, and a condition - the whole body, or the condition of `if` - becomes
+  `Derived.condition/2` over its comparisons in the filter data form.
+
+  A local call named like a query stage is that stage, marked for `qualify_stages/1`, and any other
+  is a query builder, which the module imports or defines.
 
   Raises Hologram.CompileError, located at the offending node, on anything else: a local binding, a
-  call into Elixir's or Erlang's own modules, an imported one included, a function of
-  Hologram.Query that is no stage a derived body calls, a query builder of another module where a
-  value goes, a query starting from an entity type, a condition anywhere but the body and `if`, a
-  comparison of something that is no field, a comparison of a field with itself (naming what it
-  always answers), `user_id()` in a query, a pinned name or path on the right side of a query's
-  comparison or search whose first name is a row a quantifier binds or no argument (naming the
-  spelling that reads the field), and a name no argument binds, located at the head.
+  call into Elixir's or Erlang's own modules, an imported one included, a local call to a function
+  the module neither defines nor imports, a function of Hologram.Query that is no stage a derived
+  body calls, a query builder where a value goes, a query starting from an entity type, a condition
+  anywhere but the body and `if`, a comparison of something that is no field, a comparison of a field
+  with itself (naming what it always answers), `user_id()` in a query, a pinned name or path on the
+  right side of a query's comparison or search whose first name is a row a quantifier binds or no
+  argument (naming the spelling that reads the field), and a name no argument binds, located at the
+  head.
   """
-  @spec function(Macro.t(), Macro.t(), Macro.Env.t()) :: {list(atom), Macro.t(), boolean}
-  def function(name, {:fn, meta, [{:->, arrow_meta, [args, body]}]}, env) do
+  @spec function(
+          Macro.t(),
+          Macro.t(),
+          Macro.Env.t(),
+          ({atom, arity} -> boolean),
+          %{atom => any}
+        ) :: {list(atom), Macro.t(), boolean}
+  def function(
+        name,
+        {:fn, meta, [{:->, arrow_meta, [args, body]}]},
+        env,
+        defines?,
+        attribute_values
+      ) do
     names = Enum.map(args, fn {arg_name, _meta, _context} -> arg_name end)
 
     state = %{
+      attribute_values: attribute_values,
       bindings: [],
+      defines?: defines?,
       env: env,
       field: "derived field #{Macro.to_string(name)} in #{inspect(env.module)}",
       head_line: arrow_meta[:line] || meta[:line] || env.line,
@@ -115,40 +132,66 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   @doc """
-  Returns the stages a derived body may call, as the keyword list `import/2`'s `:only` takes.
+  Returns the module attributes the given derived field's function reads, each name with the AST of
+  its first read.
   """
-  @spec stages() :: keyword(pos_integer)
-  def stages, do: @stages
+  @spec module_attributes(Macro.t()) :: %{atom => Macro.t()}
+  def module_attributes(definition) do
+    {_definition, reads} =
+      Macro.prewalk(definition, %{}, fn
+        {:@, _meta, [{name, _name_meta, context}]} = ast, reads
+        when is_atom(name) and is_atom(context) ->
+          {ast, Map.put_new(reads, name, ast)}
+
+        ast, reads ->
+          {ast, reads}
+      end)
+
+    reads
+  end
 
   @doc """
-  Validates that every call the given module's derived bodies make to the module's own functions
-  calls one it defines, and stands where a query goes. Run once the module body is evaluated, since
-  the functions are usually defined below the fields that call them.
-
-  Returns :ok, or raises Hologram.CompileError located at the call: a function the module neither
-  defines nor imports is Elixir the body can't compute, and one standing where a value goes is a
-  query builder in the wrong place.
+  Returns the given lowered body with its query stages called through Hologram.Query, so they need no
+  import, which a function of the same name the module defines or imports would conflict with.
   """
-  @spec validate_own_builders!(module) :: :ok
-  def validate_own_builders!(module) do
-    locations =
-      module
-      |> Module.get_attribute(:__derived_locations__)
-      |> Map.new()
+  @spec qualify_stages(Macro.t()) :: Macro.t()
+  def qualify_stages(lowered_body) do
+    Macro.prewalk(lowered_body, fn ast ->
+      if stage_call?(ast) do
+        {stage, marked_meta, args} = ast
 
-    module
-    |> Module.get_attribute(:__derived_bodies__)
-    |> Enum.reverse()
-    |> Enum.each(fn {name, _args, body} ->
-      {file, line} = Map.fetch!(locations, name)
+        # The walk goes on into the dot call, so a mark left on it would be rewritten forever.
+        meta = Keyword.delete(marked_meta, @stage_key)
 
-      state = %{
-        env: %{file: file, line: line},
-        field: "derived field #{inspect(name)} in #{inspect(module)}"
-      }
-
-      Macro.prewalk(body, &validate_own_builder!(&1, module, state))
+        {{:., meta, [Hologram.Query, stage]}, meta, args}
+      else
+        ast
+      end
     end)
+  end
+
+  @doc """
+  Validates that the given derived field's function holds no unquote or unquote_splicing of its own.
+  The function is read once the module body has run, when what an unquote names is gone. One in a
+  macro's quote around the whole declaration has been filled in before.
+
+  Returns :ok, or raises Hologram.CompileError located at the unquote.
+  """
+  @spec validate_no_unquote!(Macro.t(), Macro.t(), Macro.Env.t()) :: :ok
+  def validate_no_unquote!(name, definition, env) do
+    Macro.prewalk(definition, fn ast ->
+      if unquote_name = unquote_name(ast) do
+        compile_error!(
+          "derived field #{Macro.to_string(name)} in #{inspect(env.module)} uses #{unquote_name} - a derived field's function reads a value of the module body through a module attribute, pinned in a query: ^@name",
+          ast,
+          %{env: env}
+        )
+      end
+
+      ast
+    end)
+
+    :ok
   end
 
   # A reserved name another import also brings in can't be called, so the refusal says which
@@ -178,25 +221,31 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   # Whether the given lowered body calls a query builder - the build resolves such a body by
-  # following the builder, so it is told which fields need that. The lowering names a builder of
-  # another module by the module itself, an imported one included, where the calls it writes itself
-  # name Hologram.Entity.Derived by its alias, and it marks a call to the module's own function.
-  defp builder_call?(lowered_body) do
-    {_body, found?} =
-      Macro.prewalk(lowered_body, false, fn
-        {{:., _dot_meta, [module, _function]}, _meta, args} = ast, _found?
-        when is_atom(module) and is_list(args) ->
-          {ast, true}
+  # following the builder, so it is told which fields need that. A builder stands only where a query
+  # goes: as the body, or as the source of a stage, which can itself be an operand of <> or a branch of
+  # if. The lowering names a builder of another module by the module itself, an imported one included,
+  # where the calls it writes itself name Hologram.Entity.Derived by its alias, and the module's own
+  # builder stays a local call. An attribute's value can be a special form, like a map, and a signed
+  # number is an operator's call.
+  defp builder_call?({{:., _dot_meta, [module, _function]}, _meta, args})
+       when is_atom(module) and is_list(args),
+       do: true
 
-        {_name, meta, args} = ast, found? when is_list(meta) and is_list(args) ->
-          {ast, found? or Keyword.has_key?(meta, @own_builder_key)}
+  defp builder_call?({{:., _dot_meta, [_derived, :concat]}, _meta, [operands]}),
+    do: Enum.any?(operands, &builder_call?/1)
 
-        ast, found? ->
-          {ast, found?}
-      end)
+  defp builder_call?({{:., _dot_meta, [_derived, :if_value]}, _meta, [_condition | branches]}),
+    do: Enum.any?(branches, &builder_call?/1)
 
-    found?
+  defp builder_call?({name, _meta, args} = ast) when is_atom(name) and is_list(args) do
+    if stage_call?(ast) do
+      builder_call?(hd(args))
+    else
+      name not in @special_forms and not Macro.operator?(name, length(args))
+    end
   end
+
+  defp builder_call?(_lowered_body), do: false
 
   # The module a query builder call goes to - refused when the call computes in Elixir instead: a
   # call into Elixir's or Erlang's own modules, or on what is no module - or names a query stage
@@ -276,7 +325,7 @@ defmodule Hologram.Entity.DerivedExpression do
   defp condition_operand!(ast, comparison, state) do
     cond do
       module_attribute?(ast) ->
-        module_attribute_value(ast)
+        module_attribute_value(ast, state)
 
       literal?(ast) ->
         ast
@@ -315,9 +364,9 @@ defmodule Hologram.Entity.DerivedExpression do
     |> elixir_position(where, state)
   end
 
-  defp elixir_position({:@, _meta, [{_name, _name_meta, context}]} = ast, _where, _state)
+  defp elixir_position({:@, _meta, [{_name, _name_meta, context}]} = ast, _where, state)
        when is_atom(context) do
-    module_attribute_value(ast)
+    module_attribute_value(ast, state)
   end
 
   defp elixir_position({:__aliases__, _meta, _segments} = ast, _where, state) do
@@ -429,7 +478,9 @@ defmodule Hologram.Entity.DerivedExpression do
   defp elixir_position({stage, meta, [source | rest] = args} = ast, where, state)
        when is_atom(stage) and is_list(args) do
     if {stage, length(args)} in @stages do
-      {stage, meta,
+      use_stage_import(stage, meta, length(args), state)
+
+      {stage, Keyword.put(meta, @stage_key, true),
        [elixir_position(source, :query, state) | Enum.map(rest, &query_position(&1, state))]}
     else
       local_call(ast, where, state)
@@ -514,8 +565,8 @@ defmodule Hologram.Entity.DerivedExpression do
   # A local call that is no query stage calls a function the module imports or its own. An import
   # from another module of the project is a query builder like any call into it, one from Elixir or
   # Erlang computes in Elixir, and a stage the module imports from Hologram.Query but a derived body
-  # can't call stays refused. A call to the module's own function is a query builder too, marked for
-  # validate_own_builders!/1, which knows once the module body has run whether the module defines it.
+  # can't call stays refused. A call to the module's own function is a query builder too, and one to
+  # a function the module neither defines nor imports is Elixir the body can't compute.
   defp local_call({name, meta, args} = ast, where, state) do
     arity = length(args)
 
@@ -533,8 +584,7 @@ defmodule Hologram.Entity.DerivedExpression do
         elixir_position({{:., meta, [module, name]}, meta, args}, where, state)
 
       true ->
-        {name, Keyword.put(meta, @own_builder_key, where),
-         Enum.map(args, &elixir_position(&1, :query, state))}
+        own_builder_call(ast, where, state)
     end
   end
 
@@ -553,7 +603,7 @@ defmodule Hologram.Entity.DerivedExpression do
   defp membership!(ast, comparison, state) when is_list(ast) do
     Enum.map(ast, fn element ->
       cond do
-        module_attribute?(element) -> module_attribute_value(element)
+        module_attribute?(element) -> module_attribute_value(element, state)
         literal?(element) -> element
         true -> membership_error!(ast, comparison, state)
       end
@@ -562,7 +612,7 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp membership!(ast, comparison, state) do
     if module_attribute?(ast),
-      do: module_attribute_value(ast),
+      do: module_attribute_value(ast, state),
       else: membership_error!(ast, comparison, state)
   end
 
@@ -589,17 +639,12 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp module_attribute?(_ast), do: false
 
-  # A module attribute is read where the declaration is evaluated, as a function body reads one where
-  # the function is defined - the module body is expanded whole before any of it runs, so the value
-  # is not there yet when this does. The fragment is unquoted when the body is escaped into the
-  # declaration, so the read lands in the module body, and the value it reads into the body.
-  defp module_attribute_value(ast) do
-    value_ast =
-      quote do
-        Macro.escape(unquote(ast))
-      end
-
-    {:unquote, [], [value_ast]}
+  # The value the attribute held where the field is declared.
+  defp module_attribute_value({:@, _meta, [{name, _name_meta, _context}]} = ast, state) do
+    case Map.fetch(state.attribute_values, name) do
+      {:ok, value} -> Macro.escape(value)
+      :error -> ast
+    end
   end
 
   defp name_of([name]), do: name
@@ -610,6 +655,26 @@ defmodule Hologram.Entity.DerivedExpression do
     do: or_alternatives(left) ++ or_alternatives(right)
 
   defp or_alternatives(ast), do: [ast]
+
+  # The arguments are read first, so what one of them refuses is raised before the call's own refusal.
+  defp own_builder_call({name, meta, args} = ast, where, state) do
+    arity = length(args)
+    lowered_args = Enum.map(args, &elixir_position(&1, :query, state))
+
+    if not state.defines?.({name, arity}) do
+      vocabulary_error!("calls #{name}/#{arity}", ast, state)
+    end
+
+    if where == :scalar do
+      compile_error!(
+        "#{state.field} calls #{name}/#{arity} where a value goes - a call to a query builder builds a query, so it stands where a query goes",
+        ast,
+        state
+      )
+    end
+
+    {name, meta, lowered_args}
+  end
 
   defp own_module?(module) do
     erlang_module? =
@@ -630,7 +695,7 @@ defmodule Hologram.Entity.DerivedExpression do
   defp pinned!(ast, state) do
     cond do
       module_attribute?(ast) ->
-        module_attribute_value(ast)
+        module_attribute_value(ast, state)
 
       literal?(ast) or Macro.quoted_literal?(ast) ->
         ast
@@ -818,6 +883,11 @@ defmodule Hologram.Entity.DerivedExpression do
     |> String.starts_with?("sigil_")
   end
 
+  defp stage_call?({name, meta, args}) when is_atom(name) and is_list(meta) and is_list(args),
+    do: Keyword.has_key?(meta, @stage_key)
+
+  defp stage_call?(_ast), do: false
+
   # A pinned name a quantifier binds is that row, whose fields read without a pin, and one no
   # argument binds is either a field of the row the head forgot or the queried row's field.
   @spec pinned_field_error!(Macro.t(), Macro.t(), atom, list(atom), map) :: no_return
@@ -856,38 +926,27 @@ defmodule Hologram.Entity.DerivedExpression do
       line: state.head_line
   end
 
-  # Returns the node as given, as Macro.prewalk/2 takes it.
-  defp validate_own_builder!({name, meta, args} = ast, module, state)
-       when is_list(meta) and is_list(args) do
-    arity = length(args)
+  # The unquote the given node is, if it's one - row.unquote(name) spells it as a call through the row.
+  defp unquote_name({name, _meta, [_expr]}) when name in [:unquote, :unquote_splicing], do: name
 
-    case Keyword.fetch(meta, @own_builder_key) do
-      {:ok, where} ->
-        cond do
-          not Module.defines?(module, {name, arity}) ->
-            vocabulary_error!("calls #{name}/#{arity}", ast, state)
+  defp unquote_name({{:., _dot_meta, [_left, :unquote]}, _meta, [_expr]}), do: :unquote
 
-          where == :scalar ->
-            compile_error!(
-              "#{state.field} calls #{name}/#{arity} where a value goes - a call to a query builder builds a query, so it stands where a query goes",
-              ast,
-              state
-            )
+  defp unquote_name(_ast), do: nil
 
-          true ->
-            ast
-        end
-
-      :error ->
-        ast
+  # The definition function calls the stage through its module, which doesn't count as a use of the
+  # module's own import of it, so the import is resolved here, or the compiler warns it is unused.
+  defp use_stage_import(stage, meta, arity, state) do
+    if match?([{_kind, Hologram.Query}], Macro.Env.lookup_import(state.env, {stage, arity})) do
+      Macro.Env.expand_import(state.env, meta, stage, arity, allow_locals: false)
     end
-  end
 
-  defp validate_own_builder!(ast, _module, _state), do: ast
+    :ok
+  end
 
   @spec vocabulary_error!(String.t(), Macro.t(), map) :: no_return
   defp vocabulary_error!(what, ast, state) do
-    # An own builder's refusal comes once the module body has run, outside function/3's rescue.
+    # A word in the refused code itself is named before one elsewhere in the body, which function/5
+    # would add.
     hint = Words.backfill_only_hint(ast)
 
     compile_error!("#{state.field} #{what} - #{@vocabulary_reason}#{hint}", ast, state)
