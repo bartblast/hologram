@@ -881,8 +881,11 @@ defmodule Hologram.DB.EntityOperations do
 
     now = written_at(stamp)
     server_now = server_written_at(entity.__meta__.stamp, now)
-    settable_columns = Enum.filter(columns, &Revisions.settable?/1)
-    revisions = Map.new(settable_columns, &{field_name(&1), stamp})
+
+    revisions =
+      columns
+      |> Enum.filter(&Revisions.settable?/1)
+      |> Map.new(&{field_name(&1), stamp})
 
     # The metadata starts over rather than carrying the caller's: what the struct was holding
     # toward this write has been spent by it, the stamp included, and an executor answers what
@@ -902,7 +905,9 @@ defmodule Hologram.DB.EntityOperations do
       columns
       |> Enum.reject(&Mapper.sequence?/1)
       |> Enum.map(fn
-        %{source: :revisions} -> Map.new(settable_columns, &{&1.name, stamp})
+        # No update has set a column yet, so each one's revision is created_at - see
+        # Hologram.DB.Revisions.
+        %{source: :revisions} -> %{}
         column -> encoded_column_value(stamped_entity, column)
       end)
 

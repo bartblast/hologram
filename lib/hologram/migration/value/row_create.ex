@@ -512,10 +512,7 @@ defmodule Hologram.Migration.Value.RowCreate do
     written_at = DateTime.from_unix!(stamp, :microsecond)
 
     {insert, params} =
-      SQL.insert_statement(op.table, op.entry, op.sql, @created, %{
-        stamp: stamp,
-        written_at: written_at
-      })
+      SQL.insert_statement(op.table, op.entry, op.sql, @created, written_at)
 
     Connection.query!(insert, params)
 

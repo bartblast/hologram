@@ -223,6 +223,28 @@ defmodule Hologram.Migration.BackfillTest do
       end)
     end
 
+    test "lists no revision of the filled column", %{
+      chain: chain,
+      first_model: first_model,
+      full_model: full_model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        assert run([hd(chain)], first_model, @context) == :ok
+
+        insert_task("one")
+
+        {:ok, _result} =
+          Connection.query(~s|UPDATE "hologram_data"."my_app_task" SET "$revisions" = $1|, [
+            %{"title" => 5}
+          ])
+
+        assert run(chain, full_model, @context) == :ok
+
+        assert rows_of("my_app_task", ["priority", "$revisions"]) == [[7, %{"title" => 5}]]
+      end)
+    end
+
     test "leaves no default behind for the rows that come after", %{
       chain: chain,
       first_model: first_model,

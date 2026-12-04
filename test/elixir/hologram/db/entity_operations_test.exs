@@ -515,6 +515,19 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert length(distinct_stamps) == 1
     end
 
+    test "lists no revision in the stored row, which reloads with every one" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      stamp = stamp_at(created_entity.created_at)
+
+      assert stored_revisions(Module2, created_entity.id) == %{}
+      assert created_entity.__meta__.revisions == %{a: stamp, b: stamp, c: stamp}
+      assert get(Module2, created_entity.id).__meta__.revisions == %{a: stamp, b: stamp, c: stamp}
+    end
+
     test "stores a stamp the struct carries as every column's revision" do
       # Far past anything this node's clock would answer, so a stamp taken here rather than given
       # cannot coincide with it.
@@ -2278,13 +2291,29 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert get(Module2, created_entity.id).__meta__.revisions.a == stamp + 2
     end
 
-    test "raises a column not listed to one past created_at for a stamp below it" do
+    test "lists the revisions of the columns updates set and no others" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
         |> create()
 
-      set_revisions(Module2, created_entity.id, %{})
+      stamp_1 = stamp_at(created_entity.created_at) + 1_000_000
+      stamp_2 = stamp_1 + 1_000_000
+
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp_1)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => stamp_1}
+
+      :ok = update(Module2, created_entity.id, [c: "xyz"], stamp: stamp_2)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => stamp_1, "c" => stamp_2}
+    end
+
+    test "raises a column not listed to one past created_at for a stamp below it" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
 
       created_revision = stamp_at(created_entity.created_at)
 
@@ -2299,8 +2328,6 @@ defmodule Hologram.DB.EntityOperationsTest do
         %{a: true, c: "abc"}
         |> Module2.new()
         |> create()
-
-      set_revisions(Module2, created_entity.id, %{})
 
       stamp = stamp_at(created_entity.created_at) + 1_000_000
 

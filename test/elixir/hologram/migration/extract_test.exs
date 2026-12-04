@@ -446,11 +446,11 @@ defmodule Hologram.Migration.ExtractTest do
         assert created_seq == updated_seq
         assert created_seq > 0
 
-        stamp = revisions["street"]
+        assert revisions == %{}
 
-        assert revisions == %{"street" => stamp, "city" => stamp}
+        stamp = DateTime.to_unix(created, :microsecond)
+
         assert stamp in stamp_before..stamp_after
-        assert stamp == DateTime.to_unix(created, :microsecond)
 
         assert [[@old_moment, @old_moment, ^created, trip_seq, trip_revisions]] =
                  rows(
@@ -1024,7 +1024,9 @@ defmodule Hologram.Migration.ExtractTest do
         [[trip_id, trip_seq]] = rows("my_app_trip", ["id", "server_updated_seq"], "id")
 
         hash = post_hash(context, ops)
-        stamp = revisions["street"]
+        stamp = DateTime.to_unix(moment, :microsecond)
+
+        assert revisions == %{}
 
         assert log() == [
                  %{
@@ -1676,7 +1678,12 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        [[%{"nick" => stamp}] | _rest] = rows("my_app_user", ["$revisions"], "nick")
+        [[created_at, revisions] | _rest] =
+          rows("my_app_user", ["created_at", "$revisions"], "nick")
+
+        stamp = DateTime.to_unix(created_at, :microsecond)
+
+        assert revisions == %{}
 
         assert rows("my_app_trip", ["code", "$revisions"], "code") == [
                  ["a", %{"code" => 6, "owner_id" => ahead + 1}],
