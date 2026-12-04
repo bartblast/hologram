@@ -1596,7 +1596,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       env = %{env() | functions: [{Enum, [take: 2]}, {Module3, [take: 2]}]}
 
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} calls take/2 - #{@vocabulary_reason} - take/2 is imported from Enum and #{inspect(Module3)} here, so wrap the whole body in query(...) for the query word take"
+        "lib/my_app/channel.ex:12: #{@field} calls take/2, imported from Enum and #{inspect(Module3)} - call it through its module or leave it out of all but one import - take/2 is imported from Enum and #{inspect(Module3)} here, so wrap the whole body in query(...) for the query word take"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn messages -> take(messages, 2) end",
@@ -1735,6 +1735,24 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         lower("fn messages -> messages#{calls} end", defines?: &(&1 == {:take, 2}))
 
       assert builder_call?
+    end
+
+    test "raises on a function the module imports from two modules" do
+      env = %{env() | functions: [{Module3, [latest: 2]}, {Module53, [latest: 2]}]}
+
+      for body <- [
+            "latest(messages, 2)",
+            "count(latest(messages, 2))",
+            "query(latest(messages, 2))",
+            "query(if score > 1, do: latest(messages, 2))"
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} calls latest/2, imported from #{inspect(Module3)} and #{inspect(Module53)} - call it through its module or leave it out of all but one import"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages, score -> #{body} end", env: env)
+        end
+      end
     end
 
     test "raises on a function the module both defines and imports" do

@@ -119,17 +119,17 @@ defmodule Hologram.Entity.DerivedExpression do
   too, which is raised instead), a pin in those arguments or around the whole body (naming the plain
   spelling), a module attribute without a pin in a query (naming the pinned spelling), a local
   binding, a call into Elixir's or Erlang's own modules, an imported one included, a local call to a
-  function the module neither defines nor imports, that it both defines and imports, or that an
-  import below the declaration brings in, a call the module's function named like a query stage
-  can't take (naming where that function comes from), a function of Hologram.Query that is no stage
-  a derived body calls, a query builder where a value goes, a query starting from an entity type, a
-  condition anywhere but as all `query(...)` wraps and in `if`, a comparison of something that is no
-  field, a comparison of a field with itself (naming what it always answers), `query(...)` around
-  only a part of the body, or beside a `query/1` the module defines or imports, a pipe into `query`
-  without parentheses when it does neither, a pinned field where its plain name reads it,
-  `user_id()` in a query, a pinned name or path on the right side of a query's comparison or search
-  whose first name is a row a quantifier binds or no argument (naming the spelling that reads the
-  field), and a name no argument binds, located at the head.
+  function the module neither defines nor imports, that it both defines and imports, that it imports
+  from two modules (naming them), or that an import below the declaration brings in, a call the
+  module's function named like a query stage can't take (naming where that function comes from), a
+  function of Hologram.Query that is no stage a derived body calls, a query builder where a value
+  goes, a query starting from an entity type, a condition anywhere but as all `query(...)` wraps and
+  in `if`, a comparison of something that is no field, a comparison of a field with itself (naming
+  what it always answers), `query(...)` around only a part of the body, or beside a `query/1` the
+  module defines or imports, a pipe into `query` without parentheses when it does neither, a pinned
+  field where its plain name reads it, `user_id()` in a query, a pinned name or path on the right
+  side of a query's comparison or search whose first name is a row a quantifier binds or no argument
+  (naming the spelling that reads the field), and a name no argument binds, located at the head.
   """
   @spec function(
           Macro.t(),
@@ -249,9 +249,10 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
-  # A reserved name another import also brings in can't be called, so the refusal says which
-  # import to change. Any other clash reads as the module's own call and is refused there.
-  defp ambiguous_module(name, arity, meta, modules, state) do
+  # Elixir refuses a call to a name two imports bring in too. A reserved name can't be called
+  # unqualified at all, so the refusal says which import to change.
+  @spec ambiguous_import_error!(atom, arity, Macro.metadata(), list(module), map) :: no_return
+  defp ambiguous_import_error!(name, arity, meta, modules, state) do
     if name in @reserved_names and Hologram.Query in modules do
       others =
         modules
@@ -264,6 +265,12 @@ defmodule Hologram.Entity.DerivedExpression do
         state
       )
     end
+
+    compile_error!(
+      "#{state.field} calls #{name}/#{arity}, imported from #{Enum.map_join(modules, " and ", &inspect/1)} - call it through its module or leave it out of all but one import",
+      {name, meta, []},
+      state
+    )
   end
 
   defp body(ast, state) do
@@ -738,10 +745,17 @@ defmodule Hologram.Entity.DerivedExpression do
     env = if {name, arity} in @stages, do: without_query_import(state.env), else: state.env
 
     case Macro.Env.expand_import(env, meta, name, arity, allow_locals: false) do
-      {:function, module, _name} -> module
-      {:macro, module, _expander} -> module
-      {:error, {:ambiguous, modules}} -> ambiguous_module(name, arity, meta, modules, state)
-      {:error, _reason} -> nil
+      {:function, module, _name} ->
+        module
+
+      {:macro, module, _expander} ->
+        module
+
+      {:error, {:ambiguous, modules}} ->
+        ambiguous_import_error!(name, arity, meta, modules, state)
+
+      {:error, _reason} ->
+        nil
     end
   end
 
