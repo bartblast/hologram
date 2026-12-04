@@ -3510,12 +3510,18 @@ defmodule Hologram.Mutation.OldModelTest do
 
     tour = DB.create!(Tour.new())
 
-    place =
-      [street: "Quay"]
-      |> Place.new()
-      |> DB.create!()
+    # A tour with several places gives the tab no one place, so the pick isn't one sent back unchanged.
+    [place, _other] =
+      for street <- ["Quay", "Pier"] do
+        place =
+          [street: street]
+          |> Place.new()
+          |> DB.create!()
 
-    :ok = EntityOperations.add_relationship(Tour, tour.id, :places, place.id)
+        :ok = EntityOperations.add_relationship(Tour, tour.id, :places, place.id)
+
+        place
+      end
 
     write =
       tour
