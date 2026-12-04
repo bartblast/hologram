@@ -210,7 +210,7 @@ defmodule Hologram.TestRunJobsTest do
 
     test "leaves a job that fails on its last attempt failed" do
       job = create_job(:error)
-      attempt = Job.max_attempts(Module3) - 1
+      attempt = Job.options(Module3)[:max_attempts] - 1
       :ok = EntityOperations.update(Module3, job.id, %{attempt: attempt})
 
       assert run_jobs() == [{Module3, job.id, :failed}]

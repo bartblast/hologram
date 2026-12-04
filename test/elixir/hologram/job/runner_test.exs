@@ -60,7 +60,7 @@ defmodule Hologram.Job.RunnerTest do
   # A job of the outcome fixture on its last attempt, so that a run failing leaves it failed.
   defp job(outcome, user \\ nil) do
     job = fresh_job(outcome, user)
-    attempt = Job.max_attempts(Module3) - 1
+    attempt = Job.options(Module3)[:max_attempts] - 1
 
     :ok = EntityOperations.update(Module3, job.id, %{attempt: attempt})
 
@@ -1071,7 +1071,7 @@ defmodule Hologram.Job.RunnerTest do
 
       :ok =
         EntityOperations.update(Module3, job.id, %{
-          attempt: Job.max_attempts(Module3),
+          attempt: Job.options(Module3)[:max_attempts],
           status: :running
         })
 
@@ -1123,7 +1123,7 @@ defmodule Hologram.Job.RunnerTest do
 
       :ok =
         EntityOperations.update(Module3, module_3_job.id, %{
-          attempt: Job.max_attempts(Module3),
+          attempt: Job.options(Module3)[:max_attempts],
           status: :running
         })
 

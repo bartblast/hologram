@@ -397,6 +397,30 @@ defmodule Hologram.Job.WorkerTest do
       assert_receive {:running, Module1, "c", _third}, @timeout_ms
     end
 
+    # Started past start_worker!/1, which gives every type a limit of its own.
+    test "runs up to the limit a type's use line sets when given no other" do
+      queues = start_queues(%{Module2 => ["a", "b"]})
+      test_pid = self()
+
+      start_supervised!(
+        {Worker,
+         cancelled: fn _job_type, _ids -> MapSet.new() end,
+         queued: queued_stub(test_pid, queues),
+         release: release_stub(test_pid),
+         run: blocking_run_stub(test_pid, queues),
+         runs: start_runs(),
+         sweep: sweep_stub(test_pid),
+         time_out: time_out_stub(test_pid)}
+      )
+
+      assert_receive {:running, Module2, "a", first}, @timeout_ms
+      refute_receive {:running, Module2, "b", _second}, 100
+
+      send(first, :finish)
+
+      assert_receive {:running, Module2, "b", _second}, @timeout_ms
+    end
+
     test "runs the jobs of one type while another type is at its limit" do
       queues = start_queues(%{})
       test_pid = self()
@@ -625,7 +649,7 @@ defmodule Hologram.Job.WorkerTest do
 
       max_concurrency = fn
         Module1 ->
-          raise UndefinedFunctionError, module: Module1, function: :__job_max_concurrency__
+          raise UndefinedFunctionError, module: Module1, function: :__job_options__
 
         _job_type ->
           10
@@ -1019,6 +1043,22 @@ defmodule Hologram.Job.WorkerTest do
       )
 
       assert_receive {:timed_out, Module1, "a", 30}, @timeout_ms
+    end
+
+    test "takes the limit a type's use line sets when given no other" do
+      queues = start_queues(%{Module2 => ["a"]})
+
+      worker =
+        start_worker_on!(queues,
+          run: blocking_run_stub(self(), queues),
+          time_out: time_out_stub(self())
+        )
+
+      assert_receive {:running, Module2, "a", _run_pid}, @timeout_ms
+
+      expire_run(worker, Module2, "a")
+
+      assert_receive {:timed_out, Module2, "a", 5_000}, @timeout_ms
     end
 
     test "kills the run, gives up its lock and records it" do
