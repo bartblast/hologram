@@ -462,10 +462,33 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "raises on a value on the left of a comparison" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} compares 0 on the left - a comparison reads a field on its left and what it is compared with on its right"
+        "lib/my_app/channel.ex:12: #{@field} compares 0 on the left - a comparison reads a field on its left and what it is compared with on its right: score > 0"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn score -> query(0 < score) end")
+      end
+    end
+
+    test "turns a comparison with a value on its left the other way round in the refusal" do
+      for {comparison, turned} <- [
+            {"@limit == score", ": score == ^@limit"},
+            {"@limit != score", ": score != ^@limit"},
+            {"@limit < score", ": score > ^@limit"},
+            {"@limit <= score", ": score >= ^@limit"},
+            {"@limit > channel.score", ": channel.score < ^@limit"},
+            {"@limit >= score", ": score <= ^@limit"},
+            {"@limit < 5", ""},
+            {"@limit < other", ""},
+            {"@limit in [1, 2]", ""}
+          ] do
+        [left | _rest] = String.split(comparison)
+
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} compares #{left} on the left - a comparison reads a field on its left and what it is compared with on its right#{turned}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn score, channel -> query(#{comparison}) end", attribute_values: %{limit: 3})
+        end
       end
     end
 
@@ -1085,7 +1108,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "raises on a pinned module attribute on the left of a comparison inside query(...)" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} compares ^@limit on the left - a comparison reads a field on its left and what it is compared with on its right"
+        "lib/my_app/channel.ex:12: #{@field} compares ^@limit on the left - a comparison reads a field on its left and what it is compared with on its right: score < ^@limit"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn score -> query(^@limit > score) end", attribute_values: %{limit: 3})

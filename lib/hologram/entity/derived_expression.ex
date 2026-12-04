@@ -78,6 +78,9 @@ defmodule Hologram.Entity.DerivedExpression do
   # The query stages a derived body reads its rows with, by the number of arguments each takes.
   @stages [count: 1, filter: 2, include: 2, one: 1, skip: 2, sort: 2, take: 2]
 
+  # Each comparison operator with the one that compares the same with the sides swapped.
+  @turned_operators %{!=: :!=, <: :>, <=: :>=, ==: :==, >: :<, >=: :<=}
+
   @vocabulary_reason "a derived field is query vocabulary, evaluated by the database - Elixir over a row is a plain def in the module, called where the row is used"
 
   @doc """
@@ -413,7 +416,7 @@ defmodule Hologram.Entity.DerivedExpression do
 
       literal?(value) or module_attribute?(value) ->
         compile_error!(
-          "#{state.field} compares #{Macro.to_string(ast)} on the left - a comparison reads a field on its left and what it is compared with on its right",
+          "#{state.field} compares #{Macro.to_string(ast)} on the left - a comparison reads a field on its left and what it is compared with on its right#{turned_comparison(comparison, state)}",
           comparison,
           state
         )
@@ -1329,6 +1332,21 @@ defmodule Hologram.Entity.DerivedExpression do
 
     compile_error!(message, pin, state)
   end
+
+  # What the refusal of a value on the left of a comparison goes on with when the right side is a field:
+  # the same comparison the other way round, with a module attribute pinned.
+  defp turned_comparison({operator, _meta, [left, right]}, state)
+       when is_map_key(@turned_operators, operator) do
+    hops = Expression.hops(right)
+
+    if hops != nil and hd(hops) in state.names do
+      value = if module_attribute?(left), do: {:^, [], [left]}, else: left
+
+      ": #{Macro.to_string({@turned_operators[operator], [], [right, value]})}"
+    end
+  end
+
+  defp turned_comparison(_comparison, _state), do: nil
 
   # A name no argument binds is a field the head forgot, so the refusal is located at the head.
   @spec unbound_error!(atom, map) :: no_return
