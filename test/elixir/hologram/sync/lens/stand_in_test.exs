@@ -654,6 +654,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
       refute nilable?({:reference, :creator_id}, model, MyApp.Trip)
     end
 
+    test "is false for one that gives no value", %{model: model} do
+      refute nilable?(:none, model, MyApp.Trip)
+    end
+
     test "is false for a system field", %{model: model} do
       refute nilable?({:field, :id}, model, MyApp.Trip)
       refute nilable?({:field, :created_at}, model, MyApp.Trip)

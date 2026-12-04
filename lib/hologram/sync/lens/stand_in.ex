@@ -265,6 +265,8 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   def nilable?({:constant, value}, _model, _entity_type), do: is_nil(value)
 
+  def nilable?(:none, _model, _entity_type), do: false
+
   @doc """
   Returns the related rows the given stand-in reads, for
   `Hologram.Policy.Edges.derive_stand_ins/2`: for every step it takes to them, the chain of keys
