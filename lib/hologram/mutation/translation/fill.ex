@@ -14,11 +14,16 @@ defmodule Hologram.Mutation.Translation.Fill do
   # when the acting user may read it as it stands there, and counts as missing otherwise: left out of
   # a set, as a row that is nowhere is, and not to be read through a reference.
   #
+  # A value a write sends back unchanged has left its values by then (see
+  # `Hologram.Mutation.Translation.Unchanged`) and fills nothing, but a fill another field of the row
+  # calls for reads it where the row at rest doesn't have the field any more.
+  #
   # A field server-only in the running model is one no client is told of, so a fill reads it of
   # the write's own row alone, and of any other row only as the sender itself set it, its merge
   # won or not: what such a row holds of it at rest, or a fill gave the batch's write of it, can't
   # be read. Neither can a value of another row of the batch that a fill made from such a field.
-  # Both are the hidden fields of a write.
+  # Both are the hidden fields of a write. A value kept with the unchanged ones is hidden apart from its
+  # field, which no write of the batch sets, so it's still read at rest.
   #
   # What is read at rest is read under the names it has now, and cast back to the types the model at
   # the op gives it, an enum value to the label it had there. A to-one a write of the batch sets is
@@ -55,6 +60,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   @type t :: %{
           backfill: {:constant, any} | {:computed, Resolver.resolved()},
           chunk_default: boolean,
+          entity: module,
           field: String.t(),
           kind: :attribute | :relationship,
           member: atom,
@@ -63,10 +69,21 @@ defmodule Hologram.Mutation.Translation.Fill do
           type: atom
         }
 
+  # What a create backfill makes: a row of the target for each row whose reference it fills, given the
+  # columns, each a fill of one of the target's members that reads the row the reference is on. An
+  # optional reference makes none where no given column has a value. The labels of a column are what
+  # the enum values read for it are called there, nil for one it doesn't have. One with no label stays as read.
+  @type created :: %{
+          columns: list(%{fill: t, given: boolean, labels: %{String.t() => String.t() | nil}}),
+          optional: boolean,
+          reference: t,
+          target: module
+        }
+
   # Where the walk stands when a write is filled: the acting user, the rows the batch writes as
-  # they're spelled right before the op, the write's type, the index it arrived at and the model right
-  # before the op, the steps after it and the running model. The hidden fields are, by the index of the
-  # write holding them, those no other row's fill may read, as the batch right before the op spells
+  # they're spelled right before the op, the write's type, its key and the model right before the op,
+  # the steps after it and the running model. The hidden fields are, by the key of the write holding
+  # them, those no other row's fill may read, as the batch right before the op spells
   # them. The unreadable fields are those of the write whose values can't be known: one a fill couldn't
   # give it, and one holding a value no cast took.
   @type context :: %{
@@ -74,15 +91,15 @@ defmodule Hologram.Mutation.Translation.Fill do
           batch: BatchRows.t(),
           current: %{atom => any},
           entity: module,
-          hidden: %{non_neg_integer => MapSet.t(field)},
-          index: non_neg_integer,
+          hidden: %{BatchRows.key() => MapSet.t(field)},
+          index: BatchRows.key() | nil,
           later: list(History.step()),
           model: %{atom => any},
           unreadable: MapSet.t(field)
         }
 
   # A field as the wire spells it, or the links of a to-many.
-  @type field :: String.t() | {:links, String.t()}
+  @type field :: String.t() | {:links, String.t()} | {:unchanged, String.t()}
 
   # A row a fill reads: what the batch does to it, and the row at rest under that, with the revisions
   # it holds when the batch writes it. The row at rest is `:unread` as long as only the batch is read,
@@ -115,6 +132,53 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   @doc """
+  Returns what the create backfill of the op of the given step makes, or nil when the op has none. The
+  reference is the fill of the to-one the op is on, whose value is the id of the row made, so its own
+  backfill holds none.
+  """
+  @spec created(History.step()) :: created | nil
+  def created({op, pre_model, post_model, _chunk_model}) do
+    case Value.fill(op, pre_model) do
+      %{create: %{columns: columns, skip_nil: skip_nil, target: target}} = fill ->
+        %{
+          columns: Enum.map(columns, &created_column(&1, target)),
+          optional: skip_nil,
+          reference: from_backfill(%{fill | backfill: {:constant, nil}}, post_model),
+          target: target
+        }
+
+      _no_create ->
+        nil
+    end
+  end
+
+  defp created_column(%{given: given, kind: kind, member: member, value: value}, target) do
+    {name, _type, opts} = member
+    {field, type} = written_field(kind, member)
+
+    %{
+      fill: %{
+        backfill: {:computed, value.term},
+        chunk_default: false,
+        entity: target,
+        field: field,
+        kind: kind,
+        member: name,
+        nulls_only: false,
+        required: opts[:optional] != true,
+        type: type
+      },
+      given: given,
+      labels: %{}
+    }
+  end
+
+  # The field a write sets the member by, and the type of its value.
+  defp written_field(:attribute, {name, type, _opts}), do: {Atom.to_string(name), type}
+
+  defp written_field(:relationship, {name, _type, _opts}), do: {"#{name}_id", :id}
+
+  @doc """
   Returns the entity type and name the member of the given fill has in the running model, or `:error`
   when it is gone.
   """
@@ -122,7 +186,133 @@ defmodule Hologram.Mutation.Translation.Fill do
   def forward(fill, context) do
     kind = if fill.kind == :relationship, do: :relationship, else: :field
 
-    forward(context, context.entity, kind, fill.member)
+    forward(context, fill.entity, kind, fill.member)
+  end
+
+  @doc """
+  Returns the type the given one of the context's model is in the running model, or `:error` when it is
+  gone.
+  """
+  @spec current_type(module, context) :: {:ok, module} | :error
+  def current_type(entity_type, context), do: forward_type(context, entity_type)
+
+  @doc """
+  Returns the entity type and field the reference of the given to-one of the context's model has in the
+  running model, or `:error` when it is gone, or is no to-one of the same type any more.
+  """
+  @spec current_reference(module, atom, context) :: {:ok, {module, atom}} | :error
+  def current_reference(entity_type, name, context) do
+    if stands?(context, entity_type, :relationship, name),
+      do: forward(context, entity_type, :reference, reference_key(name)),
+      else: :error
+  end
+
+  @doc """
+  Returns whether the member of the given fill is required in the running model and has a declared
+  default, so a create without it is given that.
+  """
+  @spec defaulted?(t, context) :: boolean
+  def defaulted?(fill, context) do
+    with true <- required?(fill, context),
+         {:ok, {entity_type, name}} <- forward(fill, context) do
+      {_name, _type, opts} = member(context.current, entity_type, fill.kind, name)
+
+      opts[:default] != nil
+    else
+      _optional_or_gone -> false
+    end
+  end
+
+  @doc """
+  Returns whether the member of the given fill is required in the running model.
+  """
+  @spec required?(t, context) :: boolean
+  def required?(fill, context) do
+    with {:ok, {entity_type, name}} <- forward(fill, context),
+         {_name, type, opts} <- member(context.current, entity_type, fill.kind, name) do
+      not is_list(type) and opts[:optional] != true
+    else
+      _gone -> false
+    end
+  end
+
+  @doc """
+  Returns the fields the given fill of the write with the context's key, of the row with the given id,
+  reads of the rows the batch leads it to, each with the label of the row's type and its id, as the
+  model at the op names them.
+  """
+  @spec related_reads(t, any, context) :: list({String.t(), any, String.t()})
+  def related_reads(%{backfill: {:computed, term}}, id, context) do
+    label = Codec.encode_enum_value(context.entity)
+    own = {id, BatchRows.of_write(context.batch, label, id, context.index)}
+
+    for [_hop, _next | _rest] = path <- read_paths(term),
+        read <- follow(path, [own], context.entity, context),
+        do: read
+  end
+
+  def related_reads(_fill, _id, _context), do: []
+
+  defp follow([name], rows, entity_type, _context) when is_atom(name) do
+    for {id, _life} <- rows,
+        do: {Codec.encode_enum_value(entity_type), id, Atom.to_string(name)}
+  end
+
+  # A set with nothing read of its rows.
+  defp follow([_set], _rows, _entity_type, _context), do: []
+
+  defp follow([{type, ref} | rest], rows, _entity_type, context) do
+    ids = Enum.map(rows, &elem(&1, 0))
+
+    pointing =
+      for {id, life} <- BatchRows.of_type(context.batch, Codec.encode_enum_value(type)),
+          {:ok, reference} <- [BatchRows.fetch_set(life, "#{ref}_id")],
+          reference in ids,
+          do: {id, life}
+
+    follow(rest, pointing, type, context)
+  end
+
+  defp follow([hop | rest], rows, entity_type, context) do
+    target = target(context.model, entity_type, hop)
+    label = Codec.encode_enum_value(target)
+    to_many? = to_many?(context.model, entity_type, hop)
+
+    related =
+      Enum.flat_map(rows, fn {_id, life} ->
+        if to_many?,
+          do: put_edges([], life.changes, Atom.to_string(hop)),
+          else: set_reference(life, hop)
+      end)
+
+    follow(
+      rest,
+      Enum.map(related, &{&1, BatchRows.last(context.batch, label, &1)}),
+      target,
+      context
+    )
+  end
+
+  defp set_reference(life, relationship) do
+    case BatchRows.fetch_set(life, "#{relationship}_id") do
+      {:ok, id} when id != nil -> [id]
+      _none -> []
+    end
+  end
+
+  @doc """
+  Returns whether the running model lets only one row have what the given fill's member holds, alone or
+  with other fields.
+  """
+  @spec unique?(t, context) :: boolean
+  def unique?(fill, context) do
+    with {:ok, {entity_type, name}} <- forward(fill, context),
+         {_name, _type, opts} <- member(context.current, entity_type, fill.kind, name) do
+      opts[:unique] == true or
+        Enum.any?(context.current.entities[entity_type].uniques, &(name in &1))
+    else
+      _gone -> false
+    end
   end
 
   @doc """
@@ -143,6 +333,18 @@ defmodule Hologram.Mutation.Translation.Fill do
            not is_list(type) and "#{name}_id" == field
          end))
   end
+
+  @doc """
+  Returns the fields of the write's own row the given fill reads, as the model at the op names them.
+  """
+  @spec read_fields(t, context) :: list(String.t())
+  def read_fields(%{backfill: {:computed, term}}, context) do
+    term
+    |> own_reads(context.model, context.entity)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  def read_fields(_fill, _context), do: []
 
   @doc """
   Returns whether the given update carries a field the given fill reads that no current write
@@ -185,8 +387,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   def value(%{backfill: {:computed, term}} = fill, entry, context) do
     own = own_fields(context.model, context.entity)
 
-    # A write of a type gone since is refused or dropped further on in the walk.
-    with {:ok, _current_type} <- skip_gone(forward_type(context, context.entity)),
+    with :ok <- check_lands(context),
          {:ok, carried} <- carried_values(entry, own, context),
          {:ok, row, made_from_hidden?} <- read_row(term, entry, context),
          {:ok, value} <- evaluate(term, row, fill.type) do
@@ -208,16 +409,15 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  defp skip_gone(:error), do: :skip
+  # A write of a type gone since is refused or dropped further on in the walk. A row a create backfill
+  # made is dropped alone, and so is the update a moved value became, and what was made from it by then
+  # stays, as it did at rest.
+  defp check_lands(%{index: key}) when is_tuple(key), do: :ok
 
-  defp skip_gone(found), do: found
-
-  defp required?(fill, context) do
-    with {:ok, {entity_type, name}} <- forward(fill, context),
-         {_name, type, opts} <- member(context.current, entity_type, fill.kind, name) do
-      not is_list(type) and opts[:optional] != true
-    else
-      _gone -> false
+  defp check_lands(context) do
+    case forward_type(context, context.entity) do
+      {:ok, _current_type} -> :ok
+      :error -> :skip
     end
   end
 
@@ -225,7 +425,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp server_only_fill?(%{kind: :relationship}, _context), do: false
 
   defp server_only_fill?(fill, context),
-    do: server_only?(context, context.entity, fill.member)
+    do: server_only?(context, fill.entity, fill.member)
 
   # Read from the batch alone, and when anything at rest has to be read too, all over, from one
   # snapshot. With the row comes whether the fill made its value from a hidden field, or from a
@@ -279,9 +479,11 @@ defmodule Hologram.Mutation.Translation.Fill do
     paths
     |> Enum.flat_map(&path_fields(&1, context.entity, context.model))
     |> Enum.any?(fn {entity_type, name} ->
+      field = Atom.to_string(name)
+
       server_only?(context, entity_type, name) or
         (entity_type == context.entity and
-           (Atom.to_string(name) in hidden or {:links, Atom.to_string(name)} in hidden))
+           Enum.any?([field, {:links, field}, {:unchanged, field}], &(&1 in hidden)))
     end)
   end
 
@@ -346,13 +548,8 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   defp from_backfill(fill, post_model) do
-    {_name, member_type, opts} = member(post_model, fill.entity, fill.kind, fill.member)
-
-    {field, type} =
-      case fill.kind do
-        :attribute -> {Atom.to_string(fill.member), member_type}
-        :relationship -> {"#{fill.member}_id", :id}
-      end
+    {_name, _type, opts} = member = member(post_model, fill.entity, fill.kind, fill.member)
+    {field, type} = written_field(fill.kind, member)
 
     backfill =
       case fill.backfill do
@@ -363,6 +560,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     %{
       backfill: backfill,
       chunk_default: false,
+      entity: fill.entity,
       field: field,
       kind: fill.kind,
       member: fill.member,
@@ -407,6 +605,7 @@ defmodule Hologram.Mutation.Translation.Fill do
       %{
         backfill: {:constant, opts[:default]},
         chunk_default: chunk?,
+        entity: op.entity,
         field: Atom.to_string(op.name),
         kind: :attribute,
         member: op.name,
@@ -764,7 +963,11 @@ defmodule Hologram.Mutation.Translation.Fill do
     |> Map.new()
   end
 
-  defp settled_value(:base, source, field, context), do: base_value(source, field, context)
+  # What the row at rest can't say of a field any more, a write sending it back unchanged does.
+  defp settled_value(:base, source, field, context) do
+    with :unreadable <- base_value(source, field, context),
+         do: unchanged_value(source, field, context)
+  end
 
   defp settled_value(:unreadable, _source, _field, _context), do: :unreadable
 
@@ -789,6 +992,20 @@ defmodule Hologram.Mutation.Translation.Fill do
       true ->
         back_value(source.stored, field.entity, field.name, field.type, context)
     end
+  end
+
+  defp unchanged_value(source, field, context) do
+    Enum.find_value(source.life.changes, :unreadable, fn {entry, index, _unreadable} ->
+      with %{unchanged: %{} = values} when is_map_key(values, field.key) <- entry,
+           true <-
+             reads_hidden?(source, field.entity, context) or
+               not hidden?(index, {:unchanged, field.key}, context),
+           {:ok, decoded} <- Codec.decode_wire(values[field.key], field.type) do
+        {:ok, decoded}
+      else
+        _none -> nil
+      end
+    end)
   end
 
   # What the field holds after one more write of the batch, with the revision it has then, nil as
@@ -987,7 +1204,7 @@ defmodule Hologram.Mutation.Translation.Fill do
             {[{step, {type, member}}], {type, member}}
 
           _other ->
-            {[], forward_op(op, type, :field, member)}
+            {[], forward_op(op, type, :attribute, member)}
         end
       end)
 
@@ -1061,7 +1278,9 @@ defmodule Hologram.Mutation.Translation.Fill do
       model.entities
       |> Map.fetch!(entity_type)
       |> Map.fetch!(:relationships)
-      |> Enum.find(fn {relationship, _type, _opts} -> reference_key(relationship) == name end)
+      |> Enum.find(fn {relationship, type, _opts} ->
+        not is_list(type) and reference_key(relationship) == name
+      end)
     end
   end
 
@@ -1124,7 +1343,18 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  # The type and name the steps after the op leave the given member, or :error when one deletes it.
+  # The type and name the steps after the op leave the given member, or :error when one deletes it. A
+  # reference field goes by its relationship, also once that's a to-many, and an attribute by itself,
+  # since a to-many beside it can have the name its own would be taken from.
+  defp forward_member(context, entity_type, :field, name) do
+    kind =
+      if relationship_of(context.model, entity_type, :field, name),
+        do: :reference,
+        else: :attribute
+
+    forward_member(context, entity_type, kind, name)
+  end
+
   defp forward_member(context, entity_type, kind, name) do
     Enum.reduce_while(context.later, {entity_type, name}, fn step, {type, member} ->
       case forward_op(elem(step, 0), type, kind, member) do
@@ -1155,21 +1385,23 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp forward_op(
          %{op: :rename_attribute, entity: type, from: member, to: to},
          type,
-         :field,
+         :attribute,
          member
        ),
        do: {type, to}
 
-  defp forward_op(%{op: :delete_attribute, entity: type, name: member}, type, :field, member),
+  defp forward_op(%{op: :delete_attribute, entity: type, name: member}, type, :attribute, member),
     do: :gone
 
-  defp forward_op(%{op: :rename_relationship, entity: type} = op, type, kind, member) do
+  defp forward_op(%{op: :rename_relationship, entity: type} = op, type, kind, member)
+       when kind != :attribute do
     if member == relationship_key(op.from, kind),
       do: {type, relationship_key(op.to, kind)},
       else: {type, member}
   end
 
-  defp forward_op(%{op: :delete_relationship, entity: type, name: name}, type, kind, member) do
+  defp forward_op(%{op: :delete_relationship, entity: type, name: name}, type, kind, member)
+       when kind != :attribute do
     if member == relationship_key(name, kind), do: :gone, else: {type, member}
   end
 
@@ -1178,12 +1410,12 @@ defmodule Hologram.Mutation.Translation.Fill do
   # What the given relationship is called as itself, and as the field holding its reference.
   defp relationship_key(name, :relationship), do: name
 
-  defp relationship_key(name, :field), do: reference_key(name)
-
-  defp stands_in?(model, entity_type, :field, name), do: field?(model, entity_type, name)
+  defp relationship_key(name, :reference), do: reference_key(name)
 
   defp stands_in?(model, entity_type, :relationship, name),
     do: member(model, entity_type, :relationship, name) != nil
+
+  defp stands_in?(model, entity_type, _field, name), do: field?(model, entity_type, name)
 
   # A system field, an attribute or a to-one's reference field of the type in the given model.
   defp field?(model, entity_type, name) do

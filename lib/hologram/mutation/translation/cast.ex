@@ -19,6 +19,7 @@ defmodule Hologram.Mutation.Translation.Cast do
   # exactly, which PostgreSQL's float8 to int8 cast compares against.
   @int8_floor -9_223_372_036_854_775_808
   @int8_ceiling 9_223_372_036_854_775_808
+  @int8_max_digits 19
 
   @float8_max_magnitude Decimal.new("1.7976931348623157e308")
   @float8_min_magnitude Decimal.new("4.9406564584124654e-324")
@@ -26,7 +27,11 @@ defmodule Hologram.Mutation.Translation.Cast do
   # The pre-flight check's rules for a text read as a number (see `DDL.cast_check_statement/4`).
   @float8_text_length_limit 2000
   @float_regex ~r/\A\s*([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?\s*\z/
-  @integer_regex ~r/\A\s*([+-]?[0-9]+)\s*\z/
+
+  # The digits after the leading zeros don't start with one, or the regex would try every way to split a
+  # long run of zeros between the two.
+  @integer_regex ~r/\A\s*([+-]?)0*(0|[1-9][0-9]*)\s*\z/
+
   @long_exponent_regex ~r/[eE][+-]?[0-9]{4,}\s*\z/
 
   # The exponents float8's text is spelled without one between, as printf's %g does.
@@ -160,10 +165,14 @@ defmodule Hologram.Mutation.Translation.Cast do
        else: {:ok, number.sign * :erlang.binary_to_float("#{number.coef}.0e#{number.exp}")}
   end
 
+  # A text of any length can be a number behind its leading zeros, so they're left out, and more
+  # digits than int8 has aren't parsed, as an Elixir integer has a limit of its own, past which the
+  # parse raises.
   defp text_to_integer(text) do
-    with [spelled] <- Regex.run(@integer_regex, text, capture: :all_but_first),
+    with [sign, digits] <- Regex.run(@integer_regex, text, capture: :all_but_first),
+         true <- byte_size(digits) <= @int8_max_digits,
          {integer, ""} when integer >= @int8_floor and integer < @int8_ceiling <-
-           Integer.parse(spelled) do
+           Integer.parse(sign <> digits) do
       {:ok, Codec.encode_wire(integer, :integer)}
     else
       _not_an_int8 -> :error

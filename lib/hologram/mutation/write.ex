@@ -9,6 +9,10 @@ defmodule Hologram.Mutation.Write do
   # also says whether it came from the same call as the write before it: one update/1 sends its
   # values and each of its edges as writes of their own.
   #
+  # The create of a row made for an older build's update says which reference of which row it was made
+  # for, and the fields the batch sent, each with its stamp. The applier sets it from the rewriting,
+  # never from the wire.
+  #
   # Every field is already checked against THIS build's model by the time one of these exists, so
   # what reads it does not check again.
 
@@ -22,6 +26,7 @@ defmodule Hologram.Mutation.Write do
             deltas: %{},
             entity_type: nil,
             id: nil,
+            made_for: nil,
             op: nil,
             relationship: nil,
             same_call: false,
@@ -34,6 +39,9 @@ defmodule Hologram.Mutation.Write do
           deltas: %{atom => integer},
           entity_type: module | nil,
           id: String.t() | nil,
+          made_for:
+            %{entity_type: module, field: atom, id: String.t(), sent: %{atom => pos_integer}}
+            | nil,
           op:
             :create | :update | :delete | :cancel | :add_relationship | :delete_relationship | nil,
           relationship: atom | nil,

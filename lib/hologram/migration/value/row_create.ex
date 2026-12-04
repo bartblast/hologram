@@ -75,27 +75,31 @@ defmodule Hologram.Migration.Value.RowCreate do
   @doc """
   Makes the rows of the given `create_rows` op and points their source rows at them. A source row
   already pointing at one is left alone, and so is one whose every given value is nil when the op
-  skips those. Returns how many rows it made, keeping each with its source row until
-  drop_created!/0 and for log!/3, for the current transaction at most. With none to make it keeps
-  nothing, so an empty database needs no temporary table. The caller holds the locks that keep other
-  sessions from changing the source table, the target and what the op reads, until the transaction
-  ends.
+  skips those, though the link of a to-one the op adds gets the newest time of the values there.
+  Returns how many rows it made, keeping each with its source row until drop_created!/0 and for
+  log!/3, for the current transaction at most. With none to make it keeps nothing, so an empty
+  database needs no temporary table. The caller holds the locks that keep other sessions from
+  changing the source table, the target and what the op reads, until the transaction ends.
 
-  A `:before_write` function is called once the rows to make are known, before their keys are
-  checked and anything is written, with a query giving the ids of their source rows, and with a query
-  giving the rows and the parameters it binds.
+  A `:before_link` function is called before source rows are written, with a query giving their ids and
+  the parameters it binds: once for the rows no row is made for whose link gets a time, and once for the
+  ones pointed at the rows made. A `:before_insert` function is called once the rows to make are known,
+  before their keys are checked and they're written, with a query giving them and the parameters it
+  binds.
 
-  Raises before writing anything on a required field or to-one left nil, a value its unique index
+  Raises before making any row on a required field or to-one left nil, a value its unique index
   can't carry, an id no row of its target holds and a key that would repeat.
   """
   @spec run!(%{atom => any}, keyword) :: non_neg_integer
   def run!(op, opts \\ []) do
+    store_skipped_times!(op, opts[:before_link])
+
     if qualifying?(op) do
       keep_source_ids!(op)
 
       nil
       |> put_ids!(0)
-      |> make_rows!(op, opts[:before_write])
+      |> make_rows!(op, opts)
     else
       0
     end
@@ -229,8 +233,14 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # Points the source rows at the rows made, with parameters from $2 on. A source row keeps its
   # updated_at, as under any fill. One whose link the file drops or widens ends up unchanged, so
-  # nothing else of it is written. The reference's revision in a source row can be above the stamp
-  # already, from a node whose clock ran ahead. GREATEST keeps it from going down.
+  # nothing else of it is written.
+  #
+  # The link of a to-one the op adds gets no revision of its own, so it has the source row's created_at,
+  # since no client could have changed it yet. With the migration's, an older change of a moved value would
+  # lose to the link leading to it. Where no row is made it can have one, see store_skipped_times!/2. One
+  # that was there before gets the migration's, or a late change of it would leave the row made with nothing
+  # pointing at it. Its revision can be above the stamp already, from a node whose clock ran ahead. GREATEST
+  # keeps that from going down.
   defp link_statement(%{link_kept: false} = op, _stamp, _written_at) do
     {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id" | <>
@@ -239,16 +249,22 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   defp link_statement(op, stamp, written_at) do
-    revision = Revisions.stored_sql("$3::text", ~s("$t".))
+    {revision, params} =
+      if op.link_added do
+        {"", []}
+      else
+        stored = Revisions.stored_sql("$3::text", ~s("$t".))
+
+        {~s|, "$revisions" = "$t"."$revisions" \|\| jsonb_build_object($3::text, | <>
+           ~s|GREATEST($4::int8, #{stored} + 1))|, [op.column, stamp]}
+      end
 
     {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id", "server_updated_at" = $2, | <>
-       ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}, | <>
-       ~s|"$revisions" = "$t"."$revisions" \|\| jsonb_build_object($3::text, | <>
-       ~s|GREATEST($4::int8, #{revision} + 1)) | <>
+       ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}#{revision} | <>
        ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id" | <>
        ~s|RETURNING "$c"."source_id", "$c"."id", "$t"."server_updated_seq" AS "link_seq"|,
-     [written_at, op.column, stamp]}
+     [written_at | params]}
   end
 
   defp log_effect([_source_id, owner_id, target_id], %{op: :add_relationship} = read) do
@@ -309,11 +325,12 @@ defmodule Hologram.Migration.Value.RowCreate do
     table != nil
   end
 
-  defp make_rows!(count, op, before_write) do
+  defp make_rows!(count, op, opts) do
     rows = created_rows(op)
 
     check_values!(op)
-    if before_write, do: before_write.(~s|SELECT "source_id" FROM #{@created}|, rows)
+    if opts[:before_link], do: opts[:before_link].({~s|SELECT "source_id" FROM #{@created}|, []})
+    if opts[:before_insert], do: opts[:before_insert].(rows)
     Preflight.check_created_keys!(op, rows)
     write!(op)
 
@@ -407,13 +424,11 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # The source rows a row is made for, as a FROM clause with its condition. A created to-one is nil
   # in all of them when the op adds it, so the condition covers both kinds of op.
-  defp qualifying(op) do
-    unset = ~s|"$r0".#{Mapper.quote_identifier(op.column)} IS NULL|
-    {values, joins, params} = op.given_sql || {[], "", []}
-    all_nil = Enum.map_join(values, " AND ", fn {_column, sql} -> "#{sql} IS NULL" end)
-    not_skipped = if values == [], do: "", else: " AND NOT (#{all_nil})"
+  defp qualifying(%{given_sql: {[_value | _values], _joins, _params}} = op),
+    do: unlinked(op, "NOT ")
 
-    {~s|FROM #{qualified(op.table)} AS "$r0" #{joins} WHERE #{unset}#{not_skipped}|, params}
+  defp qualifying(op) do
+    {~s|FROM #{qualified(op.table)} AS "$r0" WHERE #{unset(op)}|, []}
   end
 
   # sobelow_skip ["SQL.Query"]
@@ -462,9 +477,46 @@ defmodule Hologram.Migration.Value.RowCreate do
     )
   end
 
+  # A value cleared before the migration makes no row, so its time would be gone with it, and an older
+  # write of the value would then make the row after all. The link keeps the time instead. A source row
+  # keeps its updated_at and its serials, as under any fill. One whose values no update set isn't written.
+  # sobelow_skip ["SQL.Query"]
+  defp store_skipped_times!(
+         %{link_kept: true, skipped_times: [_time | _times] = times} = op,
+         before_link
+       ) do
+    {from_where, params} = unlinked(op, "")
+    timed = "#{SQL.filled_revision_sql(~s("$r0"), op.column, times)} IS NOT NULL"
+    source_ids = ~s|SELECT "$r0"."id" #{from_where} AND #{timed}|
+    revision = SQL.set_revision_sql(~s("$r0"), op.column, times)
+
+    if before_link, do: before_link.({source_ids, params})
+
+    Connection.query!(
+      ~s|UPDATE #{qualified(op.table)} AS "$r0" SET #{Mapper.quote_identifier(op.column)} = NULL| <>
+        ~s|#{revision} WHERE "$r0"."id" IN (#{source_ids})|,
+      params
+    )
+
+    :ok
+  end
+
+  defp store_skipped_times!(_op, _before_link), do: :ok
+
   defp table_entry(mapping, table) do
     Enum.find(mapping, fn {_entity_type, entry} -> entry.table == table end)
   end
+
+  # The source rows pointing at no row whose given values are all nil, or with "NOT " the others.
+  defp unlinked(op, negation) do
+    {values, joins, params} = op.given_sql
+    all_nil = Enum.map_join(values, " AND ", fn {_column, sql} -> "#{sql} IS NULL" end)
+
+    {~s|FROM #{qualified(op.table)} AS "$r0" #{joins} WHERE #{unset(op)} AND #{negation}(#{all_nil})|,
+     params}
+  end
+
+  defp unset(op), do: ~s|"$r0".#{Mapper.quote_identifier(op.column)} IS NULL|
 
   # What the write changes on a source row, as an update's entry holds it, without the updated_at
   # the row keeps.
@@ -512,7 +564,10 @@ defmodule Hologram.Migration.Value.RowCreate do
     written_at = DateTime.from_unix!(stamp, :microsecond)
 
     {insert, params} =
-      SQL.insert_statement(op.table, op.entry, op.sql, @created, written_at)
+      SQL.insert_statement(op.table, op.entry, op.sql, @created, %{
+        times: op.times,
+        written_at: written_at
+      })
 
     Connection.query!(insert, params)
 

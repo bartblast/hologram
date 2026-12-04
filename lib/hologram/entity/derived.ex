@@ -359,6 +359,25 @@ defmodule Hologram.Entity.Derived do
   end
 
   @doc """
+  Returns the fields the given derived field of the given entity type is computed from, each as
+  `{entity type, name}` once: what its definition, as the build resolved it, compares, sorts by or
+  passes on, and what the relationships and inverses it follows are read from - the reference field of
+  a to-one, and a to-many by its own name. Every derived field it reads or includes is read through its
+  own definition. They are attributes, reference fields and to-manys, of the row and of the rows its
+  definition leads to.
+
+  What its queries include counts, as what the derived fields it includes do in turn. The includes of
+  one it only reads don't: its rows come without them. The same goes for the given field itself with
+  `:read` as the kind, for one that a filter, a sort key or a path reads.
+  """
+  @spec stored_reads(module, atom, :included | :read) :: list({module, atom})
+  def stored_reads(entity_type, name, kind \\ :included) do
+    [{kind, {entity_type, name}}]
+    |> stored_reads_of([])
+    |> Enum.uniq()
+  end
+
+  @doc """
   Returns whether the given relationship names, read from a row of the given entity type, run
   through a derived field holding rows.
   """
@@ -496,6 +515,25 @@ defmodule Hologram.Entity.Derived do
     end
   end
 
+  # What the definition of the given derived field names, each as `{:stored, field}`, or as a derived
+  # field of its own: `{:read, field}`, or `{:included, field}` when its rows or value are included.
+  defp direct_reads({kind, {entity_type, name}}) do
+    definition = definition(entity_type, name)
+    {references, chains} = definition_reads(definition, [])
+    paths = Enum.map(references, fn {names, name} -> List.insert_at(names, -1, name) end)
+
+    include_reads =
+      if kind == :included do
+        definition
+        |> definition_queries()
+        |> Enum.flat_map(&include_reads/1)
+      else
+        []
+      end
+
+    Enum.flat_map(paths ++ chains, &path_reads(entity_type, &1)) ++ include_reads
+  end
+
   defp expanded_references(entity_type, references, visited) do
     Enum.flat_map(references, fn {relationship_names, name} = reference ->
       read_type = Entity.path_target(entity_type, relationship_names)
@@ -555,6 +593,22 @@ defmodule Hologram.Entity.Derived do
     |> Enum.concat(reference_names)
   end
 
+  # What the includes of a query read (see `direct_reads/1`), with what orders the included rows.
+  defp include_reads(term) do
+    Enum.flat_map(term.include, fn {name, sub_term} ->
+      if declared?(term.entity, name),
+        do: [{:included, {term.entity, name}} | included_reads(sub_term)],
+        else: path_reads(term.entity, [name]) ++ included_reads(sub_term)
+    end)
+  end
+
+  defp included_reads(nil), do: []
+
+  defp included_reads(term) do
+    Enum.flat_map(term.sort, fn {name, _direction} -> path_reads(term.entity, [name]) end) ++
+      include_reads(term)
+  end
+
   defp joined_reads(reads) do
     Enum.reduce(reads, {[], []}, fn {references, chains}, {acc_references, acc_chains} ->
       {acc_references ++ references, acc_chains ++ chains}
@@ -591,6 +645,32 @@ defmodule Hologram.Entity.Derived do
         nil -> raise_unknown_field!(entity_type, hop, path, "a relationship")
       end
     end)
+  end
+
+  # What following the given path from a row of the given type reads (see `direct_reads/1`). A to-one
+  # is read from its reference field, a to-many by its own name, and an inverse as what it reverses.
+  defp path_reads(_entity_type, []), do: []
+
+  defp path_reads(entity_type, [name | later_names]) do
+    inverse = Entity.inverse_relationship(entity_type, name)
+
+    cond do
+      declared?(entity_type, name) ->
+        # One holding a value ends the path, so it leads to no type.
+        target_type = if later_names != [], do: related_type(entity_type, name)
+        [{:read, {entity_type, name}} | path_reads(target_type, later_names)]
+
+      inverse ->
+        relationship_reads(inverse.target, inverse.forward) ++
+          path_reads(inverse.target, later_names)
+
+      List.keymember?(entity_type.__relationships__(), name, 0) ->
+        target_type = related_type(entity_type, name)
+        relationship_reads(entity_type, name) ++ path_reads(target_type, later_names)
+
+      true ->
+        [{:stored, {entity_type, name}}]
+    end
   end
 
   defp prefixed_reference({relationship_names, name}, prefix),
@@ -669,6 +749,13 @@ defmodule Hologram.Entity.Derived do
     end
   end
 
+  defp relationship_reads(entity_type, name) do
+    case List.keyfind(entity_type.__relationships__(), name, 0) do
+      {_name, [_target], _opts} -> [{:stored, {entity_type, name}}]
+      _to_one -> [{:stored, {entity_type, String.to_existing_atom("#{name}_id")}}]
+    end
+  end
+
   defp set_reading(entity_type, name, visited) do
     field = {entity_type, name}
 
@@ -737,6 +824,23 @@ defmodule Hologram.Entity.Derived do
   defp spelled_reading(reading, [name]), do: "reads #{inspect(name)}, which #{reading}"
 
   defp spelled_reading(reading, path), do: "reads #{Stage.inspect_name(path)}, which #{reading}"
+
+  # The stored fields the given derived fields read, and those the derived fields named on the way do,
+  # each walked once.
+  defp stored_reads_of([], _walked), do: []
+
+  defp stored_reads_of(derived_reads, walked) do
+    {stored, found} =
+      derived_reads
+      |> Enum.flat_map(&direct_reads/1)
+      |> Enum.uniq()
+      |> Enum.split_with(&match?({:stored, _field}, &1))
+
+    next_walked = derived_reads ++ walked
+
+    Enum.map(stored, fn {:stored, field} -> field end) ++
+      stored_reads_of(found -- next_walked, next_walked)
+  end
 
   defp table_key(entity_type, name), do: {__MODULE__, entity_type, name}
 

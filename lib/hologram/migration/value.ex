@@ -3,7 +3,8 @@ defmodule Hologram.Migration.Value do
 
   # What a `backfill:` computes from each row, as data the migration's op carries. A constant
   # stays the plain value it was written as, so a struct here always means a computed backfill:
-  # an attribute's value is never a struct.
+  # an attribute's value is never a struct. An `old_clients_get:` is written in the same language
+  # and carried the same way, but fills nothing, so only its own accessor returns it.
   #
   # Lowering runs at expansion and judges the spelling only. What a name reads depends on the
   # model at the op's point in the file's history, which isn't known here. The term reuses the
@@ -40,6 +41,9 @@ defmodule Hologram.Migration.Value do
 
   @type t :: %__MODULE__{args: list(atom), term: expression | create}
 
+  # The op options holding a value in the language.
+  @type option :: :backfill | :old_clients_get
+
   # How a fn body reads, before the module's own functions are known.
   @type fn_reading :: %{
           arg_asts: list(Macro.t()),
@@ -49,6 +53,7 @@ defmodule Hologram.Migration.Value do
           env: Macro.Env.t(),
           imported: list({atom, non_neg_integer}),
           kind: :elixir | :marked | :query | {:word, {atom, non_neg_integer}},
+          option: option,
           query: {:ok, Macro.t()} | {:error, Exception.t()} | :none,
           run_calls: list({atom, non_neg_integer})
         }
@@ -61,7 +66,12 @@ defmodule Hologram.Migration.Value do
   # other unquotes.
   @type splicing :: boolean | :unknown
 
-  @typep scope :: %{args: list(atom), env: Macro.Env.t(), in_fn: boolean}
+  @typep scope :: %{
+           args: list(atom),
+           env: Macro.Env.t(),
+           in_fn: boolean,
+           option: option
+         }
 
   @type fill :: %{
           optional(:create) => created_rows,
@@ -106,6 +116,12 @@ defmodule Hologram.Migration.Value do
   # The ops a backfill rides, in their options or changes.
   @backfill_ops [:add_attribute, :add_relationship, :modify_attribute, :modify_relationship]
 
+  # The deletes, whose only option is what old clients get.
+  @delete_ops [:delete_attribute, :delete_entity, :delete_relationship]
+
+  # The ops an old_clients_get rides, in their options or changes.
+  @old_clients_get_ops [:add_enum_value, :modify_attribute, :modify_relationship | @delete_ops]
+
   # The query stages a query from an entity type is built with.
   @stages [:filter, :include, :one, :paginate, :skip, :sort, :take]
 
@@ -134,6 +150,18 @@ defmodule Hologram.Migration.Value do
   end
 
   @doc """
+  Returns what the given op says old clients get, in its options or changes, or :error when it says
+  nothing. nil and [] are values here: old clients get nothing, or none.
+  """
+  @spec fetch_old_clients_get(%{atom => any}) :: {:ok, any} | :error
+  def fetch_old_clients_get(op) do
+    case op_old_clients_gets(op) do
+      [value | _rest] -> {:ok, value}
+      [] -> :error
+    end
+  end
+
+  @doc """
   Returns what the given op fills, as `fills/2` does and with the model right before the op, but a
   create backfill too, with the rows it makes under :create. Returns nil for an op carrying no
   backfill.
@@ -147,17 +175,18 @@ defmodule Hologram.Migration.Value do
   end
 
   @doc """
-  Returns the kind of the member the given op fills, and the member as the given model, the one
-  after the op, holds it.
+  Returns the kind of the member the given op names, and the member as the given model holds it: the
+  one after the op for the member a backfill fills, the one before it for the member old clients
+  know.
   """
   @spec fill_member(%{atom => any}, %{atom => any}) :: {:attribute | :relationship, tuple}
-  def fill_member(%{entity: entity, name: name, op: op}, next_model) do
+  def fill_member(%{entity: entity, name: name, op: op}, model) do
     {kind, list_key} =
-      if op in [:add_attribute, :modify_attribute],
+      if op in [:add_attribute, :delete_attribute, :modify_attribute],
         do: {:attribute, :attributes},
         else: {:relationship, :relationships}
 
-    {kind, List.keyfind(next_model.entities[entity][list_key], name, 0)}
+    {kind, List.keyfind(model.entities[entity][list_key], name, 0)}
   end
 
   @doc """
@@ -211,11 +240,8 @@ defmodule Hologram.Migration.Value do
   computed, a computed one resolved against the model right before its op. An entry fills only the
   rows holding nil when its op turns a member required.
 
-  A create backfill is left out, which translating old queued writes rests on: it makes rows of
-  another type, and running a backfill on a single row can't make any. A file moving attributes
-  with one reads here as deleting them, so what an old write holds for them is reported, not
-  carried over. A backfill reading through a link a create backfill makes stays, and finds no row
-  there for an old write. `fill/2` reads a create backfill for the renderer.
+  A create backfill is left out: it makes rows of another type, and running a backfill on a single row
+  can't make any. The renderer and the translation of old queued writes read one with `fill/2`.
 
   This is the one reading of a file's backfills, for anything running them on a single row.
   """
@@ -372,31 +398,37 @@ defmodule Hologram.Migration.Value do
   def regroup_pipe(node, _env), do: node
 
   @doc """
-  Lowers the given `backfill:` value of a migration op to the AST the op carries.
+  Lowers the given value of a migration op's given option to the AST the op carries.
 
   A literal stays as written, and a pinned expression becomes that expression: both are constants.
   Anything else is an expression in the backfill words, lowered to the AST of a `%Value{}`, written
   out as a map so that the migration doesn't use this module at compile time. Each pinned value in
   it stays the caller's code, evaluated where the op's other arguments are. A `fn` is read by
-  `read_fn/2` instead.
+  `read_fn/3` instead.
 
   The whole value can also be `create(k: v, ...)`, which makes a row of a to-one's target from
   each row: each key an attribute of the target or a to-one, as `owner` or `owner_id`, each value an
   expression in the words. `create` is no word, so it's read only there, never nested in a word or
   in another `create`. Which key takes an entity and which an id is for the resolver, which has the
-  model.
+  model. An `old_clients_get:` takes no `create`, and takes `[]`, which stays as written.
 
   Raises Hologram.CompileError, located at the offending node, on a capture, a call that is no
   word, a word given the wrong arguments, a `create` that isn't the whole value or isn't given a
   keyword list naming each key once, and a value of the surrounding code left unpinned.
   """
-  @spec lower(Macro.t(), Macro.Env.t()) :: Macro.t()
-  def lower({:^, _meta, [expr]}, _env), do: expr
+  @spec lower(Macro.t(), Macro.Env.t(), option) :: Macro.t()
+  def lower(ast, env, option \\ :backfill)
 
-  def lower({:&, _meta, _args} = ast, env), do: refuse_capture(ast, bare_scope(env))
+  def lower({:^, _meta, [expr]}, _env, _option), do: expr
 
-  def lower(ast, env) do
-    scope = bare_scope(env)
+  def lower({:&, _meta, _args} = ast, env, option) do
+    refuse_capture(ast, bare_scope(env, option))
+  end
+
+  def lower([], _env, :old_clients_get), do: []
+
+  def lower(ast, env, option) do
+    scope = bare_scope(env, option)
 
     cond do
       constant?(ast) -> ast
@@ -406,16 +438,16 @@ defmodule Hologram.Migration.Value do
   end
 
   @doc """
-  Reads the given `fn` of a `backfill:`. Whether its body is a query or Elixir can depend on a
-  function the module defines below the op, so a refusal of the query reading is kept for
-  `choose_fn!/2`, which runs once the module's functions are known.
+  Reads the given `fn` of a migration op's given option. Whether its body is a query or Elixir
+  can depend on a function the module defines below the op, so a refusal of the query reading is
+  kept for `choose_fn!/2`, which runs once the module's functions are known.
 
   Raises Hologram.CompileError on arguments that aren't distinct bare names, on several clauses,
   and on a body that's only a constant.
   """
-  @spec read_fn(Macro.t(), Macro.Env.t()) :: fn_reading
-  def read_fn({:fn, _meta, clauses} = ast, env) do
-    scope = %{args: [], env: env, in_fn: true}
+  @spec read_fn(Macro.t(), Macro.Env.t(), option) :: fn_reading
+  def read_fn({:fn, _meta, clauses} = ast, env, option \\ :backfill) do
+    scope = %{args: [], env: env, in_fn: true, option: option}
     {arg_asts, args, body} = fn_parts(clauses, ast, scope)
     fn_scope = %{scope | args: args}
     kind = fn_kind(body, fn_scope)
@@ -429,6 +461,7 @@ defmodule Hologram.Migration.Value do
       env: env,
       imported: Enum.filter(calls, &(elixir_imports(env, &1) != [])),
       kind: kind,
+      option: option,
       query: read_query(body, kind, fn_scope),
       # A call in quoted code is data, so only these count as a query(...) or a query word. The
       # calls above keep the quoted ones for the import check, since a quote records the imports
@@ -471,8 +504,8 @@ defmodule Hologram.Migration.Value do
   def choose_fn!(reading, %{module: module} = env) do
     if {:query, 1} in reading.run_calls and Module.defines?(module, {:query, 1}) do
       Expression.compile_error!(
-        "query(...) marks a backfill body as a query, so this module can't define query/1 " <>
-          "beside it - rename the function",
+        "query(...) marks #{subject(reading.option)} body as a query, " <>
+          "so this module can't define query/1 beside it - rename the function",
         reading.body,
         reading.env
       )
@@ -496,13 +529,57 @@ defmodule Hologram.Migration.Value do
   defdelegate resolve!(value, model, entity_type, target), to: Resolver
 
   @doc """
-  Validates that every computed backfill of the given evaluated ops holds a term lowering can
-  produce. Op options may come from a call, so a migration could build the struct by hand, and
+  Returns how a message names a value of the given option.
+  """
+  @spec subject(option) :: String.t()
+  def subject(:backfill), do: "a backfill"
+
+  def subject(:old_clients_get), do: "an old_clients_get"
+
+  @doc """
+  Validates the options of a delete op of the given kind, written in place or evaluated: it takes
+  `old_clients_get:` only, so a delete carries options only when it says what old clients get.
+
+  Raises Hologram.CompileError, located at the given line of the given file, on any other options.
+  """
+  @spec validate_delete_options!(atom, any, String.t(), pos_integer) :: :ok
+  def validate_delete_options!(_kind, [{:old_clients_get, _value}], _file, _line), do: :ok
+
+  def validate_delete_options!(kind, _options, file, line) do
+    raise Hologram.CompileError,
+      message: "#{kind} takes one option, old_clients_get:",
+      file: file,
+      line: line
+  end
+
+  @doc """
+  Validates that an op of the given kind can say what old clients get.
+
+  Raises Hologram.CompileError, located at the given line of the given file, when it can't.
+  """
+  @spec validate_old_clients_get_op!(atom, String.t(), pos_integer) :: :ok
+  def validate_old_clients_get_op!(kind, _file, _line) when kind in @old_clients_get_ops, do: :ok
+
+  def validate_old_clients_get_op!(kind, file, line) do
+    raise Hologram.CompileError,
+      message:
+        "#{kind} takes no old_clients_get: - it goes on delete_attribute, delete_relationship, " <>
+          "delete_entity, modify_attribute, modify_relationship and add_enum_value",
+      file: file,
+      line: line
+  end
+
+  @doc """
+  Validates that every computed value of the given evaluated ops, one file's, holds a term lowering
+  can produce. Op options may come from a call, so a migration could build the struct by hand, and
   what a term runs must never be anything the call check hasn't seen, so a function it runs has to
   be one of the backfill functions the given migration module generated, each given as its module,
-  name and arguments.
+  name and arguments. The functions of `old_clients_get:` fns are among them.
 
-  Raises Hologram.CompileError, located at the op in the given file, on any other term.
+  Validates as well that `old_clients_get:` is only on the ops that take it, and not on a type the
+  file itself creates, which no old client has.
+
+  Raises Hologram.CompileError, located at the op in the given file, otherwise.
   """
   @spec validate_ops!(
           list(%{atom => any}),
@@ -511,15 +588,15 @@ defmodule Hologram.Migration.Value do
           list({module, atom, list(atom)})
         ) :: :ok
   def validate_ops!(ops, file, module \\ nil, backfill_functions \\ []) do
+    _created = Enum.reduce(ops, MapSet.new(), &validate_old_clients_get!(&1, &2, file))
+
     for op <- ops,
-        %{__struct__: __MODULE__} = value <- op_backfills(op),
-        not (valid_top_term?(Map.get(value, :term), module, backfill_functions) and
-               valid_args?(Map.get(value, :args, [])) and
-               function_args_match?(Map.get(value, :term), Map.get(value, :args, []))) do
+        {option, %{__struct__: __MODULE__} = value} <- op_values(op),
+        not valid_value?(value, option, module, backfill_functions) do
       raise Hologram.CompileError,
         message:
-          "a backfill holds a computed value that wasn't written as a backfill expression - " <>
-            "write the expression in the op",
+          "#{subject(option)} holds a computed value that wasn't written as " <>
+            "#{subject(option)} expression - write the expression in the op",
         file: file,
         line: op.line
     end
@@ -548,7 +625,7 @@ defmodule Hologram.Migration.Value do
     )
   end
 
-  defp bare_scope(env), do: %{args: [], env: env, in_fn: false}
+  defp bare_scope(env, option), do: %{args: [], env: env, in_fn: false, option: option}
 
   defp build_fill(backfill, op, model, next_model) do
     {kind, member} = fill_member(op, next_model)
@@ -617,6 +694,8 @@ defmodule Hologram.Migration.Value do
   defp constant?({:__aliases__, _meta, [head | _rest]}), do: is_atom(head)
 
   defp constant?(ast), do: is_atom(ast) or is_number(ast) or is_binary(ast)
+
+  defp create(ast, %{option: :old_clients_get} = scope), do: refuse_create(ast, scope)
 
   defp create(ast, scope) do
     {:create, _meta, args} = call = unpipe(ast, scope)
@@ -727,6 +806,11 @@ defmodule Hologram.Migration.Value do
     {:concat, operands(ast, scope)}
   end
 
+  defp expression({:create, _meta, args} = ast, %{option: :old_clients_get} = scope)
+       when is_list(args) do
+    refuse_create(ast, scope)
+  end
+
   defp expression({:create, _meta, args} = ast, %{in_fn: true} = scope) when is_list(args) do
     refuse_create_in_fn(ast, scope)
   end
@@ -746,8 +830,8 @@ defmodule Hologram.Migration.Value do
 
   defp expression({:split, _meta, [_text, _separator]} = ast, scope) do
     compile_error!(
-      "a backfill can't store a list, got: #{Macro.to_string(ast)} - pick one part with at, " <>
-        "like #{Macro.to_string(ast)} |> at(0)",
+      "#{subject(scope.option)} can't store a list, got: #{Macro.to_string(ast)} - " <>
+        "pick one part with at, like #{Macro.to_string(ast)} |> at(0)",
       ast,
       scope
     )
@@ -771,7 +855,8 @@ defmodule Hologram.Migration.Value do
   defp expression({stage, _meta, args} = ast, %{in_fn: true} = scope)
        when stage in @stages and is_list(args) do
     compile_error!(
-      "a query in a backfill ends in count or most_common, got: #{Macro.to_string(ast)}",
+      "a query in #{subject(scope.option)} ends in count or most_common, " <>
+        "got: #{Macro.to_string(ast)}",
       ast,
       scope
     )
@@ -779,6 +864,15 @@ defmodule Hologram.Migration.Value do
 
   defp expression({stage, _meta, args} = ast, scope) when stage in @stages and is_list(args) do
     refuse_type_source(ast, scope)
+  end
+
+  defp expression(nil, %{option: :old_clients_get} = scope) do
+    compile_error!(
+      "an old_clients_get expression can't hold nil - for old clients to see a member that was " <>
+        "optional as empty, nil is the whole value: old_clients_get: nil",
+      nil,
+      scope
+    )
   end
 
   defp expression(nil, scope) do
@@ -806,7 +900,8 @@ defmodule Hologram.Migration.Value do
 
   defp fn_arg(ast, _names, scope) do
     compile_error!(
-      "a backfill fn takes bare field names as its arguments, got: #{Macro.to_string(ast)}",
+      "#{subject(scope.option)} fn takes bare field names as its arguments, " <>
+        "got: #{Macro.to_string(ast)}",
       ast,
       scope
     )
@@ -820,7 +915,11 @@ defmodule Hologram.Migration.Value do
         names
 
       [repeated | _rest] ->
-        compile_error!("a backfill fn names #{repeated} twice", List.first(args), scope)
+        compile_error!(
+          "#{subject(scope.option)} fn names #{repeated} twice",
+          List.first(args),
+          scope
+        )
     end
   end
 
@@ -845,7 +944,7 @@ defmodule Hologram.Migration.Value do
 
   defp fn_parts(_clauses, ast, scope) do
     compile_error!(
-      "a backfill fn has one clause, got: #{Macro.to_string(ast)}",
+      "#{subject(scope.option)} fn has one clause, got: #{Macro.to_string(ast)}",
       ast,
       scope
     )
@@ -1037,14 +1136,29 @@ defmodule Hologram.Migration.Value do
 
   defp only_constant?(ast), do: constant?(ast)
 
-  defp op_backfills(%{op: kind} = op) when kind in @backfill_ops do
+  defp op_backfills(%{op: kind} = op) when kind in @backfill_ops, do: op_values(op, :backfill)
+
+  defp op_backfills(_op), do: []
+
+  defp op_old_clients_gets(%{op: kind} = op) when kind in @old_clients_get_ops do
+    op_values(op, :old_clients_get)
+  end
+
+  defp op_old_clients_gets(_op), do: []
+
+  defp op_values(op) do
+    backfills = for value <- op_backfills(op), do: {:backfill, value}
+    old_clients_gets = for value <- op_old_clients_gets(op), do: {:old_clients_get, value}
+
+    backfills ++ old_clients_gets
+  end
+
+  defp op_values(op, option) do
     op
     |> Map.take([:changes, :opts])
     |> Map.values()
-    |> Enum.flat_map(&option_backfills/1)
+    |> Enum.flat_map(&option_values(&1, option))
   end
-
-  defp op_backfills(_op), do: []
 
   defp operands({:<>, _meta, [left, right]}, scope) do
     operands(left, scope) ++ operands(right, scope)
@@ -1056,19 +1170,24 @@ defmodule Hologram.Migration.Value do
 
   defp operator_call?(nil), do: false
 
-  # Every value under :backfill in the given options, however they were built: the model takes
-  # some ops' options unchecked, so they may be a map or repeat the key.
-  defp option_backfills(%{backfill: value}), do: [value]
-
-  defp option_backfills(options) when is_list(options) do
-    if List.improper?(options) do
-      []
-    else
-      for {:backfill, value} <- options, do: value
+  # Every value under the given option in the given options, however they were built: the model
+  # takes some ops' options unchecked, so they may be a map or repeat the key.
+  defp option_values(options, option) when is_map(options) do
+    case options do
+      %{^option => value} -> [value]
+      _options -> []
     end
   end
 
-  defp option_backfills(_options), do: []
+  defp option_values(options, option) when is_list(options) do
+    if List.improper?(options) do
+      []
+    else
+      for {^option, value} <- options, do: value
+    end
+  end
+
+  defp option_values(_options, _option), do: []
 
   # The function leaves a quote's args as written, so it splices nothing in them, except in
   # separate options. Elixir looks for unquotes to splice everywhere but there, so it splices
@@ -1310,7 +1429,7 @@ defmodule Hologram.Migration.Value do
     case {unpipe(source, scope), condition} do
       {{:__aliases__, _alias_meta, [head | _rest]} = type, _condition} when not is_atom(head) ->
         compile_error!(
-          "a backfill fn names the type it queries by its module, got: " <>
+          "#{subject(scope.option)} fn names the type it queries by its module, got: " <>
             "#{Macro.to_string(type)} - write the module out",
           type,
           scope
@@ -1359,7 +1478,7 @@ defmodule Hologram.Migration.Value do
   defp refuse({:<<>>, _meta, parts} = ast, scope) do
     if interpolated?(parts) do
       compile_error!(
-        "a backfill joins strings with <>, got: #{Macro.to_string(ast)} - " <>
+        "#{subject(scope.option)} joins strings with <>, got: #{Macro.to_string(ast)} - " <>
           ~s(write it like "Trip to " <> destination),
         ast,
         scope
@@ -1375,7 +1494,7 @@ defmodule Hologram.Migration.Value do
       refuse_unpinned(ast, scope)
     else
       compile_error!(
-        "#{name}/#{length(args)} is no backfill word - the words are <>, split, at, coalesce, " <>
+        "#{name}/#{length(args)} is no #{scope.option} word - the words are <>, split, at, coalesce, " <>
           "count and most_common, and a value from the surrounding code is pinned with ^",
         ast,
         scope
@@ -1388,8 +1507,8 @@ defmodule Hologram.Migration.Value do
   @spec refuse_capture(Macro.t(), scope) :: no_return
   defp refuse_capture(ast, scope) do
     compile_error!(
-      "a backfill takes no capture, got: #{Macro.to_string(ast)} - a capture hides the fields " <>
-        "it reads, so write a fn naming them",
+      "#{subject(scope.option)} takes no capture, got: #{Macro.to_string(ast)} - " <>
+        "a capture hides the fields it reads, so write a fn naming them",
       ast,
       scope
     )
@@ -1398,14 +1517,28 @@ defmodule Hologram.Migration.Value do
   @spec refuse_constant_fn(Macro.t(), scope) :: no_return
   defp refuse_constant_fn(ast, scope) do
     compile_error!(
-      "a backfill fn reads the row, got: #{Macro.to_string(ast)} - for one value for every " <>
-        "row, write it without the fn, like backfill: ^@default",
+      "#{subject(scope.option)} fn reads the row, got: #{Macro.to_string(ast)} - " <>
+        "for one value for every row, write it without the fn, like #{scope.option}: ^@default",
+      ast,
+      scope
+    )
+  end
+
+  @spec refuse_create(Macro.t(), scope) :: no_return
+  defp refuse_create(ast, scope) do
+    compile_error!(
+      "old_clients_get takes no create, got: #{Macro.to_string(ast)} - old clients get a value " <>
+        "read from the row, and create makes rows",
       ast,
       scope
     )
   end
 
   @spec refuse_create_in_fn(Macro.t(), scope) :: no_return
+  defp refuse_create_in_fn(ast, %{option: :old_clients_get} = scope) do
+    refuse_create(ast, scope)
+  end
+
   defp refuse_create_in_fn(ast, scope) do
     compile_error!(
       "create is written bare as the whole backfill, never in a fn, got: " <>
@@ -1419,7 +1552,7 @@ defmodule Hologram.Migration.Value do
   @spec refuse_fn(Macro.t(), scope) :: no_return
   defp refuse_fn(ast, scope) do
     compile_error!(
-      "a fn goes at the top of backfill:, got one inside the expression: " <>
+      "a fn goes at the top of #{scope.option}:, got one inside the expression: " <>
         Macro.to_string(ast),
       ast,
       scope
@@ -1429,7 +1562,8 @@ defmodule Hologram.Migration.Value do
   @spec refuse_pipe(Macro.t(), Macro.t(), scope) :: no_return
   defp refuse_pipe(right, ast, scope) do
     compile_error!(
-      "a backfill pipes into a word called with parentheses, got: #{Macro.to_string(right)}",
+      "#{subject(scope.option)} pipes into a word called with parentheses, " <>
+        "got: #{Macro.to_string(right)}",
       ast,
       scope
     )
@@ -1438,8 +1572,9 @@ defmodule Hologram.Migration.Value do
   @spec refuse_referencing(Macro.t(), scope) :: no_return
   defp refuse_referencing(ast, scope) do
     compile_error!(
-      "a backfill fn queries the rows pointing at this one, written Type |> filter(ref_id == " <>
-        "^id) with id among the fn's arguments, got: #{Macro.to_string(ast)}",
+      "#{subject(scope.option)} fn queries the rows pointing at this one, " <>
+        "written Type |> filter(ref_id == ^id) with id among the fn's arguments, " <>
+        "got: #{Macro.to_string(ast)}",
       ast,
       scope
     )
@@ -1465,7 +1600,7 @@ defmodule Hologram.Migration.Value do
   @spec refuse_type_source(Macro.t(), scope) :: no_return
   defp refuse_type_source(ast, scope) do
     compile_error!(
-      "a backfill without a fn reads the row's own relationships, got: " <>
+      "#{subject(scope.option)} without a fn reads the row's own relationships, got: " <>
         "#{Macro.to_string(ast)} - for the rows pointing at this one, write a fn naming its " <>
         "id, like fn id -> Stop |> filter(trip_id == ^id) |> count() end",
       ast,
@@ -1478,8 +1613,8 @@ defmodule Hologram.Migration.Value do
     spelled = Macro.to_string(ast)
 
     compile_error!(
-      "a backfill expression can't read #{spelled} - a value from the surrounding code is " <>
-        "pinned: ^#{spelled}",
+      "#{subject(scope.option)} expression can't read #{spelled} - " <>
+        "a value from the surrounding code is pinned: ^#{spelled}",
       ast,
       scope
     )
@@ -1611,7 +1746,7 @@ defmodule Hologram.Migration.Value do
   # An Elixir body gets the row's values as its arguments, so a query word or a pin in it has
   # nothing to read.
   defp settle_elixir!(reading, module) do
-    scope = %{args: reading.args, env: reading.env, in_fn: true}
+    scope = %{args: reading.args, env: reading.env, in_fn: true, option: reading.option}
 
     # create is no word, so a body made of it reads as Elixir, calling a create/1 the module may
     # define or import.
@@ -1630,7 +1765,7 @@ defmodule Hologram.Migration.Value do
 
     if pin_outside_pattern?(run_code(reading.body, reading.env, :may_run), reading.env) do
       compile_error!(
-        "an Elixir backfill fn gets the row's values as its arguments, so it pins nothing, " <>
+        "an Elixir #{scope.option} fn gets the row's values as its arguments, so it pins nothing, " <>
           "got: #{Macro.to_string(reading.body)} - read the argument by name, and a module " <>
           "attribute as @x",
         reading.body,
@@ -1664,6 +1799,27 @@ defmodule Hologram.Migration.Value do
         )
     end
   end
+
+  # The entity types the file has created by the end of the given op, under their names there.
+  defp track_created(%{op: :create_entity, entity: entity}, created) do
+    MapSet.put(created, entity)
+  end
+
+  defp track_created(%{op: :delete_entity, entity: entity}, created) do
+    MapSet.delete(created, entity)
+  end
+
+  defp track_created(%{op: :rename_entity, from: from, to: to}, created) do
+    if MapSet.member?(created, from) do
+      created
+      |> MapSet.delete(from)
+      |> MapSet.put(to)
+    else
+      created
+    end
+  end
+
+  defp track_created(_op, created), do: created
 
   # Whether the given set is a query rather than a relationship of the row: an entity type, or
   # query stages, whatever they start from.
@@ -1792,6 +1948,17 @@ defmodule Hologram.Migration.Value do
 
   defp valid_top_term?(term, _module, _backfill_functions), do: valid_term?(term)
 
+  # An old_clients_get fills nothing, so it makes no rows either.
+  defp valid_value?(%{term: {:create, _pairs}}, :old_clients_get, _module, _functions), do: false
+
+  defp valid_value?(value, _option, module, backfill_functions) do
+    term = Map.get(value, :term)
+    args = Map.get(value, :args, [])
+
+    valid_top_term?(term, module, backfill_functions) and valid_args?(args) and
+      function_args_match?(term, args)
+  end
+
   # A term reading nothing of the row is a constant, and a name that isn't an argument, or an
   # argument pinned, would read the surrounding code.
   # A body can read a field more than once, and list subtraction takes away only one copy.
@@ -1808,7 +1975,7 @@ defmodule Hologram.Migration.Value do
 
       [name | _rest] ->
         compile_error!(
-          "a backfill fn reads #{name}, which isn't among its arguments - add it: " <>
+          "#{subject(scope.option)} fn reads #{name}, which isn't among its arguments - add it: " <>
             "fn #{Enum.join(Enum.concat(scope.args, [name]), ", ")} -> ...",
           inner,
           scope
@@ -1828,8 +1995,9 @@ defmodule Hologram.Migration.Value do
       {name, arity} = moved
 
       Expression.compile_error!(
-        "a backfill fn calls #{name}/#{arity}, which an import changes between the op and the " <>
-          "end of the module - put the import at the top of the module",
+        "#{subject(reading.option)} fn calls #{name}/#{arity}, " <>
+          "which an import changes between the op and the end of the module - " <>
+          "put the import at the top of the module",
         reading.body,
         reading.env
       )
@@ -1850,7 +2018,7 @@ defmodule Hologram.Migration.Value do
       {name, arity} = macro
 
       compile_error!(
-        "an Elixir backfill fn can't call the migration's macro #{name}/#{arity} - make it a " <>
+        "an Elixir #{scope.option} fn can't call the migration's macro #{name}/#{arity} - make it a " <>
           "defp, or a defguardp in a guard",
         reading.body,
         scope
@@ -1898,14 +2066,14 @@ defmodule Hologram.Migration.Value do
 
       kind when kind in [:unquote, :unquote_splicing] ->
         compile_error!(
-          "an Elixir backfill fn can't #{kind} inside its body - read a value of the file as @x",
+          "an Elixir #{scope.option} fn can't #{kind} inside its body - read a value of the file as @x",
           body,
           scope
         )
 
       kind ->
         compile_error!(
-          "an Elixir backfill fn can't #{kind} inside its body - put the #{kind} at the top of " <>
+          "an Elixir #{scope.option} fn can't #{kind} inside its body - put the #{kind} at the top of " <>
             "the module",
           body,
           scope
@@ -1916,7 +2084,7 @@ defmodule Hologram.Migration.Value do
   defp validate_no_words!(reading, module, scope) do
     if {:query, 1} in reading.run_calls do
       compile_error!(
-        "query(...) wraps the whole body of a backfill fn, got: " <>
+        "query(...) wraps the whole body of #{subject(scope.option)} fn, got: " <>
           Macro.to_string(reading.body),
         reading.body,
         scope
@@ -1931,7 +2099,7 @@ defmodule Hologram.Migration.Value do
     if words != [] and operator_call?(call_shape(reading.body, reading.env)) and
          match?({:ok, _term}, read_query(reading.body, :query, scope)) do
       compile_error!(
-        "a backfill fn mixes an operator with query words, got: " <>
+        "#{subject(scope.option)} fn mixes an operator with query words, got: " <>
           "#{Macro.to_string(reading.body)} - wrap the whole body in query(...)",
         reading.body,
         scope
@@ -1942,6 +2110,27 @@ defmodule Hologram.Migration.Value do
       [word | _rest] -> refuse_word_in_elixir!(word, reading.body, scope)
       [] -> :ok
     end
+  end
+
+  defp validate_old_clients_get!(%{op: kind} = op, created, file) do
+    if kind in @delete_ops and is_map_key(op, :opts) do
+      validate_delete_options!(kind, op.opts, file, op.line)
+    end
+
+    if op_values(op, :old_clients_get) != [] do
+      validate_old_clients_get_op!(kind, file, op.line)
+
+      if MapSet.member?(created, Map.get(op, :entity)) do
+        raise Hologram.CompileError,
+          message:
+            "#{kind} says what old clients get of the #{inspect(op.entity)} this file creates, " <>
+              "which no old client has - remove old_clients_get:",
+          file: file,
+          line: op.line
+      end
+    end
+
+    track_created(op, created)
   end
 
   defp validate_pin!(expr, inner, scope) do
@@ -1975,7 +2164,7 @@ defmodule Hologram.Migration.Value do
 
       [name | _rest] ->
         compile_error!(
-          "a backfill fn reads its argument #{name} by name, not pinned - write #{name}",
+          "#{subject(scope.option)} fn reads its argument #{name} by name, not pinned - write #{name}",
           inner,
           scope
         )

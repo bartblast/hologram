@@ -240,11 +240,11 @@ defmodule Hologram.DB.Preflight do
   `{:fill, column}` writes only the rows where the column is NULL, so only a repeated key one
   of those rows holds counts. In an index over the column that keeps nulls distinct those
   rows hold no key yet, and the one they take is check_fill!/1's to ask about. A
-  `{:link, column, source_ids}` - a create_rows op pointing the rows whose ids the query gives
-  at the ones it makes - writes those rows alone, so only a repeated key one of them holds
-  counts. An `{:insert, op, rows}` - the rows of a create_rows op, as check_created_keys!/2
-  takes them - writes no row that stands, so only a repeated key a new row holds counts, and
-  the refusal is that check's.
+  `{:link, column, source_ids}` - a create_rows op writing the link of the rows whose ids the
+  query gives, with the parameters it binds - writes those rows alone, so only a repeated key one
+  of them holds counts. An `{:insert, op, rows}` - the rows of a create_rows op, as
+  check_created_keys!/2 takes them - writes no row that stands, so only a repeated key a new row
+  holds counts, and the refusal is that check's.
 
   An index introspection marks as not plain is hand-made, and is skipped, as check_cast!/1
   skips it.
@@ -254,7 +254,7 @@ defmodule Hologram.DB.Preflight do
           {:rewrite, [String.t()]}
           | :update
           | {:fill, String.t()}
-          | {:link, String.t(), String.t()}
+          | {:link, String.t(), {String.t(), list}}
           | {:insert, %{atom => any}, {String.t(), list}},
           (String.t(), boolean -> boolean)
         ) :: [String.t()]
@@ -627,11 +627,11 @@ defmodule Hologram.DB.Preflight do
       index.nulls_distinct,
       written_condition(change)
     )
-    |> count_result()
+    |> count_result(written_params(change))
   end
 
-  defp count_result(statement) do
-    {:ok, %{rows: [[count]]}} = Connection.query(statement)
+  defp count_result(statement, params \\ []) do
+    {:ok, %{rows: [[count]]}} = Connection.query(statement, params)
 
     count
   end
@@ -907,7 +907,11 @@ defmodule Hologram.DB.Preflight do
 
   defp written_condition({:fill, column}), do: "#{Mapper.quote_identifier(column)} IS NULL"
 
-  defp written_condition({:link, _column, source_ids}), do: ~s|"id" IN (#{source_ids})|
+  defp written_condition({:link, _column, {source_ids, _params}}), do: ~s|"id" IN (#{source_ids})|
 
   defp written_condition(_all_rows), do: nil
+
+  defp written_params({:link, _column, {_source_ids, params}}), do: params
+
+  defp written_params(_change), do: []
 end

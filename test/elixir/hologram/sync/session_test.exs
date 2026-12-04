@@ -17,10 +17,12 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
+  alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.MisuseError
   alias Hologram.Mutation.Record
   alias Hologram.Policy
@@ -30,6 +32,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Realtime.SSE
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Carry
+  alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.Fill
@@ -67,6 +70,12 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
   alias Hologram.Test.Fixtures.Policy.Module65, as: LazyChild
   alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module1, as: RelatedTrip
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module2, as: RelatedPlace
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module3, as: RelatedTag
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module4, as: RelatedRegion
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module5, as: RelatedItem
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module6, as: PlaceMember
 
   use_module_stub :query_cache
   use_module_stub :sync_page_types
@@ -192,7 +201,9 @@ defmodule Hologram.Sync.SessionTest do
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
     read_held_rows = Keyword.get(opts, :read_held_rows, &Fill.read_held_rows_now/5)
     read_ids = Keyword.get_lazy(opts, :read_ids, &read_ids_in_sandbox/0)
-    read_query = Keyword.get(opts, :read_query, &Subscription.read_now/3)
+
+    read_query =
+      Keyword.get(opts, :read_query, &Subscription.read_now(&1, &2, &3, opts[:lens]))
 
     opts =
       opts
@@ -324,7 +335,7 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   defp registered? do
-    Enum.any?(Sessions.list(), fn {pid, _user_id} -> pid == self() end)
+    Enum.any?(Sessions.list(), fn {pid, _user_id, _reads} -> pid == self() end)
   end
 
   # The client hears it holds everything before it hears of a query.
@@ -418,6 +429,16 @@ defmodule Hologram.Sync.SessionTest do
       {:sync_query, {:ready, key, ids, nil}} -> {key, ids, acc}
     after
       1_000 -> flunk("the client was never told the query is ready")
+    end
+  end
+
+  # The frames received so far in the order they came, each as its cursor, deltas and final seq.
+  defp received_frames do
+    receive do
+      {:sync_deltas, cursor, deltas, _claim, final_seq} ->
+        [{cursor, deltas, final_seq} | received_frames()]
+    after
+      0 -> []
     end
   end
 
@@ -1919,7 +1940,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(read_edge: read_edge)
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
-      assert Sessions.list() == [{session, nil}]
+      assert Sessions.list() == [{session, nil, nil}]
     end
 
     test "stamps the places it hands over with the digest of the sync tokens the edge is under" do
@@ -3074,7 +3095,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!([])
       await_fill()
 
-      assert Sessions.list() == [{session, nil}]
+      assert Sessions.list() == [{session, nil, nil}]
     end
 
     test "hands over a row created while the client watches, whole" do
@@ -3857,7 +3878,7 @@ defmodule Hologram.Sync.SessionTest do
 
       session = start_session!(client: client)
       ref = Process.monitor(session)
-      wait_until(fn -> Sessions.list() == [{session, nil}] end)
+      wait_until(fn -> Sessions.list() == [{session, nil, nil}] end)
 
       send(client, :stop)
 
@@ -4870,7 +4891,10 @@ defmodule Hologram.Sync.SessionTest do
 
     # The session's answer to the given rows presented, and what it sent after it.
     defp present(session, rows_by_type) do
+      # An earlier request's answer comes before the message that it ran, which must be flushed too.
+      :sys.get_state(session)
       flush_messages()
+
       ask(session, [{:hold, rows_by_type}])
       assert_receive {:sync_requests_run, ^session, _size}, 1_000
 
@@ -5408,6 +5432,38 @@ defmodule Hologram.Sync.SessionTest do
   # A client built against an older model, served through a lens: what it is sent is in its
   # model's names, and a row holding a value its model lacks is kept from it.
   describe "a session serving through a lens" do
+    # The tab lens giving the tab the given members of Module2, where `c` and `b` are new since.
+    defp giving_lens(given) do
+      new_members = %{b: Lens.new_since(), c: Lens.new_since()}
+
+      tab_lens()
+      |> update_in([Access.key(:types), Module2], &%{&1 | attributes: new_members, given: given})
+      |> Lens.resolve([Module2, Module39, Module40, PolicyModule1, RoleGrant])
+    end
+
+    defp given_member(stand_in, type, required? \\ true) do
+      %{kind: :attribute, opts: [], required?: required?, stand_in: stand_in, type: type}
+    end
+
+    # `c` was a required `heading`.
+    defp heading, do: given_member({:field, :c}, :string)
+
+    # `b` was a required `rank`.
+    defp rank, do: given_member({:field, :b}, :integer)
+
+    defp create_ranked(title, rank) do
+      %{a: true, b: rank, c: title}
+      |> Module2.new()
+      |> DB.create!()
+    end
+
+    defp route_update(task, changes) do
+      DB.update!(Module2, task.id, changes)
+      data = Map.new(changes, fn {name, value} -> {Atom.to_string(name), value} end)
+
+      route([live_effect(:update, Module2, task.id, data)])
+    end
+
     setup do
       :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
         entries: %{},
@@ -5454,6 +5510,309 @@ defmodule Hologram.Sync.SessionTest do
       assert data.title == "first"
       refute Map.has_key?(data, :c)
       refute Map.has_key?(data, :b)
+    end
+
+    test "fills with the values computed for the tab, and no row without them" do
+      ranked = create_ranked("first", 3)
+      create_ranked("second", nil)
+      lens = giving_lens(%{heading: heading(), rank: rank()})
+
+      start_session!(lens: lens, synced_types: [Module2])
+
+      assert [%{data: data, id: id, op: :put_entity}] = await_fill()
+      assert id == ranked.id
+      assert %{a: true, heading: "first", rank: 3} = data
+
+      revisions = ranked.__meta__.revisions
+      assert %{heading: heading_revision, rank: rank_revision} = data[:"$revisions"]
+      assert {heading_revision, rank_revision} == {revisions.c, revisions.b}
+
+      for key <- [:"$given", :b, :c], do: refute(is_map_key(data, key))
+    end
+
+    # The tab's Module2 had `heading`, which `c` replaced, and `tags`, deleted with nothing in its
+    # place.
+    defp deleting_lens do
+      entry = %{
+        attributes: [{:a, :boolean, [default: false]}, {:heading, :string, []}],
+        relationships: [{:tags, [Module39], []}],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entities: %{Module2 => entry}}
+
+      ops = [
+        %{
+          op: :add_attribute,
+          entity: Module2,
+          line: 3,
+          name: :c,
+          opts: [backfill: %Value{term: {:name, [:heading]}}],
+          type: :string
+        },
+        %{
+          op: :delete_attribute,
+          entity: Module2,
+          line: 4,
+          name: :heading,
+          opts: [old_clients_get: %Value{term: {:name, [:c]}}]
+        },
+        %{
+          op: :delete_relationship,
+          entity: Module2,
+          line: 5,
+          name: :tags,
+          opts: [old_clients_get: []]
+        }
+      ]
+
+      {:ok, lens} = Lens.build(model, ops)
+
+      %{Lens.resolve(lens, [Module2, Module39]) | data_model_digest: Model.digest()}
+    end
+
+    test "fills and patches with what the migrations say for the members they deleted" do
+      task = create("before")
+
+      start_session!(lens: deleting_lens(), synced_types: [Module2])
+
+      assert [%{data: data, op: :put_entity}] = await_fill()
+      assert %{heading: "before", tags: []} = data
+      refute is_map_key(data, :c)
+
+      route_update(task, c: "after")
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, op: :patch_entity}], nil, _final_seq}
+      assert data.heading == "after"
+      refute is_map_key(data, :c)
+    end
+
+    # What a client of the given lens is sent when it returns. The place a tab was given before the
+    # deploy names the model it was filled under, so the rows it holds, sent before the migrations
+    # ran, are all sent again.
+    defp fill_returning(lens) do
+      before_deploy = Cursor.types_digest([Module2], [], true, "the digest before the deploy")
+      types_digest = Cursor.types_digest([Module2], [], true, Model.digest())
+      place = at_seq(100)
+      cursor = Cursor.encode(place, @sync_tokens_digest, @policy_digest, before_deploy, 0)
+
+      assert Catchup.check(cursor, @policy_digest, types_digest, 0) ==
+               {:full_resync, :synced_types}
+
+      returning =
+        start_session!(
+          lens: lens,
+          read_gap: fn -> Catchup.gap(cursor, nil, @policy_digest, types_digest, 0) end,
+          synced_types: [Module2],
+          types_digest: types_digest
+        )
+
+      assert_receive {:sync_refill, ^returning, :synced_types}, 1_000
+      send(returning, :sync_stop)
+
+      start_session!(lens: lens, synced_types: [Module2], types_digest: types_digest)
+
+      await_fill()
+    end
+
+    test "fills a client returning after a model change again, with the values computed for it" do
+      task = create("first")
+
+      assert [%{data: %{heading: "first"}, id: id, op: :put_entity}] =
+               fill_returning(deleting_lens())
+
+      assert id == task.id
+    end
+
+    # The fill of the rows that held nil is in no log, so only sending them again tells of it.
+    test "fills a client returning after a member turned required again, with the filled values" do
+      entry = %{
+        attributes: [{:c, :string, [optional: true]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      op = %{
+        op: :modify_attribute,
+        changes: [optional: false, backfill: "filled"],
+        entity: Module2,
+        line: 3,
+        name: :c
+      }
+
+      {:ok, built} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
+      lens = %{Lens.resolve(built, [Module2]) | data_model_digest: Model.digest()}
+      task = create("filled")
+
+      assert [%{data: %{c: "filled"}, id: id, op: :put_entity}] = fill_returning(lens)
+      assert id == task.id
+    end
+
+    # The tab's Module2 had a required `b` of the given type, which the given changes were made to.
+    defp modified_lens(type, changes) do
+      entry = %{attributes: [{:b, type, []}], relationships: [], roles: [], uniques: []}
+      op = %{op: :modify_attribute, changes: changes, entity: Module2, line: 3, name: :b}
+      {:ok, lens} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
+
+      %{Lens.resolve(lens, [Module2]) | data_model_digest: Model.digest()}
+    end
+
+    test "fills and patches with the values of a retyped attribute cast back" do
+      task = create_ranked("first", 3)
+
+      start_session!(lens: modified_lens(:string, type: :integer), synced_types: [Module2])
+      assert [%{data: %{b: "3"}, op: :put_entity}] = await_fill()
+
+      route_update(task, b: 5)
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, op: :patch_entity}], nil, _final_seq}
+      assert data.b == "5"
+    end
+
+    test "drops a row once a member turned optional is nil, and hands it over once it's set" do
+      task = create_ranked("first", 3)
+      create_ranked("second", nil)
+
+      start_session!(lens: modified_lens(:integer, optional: true), synced_types: [Module2])
+
+      id = task.id
+      assert [%{data: %{b: 3}, id: ^id, op: :put_entity}] = await_fill()
+
+      route_update(task, b: nil)
+      assert_receive {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], nil, _final_seq}
+
+      route_update(task, b: 5)
+
+      assert_receive {:sync_deltas, _cursor, [%{data: %{b: 5}, id: ^id, op: :put_entity}], nil,
+                      _final_seq}
+    end
+
+    test "patches a row with the values computed from what changed" do
+      task = create_ranked("before", 3)
+      lens = giving_lens(%{heading: heading(), rank: rank()})
+
+      start_session!(lens: lens, synced_types: [Module2])
+      await_fill()
+
+      route_update(task, c: "after")
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, op: :patch_entity}], nil, _final_seq}
+
+      %{__meta__: %{revisions: %{c: revision}}} = DB.read(Module2, task.id)
+
+      assert %{"$revisions": %{heading: ^revision}, heading: "after"} = data
+      refute is_map_key(data, :rank)
+
+      route_update(task, a: false)
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, op: :patch_entity}], nil, _final_seq}
+      assert data.a == false
+      refute is_map_key(data, :heading)
+      refute is_map_key(data, :rank)
+    end
+
+    test "drops a row with no value for the tab any more, and hands it over once it has one" do
+      task = create_ranked("first", 3)
+
+      start_session!(lens: giving_lens(%{rank: rank()}), synced_types: [Module2])
+      await_fill()
+
+      route_update(task, b: nil)
+
+      assert_receive {:sync_deltas, _cursor, [%{id: id, op: :unsync_entity}], nil, _final_seq}
+      assert id == task.id
+
+      route_update(task, b: 5)
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, id: ^id, op: :put_entity}], nil,
+                      _final_seq}
+
+      assert data.rank == 5
+    end
+
+    test "reads a type again whole with the values computed for the tab" do
+      session = start_session!(lens: giving_lens(%{rank: rank()}), synced_types: [Module2])
+      await_fill()
+
+      # Rows the batch's grant change opened, as far as the session knows.
+      ranked = create_ranked("first", 3)
+      create_ranked("second", nil)
+
+      send(session, {:live, hand_built_part(whole_types: [Module2])})
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, id: id}], _applied_seq, _final_seq}
+      assert id == ranked.id
+      assert data.rank == 3
+    end
+
+    test "tells a returning client what changed with the values computed for the tab" do
+      ranked = create_ranked("first", 3)
+      unranked = create_ranked("second", nil)
+
+      gap = [
+        logged(:update, Module2, ranked.id, %{"b" => 3}, 101),
+        logged(:update, Module2, unranked.id, %{"b" => nil}, 102)
+      ]
+
+      start_session!(gap: gap, lens: giving_lens(%{rank: rank()}), synced_types: [Module2])
+
+      deltas =
+        for {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} <- catch_up_frames(),
+            delta <- deltas,
+            do: delta
+
+      assert [%{data: data, op: :put_entity}] = Enum.filter(deltas, &(&1.id == ranked.id))
+      assert data.rank == 3
+      assert [%{op: :unsync_entity}] = Enum.filter(deltas, &(&1.id == unranked.id))
+    end
+
+    test "reads a returning client's type whole only when a row of it can be kept from the tab" do
+      test_pid = self()
+      create_ranked("first", 3)
+
+      read_fill = fn entity_type, actor_user_id, replica_id, synced_types ->
+        send(test_pid, {:read_whole, entity_type})
+
+        read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+      end
+
+      for {given, whole?} <- [{%{heading: heading()}, false}, {%{rank: rank()}, true}] do
+        session =
+          start_session!(
+            gap: [],
+            lens: giving_lens(given),
+            read_fill: read_fill,
+            synced_types: [Module2]
+          )
+
+        assert_receive {:sync_synced, :all, _cursor, _final_seq}
+
+        if whole?,
+          do: assert_received({:read_whole, Module2}),
+          else: refute_received({:read_whole, Module2})
+
+        GenServer.stop(session)
+        flush_messages()
+      end
+    end
+
+    # The value isn't one of the type the lens has for it, as a model of another shape can have it,
+    # and encoding it would raise.
+    test "computes nothing for a tab through a lens of a model no longer running" do
+      lens = giving_lens(%{heading: given_member({:field, :c}, :date)})
+      session = start_session!(lens: lens, synced_types: [Module2])
+      await_fill()
+
+      :sys.replace_state(session, fn state -> put_in(state.lens.data_model_digest, "0ld") end)
+      ref = Process.monitor(session)
+
+      task = create("first")
+      route([live_effect(:create, Module2, task.id, %{"c" => "first"})])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
     end
 
     test "names a type renamed since by its old name, in rows and markers" do
@@ -5520,6 +5879,33 @@ defmodule Hologram.Sync.SessionTest do
 
       assert [%{id: id}] = await_fill()
       assert id == guest.id
+    end
+
+    test "patches a row a batch gives a value the tab gets as an older one" do
+      member = create_member(:guest)
+
+      op = %{
+        op: :add_enum_value,
+        entity: Module39,
+        attribute: :kind,
+        value: :staff,
+        opts: [old_clients_get: :guest]
+      }
+
+      {:ok, built} = Lens.build(Model.empty(), [op])
+      lens = %{Lens.resolve(built, [Module39, RoleGrant]) | data_model_digest: Model.digest()}
+
+      start_session!(lens: lens, synced_types: [Module39])
+      await_fill()
+
+      DB.update!(Module39, member.id, kind: :staff)
+      route([live_effect(:update, Module39, member.id, %{"kind" => "staff"})])
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :patch_entity}], nil,
+                      _final_seq}
+
+      assert id == member.id
+      assert data.kind == "guest"
     end
 
     test "drops a row a batch gives a value the tab's model lacks, and hands it over whole once it loses it" do
@@ -5795,7 +6181,101 @@ defmodule Hologram.Sync.SessionTest do
 
       start_session!(lens: lens, outbox: [], synced_types: [Module2])
 
-      assert types_marker_chunk() =~ ~s("types":["MyApp.OldTask"])
+      assert await_chunk(~s("scope":"types")) =~ ~s("types":["MyApp.OldTask"])
+
+      # The fill is over, so the session no longer reads the database when the test ends.
+      await_chunk(~s("scope":"all"))
+    end
+
+    # The tab's MyApp.Comment and Module40 were deleted, and a new type took the second's name.
+    defp deleted_types_lens do
+      tab_lens([
+        %{op: :delete_entity, entity: MyApp.Comment, opts: [old_clients_get: []]},
+        %{op: :delete_entity, entity: Module40, opts: [old_clients_get: []]},
+        %{op: :create_entity, entity: Module40}
+      ])
+    end
+
+    # The frames of a fill, in the order they were sent, up to the marker saying it is over.
+    defp fill_frames_with_markers(acc \\ []) do
+      receive do
+        {:sync_synced, :all, _cursor, _final_seq} ->
+          Enum.reverse(acc)
+
+        {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq} = frame ->
+          fill_frames_with_markers([frame | acc])
+
+        {:sync_synced, {:types, _types, _applied_seq}, _cursor, _final_seq} = frame ->
+          fill_frames_with_markers([frame | acc])
+      after
+        1_000 -> flunk("the client was never told it holds everything")
+      end
+    end
+
+    test "a fill tells first that the client has no rows of the deleted types" do
+      task = create("first")
+      deleted_types = [Module40, MyApp.Comment]
+
+      start_session!(lens: deleted_types_lens(), synced_types: [Module2])
+
+      assert [
+               {:sync_deltas, nil, keeps, nil, nil},
+               {:sync_synced, {:types, ^deleted_types, _deleted_seq}, nil, _deleted_final_seq},
+               {:sync_deltas, nil, [%{id: id, op: :put_entity}], _rows_seq, nil},
+               {:sync_synced, {:types, [Module2], _types_seq}, nil, _types_final_seq}
+             ] = fill_frames_with_markers()
+
+      assert [
+               %{data: %{digests: [], salt: salt}, op: :keep_hashed, type: reused_label},
+               %{data: %{digests: [], salt: salt}, op: :keep_hashed, type: "MyApp.Comment"}
+             ] = keeps
+
+      assert reused_label == Codec.encode_enum_value(Module40)
+      assert id == task.id
+    end
+
+    test "a client served no type is told of the deleted ones and that it has everything" do
+      deleted_types = [Module40, MyApp.Comment]
+
+      start_session!(lens: deleted_types_lens(), synced_types: [])
+
+      assert [
+               {:sync_deltas, nil, keeps, nil, nil},
+               {:sync_synced, {:types, ^deleted_types, _applied_seq}, nil, _final_seq}
+             ] = fill_frames_with_markers()
+
+      assert [
+               %{data: %{digests: []}, op: :keep_hashed, type: reused_label},
+               %{data: %{digests: []}, op: :keep_hashed, type: "MyApp.Comment"}
+             ] = keeps
+
+      assert reused_label == Codec.encode_enum_value(Module40)
+    end
+
+    test "a client isn't told of the deleted types once the log is another" do
+      assert_cut(lens: deleted_types_lens(), synced_types: [Module2])
+
+      refute_told()
+    end
+
+    test "what is told of the deleted types encodes for the stream" do
+      start_session!(lens: deleted_types_lens(), outbox: [], synced_types: [])
+
+      reused_label = Codec.encode_enum_value(Module40)
+      keeps = chunk_payload(await_chunk("keep_hashed"))["deltas"]["keep_hashed"]
+
+      assert %{
+               "MyApp.Comment" => [%{"digests" => [], "salt" => _salt_1}],
+               ^reused_label => [%{"digests" => [], "salt" => _salt_2}]
+             } = keeps
+
+      assert chunk_payload(await_chunk(~s("scope":"types")))["types"] == [
+               reused_label,
+               "MyApp.Comment"
+             ]
+
+      # The fill is over, so the session no longer reads the database when the test ends.
+      await_chunk(~s("scope":"all"))
     end
 
     # The frames a returning client is sent up to the marker saying it is caught up.
@@ -5811,26 +6291,724 @@ defmodule Hologram.Sync.SessionTest do
       end
     end
 
-    # The encoded types marker the session sends, each chunk before it acknowledged as written.
-    defp types_marker_chunk do
+    defp chunk_payload(chunk) do
+      [_event_and_id, json] = String.split(chunk, "data: ", parts: 2)
+
+      Jason.decode!(json)
+    end
+
+    # The first encoded chunk with the given text the session sends, each chunk before it
+    # acknowledged as written, as is the chunk.
+    defp await_chunk(text) do
       receive do
         {:sync_frame, session, chunk} ->
           send(session, :sync_written)
 
-          if chunk =~ ~s("scope":"types"), do: chunk, else: types_marker_chunk()
+          if chunk =~ text, do: chunk, else: await_chunk(text)
       after
-        1_000 -> flunk("the session never sent a types marker")
+        1_000 -> flunk("the session never sent a chunk with #{text}")
       end
     end
   end
 
   # A client built against an older model asks for its lazy queries by keys in that model's names.
+  # A client of a model whose trips had the city of their place, and the number of their tags.
+  describe "a session giving values read from related rows" do
+    setup do
+      types = [PlaceMember, RelatedPlace, RelatedTag, RelatedTrip]
+
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        entries: %{},
+        permission_checking?: true,
+        synced_types: types,
+        windows: %{}
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    defp city_member(opts \\ []), do: {:city, :string, opts, {:name, [:place, :city]}}
+
+    defp tag_count_member, do: {:tag_count, :integer, [], {:count, {:relationship, [:tags]}}}
+
+    defp region_member, do: {:region, :string, [], {:name, [:place, :region, :name]}}
+
+    defp item_count_member do
+      {:item_count, :integer, [], {:count, {:referencing, RelatedItem, :trip}}}
+    end
+
+    defp reading_lens(members, later_ops \\ []) do
+      types = [
+        Module14,
+        PlaceMember,
+        RelatedItem,
+        RelatedPlace,
+        RelatedRegion,
+        RelatedTag,
+        RelatedTrip
+      ]
+
+      {model, deletes} =
+        Enum.reduce(members, {Model.from_modules(types), []}, fn member, {model, deletes} ->
+          {name, type, opts, term} = member
+          op = %{entity: RelatedTrip, line: 3, name: name}
+          add = Map.merge(op, %{op: :add_attribute, opts: opts, type: type})
+          value = if is_struct(term, Value), do: term, else: %Value{term: term}
+          delete = Map.merge(op, %{op: :delete_attribute, opts: [old_clients_get: value]})
+
+          {Model.fold_op(model, add), [delete | deletes]}
+        end)
+
+      {:ok, lens} = Lens.build(model, Enum.reverse(deletes, later_ops))
+
+      %{Lens.resolve(lens, types) | data_model_digest: Model.digest()}
+    end
+
+    # A client whose trips had a :tag, turned since into the to-many :tags.
+    defp widened_lens(opts) do
+      types = [Module14, PlaceMember, RelatedPlace, RelatedRegion, RelatedTag, RelatedTrip]
+      op = %{entity: RelatedTrip, line: 3}
+      delete = Map.merge(op, %{name: :tags, op: :delete_relationship, opts: []})
+
+      add =
+        Map.merge(op, %{name: :tag, op: :add_relationship, opts: opts, type: RelatedTag})
+
+      widen =
+        Map.merge(op, %{changes: [type: [RelatedTag]], name: :tag, op: :modify_relationship})
+
+      rename = Map.merge(op, %{from: :tag, op: :rename_relationship, to: :tags})
+
+      model =
+        types
+        |> Model.from_modules()
+        |> Model.fold_op(delete)
+        |> Model.fold_op(add)
+
+      {:ok, lens} = Lens.build(model, [widen, rename])
+
+      %{Lens.resolve(lens, types) | data_model_digest: Model.digest()}
+    end
+
+    defp remove_tag(trip, tag) do
+      :ok = EntityOperations.delete_relationship(RelatedTrip, trip.id, :tags, tag.id)
+      pair_effect(:delete_relationship, trip, tag)
+    end
+
+    defp create_related(entity_type, fields) do
+      fields
+      |> entity_type.new()
+      |> DB.create!()
+    end
+
+    defp create_trip(place_fields \\ %{city: "Rome"}) do
+      place = create_related(RelatedPlace, place_fields)
+
+      {create_related(RelatedTrip, %{name: "trip", place_id: place.id}), place}
+    end
+
+    defp add_tag(trip, fields \\ %{}) do
+      tag = create_related(RelatedTag, fields)
+      :ok = EntityOperations.add_relationship(RelatedTrip, trip.id, :tags, tag.id)
+
+      tag
+    end
+
+    defp pair_effect(op, trip, tag) do
+      data = %{"relationship" => "tags", "target_id" => tag.id}
+
+      live_effect(op, RelatedTrip, trip.id, data)
+    end
+
+    defp start_reading_session!(members, opts \\ []) do
+      opts
+      |> Keyword.put_new_lazy(:lens, fn -> reading_lens(members) end)
+      |> Keyword.put(:synced_types, [RelatedTrip])
+      |> start_session!()
+    end
+
+    defp update_related(%entity_type{id: id}, changes) do
+      DB.update!(entity_type, id, changes)
+      data = Map.new(changes, fn {name, value} -> {Atom.to_string(name), value} end)
+
+      live_effect(:update, entity_type, id, data)
+    end
+
+    # What the client is sent for the batch, up to the next message the session handles.
+    defp deltas_for(session, effects) do
+      flush_deltas()
+      route(effects)
+      await_live(session)
+
+      flush_deltas()
+    end
+
+    test "fills with the values, and no row reading one the user may not read" do
+      {trip, place} = create_trip()
+      create_trip(%{city: "Oslo", open: false})
+      add_tag(trip)
+      add_tag(trip, %{open: false})
+
+      start_reading_session!([city_member(), tag_count_member()])
+
+      assert [%{data: data, id: id, op: :put_entity}] = await_fill()
+      assert id == trip.id
+      assert %{city: "Rome", name: "trip", tag_count: 1} = data
+
+      revisions = data[:"$revisions"]
+
+      assert revisions.city ==
+               max(place.__meta__.revisions.city, trip.__meta__.revisions.place_id)
+
+      refute is_map_key(revisions, :tag_count)
+    end
+
+    test "hands over a created row and patches a changed one with the values" do
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      {trip, _place} = create_trip()
+      id = trip.id
+      created = live_effect(:create, RelatedTrip, id, %{"name" => "trip"})
+
+      assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] = deltas_for(session, [created])
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] =
+               deltas_for(session, [update_related(trip, name: "renamed")])
+
+      assert %{city: "Rome", name: "renamed"} = data
+    end
+
+    test "patches only the rows reading a changed one, with nothing but the values" do
+      {trip, place} = create_trip()
+      create_trip(%{city: "Oslo"})
+      id = trip.id
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] =
+               deltas_for(session, [update_related(place, city: "Bern")])
+
+      %{__meta__: %{revisions: %{city: revision}}} = DB.read(RelatedPlace, place.id)
+
+      assert data.city == "Bern"
+      assert data[:"$revisions"] == %{city: revision}
+      assert Map.keys(data) -- [:"$revisions", :"$verdicts", :city] == []
+    end
+
+    test "splits the rows reading a changed one by the frame size" do
+      put_sync_limits(rows_per_frame: 1)
+
+      {trip, place} = create_trip()
+      other_trip = create_related(RelatedTrip, %{place_id: place.id})
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      effect = update_related(place, city: "Bern")
+      seq = Oplog.last_serial() + 1
+
+      route([effect], seq)
+
+      await_live(session)
+
+      assert [
+               {nil, [%{data: %{city: "Bern"}, id: first_id, op: :patch_entity}], nil},
+               {cursor, [%{data: %{city: "Bern"}, id: last_id, op: :patch_entity}], ^seq}
+             ] = received_frames()
+
+      assert cursor == cursor_at(seq)
+      assert Enum.sort([first_id, last_id]) == Enum.sort([trip.id, other_trip.id])
+    end
+
+    test "patches a row whose own reference moved" do
+      {trip, _place} = create_trip()
+      other_place = create_related(RelatedPlace, %{city: "Bern"})
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{data: data, op: :patch_entity}] =
+               deltas_for(session, [update_related(trip, place_id: other_place.id)])
+
+      assert data.city == "Bern"
+      assert data.place_id == other_place.id
+    end
+
+    test "drops a row whose reference moved to one its user may not read, and hands it over back" do
+      {trip, place} = create_trip()
+      hidden_place = create_related(RelatedPlace, %{city: "Bern", open: false})
+      id = trip.id
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(trip, place_id: hidden_place.id)])
+
+      assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [update_related(trip, place_id: place.id)])
+    end
+
+    test "drops a row as the one it reads turns unreadable, and hands it over as it's readable" do
+      {trip, place} = create_trip()
+      id = trip.id
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(place, open: false)])
+
+      assert deltas_for(session, [update_related(place, city: "Bern")]) == []
+
+      assert [%{data: %{city: "Bern"}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [update_related(place, open: true)])
+    end
+
+    test "hands a row over once its user is let read the one it reads" do
+      user = create_related(Module14, %{email: "alice@example.com"})
+      {trip, place} = create_trip(%{city: "Rome", open: false})
+      id = trip.id
+
+      session = start_reading_session!([city_member()], actor_user_id: user.id)
+      assert await_fill() == []
+
+      member = create_related(PlaceMember, %{place_id: place.id, user_id: user.id})
+      data = %{"place_id" => place.id, "user_id" => user.id}
+
+      assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [live_effect(:create, PlaceMember, member.id, data)])
+    end
+
+    test "patches a row as rows enter and leave a set it reads, by access alone too" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+
+      session = start_reading_session!([tag_count_member()])
+      assert [%{data: %{tag_count: 1}}] = await_fill()
+
+      assert [%{data: %{tag_count: 0}, op: :patch_entity}] =
+               deltas_for(session, [update_related(tag, open: false)])
+
+      assert [%{data: %{tag_count: 1}, op: :patch_entity}] =
+               deltas_for(session, [update_related(tag, open: true)])
+
+      other_tag = add_tag(trip)
+
+      assert [%{data: %{tag_count: 2}, op: :patch_entity}] =
+               deltas_for(session, [pair_effect(:add_relationship, trip, other_tag)])
+
+      :ok = EntityOperations.delete_relationship(RelatedTrip, trip.id, :tags, tag.id)
+
+      assert [%{data: %{tag_count: 1}, op: :patch_entity}] =
+               deltas_for(session, [pair_effect(:delete_relationship, trip, tag)])
+    end
+
+    test "fills with the only link of a to-one turned into a to-many the user may read" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      add_tag(trip, %{open: false})
+
+      {crowded_trip, _place} = create_trip()
+      for _index <- 1..2, do: add_tag(crowded_trip)
+
+      {bare_trip, _place} = create_trip()
+
+      start_reading_session!([], lens: widened_lens(optional: true))
+
+      deltas = await_fill()
+
+      assert Enum.sort(
+               for %{data: data, id: id, op: :put_entity} <- deltas, do: {id, data.tag_id}
+             ) ==
+               Enum.sort([{trip.id, tag.id}, {bare_trip.id, nil}])
+
+      assert length(deltas) == 2
+    end
+
+    test "drops a row as a to-one turned into a to-many gets a second link, until it goes" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      tag_id = tag.id
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      assert [%{data: %{tag_id: ^tag_id}, id: ^id, op: :put_entity}] = await_fill()
+
+      other_tag = add_tag(trip)
+      added = pair_effect(:add_relationship, trip, other_tag)
+      assert [%{id: ^id, op: :unsync_entity}] = deltas_for(session, [added])
+
+      assert [%{data: %{tag_id: ^tag_id}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [remove_tag(trip, other_tag)])
+
+      # The tab's model requires the to-one.
+      assert [%{id: ^id, op: :unsync_entity}] = deltas_for(session, [remove_tag(trip, tag)])
+    end
+
+    test "keeps a row as a to-one turned into a to-many gets a link the user may not read" do
+      {trip, _place} = create_trip()
+      tag_id = add_tag(trip).id
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      await_fill()
+
+      hidden_tag = add_tag(trip, %{open: false})
+      added = pair_effect(:add_relationship, trip, hidden_tag)
+
+      deltas = deltas_for(session, [added])
+
+      refute Enum.any?(deltas, &(&1.op == :unsync_entity))
+      assert Enum.all?(deltas, &match?(%{data: %{tag_id: ^tag_id}, id: ^id}, &1))
+
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(hidden_tag, open: true)])
+    end
+
+    test "judges a row again as a linked one of a to-one turned into a to-many turns unreadable" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      tag_id = tag.id
+      other_tag = add_tag(trip)
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      assert await_fill() == []
+
+      assert [%{data: %{tag_id: ^tag_id}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [update_related(other_tag, open: false)])
+
+      # The tab's model requires the to-one.
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(tag, open: false)])
+    end
+
+    test "patches a row with the link an old client moved its to-one to" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      await_fill()
+
+      # What its write of the reference is turned into.
+      removed = remove_tag(trip, tag)
+      other_tag = add_tag(trip)
+      added = pair_effect(:add_relationship, trip, other_tag)
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] = deltas_for(session, [removed, added])
+      assert data.tag_id == other_tag.id
+      refute is_map_key(data[:"$revisions"], :tag_id)
+    end
+
+    test "patches a row as the row two references away changes" do
+      region = create_related(RelatedRegion, %{name: "Lazio"})
+      create_trip(%{region_id: region.id})
+
+      session = start_reading_session!([region_member()])
+      assert [%{data: %{region: "Lazio"}}] = await_fill()
+
+      assert [%{data: %{region: "Roma"}, op: :patch_entity}] =
+               deltas_for(session, [update_related(region, name: "Roma")])
+    end
+
+    test "patches the rows a row pointing at them comes to and leaves" do
+      {trip, _place} = create_trip()
+      {other_trip, _other_place} = create_trip()
+
+      session = start_reading_session!([item_count_member()])
+      await_fill()
+
+      item = create_related(RelatedItem, %{trip_id: trip.id})
+      created = live_effect(:create, RelatedItem, item.id, %{"trip_id" => trip.id})
+
+      assert [%{data: %{item_count: 1}, op: :patch_entity}] = deltas_for(session, [created])
+
+      DB.update!(RelatedItem, item.id, trip_id: other_trip.id)
+
+      data = %{"trip_id" => other_trip.id}
+      effect = live_effect(:update, RelatedItem, item.id, data)
+      moved = %{effect | old: %{"trip_id" => trip.id}}
+
+      counts =
+        session
+        |> deltas_for([moved])
+        |> Enum.map(&{&1.id, &1.data.item_count})
+        |> Enum.sort()
+
+      assert counts == Enum.sort([{other_trip.id, 1}, {trip.id, 0}])
+    end
+
+    # The load of what the values are read from comes after the batch's own read.
+    test "hands over later a row the batch read before it held every value the tab requires" do
+      {trip, _place} = create_trip()
+      lens = put_in(reading_lens([city_member()]).types[RelatedTrip].required, [:name])
+
+      DB.update!(RelatedTrip, trip.id, name: nil)
+      session = start_reading_session!([], lens: lens)
+      assert await_fill() == []
+
+      unnamed = DB.read(RelatedTrip, trip.id)
+      DB.update!(RelatedTrip, trip.id, name: "trip")
+
+      flush_deltas()
+      checked = %{RelatedTrip => PackedIds.pack([trip.id])}
+      readable = %{RelatedTrip => %{trip.id => unnamed}}
+      send(session, {:live, hand_built_part(checked: checked, readable: readable)})
+      await_live(session)
+
+      refute Enum.any?(flush_deltas(), &(&1[:id] == trip.id))
+
+      patch = live_effect(:update, RelatedTrip, trip.id, %{"name" => "trip"})
+
+      assert [%{data: %{city: "Rome", name: "trip"}, op: :put_entity}] =
+               deltas_for(session, [patch])
+    end
+
+    test "hands the rows of a type read again whole over again when they read a set" do
+      {trip, _place} = create_trip()
+      id = trip.id
+
+      for {member, handed_over?} <- [{tag_count_member(), true}, {city_member(), false}] do
+        session = start_reading_session!([member])
+        await_fill()
+
+        send(session, {:live, hand_built_part(whole_types: [RelatedTrip])})
+        await_live(session)
+
+        ops = for %{id: told_id, op: op} <- flush_deltas(), do: {told_id, op}
+        assert ops == if(handed_over?, do: [{id, :put_entity}], else: [])
+
+        GenServer.stop(session)
+        flush_messages()
+      end
+    end
+
+    test "tells a returning client the values that moved while it was away" do
+      {moved_trip, moved_place} = create_trip(%{city: "Bern"})
+      {hidden_trip, hidden_place} = create_trip(%{city: "Oslo", open: false})
+      {opened_trip, opened_place} = create_trip(%{city: "Rome"})
+      {counted_trip, _place} = create_trip(%{city: "Paris"})
+      {own_trip, own_place} = create_trip(%{city: "Lyon"})
+      tag = add_tag(counted_trip)
+
+      gap = [
+        logged(:update, RelatedPlace, moved_place.id, %{"city" => "Bern"}, 101),
+        logged(:update, RelatedPlace, hidden_place.id, %{"open" => false}, 102),
+        logged(:update, RelatedPlace, opened_place.id, %{"open" => true}, 103),
+        logged(:update, RelatedTag, tag.id, %{"open" => true}, 104),
+        logged(:update, RelatedTrip, own_trip.id, %{"place_id" => own_place.id}, 105)
+      ]
+
+      start_reading_session!([city_member(), tag_count_member()], gap: gap)
+
+      told_deltas =
+        for {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} <- catch_up_frames(),
+            delta <- deltas,
+            do: delta
+
+      told = Enum.group_by(told_deltas, & &1.id)
+
+      assert List.last(told[moved_trip.id]).data.city == "Bern"
+      assert [%{op: :unsync_entity}] = told[hidden_trip.id]
+      assert List.last(told[opened_trip.id]).data.city == "Rome"
+      assert List.last(told[counted_trip.id]).data.tag_count == 1
+      assert List.last(told[own_trip.id]).data.city == "Lyon"
+    end
+
+    defp forward_as_old(test_pid) do
+      receive do
+        message -> send(test_pid, {:old, message})
+      end
+
+      forward_as_old(test_pid)
+    end
+
+    # The old tab has a client of its own, so what each of the two is told can be told apart.
+    test "tells a current tab beside it nothing of the rows reading a changed one" do
+      {_trip, place} = create_trip()
+
+      session = start_session!(synced_types: [RelatedTrip])
+      await_fill()
+
+      test_pid = self()
+      old_client = start_supervised!({Task, fn -> forward_as_old(test_pid) end})
+
+      start_reading_session!([city_member()], client: old_client)
+      assert_receive {:old, {:sync_synced, :all, _cursor, _final_seq}}, 1_000
+
+      route([update_related(place, city: "Bern")])
+
+      assert_receive {:old,
+                      {:sync_deltas, _cursor, [%{data: %{city: "Bern"}}], _claim, _final_seq}},
+                     1_000
+
+      await_live(session)
+      assert flush_deltas() == []
+    end
+
+    # The function a migration's fn value would be hoisted to. It runs in the session, once the related
+    # rows are read.
+    defmodule LogSwap do
+      @spec run(String.t()) :: String.t()
+      def run(name) do
+        if name == "swap", do: Process.put(__MODULE__, true)
+
+        name
+      end
+
+      @spec swapped? :: boolean
+      def swapped?, do: Process.get(__MODULE__, false)
+    end
+
+    test "sends nothing read from a log that changed while it was read" do
+      {trip, _place} = create_trip()
+      swap = %Value{args: [:name], term: {:function, LogSwap, :run, [:name]}}
+
+      session =
+        start_reading_session!([city_member(), {:label, :string, [], swap}],
+          read_sync_tokens_digest: fn ->
+            if LogSwap.swapped?(), do: @other_sync_tokens_digest, else: @sync_tokens_digest
+          end
+        )
+
+      await_fill()
+      ref = Process.monitor(session)
+
+      route([update_related(trip, name: "swap")])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
+    end
+
+    # What the values are read from can be gone.
+    test "reads nothing for a tab through a lens of a model no longer running" do
+      {trip, _place} = create_trip()
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      :sys.replace_state(session, fn state -> put_in(state.lens.data_model_digest, "0ld") end)
+      ref = Process.monitor(session)
+
+      route([update_related(trip, name: "renamed")])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
+    end
+
+    # A lens of a model no longer running, giving a trip's tags a value read from an entity type
+    # that is gone.
+    defp gone_lens do
+      rename = %{from: RelatedItem, line: 4, op: :rename_entity, to: MyApp.Gone}
+      %{types: %{RelatedTrip => entry}} = lens = reading_lens([item_count_member()], [rename])
+
+      %{lens | data_model_digest: "0ld", types: %{RelatedTag => %{entry | old: RelatedTag}}}
+    end
+
+    test "fills nothing through a lens of a model no longer running" do
+      Process.flag(:trap_exit, true)
+
+      test_pid = self()
+      trip = %{RelatedTrip.new() | tags: [RelatedTag.new()]}
+
+      read_fill = fn _type, _actor_user_id, _replica_id, _synced_types ->
+        send(test_pid, :fill_read)
+
+        {[trip], nil}
+      end
+
+      {:ok, session} =
+        Session.start_link(
+          client: self(),
+          lens: gone_lens(),
+          outbox: [raw: true],
+          page: @page,
+          policy_digest: @policy_digest,
+          read_applied_seq: fn _replica_id -> nil end,
+          read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
+          read_fill: read_fill,
+          read_final: fn -> 0 end,
+          read_sync_tokens_digest: fn -> @sync_tokens_digest end,
+          rebuild_seq: 0,
+          synced_types: [RelatedTrip],
+          types_digest: @types_digest
+        )
+
+      assert_receive {:EXIT, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received :fill_read
+    end
+
+    # Reading a trip's tags asks what they're given, before anything is told.
+    test "reads no type again whole through a lens of a model no longer running" do
+      {trip, _place} = create_trip()
+      add_tag(trip)
+
+      lens = gone_lens()
+      test_pid = self()
+
+      read_fill = fn type, actor_user_id, replica_id, synced_types ->
+        send(test_pid, :fill_read)
+
+        read_fill_in_sandbox(type, actor_user_id, replica_id, synced_types)
+      end
+
+      session = start_reading_session!([], read_fill: read_fill)
+      await_fill()
+      assert_received :fill_read
+
+      :sys.replace_state(session, fn state ->
+        %{state | lens: lens, synced_types: [RelatedTag, RelatedTrip]}
+      end)
+
+      ref = Process.monitor(session)
+      send(session, {:live, hand_built_part(whole_types: [RelatedTrip])})
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received :fill_read
+    end
+
+    test "reads nothing for a returning tab either" do
+      # The session waits at the gate until the test watches it.
+      stop_supervised!(Gate)
+      start_supervised!({Gate, limit: 1})
+      Gate.ask()
+
+      # The module doesn't exist, as after a live reload that took the entity type away.
+      rename = %{from: RelatedItem, line: 4, op: :rename_entity, to: MyApp.Gone}
+      lens = %{reading_lens([item_count_member()], [rename]) | data_model_digest: "0ld"}
+
+      test_pid = self()
+
+      read_gap = fn ->
+        send(test_pid, :gap_read)
+
+        {:ok, []}
+      end
+
+      session = start_reading_session!([], lens: lens, read_gap: read_gap)
+      ref = Process.monitor(session)
+      Gate.leave()
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received :gap_read
+    end
+  end
+
   describe "a session answering lazy queries through a lens" do
     defmodule Orders do
       use Hologram.Component
       use Hologram.DB
 
+      prop :order_id, :string
       prop :title, :string
+
+      derived :by_parent, [LazyOrder], fn order_id ->
+        filter(LazyOrder, parent_id != ^order_id)
+      end
 
       derived :count, :integer, fn -> count(LazyOrder) end
       derived :first, LazyOrder, fn -> one(sort(LazyOrder, title)) end
@@ -5891,6 +7069,17 @@ defmodule Hologram.Sync.SessionTest do
       struct!(Query, Keyword.merge([entity: @purchase, sort: [id: :asc]], fields))
     end
 
+    # `parent` was a required `origin`.
+    defp origin do
+      %{
+        kind: :relationship,
+        opts: [],
+        required?: true,
+        stand_in: {:reference, :parent_id},
+        type: LazyOrder
+      }
+    end
+
     defp page_key, do: old_key(sort: [name: :asc, id: :asc], take: 2)
 
     defp route_status(order, status) do
@@ -5901,18 +7090,35 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     # The tab's model: the orders were purchases, their `title` was `name`, and their `status` gained
-    # `:sent` since.
+    # `:sent` since, added with the given `sent_opts:`.
+    #
+    # Given `given:`, the orders' members the tab gets computed values for, with `parent` new since.
     defp start_old_session!(opts \\ []) do
+      {lens_opts, session_opts} = Keyword.split(opts, [:given, :sent_opts])
+      given = Keyword.get(lens_opts, :given, %{})
+      sent_opts = Keyword.get(lens_opts, :sent_opts, [])
+      new_members = if given == %{}, do: %{}, else: %{parent: Lens.new_since()}
+
       ops = [
         %{op: :rename_entity, from: @purchase, to: LazyOrder},
         %{op: :rename_attribute, entity: LazyOrder, from: :name, to: :title},
-        %{op: :add_enum_value, entity: LazyOrder, attribute: :status, value: :sent, opts: []}
+        %{
+          op: :add_enum_value,
+          entity: LazyOrder,
+          attribute: :status,
+          value: :sent,
+          opts: sent_opts
+        }
       ]
 
-      {:ok, lens} = Lens.build(Model.empty(), ops)
+      {:ok, built} = Lens.build(Model.empty(), ops)
+
+      lens =
+        update_in(built.types[LazyOrder], &%{&1 | given: given, relationships: new_members})
+
       resolved = %{Lens.resolve(lens, [LazyOrder]) | data_model_digest: Model.digest()}
 
-      opts
+      session_opts
       |> Keyword.merge(lens: resolved, synced_types: [LazyOrder])
       |> start_lazy_session!()
     end
@@ -5945,6 +7151,175 @@ defmodule Hologram.Sync.SessionTest do
       assert %{name: "a", status: "paid"} = data
       refute Map.has_key?(data, :title)
       assert held_orders(session) == [order.id]
+    end
+
+    # The tab's LazyOrder was deleted, and a new type took its name.
+    test "refuses a query on a deleted type and passes over its presented rows" do
+      order = create_order("a", :paid)
+
+      {:ok, built} =
+        Lens.build(Model.empty(), [
+          %{op: :delete_entity, entity: LazyOrder, opts: [old_clients_get: []]},
+          %{op: :create_entity, entity: LazyOrder}
+        ])
+
+      lens = %{Lens.resolve(built, [LazyOrder]) | data_model_digest: Model.digest()}
+      label = Codec.encode_enum_value(LazyOrder)
+      key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
+
+      # The new type is served, so only the lens refuses what the tab asks of the old one.
+      session = start_session!(lens: lens, synced_types: [LazyOrder])
+
+      assert_receive {:sync_deltas, nil, [%{op: :keep_hashed, type: ^label}], nil, nil}, 1_000
+      assert_receive {:sync_synced, {:types, [LazyOrder], _applied_seq}, nil, _final_seq}, 1_000
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+
+      ask_old(session, key, "titled", ["a"])
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+
+      assert present(session, %{LazyOrder => [{order.id, nil}]}) == {%{}, []}
+      assert held_orders(session) == []
+
+      # A current tab is answered both.
+      current = start_lazy_session!(synced_types: [LazyOrder])
+
+      ask_old(current, key, "titled", ["a"])
+      id = order.id
+      assert {^key, [^id], [%{id: ^id, op: :put_entity}]} = await_ready()
+
+      assert {%{^label => [^id]}, _deltas} = present(current, %{LazyOrder => [{id, nil}]})
+      assert held_orders(current) == [id]
+    end
+
+    test "answers a query with the values computed for the tab, and no row without them" do
+      parent = create_order("a", :paid)
+      order = create_order("a", :paid, parent)
+      session = start_old_session!(given: %{origin: origin()})
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+
+      assert {^key, [id], [%{data: data, id: id, op: :put_entity}]} = await_ready()
+      assert id == order.id
+      assert data.origin_id == parent.id
+      assert data[:"$revisions"].origin_id == order.__meta__.revisions.parent_id
+      refute is_map_key(data, :parent_id)
+      assert held_orders(session) == [order.id]
+    end
+
+    test "answers a query read again with the values computed for the tab" do
+      parent = create_order("parent", :paid)
+      session = start_old_session!(given: %{origin: origin()})
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+      assert {^key, [], []} = await_ready()
+
+      order = create_order("a", :paid, parent)
+      route([live_effect(:create, LazyOrder, order.id, %{"title" => "a"})])
+
+      id = order.id
+      assert {^key, [^id], [%{data: data, id: ^id}]} = await_ready()
+      assert data.origin_id == parent.id
+    end
+
+    test "hands over a presented row with the values computed for the tab" do
+      parent = create_order("parent", :paid)
+      order = create_order("a", :paid, parent)
+      session = start_old_session!(given: %{origin: origin()})
+      label = Codec.encode_enum_value(@purchase)
+
+      {held, deltas} = present(session, %{label => [{order.id, nil}, {parent.id, nil}]})
+
+      assert held == %{label => [order.id]}
+      assert [%{data: data, op: :put_entity}] = Enum.filter(deltas, &(&1.id == order.id))
+      assert data.origin_id == parent.id
+
+      # The parent has no value for what the tab requires.
+      assert [%{op: :unsync_entity, type: ^label}] = Enum.filter(deltas, &(&1.id == parent.id))
+    end
+
+    # The orders had the title of their parent.
+    defp parent_title(opts \\ [optional: true]) do
+      related = {:related, {:to_one, :parent}, LazyOrder, %{title: {:field, :title}}}
+      origin = %{entity: LazyOrder, line: 3, name: :parent_title, type: :string}
+
+      %{
+        kind: :attribute,
+        opts: opts,
+        required?: opts[:optional] != true,
+        stand_in: {:term, {:name, [:parent, :title], :string}, %{parent: related}, origin},
+        type: :string
+      }
+    end
+
+    test "answers a query with the values read from related rows, and patches them as those move" do
+      parent = create_order("parent", :paid)
+      order = create_order("a", :paid, parent)
+      id = order.id
+      session = start_old_session!(given: %{parent_title: parent_title()})
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+
+      assert {^key, [^id], [%{data: %{parent_title: "parent"}, id: ^id, op: :put_entity}]} =
+               await_ready()
+
+      DB.update!(LazyOrder, parent.id, title: "renamed")
+      route([live_effect(:update, LazyOrder, parent.id, %{"title" => "renamed"})])
+      await_live(session)
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] = flush_deltas()
+      assert data.parent_title == "renamed"
+    end
+
+    test "answers a query without the rows giving nil read from related rows" do
+      parent = create_order("a", :paid)
+      order = create_order("a", :paid, parent)
+      id = order.id
+      session = start_old_session!(given: %{parent_title: parent_title([])})
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+
+      assert {^key, [^id], [%{data: %{parent_title: "a"}, id: ^id}]} = await_ready()
+      assert held_orders(session) == [id]
+    end
+
+    # The row's number says nothing of the related one.
+    test "tells a presented row whose number the client holds the values read from related rows" do
+      parent = create_order("parent", :paid)
+
+      order =
+        "a"
+        |> create_order(:paid, parent)
+        |> stored()
+
+      session = start_old_session!(given: %{parent_title: parent_title()})
+      label = Codec.encode_enum_value(@purchase)
+
+      {held, deltas} = present(session, %{label => [{order.id, presented_seq(order)}]})
+
+      assert held == %{label => [order.id]}
+      assert [%{data: data, op: :patch_entity}] = deltas
+      assert data.parent_title == "parent"
+    end
+
+    test "hands the held rows over again when their type is read again whole" do
+      parent = create_order("parent", :paid)
+      order = create_order("a", :paid, parent)
+      session = start_old_session!(given: %{parent_title: parent_title()})
+
+      ask_old(session, titled_key("a"), "titled", ["a"])
+      await_ready()
+
+      DB.update!(LazyOrder, parent.id, title: "renamed")
+      part = [synced_types: [LazyOrder], whole_types: [LazyOrder]]
+      send(session, {:live, hand_built_part(part)})
+      await_live(session)
+
+      assert [%{data: data, op: :put_entity}] = Enum.filter(flush_deltas(), &(&1.id == order.id))
+      assert data.parent_title == "renamed"
     end
 
     test "answers a query of one row with the first one the tab can be told about" do
@@ -5985,6 +7360,49 @@ defmodule Hologram.Sync.SessionTest do
       assert {^key, ids, _deltas} = await_ready()
       assert ids == [first.id, third.id]
       assert held_orders(session) == Enum.sort(ids)
+    end
+
+    test "fills a page with the rows holding a value the tab gets as an older one" do
+      first = create_order("a", :draft)
+      second = create_order("b", :sent)
+      create_order("c", :paid)
+      session = start_old_session!(sent_opts: [old_clients_get: :paid])
+      key = page_key()
+
+      ask_old(session, key, "page")
+
+      assert {^key, ids, deltas} = await_ready()
+      assert ids == [first.id, second.id]
+
+      told =
+        deltas
+        |> Enum.map(&{&1.op, &1.id, &1.data.status})
+        |> Enum.sort()
+
+      assert told ==
+               Enum.sort([
+                 {:put_entity, first.id, "draft"},
+                 {:put_entity, second.id, "paid"}
+               ])
+    end
+
+    test "counts the rows holding a value the tab gets as an older one, after a batch too" do
+      order = create_order("a", :paid)
+      create_order("b", :sent)
+      session = start_old_session!(sent_opts: [old_clients_get: :paid])
+      key = old_key(cardinality: :count, sort: [])
+
+      ask_old(session, key, "count")
+      assert_receive {:sync_query, {:count, ^key, 2, nil}}, 1_000
+
+      # The count stands, so it isn't sent again.
+      route_status(order, :sent)
+      await_live(session)
+      refute_received {:sync_query, {:count, ^key, _count, nil}}
+
+      added = create_order("c", :sent)
+      route([live_effect(:create, LazyOrder, added.id, %{"title" => "c"})])
+      assert_receive {:sync_query, {:count, ^key, 3, nil}}, 1_000
     end
 
     test "gives the place of a row that takes a value new since to the next one" do
@@ -6072,6 +7490,143 @@ defmodule Hologram.Sync.SessionTest do
       assert held_orders(session) == [id]
     end
 
+    # The tab's orders had an `amount`, whose values are the titles spelling a number.
+    defp start_amount_session!(opts \\ []) do
+      amount = %{
+        kind: :attribute,
+        opts: [],
+        required?: true,
+        stand_in: {:cast, :string, :integer, {:field, :title}},
+        type: :integer
+      }
+
+      start_old_session!([given: %{amount: amount}] ++ opts)
+    end
+
+    defp route_title(order, title) do
+      DB.update!(LazyOrder, order.id, title: title)
+
+      route([live_effect(:update, LazyOrder, order.id, %{"title" => title})])
+    end
+
+    test "fills a page past the rows with no value computed for the tab" do
+      first = create_order("1", :paid)
+      create_order("1a", :paid)
+      third = create_order("2", :paid)
+      session = start_amount_session!()
+      key = page_key()
+
+      ask_old(session, key, "page")
+
+      assert {^key, ids, deltas} = await_ready()
+      assert ids == [first.id, third.id]
+
+      handed_over = Map.new(deltas, &{{&1.op, &1.id}, &1.data[:amount]})
+
+      assert length(deltas) == 2
+      assert handed_over === %{{:put_entity, first.id} => 1, {:put_entity, third.id} => 2}
+
+      assert held_orders(session) == Enum.sort(ids)
+    end
+
+    test "moves the rows of a page as one turns hidden and servable again" do
+      first = create_order("1", :paid)
+      second = create_order("2", :paid)
+      third = create_order("3", :paid)
+      session = start_amount_session!()
+      key = page_key()
+
+      ask_old(session, key, "page")
+      assert {^key, ids, _deltas} = await_ready()
+      assert ids == [first.id, second.id]
+      flush_messages()
+
+      first_id = first.id
+      third_id = third.id
+
+      route_title(first, "1a")
+      assert {^key, ids, handed_over} = await_ready()
+      assert ids == [second.id, third.id]
+      assert [%{data: %{amount: 3}, id: ^third_id, op: :put_entity}] = handed_over
+      assert [%{id: ^first_id, op: :unsync_entity}] = flush_deltas()
+      assert held_orders(session) == Enum.sort(ids)
+
+      route_title(first, "1")
+      assert {^key, ids, handed_over} = await_ready()
+      assert ids == [first.id, second.id]
+
+      assert [%{data: %{amount: 1}, id: ^first_id, op: :put_entity}] =
+               Enum.filter(handed_over ++ flush_deltas(), &(&1.id == first_id))
+
+      assert first.id in held_orders(session)
+    end
+
+    test "counts without the rows with no value computed for the tab, after a batch too" do
+      order = create_order("1", :paid)
+      create_order("2", :paid)
+      create_order("a", :paid)
+      session = start_amount_session!()
+      key = old_key(cardinality: :count, sort: [])
+
+      ask_old(session, key, "count")
+      assert_receive {:sync_query, {:count, ^key, 2, nil}}, 1_000
+
+      route_title(order, "b")
+      assert_receive {:sync_query, {:count, ^key, 1, nil}}, 1_000
+    end
+
+    test "takes a row out of a set while it has no value computed for the tab" do
+      order = create_order("1", :paid)
+
+      # The tab's `state` has no value for a draft.
+      state = %{
+        kind: :attribute,
+        opts: [values: [:paid]],
+        required?: true,
+        stand_in: {:labels, %{draft: Lens.new_since()}, {:field, :status}},
+        type: :enum
+      }
+
+      session = start_old_session!(given: %{state: state})
+      key = titled_key("1")
+
+      ask_old(session, key, "titled", ["1"])
+      id = order.id
+      assert {^key, [^id], _deltas} = await_ready()
+      flush_messages()
+
+      route_status(order, :draft)
+      assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
+      assert held_orders(session) == []
+      assert [%{id: ^id, op: :unsync_entity}] = flush_deltas()
+
+      route_status(order, :paid)
+      assert {^key, [^id], handed_over} = await_ready()
+      assert held_orders(session) == [id]
+
+      assert [%{data: %{name: "1", state: "paid"}, id: ^id, op: :put_entity}] =
+               handed_over ++ flush_deltas()
+    end
+
+    test "refuses a query whose read past hidden rows goes over a limit" do
+      create_order("a", :paid)
+      table = "#{Mapper.data_schema()}.#{Map.fetch!(DB.mapping(), LazyOrder).table}"
+      title_update = "UPDATE #{table} SET title = repeat('a', $1)"
+      {:ok, _result} = Connection.query(title_update, [@max_memory])
+
+      session = start_amount_session!(read_limits: [max_memory: @max_memory])
+      key = old_key(cardinality: :count, sort: [])
+
+      log =
+        capture_log(fn ->
+          ask_old(session, key, "count")
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 10_000
+        end)
+
+      assert log =~ "refused a lazy query of the derived field :count of #{inspect(Orders)}"
+      assert log =~ "took too much memory"
+    end
+
     test "refuses a query past the number it keeps open" do
       session = start_old_session!(read_query: spied_read())
 
@@ -6092,6 +7647,129 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
       refute_received {:read_query, _read_term}
       assert :sys.get_state(session).queries == %{}
+    end
+
+    # The tab's `title` was deleted and another added in its place, so the tab reads its own one by
+    # the name.
+    test "refuses a query naming a member added in a deleted one's place" do
+      entry = %{
+        attributes: [{:title, :string, []}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entities: %{LazyOrder => entry}}
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity: LazyOrder,
+          line: 3,
+          name: :title,
+          opts: [old_clients_get: "none"]
+        },
+        %{op: :add_attribute, entity: LazyOrder, name: :title, type: :string, opts: []}
+      ]
+
+      key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
+
+      start = fn ops ->
+        {:ok, lens} = Lens.build(model, ops)
+        resolved = %{Lens.resolve(lens, [LazyOrder]) | data_model_digest: Model.digest()}
+
+        start_lazy_session!(lens: resolved, read_query: spied_read(), synced_types: [LazyOrder])
+      end
+
+      # A tab whose `title` is the current one.
+      ask_old(start.([]), key, "titled", ["a"])
+      assert_receive {:read_query, _read_term}, 1_000
+      flush_messages()
+
+      ask_old(start.(ops), key, "titled", ["a"])
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+      refute_received {:read_query, _read_term}
+    end
+
+    # The tab's orders had a required `parent` and a `title` of the given type.
+    defp start_reshaped_session!(title_type, ops, opts \\ []) do
+      entry = %{
+        attributes: [{:title, title_type, []}],
+        relationships: [{:parent, LazyOrder, []}],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entities: %{LazyOrder => entry}}
+      {:ok, lens} = Lens.build(model, ops)
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | data_model_digest: Model.digest()}
+
+      start_lazy_session!([lens: resolved, synced_types: [LazyOrder]] ++ opts)
+    end
+
+    defp parent_optional(changes \\ []) do
+      %{
+        op: :modify_relationship,
+        changes: [{:optional, true} | changes],
+        entity: LazyOrder,
+        line: 3,
+        name: :parent
+      }
+    end
+
+    test "refuses a query filtering or sorting on a retyped member" do
+      op = %{
+        op: :modify_attribute,
+        changes: [type: :string],
+        entity: LazyOrder,
+        line: 3,
+        name: :title
+      }
+
+      session = start_reshaped_session!(:integer, [op], read_query: spied_read())
+
+      # The current function can't compare a string with the number the tab has.
+      for {field, args, fields, reason} <- [
+            {"titled", [5], [filter: [{:title, :==, 5}]], :raised},
+            {"titled", ["5"], [filter: [{:title, :==, "5"}]], :stale},
+            {"page", [], [sort: [title: :asc, id: :asc], take: 2], :stale}
+          ] do
+        key = old_key([entity: LazyOrder] ++ fields)
+        ask_old(session, key, field, args)
+
+        assert_receive {:sync_query, {:refused, ^key, ^reason}}, 1_000
+      end
+
+      refute_received {:read_query, _read_term}
+    end
+
+    test "answers a query on a member turned optional without the rows holding nil" do
+      parent = create_order("a", :paid)
+      order = create_order("b", :paid, parent)
+      session = start_reshaped_session!(:string, [parent_optional()])
+      key = old_key(entity: LazyOrder, filter: [{:parent_id, :!=, order.id}])
+
+      ask_old(session, key, "by_parent", [order.id])
+
+      assert {^key, [id], [%{data: data, id: id, op: :put_entity}]} = await_ready()
+      assert id == order.id
+      assert data.parent_id == parent.id
+      assert held_orders(session) == [order.id]
+    end
+
+    test "refuses a query on a member turned optional with a value in place of nil" do
+      parent = create_order("a", :paid)
+
+      op = parent_optional(old_clients_get: parent.id)
+      session = start_reshaped_session!(:string, [op], read_query: spied_read())
+
+      key = old_key(entity: LazyOrder, filter: [{:parent_id, :!=, parent.id}])
+
+      ask_old(session, key, "by_parent", [parent.id])
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+      refute_received {:read_query, _read_term}
     end
 
     test "refuses a key in the current names" do

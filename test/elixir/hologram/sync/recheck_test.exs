@@ -822,6 +822,48 @@ defmodule Hologram.Sync.RecheckTest do
       end
     end
 
+    test "answers no verdicts when asked for none", context do
+      {board, _empty} = boards(context)
+      board_id = board.id
+
+      rows_to_check = %{Module15 => [board.id]}
+      rechecked = run(rows_to_check, context.users, verdicts: false)
+      row_verdicts = verdicts_of(rechecked[Module15], board)
+
+      assert %{^board_id => {row, readers, _verdicts}} = rechecked[Module15]
+
+      assert %{^board_id => {^row, ^readers, _verdicts}} =
+               run(rows_to_check, context.users)[Module15]
+
+      for user_id <- context.users do
+        assert verdicts(row_verdicts, user_id) == %{}
+      end
+    end
+
+    # Alice and Bob wrote a card of the holder, which is what lets a user read it.
+    test "finds the same readers of a row not everyone may read when asked for no verdicts",
+         context do
+      holder = create(Module17)
+      holder_id = holder.id
+      create(Module16, %{author_id: context.alice, holder_id: holder_id})
+      create(Module16, %{author_id: context.bob, done: true, holder_id: holder_id})
+
+      rows_to_check = %{Module17 => [holder_id]}
+
+      assert %{^holder_id => {row, readers, row_verdicts}} =
+               run(rows_to_check, context.users, verdicts: false)[Module17]
+
+      assert %{^holder_id => {^row, ^readers, told_verdicts}} =
+               run(rows_to_check, context.users)[Module17]
+
+      for user_id <- context.users do
+        assert reads?(readers, user_id) == user_id in [context.alice, context.bob]
+        assert verdicts(row_verdicts, user_id) == %{}
+      end
+
+      assert verdicts(told_verdicts, context.alice) != %{}
+    end
+
     test "answers no verdicts for a type the server sends none on", context do
       membership = create(Module2, %{user_id: context.alice})
 

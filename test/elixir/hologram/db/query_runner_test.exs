@@ -751,6 +751,47 @@ defmodule Hologram.DB.QueryRunnerTest do
       assert %Module25{f: %Module4{a: ^day}} = run(term, mapping)
     end
 
+    # JSON has no number for these, so Postgres spells them as text in an embedded row.
+    test "decodes an embedded float that is no finite number the way the column path decodes it" do
+      mapping = Mapper.derive!([Module4, Module13, Module15, Module24, Module25], [])
+
+      for {spelled, expected} <- [{"NaN", :NaN}, {"Infinity", :inf}, {"-Infinity", :"-inf"}] do
+        {:ok, target} =
+          %{a: ~D[2026-08-16], b: ~U[2026-08-16 12:00:00Z], d: 1.5}
+          |> Module4.new()
+          |> create()
+
+        {:ok, source} =
+          %{f_id: target.id}
+          |> Module25.new()
+          |> create()
+
+        {:ok, _result} =
+          Connection.query(
+            ~s(UPDATE "hologram_data".#{Mapper.quote_identifier(Mapper.table_name(Module4))} SET "d" = '#{spelled}' WHERE "id" = $1),
+            [Codec.encode(target.id, :id)]
+          )
+
+        embedding_term =
+          Module25
+          |> filter(id: ^source.id)
+          |> include(f)
+          |> one()
+          |> Stage.normalize()
+
+        direct_term =
+          Module4
+          |> filter(id: ^target.id)
+          |> one()
+          |> Stage.normalize()
+
+        direct = run(direct_term, mapping)
+
+        assert direct.d == expected
+        assert run(embedding_term, mapping).f == direct
+      end
+    end
+
     test "decodes an embedded time whose fraction JSON stripped to fewer digits" do
       {:ok, target} =
         %{opens_at: ~T[11:00:00.100000]}

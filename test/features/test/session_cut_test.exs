@@ -29,8 +29,8 @@ defmodule HologramFeatureTests.SessionCutTest do
   end
 
   defp await_one_session(other_than, attempts_left) do
-    case Sessions.list() do
-      [{pid, _user_id}] when pid != other_than ->
+    case Enum.map(Sessions.list(), &elem(&1, 0)) do
+      [pid] when pid != other_than ->
         pid
 
       _none_or_more ->

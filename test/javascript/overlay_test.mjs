@@ -1503,6 +1503,34 @@ describe("Overlay", () => {
       assert.equal(row.votes, 2);
     });
 
+    it("leaves out a dropped amount and still moves the counters that weren't dropped", () => {
+      LocalDatabase.putRow(TODO, base({score: 1, votes: 1}));
+
+      const batch = pushed(updateWrite({deltas: {score: 5, votes: 2}}));
+
+      Overlay.promote(batch, {}, {dropped: {0: {$deltas: {score: 5}}}});
+
+      const row = LocalDatabase.baseRow(TODO, "t1");
+
+      assert.equal(row.score, 1);
+      assert.equal(row.votes, 3);
+    });
+
+    it("still moves the counters of a write with a dropped value", () => {
+      LocalDatabase.putRow(TODO, base({title: "stored", votes: 1}));
+
+      const batch = pushed(
+        updateWrite({data: {title: "refused"}, deltas: {votes: 2}}),
+      );
+
+      Overlay.promote(batch, {}, {dropped: {0: {title: "refused"}}});
+
+      const row = LocalDatabase.baseRow(TODO, "t1");
+
+      assert.equal(row.title, "stored");
+      assert.equal(row.votes, 3);
+    });
+
     it("leaves out a dropped column named like an inherited property", () => {
       LocalDatabase.putRow(
         TODO,
@@ -1675,6 +1703,31 @@ describe("Overlay", () => {
           LocalDatabase.baseTargetIds(TODO, "labels", "t1"),
           new Set(["l2"]),
         );
+      });
+
+      it("passes over a dropped edge and still files the batch's other ones", () => {
+        LocalDatabase.putRow(LABEL, {id: "l2", name: "Later"});
+        LocalDatabase.putRow(LABEL, {id: "l3", name: "Held"});
+        LocalDatabase.addFact(TODO, "labels", "t1", "l3");
+
+        const batch = pushed(
+          labelEdge("add_relationship"),
+          labelEdge("add_relationship", {target_id: "l2"}),
+          labelEdge("delete_relationship", {target_id: "l3"}),
+        );
+
+        Overlay.promote(
+          batch,
+          {},
+          {dropped: {0: {labels: "l1"}, 2: {labels: "l3"}}},
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(TODO, "labels", "t1"),
+          new Set(["l2", "l3"]),
+        );
+
+        assert.isFalse(Overlay.names(TODO, "t1"));
       });
 
       it("judges only a pair whose target type the model names", () => {

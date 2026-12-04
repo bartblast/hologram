@@ -20,8 +20,9 @@ defmodule Hologram.Entity.Model do
   @read_opts [:sort]
 
   # One-time transition values ride the migration op, never the model: a backfill is
-  # what existing rows receive as the column arrives, not something the entity declares.
-  @transition_opts [:backfill]
+  # what existing rows receive as the column arrives, and old_clients_get is what tabs of the
+  # model before the op are sent, not something the entity declares.
+  @transition_opts [:backfill, :old_clients_get]
 
   @digest_bytes 16
 

@@ -41,6 +41,16 @@ defmodule Hologram.DB.RevisionsTest do
     row
   end
 
+  describe "created_sql/1" do
+    test "reads the row's own created_at without a qualifier" do
+      assert created_sql() == ~s|(EXTRACT(EPOCH FROM "created_at") * 1000000)::int8|
+    end
+
+    test "puts the qualifier before created_at" do
+      assert created_sql(~s|"$t".|) == ~s|(EXTRACT(EPOCH FROM "$t"."created_at") * 1000000)::int8|
+    end
+  end
+
   describe "effective/3" do
     test "gives every settable column created_at when nothing is listed" do
       assert effective_by_name(Module2, %{}) == [

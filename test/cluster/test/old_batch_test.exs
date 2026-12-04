@@ -4,11 +4,14 @@ defmodule HologramClusterTests.OldBatchTest do
 
   import HologramClusterTests.MigrationHelpers
 
+  alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
+  alias HologramClusterTests.Entities.Address
   alias HologramClusterTests.Entities.Item
+  alias HologramClusterTests.Entities.Trip
   alias HologramClusterTests.HTTPClient
 
   # The point before the file that deletes Item's `memo`.
@@ -16,6 +19,9 @@ defmodule HologramClusterTests.OldBatchTest do
 
   # The point before the file that renames Item's `parent` to `container`.
   @old_version "20260901120000"
+
+  # The point before the file that reshapes Trip and says what the tabs of this point get instead.
+  @trip_version "20261203130000"
 
   setup do
     reset_migrations_database!()
@@ -109,9 +115,26 @@ defmodule HologramClusterTests.OldBatchTest do
     %{box_id: box_id, other_box_id: other_box_id, toy_id: toy_id}
   end
 
+  # A trip a tab of the model before it was reshaped holds as "Bali: Beach week" in Ubud, booked.
+  defp create_trip(peer) do
+    address = rpc(peer, DB, :create!, [Address.new(%{city: "Ubud"})])
+
+    new_trip =
+      Trip.new(%{address_id: address.id, area: "Bali", name: "Beach week", status: :confirmed})
+
+    trip = rpc(peer, DB, :create!, [new_trip])
+
+    # Read again, as a created row comes back without what the database gives it.
+    %{address: stored_address(peer, address.id), trip: stored_trip(peer, trip.id)}
+  end
+
   defp stamp(age_ms \\ 0), do: System.os_time(:microsecond) - age_ms * 1000
 
+  defp stored_address(peer, id), do: rpc(peer, EntityOperations, :get, [Address, id])
+
   defp stored_item(peer, id), do: rpc(peer, EntityOperations, :get, [Item, id])
+
+  defp stored_trip(peer, id), do: rpc(peer, EntityOperations, :get, [Trip, id])
 
   defp update_parent(id, parent_id, based_on_revision, stamp) do
     %{
@@ -121,6 +144,33 @@ defmodule HologramClusterTests.OldBatchTest do
       "data" => %{"parent_id" => parent_id},
       "based_on" => %{"parent_id" => based_on_revision},
       "stamp" => stamp
+    }
+  end
+
+  # Based on the revisions the tab has: a value made from others has the highest of theirs.
+  defp update_trip(%{address: address, trip: trip}, data) do
+    trip_revisions = trip.__meta__.revisions
+
+    revisions = %{
+      "city" => address.__meta__.revisions.city,
+      "status" => trip_revisions.status,
+      "title" => max(trip_revisions.area, trip_revisions.name)
+    }
+
+    based_on = Map.take(revisions, Map.keys(data))
+
+    highest =
+      based_on
+      |> Map.values()
+      |> Enum.max()
+
+    %{
+      "op" => "update",
+      "type" => inspect(Trip),
+      "id" => trip.id,
+      "data" => data,
+      "based_on" => based_on,
+      "stamp" => max(stamp(), highest + 1)
     }
   end
 
@@ -217,5 +267,59 @@ defmodule HologramClusterTests.OldBatchTest do
            }
 
     assert %Item{slug: "toy", title: "Toy"} = stored_item(peer, toy_id)
+  end
+
+  test "an old update sending back what its tab was given leaves the real values" do
+    peer = start_migration_peer(1)
+    %{address: address, trip: trip} = held = create_trip(peer)
+
+    # As a form saving all its fields does, with the title alone changed.
+    update =
+      update_trip(held, %{"city" => "Ubud", "status" => "booked", "title" => "Bali: Surf camp"})
+
+    # What's named as dropped goes back to the value the tab held.
+    assert post_old_batch(peer, [update], @trip_version) == %{
+             "status" => "confirmed",
+             "dropped" => %{"0" => %{"city" => "Ubud", "status" => "booked"}},
+             "kept" => %{}
+           }
+
+    assert %Trip{area: "Bali", name: "Surf camp", status: :confirmed} =
+             stored_trip = stored_trip(peer, trip.id)
+
+    assert stored_trip.address_id == address.id
+
+    # Not written again with the same value either.
+    assert stored_trip.__meta__.revisions.status == trip.__meta__.revisions.status
+    assert stored_address(peer, address.id) == address
+  end
+
+  test "an old update's changed values land in the fields they're made from now" do
+    peer = start_migration_peer(1)
+    %{trip: trip} = held = create_trip(peer)
+    update = update_trip(held, %{"status" => "draft", "title" => "Java: Surf camp"})
+
+    assert post_old_batch(peer, [update], @trip_version) == %{
+             "status" => "confirmed",
+             "dropped" => %{},
+             "kept" => %{}
+           }
+
+    assert %Trip{area: "Java", name: "Surf camp", status: :draft} = stored_trip(peer, trip.id)
+  end
+
+  test "an old update's value given from a related row lands in that row" do
+    peer = start_migration_peer(1)
+    %{address: address, trip: trip} = held = create_trip(peer)
+    update = update_trip(held, %{"city" => "Canggu"})
+
+    assert post_old_batch(peer, [update], @trip_version) == %{
+             "status" => "confirmed",
+             "dropped" => %{},
+             "kept" => %{}
+           }
+
+    assert stored_address(peer, address.id).city == "Canggu"
+    assert stored_trip(peer, trip.id) == trip
   end
 end

@@ -7,6 +7,19 @@ defmodule Hologram.Migration.Diff do
   alias Hologram.Reflection
 
   @doc """
+  Returns true if the user entity designation changes between the given models whatever the
+  questions are answered with. A designated type that disappeared as another one appeared can be a
+  rename, which the designation follows.
+  """
+  @spec designation_changes?(%{atom => any}, %{atom => any}) :: boolean
+  def designation_changes?(%{user_entity: user_entity}, %{user_entity: user_entity}), do: false
+
+  def designation_changes?(%{user_entity: from} = replayed, %{user_entity: to} = current) do
+    from == nil or to == nil or is_map_key(current.entities, from) or
+      is_map_key(replayed.entities, to)
+  end
+
+  @doc """
   Returns the migration plan from the replayed model term to the current one - :ops,
   the unambiguous changes, and :questions, the detected ambiguities whose resolution
   ops are withheld pending a human answer.
@@ -28,6 +41,15 @@ defmodule Hologram.Migration.Diff do
   whose name a new attribute takes. A :move question, unlike the others, withholds nothing: its op
   is among the plan's ops, or, when the link points from the target, it's a temporary one followed
   by its :later_ops.
+
+  A :delete question is about what tabs opened before the deploy get for what its :op deletes. It
+  withholds nothing either: the op is among the plan's ops, and the answer goes in its place. Its
+  :old_clients_get lists what the option can be there: {:path, names} and
+  {:most_common, target, link, name}, reading the place a suggested backfill moves the values to,
+  :value, one the author writes, nil, and []. An :attributes, :relationships or :entities question
+  carries :old_clients_get too, the same list by deleted member or type, without those that can't
+  take the option. A plan whose user designation moves, arrives or leaves has neither, since those
+  tabs reload then whatever the option says.
   """
   @spec diff(%{atom => any}, %{atom => any}) :: %{atom => any}
   def diff(replayed, current) do
@@ -37,10 +59,19 @@ defmodule Hologram.Migration.Diff do
 
     {designation_ops, designation_questions} = designation_plan(replayed, current)
 
-    %{
-      ops: entity_ops ++ member_ops ++ role_ops ++ designation_ops,
-      questions: entity_questions ++ member_questions ++ role_questions ++ designation_questions
-    }
+    ops = entity_ops ++ member_ops ++ role_ops ++ designation_ops
+    questions = entity_questions ++ member_questions ++ role_questions ++ designation_questions
+
+    if designation_changes?(replayed, current) do
+      %{ops: ops, questions: questions}
+    else
+      %{
+        ops: ops,
+        questions:
+          Enum.map(questions, &put_old_values(&1, questions, replayed, current)) ++
+            delete_questions(ops, questions, replayed, current)
+      }
+    end
   end
 
   defp add_role_opts(%{extends: []}), do: []
@@ -126,6 +157,21 @@ defmodule Hologram.Migration.Diff do
       %{op: :create_entity, entity: entity_type}
       | member_ops ++ key_ops(:add_unique, entity_type, entry.uniques)
     ]
+  end
+
+  # A delete takes away what tabs opened before the deploy still read, and only the author knows what
+  # they can be given for it.
+  defp delete_questions(ops, questions, replayed, current) do
+    for op <- ops,
+        values = old_values(op, questions, replayed, current),
+        values != [],
+        do: %{
+          kind: :delete,
+          entity: op.entity,
+          op: op,
+          old_clients_get: values,
+          withheld_ops: []
+        }
   end
 
   # Emitted last, so the designation lands after the ops creating the entity type it names.
@@ -639,6 +685,9 @@ defmodule Hologram.Migration.Diff do
     }
   end
 
+  # Whether a filter can name the link's field, which it can't for a link named with ? or !.
+  defp filterable?(link), do: readable?(link) and not String.ends_with?("#{link}", ["?", "!"])
+
   defp framework_names(entity_type) do
     if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
   end
@@ -672,6 +721,111 @@ defmodule Hologram.Migration.Diff do
     end)
     |> Enum.sort()
   end
+
+  # Whether only the rows a create makes hold a row of the source type in the to-one. One the target
+  # had is held by its own rows too, and so is a required one it gains, once those are filled. The
+  # same goes for what the target or the to-one can have been called before.
+  defp made_only?(link, target, replayed, current) do
+    case replayed.entities[target] do
+      nil ->
+        Map.keys(replayed.entities) -- Map.keys(current.entities) == []
+
+      old_entry ->
+        {_name, _type, opts} = List.keyfind!(current.entities[target].relationships, link, 0)
+
+        not List.keymember?(old_entry.relationships, link, 0) and opts[:optional] == true and
+          not maybe_renamed?(link, target, replayed, current)
+    end
+  end
+
+  # Whether an added to-one can be a deleted one of the entity type under a new name, also when their
+  # target can be renamed itself.
+  defp maybe_renamed?(link, entity_type, replayed, current) do
+    new_members = current.entities[entity_type].relationships
+    {_name, target, _opts} = List.keyfind!(new_members, link, 0)
+
+    Enum.any?(replayed.entities[entity_type].relationships, fn {name, old_target, _opts} ->
+      not List.keymember?(new_members, name, 0) and
+        (old_target == target or
+           (is_atom(old_target) and not is_map_key(current.entities, old_target) and
+              not is_map_key(replayed.entities, target)))
+    end)
+  end
+
+  # What the attribute's values can be read as where the suggested backfills move them. An op freeing
+  # a column a fill takes is above the fill, so there's nothing to read there yet. A to-one turning
+  # required moves only the values of the rows with no link, so the others would read a row that
+  # holds another value.
+  defp moved_values(op, old_member, questions, replayed, current) do
+    for %{entity: entity_type, moves: moves} = question <- questions,
+        entity_type == op.entity,
+        op not in Map.get(question, :freeing_ops, []),
+        %{op: %{op: :add_relationship}, value: {:create, pairs}} = move <- moves,
+        {op.name, op.name} in pairs,
+        target_member =
+          List.keyfind!(current.entities[move.target].attributes, op.name, 0),
+        sent?(target_member) and same_type?(target_member, old_member),
+        value = moved_value(op, move, target_member, replayed, current),
+        value != nil,
+        uniq: true,
+        do: value
+  end
+
+  # A to-one can't be read through while an attribute of its name is there, nor above the delete
+  # freeing its column. One that can be renamed leads to rows holding values of their own.
+  defp moved_value(op, %{later_ops: []} = move, {name, _type, _opts}, replayed, current) do
+    link = move.op.name
+    old_names = attribute_names(replayed.entities[op.entity])
+
+    if readable?(link) and link not in old_names and
+         Atom.to_string(op.name) != Mapper.reference_column_name(link) and
+         not maybe_renamed?(link, op.entity, replayed, current),
+       do: {:path, [link, name]}
+  end
+
+  # The temporary to-one is gone by then, so it's read from the rows pointing at this one. The most
+  # common float isn't well defined.
+  defp moved_value(_op, _move, {_name, :float, _opts}, _replayed, _current), do: nil
+
+  defp moved_value(_op, move, {name, _type, _opts}, replayed, current) do
+    {:create, pairs} = move.value
+
+    Enum.find_value(pairs, fn {link, field} ->
+      if field == :id and filterable?(link) and made_only?(link, move.target, replayed, current),
+        do: {:most_common, move.target, link, name}
+    end)
+  end
+
+  # What old_clients_get can be on the delete, or [] when it isn't for it. Old tabs reload when the
+  # user entity type goes, whatever the option says.
+  defp old_values(%{op: :delete_entity, entity: entity_type}, _questions, replayed, _current) do
+    if entity_type == replayed.user_entity, do: [], else: [[]]
+  end
+
+  defp old_values(%{op: kind, entity: entity_type} = op, questions, replayed, current)
+       when kind in [:delete_attribute, :delete_relationship] do
+    entry = replayed.entities[entity_type]
+    members = if kind == :delete_attribute, do: entry.attributes, else: entry.relationships
+    {name, type, opts} = member = List.keyfind!(members, op.name, 0)
+
+    cond do
+      not sent?(member) or name in framework_names(entity_type) ->
+        []
+
+      is_list(type) ->
+        [[]]
+
+      true ->
+        moved =
+          if kind == :delete_attribute,
+            do: moved_values(op, member, questions, replayed, current),
+            else: []
+
+        moved ++ [:value] ++ if(opts[:optional] == true, do: [nil], else: [])
+    end
+  end
+
+  defp old_values(_op, _questions, _replayed, _current), do: []
 
   defp opts_delta(old_opts, new_opts, excluded_keys) do
     keys = Enum.uniq(Keyword.keys(old_opts) ++ Keyword.keys(new_opts)) -- excluded_keys
@@ -848,6 +1002,19 @@ defmodule Hologram.Migration.Diff do
     end
   end
 
+  defp put_old_values(%{kind: kind} = question, questions, replayed, current)
+       when kind in [:attributes, :entities, :relationships] do
+    values =
+      for op <- question.withheld_ops,
+          values = old_values(op, questions, replayed, current),
+          values != [],
+          do: {Map.get(op, :name, op.entity), values}
+
+    if values == [], do: question, else: Map.put(question, :old_clients_get, values)
+  end
+
+  defp put_old_values(question, _questions, _replayed, _current), do: question
+
   defp put_question_moves(questions, kinds, moves_fun) do
     Enum.map(questions, fn question ->
       moves =
@@ -975,6 +1142,9 @@ defmodule Hologram.Migration.Diff do
 
   defp same_type?({_name, type, _opts}, {_target_name, target_type, _target_opts}),
     do: type == target_type
+
+  # A client is never sent a server_only attribute.
+  defp sent?({_name, _type, opts}), do: opts[:server_only] != true
 
   # The names of the attributes whose values fit the attribute of that name among the others.
   defp shared_names(members, target_members) do

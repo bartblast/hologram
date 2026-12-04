@@ -10,6 +10,7 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.DB.Connection
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Mutation.Record
   alias Hologram.Query
   alias Hologram.Query.Stage
@@ -77,8 +78,13 @@ defmodule Hologram.Sync.SubscriptionTest do
   defmodule Order do
     use Hologram.Entity, sync_mode: :lazy
 
+    attribute :parts_id, :string, optional: true
     attribute :status, :enum, values: [:draft, :paid, :sent]
     attribute :title, :string
+
+    relationship :parts, [__MODULE__]
+
+    derived :coded?, :boolean, fn parts_id -> parts_id != nil end
 
     allow :read
   end
@@ -90,6 +96,8 @@ defmodule Hologram.Sync.SubscriptionTest do
     prop :order, Order
     prop :status, :atom
     prop :title, :string
+
+    derived :coded, [Order], fn title -> filter(Order, coded? == true and title == ^title) end
 
     derived :count_titled, :integer, fn title ->
       Order
@@ -224,7 +232,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
   end
 
-  describe "read/3" do
+  describe "read/4" do
     test "reads the rows the user may read, with the replica's highest confirmed number" do
       readable =
         %{public: true}
@@ -268,6 +276,87 @@ defmodule Hologram.Sync.SubscriptionTest do
         |> Stage.normalize()
 
       assert read(term, nil, nil) == {:refused, :raised}
+    end
+
+    # The tab had a member computed from a row, with no value for the ones of the given ids.
+    defp hiding_lens(ids) do
+      {:ok, built} =
+        Lens.build(Model.empty(), [%{op: :add_role, entity: LazyPolicy, name: :viewer, opts: []}])
+
+      code = %{
+        kind: :attribute,
+        opts: [],
+        required?: true,
+        stand_in: {:labels, Map.new(ids, &{&1, Lens.new_since()}), {:field, :id}},
+        type: :id
+      }
+
+      built
+      |> put_in([Access.key(:types), LazyPolicy, Access.key(:given)], %{code: code})
+      |> Lens.resolve([LazyPolicy])
+    end
+
+    test "reads past the rows a tab is kept from, as the user may read them" do
+      DB.create!(LazyPolicy.new())
+
+      readable_ids =
+        for _index <- 1..2 do
+          %{public: true}
+          |> LazyPolicy.new()
+          |> DB.create!()
+          |> Map.fetch!(:id)
+        end
+
+      [hidden_id, shown_id] = Enum.sort(readable_ids)
+
+      confirmed(@replica_id, 3)
+      lens = hiding_lens([hidden_id])
+
+      page =
+        LazyPolicy
+        |> Stage.take(1)
+        |> Stage.normalize()
+
+      count =
+        LazyPolicy
+        |> Stage.count()
+        |> Stage.normalize()
+
+      assert {:ok, [%LazyPolicy{id: ^hidden_id}], 3} = read(page, nil, @replica_id)
+      assert {:ok, [%LazyPolicy{id: ^shown_id}], 3} = read(page, nil, @replica_id, lens)
+      assert read(count, nil, nil) == {:ok, 2, nil}
+      assert read(count, nil, nil, lens) == {:ok, 1, nil}
+    end
+
+    test "skips only rows the tab is shown" do
+      ids =
+        for _index <- 1..7 do
+          %{public: true}
+          |> LazyPolicy.new()
+          |> DB.create!()
+          |> Map.fetch!(:id)
+        end
+
+      [hidden_before, _skipped, hidden_next, first, hidden_inside, second, _past] = Enum.sort(ids)
+      lens = hiding_lens([hidden_before, hidden_next, hidden_inside])
+
+      page =
+        LazyPolicy
+        |> Stage.skip(1)
+        |> Stage.take(2)
+        |> Stage.normalize()
+
+      assert {:ok, rows, nil} = read(page, nil, nil, lens)
+      assert Enum.map(rows, & &1.id) == [first, second]
+    end
+
+    test "refuses a value the driver can't encode for a tab too" do
+      term =
+        LazyPolicy
+        |> Stage.take(2 ** 64)
+        |> Stage.normalize()
+
+      assert read(term, nil, nil, hiding_lens([Entity.generate_id()])) == {:refused, :raised}
     end
   end
 
@@ -533,6 +622,55 @@ defmodule Hologram.Sync.SubscriptionTest do
       ops = [%{op: :add_attribute, entity: Order, name: :title, type: :string, opts: []}]
 
       assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:refused, :stale}
+    end
+
+    test "refuses as stale a query comparing an enum one of whose values goes out as an older one" do
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity: Order,
+          attribute: :status,
+          value: :sent,
+          opts: [old_clients_get: :paid]
+        }
+      ]
+
+      assert rebuild_old(key(with_status(:paid)), "with_status", [:paid], ops) ==
+               {:refused, :stale}
+    end
+
+    test "answers a derived field read from an attribute called as the reference of a to-many new since" do
+      put_derived_definitions([Order])
+
+      attributes = [{:code, :string, []}, {:parts_id, :string, [optional: true]}]
+      entry = %{attributes: attributes, relationships: [], roles: [], uniques: []}
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity: Order,
+          line: 1,
+          name: :code,
+          opts: [old_clients_get: %Value{term: {:coalesce, [name: [:parts_id], value: "none"]}}]
+        },
+        %{op: :add_relationship, entity: Order, name: :parts, opts: [], type: [Order]}
+      ]
+
+      model = put_in(Model.empty().entities[Order], entry)
+      {:ok, lens} = Lens.build(model, ops)
+
+      term =
+        Order
+        |> Stage.filter(coded?: true, title: "a")
+        |> Stage.normalize()
+
+      opts = [
+        actor_user_id: nil,
+        lens: Lens.resolve(lens, [Order]),
+        synced_types: [Order]
+      ]
+
+      assert rebuild(key(term), @orders, "coded", ["a"], opts) == {:ok, term}
     end
 
     test "refuses as stale a query the field's function no longer returns" do

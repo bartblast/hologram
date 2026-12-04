@@ -28,6 +28,8 @@ defmodule Hologram.Migration.ExtractTest do
 
   @old_moment ~U[2020-01-01 00:00:00.000000Z]
 
+  @old_stamp DateTime.to_unix(@old_moment, :microsecond)
+
   @source_columns ~w($revisions code id server_updated_at server_updated_seq updated_at)
 
   setup %{scratch: scratch} do
@@ -445,10 +447,10 @@ defmodule Hologram.Migration.ExtractTest do
         assert created_seq == updated_seq
         assert created_seq > 0
 
-        assert revisions == %{}
-
         stamp = DateTime.to_unix(created, :microsecond)
 
+        # The street has the revision it has in the trip, which lists none, so the trip's created_at.
+        assert revisions == %{"street" => @old_stamp}
         assert stamp in stamp_before..stamp_after
 
         assert [[@old_moment, @old_moment, ^created, trip_seq, trip_revisions]] =
@@ -460,7 +462,7 @@ defmodule Hologram.Migration.ExtractTest do
                  )
 
         assert trip_seq > created_seq
-        assert trip_revisions == %{"address_id" => stamp, "code" => 5}
+        assert trip_revisions == %{"code" => 5}
       end)
     end
 
@@ -1023,9 +1025,10 @@ defmodule Hologram.Migration.ExtractTest do
         [[trip_id, trip_seq]] = rows("my_app_trip", ["id", "server_updated_seq"], "id")
 
         digest = post_digest(context, ops)
+
         stamp = DateTime.to_unix(moment, :microsecond)
 
-        assert revisions == %{}
+        assert revisions == %{"street" => @old_stamp}
 
         assert log() == [
                  %{
@@ -1044,7 +1047,7 @@ defmodule Hologram.Migration.ExtractTest do
                    mutation_ref: nil,
                    old: nil,
                    op: "create",
-                   revisions: %{"city" => stamp, "street" => stamp},
+                   revisions: %{"city" => stamp, "street" => @old_stamp},
                    seq: address_seq,
                    type: "MyApp.Address"
                  },
@@ -1059,7 +1062,7 @@ defmodule Hologram.Migration.ExtractTest do
                    mutation_ref: nil,
                    old: %{"address_id" => nil},
                    op: "update",
-                   revisions: %{"address_id" => stamp},
+                   revisions: %{"address_id" => @old_stamp},
                    seq: trip_seq,
                    type: "MyApp.Trip"
                  }
@@ -1677,6 +1680,8 @@ defmodule Hologram.Migration.ExtractTest do
             )
         end
 
+        stamp_before = Clock.stamp()
+
         assert apply_file(context, ops) == :ok
 
         [[created_at, revisions] | _rest] =
@@ -1684,12 +1689,14 @@ defmodule Hologram.Migration.ExtractTest do
 
         stamp = DateTime.to_unix(created_at, :microsecond)
 
-        assert revisions == %{}
+        assert revisions == %{"nick" => @old_stamp}
 
         assert rows("my_app_trip", ["code", "$revisions"], "code") == [
                  ["a", %{"code" => 6, "owner_id" => ahead + 1}],
                  ["b", %{"code" => 6, "owner_id" => stamp}]
                ]
+
+        assert stamp in stamp_before..Clock.stamp()
 
         updates = entries("update", "MyApp.Trip")
 
@@ -1702,7 +1709,15 @@ defmodule Hologram.Migration.ExtractTest do
 
     test "hold a revision above the source row's created_at when it lists none of the reference",
          %{scratch: scratch} = context do
-      ops = create_address([street: []], [extract(street: field(:street))])
+      ops = [
+        %{
+          op: :modify_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
 
       ahead = 9_000_000_000_000_001
 
@@ -1718,11 +1733,11 @@ defmodule Hologram.Migration.ExtractTest do
         assert apply_file(context, ops) == :ok
 
         assert rows("my_app_trip", ["$revisions"], "id") == [
-                 [%{"address_id" => ahead + 1, "code" => 5}]
+                 [%{"code" => 5, "owner_id" => ahead + 1}]
                ]
 
         assert [%{entity_id: ^trip_id, revisions: revisions}] = entries("update", "MyApp.Trip")
-        assert revisions == %{"address_id" => ahead + 1}
+        assert revisions == %{"owner_id" => ahead + 1}
       end)
     end
 
@@ -1743,7 +1758,7 @@ defmodule Hologram.Migration.ExtractTest do
         stamp = DateTime.to_unix(created_at, :microsecond)
 
         assert [%{revisions: revisions}] = entries("create", "MyApp.Address")
-        assert revisions == %{"rank" => stamp, "street" => stamp}
+        assert revisions == %{"rank" => stamp, "street" => @old_stamp}
       end)
     end
 

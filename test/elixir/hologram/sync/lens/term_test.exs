@@ -6,6 +6,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Sync.Carry
@@ -27,6 +28,8 @@ defmodule Hologram.Sync.Lens.TermTest do
     attribute :text, :string
 
     relationship :tasks, [Task], inverse: labels
+
+    derived :task_count, :integer, fn tasks -> count(tasks) end
 
     allow :read
   end
@@ -50,7 +53,10 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     relationship :tasks, [Task], inverse: project
 
+    derived :badged_tasks, [Task], fn tasks -> include(tasks, [noted?, open?]) end
     derived :done_tasks, [Task], fn tasks -> filter(tasks, status == :done) end
+    derived :first_tasks, [Task], fn tasks -> take(sort(tasks, title), 2) end
+    derived :open_count, :integer, fn tasks -> count(filter(tasks, open? == true)) end
 
     allow :read
   end
@@ -79,6 +85,10 @@ defmodule Hologram.Sync.Lens.TermTest do
     relationship :subtask, Subtask, inverse: task
 
     derived :heading, :string, fn title -> title <> "!" end
+    derived :label_count, :integer, fn labels -> count(labels) end
+    derived :noted?, :boolean, fn notes -> notes != nil end
+    derived :open?, :boolean, fn status -> status == :open end
+    derived :project_title, :string, fn project -> project.title end
     derived :stage, :enum, [values: [:done, :open]], fn status -> status end
 
     allow :read
@@ -566,6 +576,237 @@ defmodule Hologram.Sync.Lens.TermTest do
     end
   end
 
+  describe "to_old/2 - enum values old clients get as an older one" do
+    @add_done_as_open %{
+      op: :add_enum_value,
+      entity: Task,
+      attribute: :status,
+      value: :done,
+      opts: [old_clients_get: :open]
+    }
+
+    setup do
+      put_derived_definitions([Project, Task])
+    end
+
+    test "refuses the enum compared with any value" do
+      for query <- [
+            filter(Task, status == :open),
+            filter(Task, status == :done),
+            filter(Task, status != :open),
+            filter(Task, status in [:open, nil]),
+            filter(Task, status > :done),
+            filter(Task, title == "a" or status == :open),
+            filter(Subtask, task.status == :open),
+            filter(Project, any(task <- tasks, task.status == :open))
+          ] do
+        assert refused?(query, [@add_done_as_open])
+        refute refused?(query, [])
+      end
+    end
+
+    test "refuses the enum compared with another field, on either side" do
+      for query <- [
+            filter(Task, status == previous_status),
+            filter(Task, previous_status == status),
+            filter(Task, previous_status < status),
+            filter(Task, stage == previous_status)
+          ] do
+        assert refused?(query, [@add_done_as_open])
+        refute refused?(query, [])
+      end
+    end
+
+    test "refuses two enums of the same changes compared" do
+      ops = [@add_done_as_open, %{@add_done_as_open | attribute: :previous_status}]
+
+      assert refused?(filter(Task, status == previous_status), ops)
+    end
+
+    test "refuses a query sorted by the enum" do
+      assert refused?(sort(Task, status), [@add_done_as_open])
+      assert refused?(sort(Task, position: :asc, status: :desc), [@add_done_as_open])
+    end
+
+    test "leaves a derived boolean compared with a value name of an enum it isn't computed from" do
+      ops = [%{@add_done_as_open | value: false}]
+
+      for value <- [true, false] do
+        refute refused?(filter(Task, noted? == ^value), ops)
+        assert refused?(filter(Task, open? == ^value), ops)
+      end
+    end
+
+    test "refuses a derived field compared with either value" do
+      assert refused?(filter(Task, stage == :done), [@add_done_as_open])
+      assert refused?(filter(Task, stage == :open), [@add_done_as_open])
+    end
+
+    # The tab has every done task as an open one.
+    test "refuses a derived field computed from the enum" do
+      for query <- [
+            filter(Task, open? == true),
+            filter(Task, project.open_count > 1),
+            filter(Project, any(done_tasks)),
+            filter(Project, open_count > 1),
+            include(Project, badged_tasks),
+            include(Project, done_tasks),
+            sort(Project, open_count)
+          ] do
+        assert refused?(query, [@add_done_as_open])
+        refute refused?(query, [])
+      end
+    end
+
+    test "names a derived field computed from other fields, or only including the enum's" do
+      for query <- [
+            filter(Task, heading == "a!"),
+            filter(Project, any(badged_tasks)),
+            include(Project, first_tasks)
+          ] do
+        assert old!(query, [@add_done_as_open]) == Stage.normalize(query)
+      end
+    end
+
+    test "names a query testing the enum for nil, or reading other fields" do
+      for query <- [
+            Task,
+            count(Task),
+            filter(Task, status == nil),
+            filter(Task, status != nil),
+            filter(Task, previous_status == :open),
+            sort(Task, previous_status),
+            include(Project, tasks)
+          ] do
+        assert old!(query, [@add_done_as_open]) == Stage.normalize(query)
+      end
+    end
+  end
+
+  describe "to_old/2 - derived fields and members given to the tab" do
+    @modify_notes %{
+      op: :modify_attribute,
+      entity: Task,
+      name: :notes,
+      line: 1,
+      changes: [optional: true, old_clients_get: "none"]
+    }
+
+    @project_id "02wLIRxqmq3AUo6vl2OW37"
+
+    setup do
+      put_derived_definitions([Label, Project, Task])
+    end
+
+    # A lens of a tab whose tasks have the given attributes and a project.
+    defp task_lens!(attributes, ops) do
+      entry = task_entry(attributes, [{:project, Project, []}])
+      model = put_in(Model.empty().entities[Task], entry)
+      {:ok, lens} = Lens.build(model, ops)
+
+      lens
+    end
+
+    defp task_entry(attributes, relationships),
+      do: %{attributes: attributes, relationships: relationships, roles: [], uniques: []}
+
+    # The tab has "none" where the current rows have nil.
+    test "refuses a derived field computed from a field the tab has another value for" do
+      lens = task_lens!([{:notes, :string, []}], [@modify_notes])
+
+      for query <- [
+            filter(Task, noted? == true),
+            filter(Project, any(task <- badged_tasks, task.noted? == true)),
+            filter(Subtask, task.noted? == true),
+            include(Project, badged_tasks),
+            include(Task, noted?)
+          ] do
+        assert to_old(lens, Stage.normalize(query)) == :error
+        refute refused?(query, [])
+      end
+    end
+
+    test "refuses one computed from a retyped field, whatever the tab's value is computed from" do
+      for value <- [1, %Value{term: {:name, [:position]}}] do
+        op = %{@modify_notes | changes: [old_clients_get: value, type: :string]}
+        lens = task_lens!([{:notes, :integer, []}, {:position, :integer, []}], [op])
+        query = filter(Task, noted? == true)
+
+        assert to_old(lens, Stage.normalize(query)) == :error
+      end
+    end
+
+    test "refuses one following a to-one the tab has another row for, from either side" do
+      op = %{
+        op: :modify_relationship,
+        entity: Task,
+        name: :project,
+        line: 1,
+        changes: [optional: true, old_clients_get: @project_id]
+      }
+
+      lens = task_lens!([{:title, :string, []}], [op])
+
+      for query <- [filter(Task, project_title == "a"), sort(Project, open_count)] do
+        assert to_old(lens, Stage.normalize(query)) == :error
+        refute refused?(query, [])
+      end
+    end
+
+    test "refuses one following a to-many that was a to-one for the tab, from either side" do
+      op = %{
+        op: :modify_relationship,
+        entity: Task,
+        name: :labels,
+        line: 1,
+        changes: [type: [Label]]
+      }
+
+      model = put_in(Model.empty().entities[Task], task_entry([], [{:labels, Label, []}]))
+      {:ok, lens} = Lens.build(model, [op])
+
+      for query <- [filter(Task, label_count > 1), sort(Label, task_count)] do
+        term = Stage.normalize(query)
+
+        assert to_old(lens, term) == :error
+        assert to_old(task_lens!([], []), term) == {:ok, term}
+      end
+    end
+
+    test "names a derived field computed only from fields the tab gets as they are" do
+      lens = task_lens!([{:notes, :string, []}, {:title, :string, []}], [@modify_notes])
+
+      for query <- [
+            filter(Task, heading == "a!"),
+            filter(Task, open? == true),
+            filter(Task, any(task <- project.badged_tasks, task.title == "a")),
+            filter(Project, any(badged_tasks)),
+            include(Project, first_tasks)
+          ] do
+        term = Stage.normalize(query)
+
+        assert to_old(lens, term) == {:ok, term}
+      end
+    end
+
+    test "names one computed from a field the tab gets as it is and for another member too" do
+      op = %{
+        op: :delete_attribute,
+        entity: Task,
+        name: :label,
+        line: 1,
+        opts: [old_clients_get: %Value{term: {:name, [:title]}}]
+      }
+
+      lens = task_lens!([{:label, :string, []}, {:title, :string, []}], [op])
+      query = filter(Task, heading == "a!")
+      term = Stage.normalize(query)
+
+      assert %{label: _given} = lens.types[Task].given
+      assert to_old(lens, term) == {:ok, term}
+    end
+  end
+
   describe "to_old/2 - role grants" do
     test "names a renamed entity type, alone and in a list" do
       ops = [%{op: :rename_entity, from: @card, to: Module39}]
@@ -702,6 +943,29 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert withheld(query, [@rename_done, @rename_title]) == Stage.normalize(query)
     end
 
+    test "leaves out the rows holding nil in a field read for a member the tab requires" do
+      # `notes` is optional now and `title` never nil.
+      given =
+        Map.new([remark: :notes, heading: :title], fn {old, name} ->
+          {old,
+           %{
+             kind: :attribute,
+             opts: [],
+             required?: true,
+             stand_in: {:field, name},
+             type: :string
+           }}
+        end)
+
+      built = lens!([@add_done])
+      lens = put_in(built.types[Task].given, given)
+      query = filter(Task, title == "a")
+
+      expected = Stage.filter(query, notes: {:!=, nil}, status: {:not_in, [:done]})
+
+      assert withhold(lens, Stage.normalize(query)) == Stage.normalize(expected)
+    end
+
     test "leaves out the values new since beside the term's own clauses" do
       add_previous = %{@add_done | attribute: :previous_status, value: :open}
 
@@ -715,6 +979,12 @@ defmodule Hologram.Sync.Lens.TermTest do
         Stage.filter(query, previous_status: {:not_in, [:open]}, status: {:not_in, [:done]})
 
       assert withheld(query, [@add_done, add_previous]) == Stage.normalize(expected)
+    end
+
+    test "keeps the values old clients get as an older one" do
+      query = filter(Task, title == "a")
+
+      assert withheld(query, [@add_done_as_open]) == Stage.normalize(query)
     end
 
     test "leaves them out of a count" do

@@ -270,7 +270,7 @@ defmodule HologramSyncBenchmark.Cases.Reconnect do
   # the wave would quietly leave out the query a real one costs. Asked before the clients leave.
   defp check_sessions_have_replicas!(peer) do
     case Peer.rpc(peer, Hologram.Sync.Sessions, :list, []) do
-      [{session, _user} | _more] ->
+      [{session, _user, _reads} | _more] ->
         if Peer.rpc(peer, __MODULE__, :replica?, [session]) do
           :ok
         else

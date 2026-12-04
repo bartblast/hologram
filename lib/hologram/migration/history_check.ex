@@ -107,7 +107,7 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
-  # Only an Elixir backfill has a name to take out.
+  # Only an Elixir fn, of a backfill or an old_clients_get, has a name to take out.
   defp function_backfill?(ops), do: unname_functions(ops) != ops
 
   defp ignored_attribute?({:@, _meta, [{name, _name_meta, [_value]}]}) do
@@ -144,7 +144,7 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   # The module follows its file's name and the app's namespace, and the function's own name is the
-  # position of the backfill in the file.
+  # position of the fn in the file.
   defp unname_functions(%Value{term: {:function, _module, _name, args}} = value) do
     %{value | term: {:function, args}}
   end

@@ -173,7 +173,7 @@ defmodule HologramFeatureTests.RebuildTest do
   end
 
   defp await_caught_up(session, attempts_left) do
-    if Enum.any?(Sessions.list(), fn {pid, _user_id} -> hashes_drops?(pid) end) do
+    if Enum.any?(Sessions.list(), &hashes_drops?(elem(&1, 0))) do
       session
     else
       Process.sleep(50)

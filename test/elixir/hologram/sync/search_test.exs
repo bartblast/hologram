@@ -27,6 +27,12 @@ defmodule Hologram.Sync.SearchTest do
   alias Hologram.Test.Fixtures.Policy.Module65, as: LazyModule
   alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module1, as: Trip
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module2, as: Place
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module3, as: Tag
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module4, as: Region
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module5, as: Item
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module6, as: PlaceMember
 
   @unknown_id "02y1zRviSAYGVwSyzxs4q7"
 
@@ -106,14 +112,35 @@ defmodule Hologram.Sync.SearchTest do
   end
 
   # The effects the given writes record on the grant store, as the log reads them back.
-  defp grant_effects(fun) do
-    before = Oplog.read_type_after(RoleGrant, 0, %{})
+  defp grant_effects(fun), do: written_effects(RoleGrant, fun)
+
+  # The effects the given writes record on rows of the given type, as the log reads them back.
+  defp written_effects(entity_type, fun) do
+    before = Oplog.read_type_after(entity_type, 0, %{})
 
     fun.()
 
-    RoleGrant
+    entity_type
     |> Oplog.read_type_after(0, %{})
     |> Enum.drop(length(before))
+  end
+
+  # The edges of stand-ins of the given type reading related rows by the given paths, alone.
+  defp stand_in_edges(entity_type, paths),
+    do: %{{entity_type, {:stand_ins}} => Edges.derive_stand_ins(entity_type, paths)}
+
+  # The trips the given writes of rows of the given type list, for a stand-in of the given paths.
+  defp trips(paths, entity_type, fun) do
+    effects = written_effects(entity_type, fun)
+
+    assert effects != []
+
+    assert %{rows: rows, whole_types: whole_types} =
+             candidates(effects, stand_in_edges(Trip, paths))
+
+    assert whole_types == %{}
+
+    Map.get(rows, Trip, MapSet.new())
   end
 
   defp ids(rows) do
@@ -1107,6 +1134,266 @@ defmodule Hologram.Sync.SearchTest do
                  RoleGrant => MapSet.new([grant_id])
                },
                whole_types: %{}
+             }
+    end
+  end
+
+  describe "candidates/2, edges of stand-ins" do
+    @city [{[:place], Place, [:city]}]
+    @item_kind [{[{Item, :trip}], Item, [:kind]}]
+    @region_name [{[:place], Place, [:region_id]}, {[:place, :region], Region, [:name]}]
+    @tag_count [{[:tags], Tag, []}]
+
+    test "lists the rows whose related row's field changed" do
+      place = create!(Place, city: "Rome")
+      trips = [create!(Trip, place_id: place.id), create!(Trip, place_id: place.id)]
+      create!(Trip, place_id: create!(Place).id)
+
+      assert trips(@city, Place, fn -> DB.update!(Place, place.id, city: "Oslo") end) ==
+               ids(trips)
+    end
+
+    test "lists nothing for a related row's field no stand-in reads" do
+      place = create!(Place)
+      create!(Trip, place_id: place.id)
+      region = create!(Region)
+
+      assert trips(@city, Place, fn -> DB.update!(Place, place.id, region_id: region.id) end) ==
+               ids([])
+    end
+
+    test "lists the rows whose related row moved to another one" do
+      place = create!(Place, region_id: create!(Region).id)
+      trip = create!(Trip, place_id: place.id)
+      region = create!(Region)
+
+      assert trips(@region_name, Place, fn ->
+               DB.update!(Place, place.id, region_id: region.id)
+             end) ==
+               ids([trip])
+
+      assert trips(@region_name, Region, fn -> DB.update!(Region, region.id, name: "Lazio") end) ==
+               ids([trip])
+    end
+
+    test "lists the row a pair is added to and removed from" do
+      tag = create!(Tag)
+      trip = create!(Trip)
+
+      assert trips(@tag_count, Trip, fn -> link!(trip, :tags, tag) end) == ids([trip])
+
+      assert trips(@tag_count, Trip, fn ->
+               EntityOperations.delete_relationship(Trip, trip.id, :tags, tag.id)
+             end) == ids([trip])
+    end
+
+    test "lists the row a new row points at, and the one a deleted row pointed at" do
+      trip = create!(Trip)
+      create!(Trip)
+
+      assert trips(@item_kind, Item, fn -> create!(Item, trip_id: trip.id) end) == ids([trip])
+
+      item = create!(Item, trip_id: trip.id)
+
+      assert trips(@item_kind, Item, fn -> DB.delete!(item) end) == ids([trip])
+    end
+
+    test "lists both rows a moved row pointed at and points at" do
+      left = create!(Trip)
+      joined = create!(Trip)
+      item = create!(Item, trip_id: left.id)
+
+      assert trips(@item_kind, Item, fn -> DB.update!(Item, item.id, trip_id: joined.id) end) ==
+               ids([left, joined])
+    end
+
+    test "lists the row a row points at when a field read of it changed" do
+      trip = create!(Trip)
+      item = create!(Item, trip_id: trip.id)
+
+      assert trips(@item_kind, Item, fn -> DB.update!(Item, item.id, kind: "bag") end) ==
+               ids([trip])
+    end
+
+    test "lists the rows reached from the rows pointing at them" do
+      trip = create!(Trip)
+      place = create!(Place)
+      create!(Trip, parent_id: trip.id, place_id: place.id)
+
+      paths = [
+        {[{Trip, :parent}], Trip, [:place_id]},
+        {[{Trip, :parent}, :place], Place, [:city]}
+      ]
+
+      assert trips(paths, Place, fn -> DB.update!(Place, place.id, city: "Rome") end) ==
+               ids([trip])
+    end
+
+    test "lists the rows reached through a to-one, then from the rows pointing at that one" do
+      parent = create!(Trip)
+      other_parent = create!(Trip)
+      trip = create!(Trip, parent_id: parent.id)
+      other_trip = create!(Trip, parent_id: other_parent.id)
+      item = create!(Item, trip_id: parent.id)
+
+      paths = [{[:parent], Trip, []}, {[:parent, {Item, :trip}], Item, [:kind]}]
+
+      assert trips(paths, Item, fn -> DB.update!(Item, item.id, trip_id: other_parent.id) end) ==
+               ids([trip, other_trip])
+
+      assert trips(paths, Item, fn -> DB.delete!(Item, item.id) end) == ids([other_trip])
+    end
+
+    test "lists the rows whose related row's pairs changed past the rows pointing at them" do
+      trip = create!(Trip)
+      child = create!(Trip, parent_id: trip.id)
+      tag = create!(Tag)
+
+      paths = [{[{Trip, :parent}], Trip, []}, {[{Trip, :parent}, :tags], Tag, [:name]}]
+
+      assert trips(paths, Trip, fn -> link!(child, :tags, tag) end) == ids([trip])
+      assert trips(paths, Tag, fn -> DB.update!(Tag, tag.id, name: "a") end) == ids([trip])
+    end
+
+    # The log names the timestamps an update moves, and never the sequence number.
+    test "lists the rows whose related row's system field an update moved" do
+      place = create!(Place)
+      trip = create!(Trip, place_id: place.id)
+
+      for name <- [:server_updated_at, :server_updated_seq, :updated_at] do
+        assert trips([{[:place], Place, [name]}], Place, fn ->
+                 DB.update!(Place, place.id, city: "Rome #{name}")
+               end) == ids([trip])
+      end
+
+      assert trips([{[:place], Place, [:server_created_seq]}], Place, fn ->
+               DB.update!(Place, place.id, city: "Oslo")
+             end) == ids([])
+    end
+
+    test "lists the rows whose related row turned unreadable and readable again by a field" do
+      place = create!(Place)
+      trip = create!(Trip, place_id: place.id)
+
+      assert trips(@city, Place, fn -> DB.update!(Place, place.id, open: false) end) ==
+               ids([trip])
+
+      assert trips(@city, Place, fn -> DB.update!(Place, place.id, open: true) end) == ids([trip])
+    end
+
+    test "lists the rows whose related row's read rule reads a row that came and went" do
+      place = create!(Place, open: false)
+      trip = create!(Trip, place_id: place.id)
+      values = [place_id: place.id, user_id: create!(Module14, email: "a@b.c").id]
+
+      assert trips(@city, PlaceMember, fn -> create!(PlaceMember, values) end) == ids([trip])
+
+      assert [member] = DB.read(PlaceMember)
+      assert trips(@city, PlaceMember, fn -> DB.delete!(member) end) == ids([trip])
+    end
+
+    test "lists the rows with a row in a set turned unreadable and readable again by a field" do
+      tag = create!(Tag)
+      trip = create!(Trip)
+      link!(trip, :tags, tag)
+      item = create!(Item, trip_id: trip.id)
+
+      for open <- [false, true] do
+        assert trips(@tag_count, Tag, fn -> DB.update!(Tag, tag.id, open: open) end) ==
+                 ids([trip])
+
+        assert trips(@item_kind, Item, fn -> DB.update!(Item, item.id, open: open) end) ==
+                 ids([trip])
+      end
+    end
+
+    test "lists the rows whose related row turned readable and unreadable again by a grant" do
+      user = create!(Module14, email: "a@b.c")
+      group = create!(PolicyModule2)
+      child = create!(PolicyModule13, parent_id: group.id)
+      create!(PolicyModule13, parent_id: create!(PolicyModule2).id)
+
+      edges = stand_in_edges(PolicyModule13, [{[:parent], PolicyModule2, [:public]}])
+
+      for write <- [&Auth.grant_role/3, &Auth.revoke_role/3] do
+        effects = grant_effects(fn -> write.(user, :member, group) end)
+
+        assert candidates(effects, edges) == %{
+                 rows: %{PolicyModule13 => ids([child])},
+                 whole_types: %{}
+               }
+      end
+    end
+
+    test "lists the rows with a row in a set turned readable and unreadable again by a grant" do
+      user = create!(Module14, email: "a@b.c")
+      group = create!(PolicyModule2)
+      resource = create!(PolicyModule1, parent_id: group.id)
+      create!(PolicyModule1, parent_id: create!(PolicyModule2).id)
+
+      edges = stand_in_edges(PolicyModule2, [{[{PolicyModule1, :parent}], PolicyModule1, []}])
+
+      for write <- [&Auth.grant_role/3, &Auth.revoke_role/3] do
+        effects = grant_effects(fn -> write.(user, :viewer, resource) end)
+
+        assert candidates(effects, edges) == %{
+                 rows: %{PolicyModule2 => ids([group])},
+                 whole_types: %{}
+               }
+      end
+    end
+
+    test "names the holder of a role a related row's read rule names granted on its whole type" do
+      user = create!(Module14, email: "a@b.c")
+      create!(PolicyModule13, parent_id: create!(PolicyModule2).id)
+
+      edges = stand_in_edges(PolicyModule13, [{[:parent], PolicyModule2, [:public]}])
+      effects = grant_effects(fn -> Auth.grant_role(user, :member, PolicyModule2) end)
+
+      assert candidates(effects, edges) == %{
+               rows: %{},
+               whole_types: %{PolicyModule13 => MapSet.new([user.id])}
+             }
+    end
+
+    test "names a lazy type whole when its stand-ins read a row too many of its rows lead to" do
+      %{middle: middle, top: top} = seed_chain()
+      row = create!(LazyModule, parent_id: middle.id)
+
+      edges =
+        stand_in_edges(LazyModule, [
+          {[:parent], PolicyModule5, [:parent_id]},
+          {[:parent, :parent], PolicyModule1, [:priority]}
+        ])
+
+      effects = [effect(:update, PolicyModule1, top.id, %{"priority" => 3})]
+
+      assert candidates(effects, edges) == %{
+               rows: %{LazyModule => ids([row])},
+               whole_types: %{}
+             }
+
+      insert_copies(row, @max_lazy_step_ids)
+
+      assert candidates(effects, edges) == %{rows: %{}, whole_types: %{LazyModule => :all}}
+    end
+
+    test "lists the rows of read edges and of stand-ins' edges together" do
+      place = create!(Place)
+      trip = create!(Trip, place_id: place.id)
+      user = create!(Module14, email: "a@b.c")
+      member = create!(PlaceMember, place_id: place.id, user_id: user.id)
+
+      edges =
+        Trip
+        |> stand_in_edges(@city)
+        |> Map.put({PlaceMember, :read}, [{:relationship_attributes, [:place], Place, [:city]}])
+
+      effects = [effect(:update, Place, place.id, %{"city" => "Rome"})]
+
+      assert candidates(effects, edges).rows == %{
+               PlaceMember => ids([member]),
+               Trip => ids([trip])
              }
     end
   end

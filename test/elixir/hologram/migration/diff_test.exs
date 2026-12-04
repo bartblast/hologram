@@ -6,6 +6,18 @@ defmodule Hologram.Migration.DiffTest do
   alias Hologram.Entity.Model
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
+  # The plan without what it asks about its deletes, for the tests of what else it asks.
+  defp diff_without_deletes(replayed, current) do
+    plan = diff(replayed, current)
+
+    questions =
+      for question <- plan.questions,
+          question.kind != :delete,
+          do: Map.delete(question, :old_clients_get)
+
+    %{plan | questions: questions}
+  end
+
   defp model(entities, roles \\ %{}) do
     entries =
       Map.new(entities, fn {entity_type, entry_overrides} ->
@@ -21,6 +33,18 @@ defmodule Hologram.Migration.DiffTest do
     %{Model.empty() | entities: entries, roles: roles, user_entity: nil}
   end
 
+  # What old tabs can get for the city a trip loses, which looks moved to an address.
+  defp city_values(old_entities, new_entities) do
+    replayed = model(Map.put(old_entities, MyApp.User, %{}))
+    current = model(Map.put(new_entities, MyApp.User, %{}))
+
+    %{questions: questions} = diff(replayed, current)
+
+    assert Enum.any?(questions, &Map.has_key?(&1, :moves))
+
+    Enum.find(questions, &match?(%{op: %{op: :delete_attribute}}, &1)).old_clients_get
+  end
+
   # A model with a job type, whose actor points at the given user entity type.
   defp job_model(user_entity) do
     %{
@@ -31,6 +55,9 @@ defmodule Hologram.Migration.DiffTest do
     |> model()
     |> Map.put(:user_entity, user_entity)
   end
+
+  defp with_city(relationships),
+    do: %{attributes: [{:city, :string, []}], relationships: relationships}
 
   describe "diff/2" do
     test "returns an empty plan for equal models" do
@@ -103,7 +130,15 @@ defmodule Hologram.Migration.DiffTest do
 
       assert diff(replayed, Model.empty()) == %{
                ops: [%{op: :delete_entity, entity: MyApp.Archive}],
-               questions: []
+               questions: [
+                 %{
+                   kind: :delete,
+                   entity: MyApp.Archive,
+                   op: %{op: :delete_entity, entity: MyApp.Archive},
+                   old_clients_get: [[]],
+                   withheld_ops: []
+                 }
+               ]
              }
     end
 
@@ -147,12 +182,18 @@ defmodule Hologram.Migration.DiffTest do
              }
     end
 
-    test "deletes a job's actor beside a removed designation" do
-      replayed = job_model(MyApp.Account)
-      current = model(%{MyApp.Account => %{}, MyApp.Job => %{}, MyApp.Member => %{}})
+    test "deletes a job's actor beside a removed designation, asking nothing about it" do
+      actor = {:actor, MyApp.Account, [optional: true]}
+
+      replayed =
+        %{JobModule1 => %{relationships: [actor]}, MyApp.Account => %{}}
+        |> model()
+        |> Map.put(:user_entity, MyApp.Account)
+
+      current = model(%{JobModule1 => %{}, MyApp.Account => %{}})
 
       assert %{
-               ops: [%{op: :delete_relationship, entity: MyApp.Job, name: :actor}],
+               ops: [%{op: :delete_relationship, entity: JobModule1, name: :actor}],
                questions: [%{kind: :user_entity, from: MyApp.Account, to: nil}]
              } = diff(replayed, current)
     end
@@ -303,6 +344,7 @@ defmodule Hologram.Migration.DiffTest do
                    deleted: [MyApp.Draft],
                    added: [MyApp.Marker, MyApp.Sketch],
                    hints: [{:rename, MyApp.Draft, MyApp.Sketch}],
+                   old_clients_get: [{MyApp.Draft, [[]]}],
                    withheld_ops: [
                      %{op: :create_entity, entity: MyApp.Marker},
                      %{op: :create_entity, entity: MyApp.Sketch},
@@ -349,7 +391,15 @@ defmodule Hologram.Migration.DiffTest do
                  %{op: :delete_relationship, entity: MyApp.Task, name: :legacy_project},
                  %{op: :add_role, entity: MyApp.Task, name: :editor, opts: []}
                ],
-               questions: []
+               questions: [
+                 %{
+                   kind: :delete,
+                   entity: MyApp.Task,
+                   op: %{op: :delete_relationship, entity: MyApp.Task, name: :legacy_project},
+                   old_clients_get: [:value],
+                   withheld_ops: []
+                 }
+               ]
              }
     end
 
@@ -557,7 +607,7 @@ defmodule Hologram.Migration.DiffTest do
         opts: [optional: true]
       }
 
-      assert %{ops: ops, questions: questions} = diff(replayed, current)
+      assert %{ops: ops, questions: questions} = diff_without_deletes(replayed, current)
 
       assert questions == [
                %{
@@ -618,7 +668,7 @@ defmodule Hologram.Migration.DiffTest do
         })
 
       assert %{questions: [%{kind: :move, attributes: [:kind, :street], moves: [move]}]} =
-               diff(replayed, current)
+               diff_without_deletes(replayed, current)
 
       assert move.value == {:create, [kind: :kind, street: :street]}
     end
@@ -633,7 +683,7 @@ defmodule Hologram.Migration.DiffTest do
         })
 
       assert %{questions: [%{kind: :fill, attributes: [:address], moves: [move]}]} =
-               diff(replayed, current)
+               diff_without_deletes(replayed, current)
 
       assert %{op: %{name: :address}, value: {:create, [street: :street]}} = move
     end
@@ -656,7 +706,8 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}
         })
 
-      assert %{questions: [%{kind: :fill, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :fill, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
 
       assert %{op: %{op: :modify_relationship}, value: {:create, [street: :street]}} = move
     end
@@ -678,7 +729,9 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :relationships, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :relationships, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert %{op: %{name: :address}, value: {:create, [street: :street]}} = move
     end
 
@@ -696,7 +749,9 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{questions: [%{kind: :move, moves: [home, work]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [home, work]}]} =
+               diff_without_deletes(replayed, current)
+
       assert home.op.name == :home
       assert work.op.name == :work
     end
@@ -724,7 +779,7 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{ops: ops, questions: [question]} = diff(replayed, current)
+      assert %{ops: ops, questions: [question]} = diff_without_deletes(replayed, current)
 
       assert %{kind: :move, entity: MyApp.Trip, target: MyApp.Address, attributes: [:street]} =
                question
@@ -769,7 +824,8 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{attributes: kept}
         })
 
-      assert %{questions: [%{kind: :move, moves: [%{op: op}]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [%{op: op}]}]} =
+               diff_without_deletes(replayed, current)
 
       assert op.name ==
                :tmp_shipping_address_of_the_customer_who_placed_the_original_purchase_order_2
@@ -792,7 +848,8 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{}
         })
 
-      assert %{ops: ops, questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{ops: ops, questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
 
       assert %{op: %{op: :add_relationship, entity: MyApp.Trip, name: :tmp_address}} = move
       assert move.value == {:create, [street: :street, trip: :id]}
@@ -817,7 +874,9 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.op.name == :address
       assert move.value == {:create, [street: :street, trip: :id]}
     end
@@ -841,7 +900,7 @@ defmodule Hologram.Migration.DiffTest do
       assert %{
                ops: [%{op: :delete_attribute, entity: MyApp.Trip, name: :street}],
                questions: []
-             } = diff(replayed, current)
+             } = diff_without_deletes(replayed, current)
     end
 
     test "asks about no move through a job's actor" do
@@ -858,7 +917,7 @@ defmodule Hologram.Migration.DiffTest do
         |> model()
         |> Map.put(:user_entity, MyApp.Account)
 
-      assert %{questions: []} = diff(replayed, current)
+      assert %{questions: []} = diff_without_deletes(replayed, current)
     end
 
     test "asks about no move to a job gaining the actor" do
@@ -878,7 +937,7 @@ defmodule Hologram.Migration.DiffTest do
         |> model()
         |> Map.put(:user_entity, MyApp.Account)
 
-      assert %{questions: []} = diff(replayed, current)
+      assert %{questions: []} = diff_without_deletes(replayed, current)
     end
 
     test "points the rows of a job back through no actor, and gives them no framework field" do
@@ -905,7 +964,9 @@ defmodule Hologram.Migration.DiffTest do
         |> model()
         |> Map.put(:user_entity, MyApp.Account)
 
-      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.value == {:create, [email: :email, owner: :id]}
     end
 
@@ -922,7 +983,7 @@ defmodule Hologram.Migration.DiffTest do
         })
 
       assert %{questions: [%{kind: :move, moves: [%{value: {:create, [email: :email]}}]}]} =
-               diff(replayed, current)
+               diff_without_deletes(replayed, current)
     end
 
     test "asks nothing about an attribute the target declares under another type" do
@@ -934,7 +995,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: []} = diff(replayed, current)
+      assert %{questions: []} = diff_without_deletes(replayed, current)
     end
 
     test "points the created rows back through a required to-one the target already had" do
@@ -958,7 +1019,9 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.value == {:create, [street: :street, trip: :id]}
       assert move.notes == []
     end
@@ -987,7 +1050,9 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.notes == [gives: [:zip, :city]]
     end
 
@@ -1003,7 +1068,7 @@ defmodule Hologram.Migration.DiffTest do
             MyApp.Trip => %{relationships: [{:address, MyApp.Address, link_opts}]}
           })
 
-        assert %{questions: [%{moves: [move]}]} = diff(replayed, current)
+        assert %{questions: [%{moves: [move]}]} = diff_without_deletes(replayed, current)
 
         move.notes
       end
@@ -1032,7 +1097,9 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.value == {:create, [street: :street]}
       assert move.notes == [gives: [:zip], nils_refused: [:street]]
     end
@@ -1049,7 +1116,7 @@ defmodule Hologram.Migration.DiffTest do
       nilable = [{:street, :string, [optional: true]}]
 
       tightened =
-        diff(
+        diff_without_deletes(
           model(%{
             MyApp.Address => address.([]),
             MyApp.Trip => trip.(nilable, [{:address, MyApp.Address, [optional: true]}])
@@ -1064,7 +1131,7 @@ defmodule Hologram.Migration.DiffTest do
       assert move.notes == [nils_refused: [:street]]
 
       reversed =
-        diff(
+        diff_without_deletes(
           model(%{MyApp.Trip => trip.(nilable, [])}),
           model(%{
             MyApp.Address => address.([{:trip, MyApp.Trip, [optional: true]}]),
@@ -1089,7 +1156,9 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.notes == [values_first: [:kind]]
     end
 
@@ -1116,7 +1185,9 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.value == {:create, [street: :street]}
       assert move.notes == [values_first: [:state]]
     end
@@ -1132,7 +1203,8 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:period, MyApp.Period, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, attributes: [:start]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, attributes: [:start]}]} =
+               diff_without_deletes(replayed, current)
     end
 
     test "leaves an optional to-one out when a required one to the same target takes the values" do
@@ -1147,7 +1219,7 @@ defmodule Hologram.Migration.DiffTest do
         })
 
       assert %{questions: [%{kind: :fill, moves: [%{op: %{name: :home}}]}]} =
-               diff(replayed, current)
+               diff_without_deletes(replayed, current)
     end
 
     test "asks about an optional to-one beside one to the same target turning required" do
@@ -1170,7 +1242,7 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{questions: [fill, move]} = diff(replayed, current)
+      assert %{questions: [fill, move]} = diff_without_deletes(replayed, current)
       assert %{kind: :fill, moves: [%{op: %{name: :home}}]} = fill
       assert %{kind: :move, moves: [%{op: %{name: :work}}]} = move
     end
@@ -1192,7 +1264,9 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{questions: [%{kind: :fill, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :fill, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert move.notes == [name_taken: :address]
     end
 
@@ -1208,7 +1282,8 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
         })
 
-      assert %{questions: [%{kind: :move, freeing_ops: freeing_ops}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :move, freeing_ops: freeing_ops}]} =
+               diff_without_deletes(replayed, current)
 
       assert freeing_ops == [
                %{op: :delete_attribute, entity: MyApp.Trip, name: :address_id}
@@ -1242,7 +1317,8 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{ops: ops, questions: [required, optional]} = diff(replayed, current)
+      assert %{ops: ops, questions: [required, optional]} =
+               diff_without_deletes(replayed, current)
 
       assert %{kind: :fill, attributes: [:street], moves: [street]} = required
       assert %{kind: :fill, attributes: [:city, :zip], moves: [city, zip]} = optional
@@ -1281,7 +1357,8 @@ defmodule Hologram.Migration.DiffTest do
 
         current = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
 
-        assert %{questions: [%{kind: :fill, moves: [move]}]} = diff(replayed, current)
+        assert %{questions: [%{kind: :fill, moves: [move]}]} =
+                 diff_without_deletes(replayed, current)
 
         move.notes
       end
@@ -1303,8 +1380,450 @@ defmodule Hologram.Migration.DiffTest do
 
       current = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
 
-      assert %{questions: [%{kind: :attributes, moves: [move]}]} = diff(replayed, current)
+      assert %{questions: [%{kind: :attributes, moves: [move]}]} =
+               diff_without_deletes(replayed, current)
+
       assert %{op: %{name: :street}, value: {:path, [:address, :street]}} = move
+    end
+
+    test "asks what old tabs get for each deleted member, by what the option can be there" do
+      replayed =
+        model(%{
+          MyApp.Tag => %{},
+          MyApp.Task => %{
+            attributes: [
+              {:note, :string, [optional: true]},
+              {:secret, :string, [server_only: true]},
+              {:title, :string, []}
+            ],
+            relationships: [
+              {:owner, MyApp.User, []},
+              {:reviewer, MyApp.User, [optional: true]},
+              {:tags, [MyApp.Tag], []}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      current = model(%{MyApp.Tag => %{}, MyApp.Task => %{}, MyApp.User => %{}})
+
+      assert %{ops: ops, questions: questions} = diff(replayed, current)
+
+      assert Enum.map(questions, &{&1.kind, &1.entity, &1.op.op, &1.op.name, &1.old_clients_get}) ==
+               [
+                 {:delete, MyApp.Task, :delete_attribute, :note, [:value, nil]},
+                 {:delete, MyApp.Task, :delete_attribute, :title, [:value]},
+                 {:delete, MyApp.Task, :delete_relationship, :owner, [:value]},
+                 {:delete, MyApp.Task, :delete_relationship, :reviewer, [:value, nil]},
+                 {:delete, MyApp.Task, :delete_relationship, :tags, [[]]}
+               ]
+
+      assert Enum.map(questions, & &1.op) ==
+               ops -- [%{op: :delete_attribute, entity: MyApp.Task, name: :secret}]
+    end
+
+    test "asks about a deleted entity type once, not about its members" do
+      replayed =
+        model(%{
+          MyApp.Comment => %{
+            attributes: [{:body, :string, []}],
+            relationships: [{:task, MyApp.Task, []}]
+          },
+          MyApp.Task => %{}
+        })
+
+      current = model(%{MyApp.Task => %{}})
+
+      assert %{questions: [question]} = diff(replayed, current)
+
+      assert %{op: %{op: :delete_entity, entity: MyApp.Comment}, old_clients_get: [[]]} = question
+    end
+
+    test "asks nothing about deleting the user entity type, which old tabs reload for" do
+      replayed = %{model(%{MyApp.Account => %{}}) | user_entity: MyApp.Account}
+
+      assert %{
+               ops: [%{op: :delete_entity, entity: MyApp.Account}],
+               questions: [%{kind: :user_entity}]
+             } = diff(replayed, Model.empty())
+    end
+
+    test "asks nothing for old tabs when the user designation changes, which they reload for" do
+      deletes_asked? = fn from, to, created ->
+        task = %{attributes: [{:note, :string, [optional: true]}]}
+
+        replayed = model(%{MyApp.Account => %{}, MyApp.Task => task, MyApp.User => %{}})
+        current = model(Map.merge(%{MyApp.Task => %{}, MyApp.User => %{}}, created))
+
+        plan = diff(%{replayed | user_entity: from}, %{current | user_entity: to})
+
+        assert %{op: :delete_attribute, entity: MyApp.Task, name: :note} in plan.ops
+
+        Enum.any?(plan.questions, &(&1.kind == :delete or is_map_key(&1, :old_clients_get)))
+      end
+
+      kept = %{MyApp.Account => %{}}
+
+      assert deletes_asked?.(MyApp.Account, MyApp.Account, kept)
+
+      refute deletes_asked?.(nil, MyApp.Account, kept)
+      refute deletes_asked?.(MyApp.Account, nil, kept)
+      refute deletes_asked?.(MyApp.Account, MyApp.User, kept)
+      refute deletes_asked?.(MyApp.Account, MyApp.Member, Map.put(kept, MyApp.Member, %{}))
+      refute deletes_asked?.(MyApp.Account, MyApp.User, %{})
+
+      # The type can have been renamed, which the designation follows.
+      assert deletes_asked?.(MyApp.Account, MyApp.Member, %{MyApp.Member => %{}})
+    end
+
+    test "lists the deleted types old tabs can get none of, without the user entity type" do
+      replayed = model(%{MyApp.Account => %{}, MyApp.Draft => %{}})
+      current = model(%{MyApp.Member => %{}})
+
+      assert %{questions: [%{kind: :entities} = question, %{kind: :user_entity}]} =
+               diff(
+                 %{replayed | user_entity: MyApp.Account},
+                 %{current | user_entity: MyApp.Member}
+               )
+
+      assert question.old_clients_get == [{MyApp.Draft, [[]]}]
+    end
+
+    test "lists what old tabs can get for the members a rename question saw disappear" do
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:note, :string, [optional: true]},
+              {:secret, :string, [server_only: true]},
+              {:title, :string, []}
+            ],
+            relationships: [{:owner, MyApp.User, []}, {:tags, [MyApp.User], []}]
+          },
+          MyApp.User => %{}
+        })
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:name, :string, [optional: true]}],
+            relationships: [{:creator, MyApp.User, [optional: true]}]
+          },
+          MyApp.User => %{}
+        })
+
+      assert %{questions: [attributes, relationships]} = diff(replayed, current)
+
+      assert attributes.old_clients_get == [note: [:value, nil], title: [:value]]
+      assert relationships.old_clients_get == [owner: [:value], tags: [[]]]
+    end
+
+    test "carries nothing for old tabs on a rename question whose deleted members they aren't sent" do
+      replayed = model(%{MyApp.Task => %{attributes: [{:secret, :string, [server_only: true]}]}})
+      current = model(%{MyApp.Task => %{attributes: [{:note, :string, [optional: true]}]}})
+
+      assert %{questions: [question]} = diff(replayed, current)
+
+      refute Map.has_key?(question, :old_clients_get)
+    end
+
+    test "reads a moved attribute for old tabs where the suggested backfill moves it" do
+      replayed =
+        model(%{
+          MyApp.Trip => %{attributes: [{:city, :string, [optional: true]}, {:code, :string, []}]}
+        })
+
+      address = %{attributes: [{:city, :string, [optional: true]}]}
+
+      values = fn address, trip ->
+        %{questions: questions} =
+          diff(replayed, model(%{MyApp.Address => address, MyApp.Trip => trip}))
+
+        for %{kind: :delete, op: op} = question <- questions,
+            do: {op.name, question.old_clients_get}
+      end
+
+      for link_opts <- [[], [optional: true]] do
+        trip = %{relationships: [{:address, MyApp.Address, link_opts}]}
+
+        assert values.(address, trip) == [
+                 city: [{:path, [:address, :city]}, :value, nil],
+                 code: [:value]
+               ]
+      end
+
+      back_linked = Map.put(address, :relationships, [{:trip, MyApp.Trip, []}])
+
+      assert values.(back_linked, %{}) == [
+               city: [{:most_common, MyApp.Address, :trip, :city}, :value, nil],
+               code: [:value]
+             ]
+
+      # No filter can name the field of such a link.
+      for name <- [:trip?, :trip!] do
+        unnamable = Map.put(address, :relationships, [{name, MyApp.Trip, []}])
+
+        assert values.(unnamable, %{}) == [city: [:value, nil], code: [:value]]
+      end
+
+      # Another link of the target can be named in one.
+      links = [{:a?, MyApp.Trip, []}, {:trip, MyApp.Trip, []}]
+      both_linked = Map.put(address, :relationships, links)
+
+      assert values.(both_linked, %{}) == values.(back_linked, %{})
+    end
+
+    test "reads a moved attribute for old tabs in the question about one that could be a rename" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:city, :string, []}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:city, :string, []}]},
+          MyApp.Trip => %{
+            attributes: [{:note, :string, [optional: true]}],
+            relationships: [{:address, MyApp.Address, [optional: true]}]
+          }
+        })
+
+      assert %{questions: questions} = diff(replayed, current)
+      assert %{old_clients_get: values} = Enum.find(questions, &(&1.kind == :attributes))
+      assert values == [city: [{:path, [:address, :city]}, :value]]
+    end
+
+    # Each is moved, but what old tabs get couldn't be read there.
+    test "reads no moved attribute for old tabs where they can't get it" do
+      values = fn source, target, links ->
+        replayed = model(%{MyApp.Trip => %{attributes: source}})
+
+        current =
+          model(%{
+            MyApp.Address => %{attributes: [target], relationships: links[:address] || []},
+            MyApp.Trip => %{relationships: links[:trip] || []}
+          })
+
+        %{questions: questions} = diff(replayed, current)
+
+        assert Enum.any?(questions, &Map.has_key?(&1, :moves))
+
+        for %{kind: :delete, op: op} = question <- questions,
+            do: {op.name, question.old_clients_get}
+      end
+
+      link = [trip: [{:address, MyApp.Address, [optional: true]}]]
+      city = {:city, :string, []}
+
+      # A server_only attribute is one no client is sent.
+      assert values.([city], {:city, :string, [server_only: true]}, link) == [city: [:value]]
+
+      # The old code knows none of the values the target holds besides.
+      assert values.(
+               [{:kind, :enum, [values: [:home]]}],
+               {:kind, :enum, [values: [:home, :work]]},
+               link
+             ) == [kind: [:value]]
+
+      # A word of the language can't be read through.
+      assert values.([city], city, trip: [{:end, MyApp.Address, [optional: true]}]) ==
+               [city: [:value]]
+
+      # The most common float isn't well defined.
+      assert values.([{:rank, :float, []}], {:rank, :float, []},
+               address: [{:trip, MyApp.Trip, []}]
+             ) == [rank: [:value]]
+
+      # The delete frees the column the to-one takes, so it's written above it.
+      address_id = {:address_id, :string, []}
+
+      assert values.([address_id], address_id, link) == [address_id: [:value]]
+
+      # It can't be read through while the attribute of its name is there.
+      assert values.([{:address, :string, []}, city], city, link) ==
+               [address: [:value], city: [:value]]
+    end
+
+    test "reads no moved attribute for old tabs above the delete freeing a required to-one's column" do
+      address_id = {:address_id, :string, []}
+
+      replayed =
+        model(%{
+          MyApp.Trip => %{attributes: [address_id], relationships: [{:owner, MyApp.User, []}]},
+          MyApp.User => %{}
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [address_id]},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]},
+          MyApp.User => %{}
+        })
+
+      assert %{questions: questions} = diff(replayed, current)
+      assert Enum.any?(questions, &match?(%{kind: :relationships, moves: [_move]}, &1))
+
+      assert %{old_clients_get: [:value]} = Enum.find(questions, &(&1.kind == :delete))
+    end
+
+    # The rows at rest would be read too, and they hold values of their own.
+    test "reads no moved attribute for old tabs through a link rows had before" do
+      city = {:city, :string, []}
+
+      values = fn old_links, new_links ->
+        address = &%{attributes: [city], relationships: &1}
+
+        replayed =
+          model(%{
+            MyApp.Address => address.(old_links[:address] || []),
+            MyApp.Trip => %{attributes: [city], relationships: old_links[:trip] || []}
+          })
+
+        current =
+          model(%{
+            MyApp.Address => address.(new_links[:address] || []),
+            MyApp.Trip => %{relationships: new_links[:trip] || []}
+          })
+
+        %{questions: questions} = diff(replayed, current)
+
+        assert Enum.any?(questions, &Map.has_key?(&1, :moves))
+
+        Enum.find(questions, &(&1.kind == :delete)).old_clients_get
+      end
+
+      # A to-one turning required.
+      assert values.(
+               [trip: [{:address, MyApp.Address, [optional: true]}]],
+               trip: [{:address, MyApp.Address, []}]
+             ) == [:value]
+
+      # A required to-one the target had, beside an optional one it gains.
+      booked = {:booked, MyApp.Trip, []}
+      trip = {:trip, MyApp.Trip, [optional: true]}
+
+      assert values.([address: [booked]], address: [booked, trip]) ==
+               [{:most_common, MyApp.Address, :trip, :city}, :value]
+
+      # A required to-one it gains, which its rows are filled in.
+      assert values.([], address: [{:trip, MyApp.Trip, []}]) == [:value]
+    end
+
+    test "reads no moved attribute for old tabs through a to-one that can be a renamed one" do
+      for opts <- [[], [optional: true]] do
+        assert city_values(
+                 %{
+                   MyApp.Address => with_city([]),
+                   MyApp.Trip => with_city([{:place, MyApp.Address, []}])
+                 },
+                 %{
+                   MyApp.Address => with_city([]),
+                   MyApp.Trip => %{relationships: [{:address, MyApp.Address, opts}]}
+                 }
+               ) == [:value]
+      end
+    end
+
+    test "reads no moved attribute for old tabs through a to-one that can be renamed with its target" do
+      for opts <- [[], [optional: true]] do
+        assert city_values(
+                 %{
+                   MyApp.Draft => with_city([]),
+                   MyApp.Trip => with_city([{:place, MyApp.Draft, []}])
+                 },
+                 %{
+                   MyApp.Address => with_city([]),
+                   MyApp.Trip => %{relationships: [{:address, MyApp.Address, opts}]}
+                 }
+               ) == [:value]
+      end
+    end
+
+    test "reads no moved attribute for old tabs by the target's to-one that can be a renamed one" do
+      assert city_values(
+               %{
+                 MyApp.Address => with_city([{:booking, MyApp.Trip, [optional: true]}]),
+                 MyApp.Trip => with_city([])
+               },
+               %{
+                 MyApp.Address => with_city([{:trip, MyApp.Trip, [optional: true]}]),
+                 MyApp.Trip => %{relationships: []}
+               }
+             ) == [:value]
+    end
+
+    test "reads no moved attribute for old tabs by a to-one of a target that can be a renamed one" do
+      for opts <- [[], [optional: true]] do
+        assert city_values(
+                 %{
+                   MyApp.Draft => with_city([{:trip, MyApp.Trip, opts}]),
+                   MyApp.Trip => with_city([])
+                 },
+                 %{
+                   MyApp.Address => with_city([{:trip, MyApp.Trip, opts}]),
+                   MyApp.Trip => %{relationships: []}
+                 }
+               ) == [:value]
+      end
+    end
+
+    test "reads a moved attribute for old tabs through a new to-one beside a deleted one to another type" do
+      for opts <- [[], [optional: true]] do
+        assert city_values(
+                 %{
+                   MyApp.Address => with_city([]),
+                   MyApp.Trip => with_city([{:owner, MyApp.User, []}])
+                 },
+                 %{
+                   MyApp.Address => with_city([]),
+                   MyApp.Trip => %{relationships: [{:address, MyApp.Address, opts}]}
+                 }
+               ) == [{:path, [:address, :city]}, :value]
+      end
+    end
+
+    test "reads a moved attribute for old tabs through a new to-one that no deleted link can be" do
+      # Its target stays, while the new one is another type.
+      assert city_values(
+               %{MyApp.Draft => %{}, MyApp.Trip => with_city([{:draft, MyApp.Draft, []}])},
+               %{
+                 MyApp.Draft => %{},
+                 MyApp.Address => with_city([]),
+                 MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}
+               }
+             ) == [{:path, [:address, :city]}, :value]
+
+      # Its target disappeared, but the new one was there already.
+      assert city_values(
+               %{
+                 MyApp.Address => with_city([]),
+                 MyApp.Draft => %{},
+                 MyApp.Trip => with_city([{:draft, MyApp.Draft, []}])
+               },
+               %{
+                 MyApp.Address => with_city([]),
+                 MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}
+               }
+             ) == [{:path, [:address, :city]}, :value]
+
+      # A to-many.
+      assert city_values(
+               %{MyApp.Draft => %{}, MyApp.Trip => with_city([{:drafts, [MyApp.Draft], []}])},
+               %{
+                 MyApp.Address => with_city([]),
+                 MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}
+               }
+             ) == [{:path, [:address, :city]}, :value]
+    end
+
+    test "reads a moved attribute for old tabs by the target's new to-one beside a deleted one to another type" do
+      assert city_values(
+               %{
+                 MyApp.Address => with_city([{:owner, MyApp.User, [optional: true]}]),
+                 MyApp.Trip => with_city([])
+               },
+               %{
+                 MyApp.Address => with_city([{:trip, MyApp.Trip, [optional: true]}]),
+                 MyApp.Trip => %{relationships: []}
+               }
+             ) == [{:most_common, MyApp.Address, :trip, :city}, :value]
     end
 
     # A backfill applies apart from the ops around it, so the added member couldn't take the
@@ -1338,7 +1857,7 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{ops: ops, questions: questions} = diff(replayed, current)
+      assert %{ops: ops, questions: questions} = diff_without_deletes(replayed, current)
 
       to_many = %{
         op: :modify_relationship,
@@ -1633,7 +2152,7 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{ops: ops, questions: []} = diff(replayed, current)
+      assert %{ops: ops, questions: []} = diff_without_deletes(replayed, current)
 
       assert ops == [
                %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug]},
@@ -1799,7 +2318,7 @@ defmodule Hologram.Migration.DiffTest do
         })
 
       Enum.each([{to_one, attribute}, {attribute, to_one}], fn {replayed, current} ->
-        assert %{ops: ops, questions: []} = diff(replayed, current)
+        assert %{ops: ops, questions: []} = diff_without_deletes(replayed, current)
 
         assert hd(ops) == %{op: :delete_unique, entity: MyApp.Task, fields: [:owner, :slug]}
         assert List.last(ops) == %{op: :add_unique, entity: MyApp.Task, fields: [:owner, :slug]}
@@ -1959,6 +2478,7 @@ defmodule Hologram.Migration.DiffTest do
                    deleted: [:name, :notes],
                    added: [:title],
                    hints: [],
+                   old_clients_get: [name: [:value], notes: [:value]],
                    withheld_ops: [
                      %{
                        op: :add_attribute,

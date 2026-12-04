@@ -64,9 +64,12 @@ defmodule Hologram.DB.EntityOperations do
     :ok
   end
 
+  # Every column gets the write's stamp as its revision, but for the given ones, by field, which get the
+  # given revision.
   @doc false
-  @spec create(struct) :: {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
-  def create(entity) do
+  @spec create(struct, %{atom => non_neg_integer}) ::
+          {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
+  def create(entity, revisions \\ %{}) do
     entity_type = entity.__struct__
 
     # Values are judged first - no write is attempted for an entity the declarations already
@@ -77,7 +80,7 @@ defmodule Hologram.DB.EntityOperations do
           # The transaction's own shape is the contract: its value is the stamped entity, and
           # whatever refused the write rolls back as its reason.
           Connection.transaction(fn ->
-            {stamped_entity, %Postgrex.Result{rows: [[seq]]}} = insert(entity, "")
+            {stamped_entity, %Postgrex.Result{rows: [[seq]]}} = insert(entity, "", revisions)
 
             Oplog.append([create_effect(stamped_entity, seq)])
 
@@ -870,7 +873,7 @@ defmodule Hologram.DB.EntityOperations do
   defp field_name(%{source: {:relationship, name}}), do: String.to_existing_atom("#{name}_id")
 
   # sobelow_skip ["SQL.Query"]
-  defp insert(entity, conflict_clause) do
+  defp insert(entity, conflict_clause, given_revisions \\ %{}) do
     entity_type = entity.__struct__
     %{table: table, columns: columns} = Map.fetch!(DB.mapping(), entity_type)
 
@@ -882,10 +885,13 @@ defmodule Hologram.DB.EntityOperations do
     now = written_at(stamp)
     server_now = server_written_at(entity.__meta__.stamp, now)
 
+    column_revisions =
+      for column <- columns,
+          Revisions.settable?(column),
+          do: {column, Map.get(given_revisions, field_name(column), stamp)}
+
     revisions =
-      columns
-      |> Enum.filter(&Revisions.settable?/1)
-      |> Map.new(&{field_name(&1), stamp})
+      Map.new(column_revisions, fn {column, revision} -> {field_name(column), revision} end)
 
     # The metadata starts over rather than carrying the caller's: what the struct was holding
     # toward this write has been spent by it, the stamp included, and an executor answers what
@@ -905,10 +911,16 @@ defmodule Hologram.DB.EntityOperations do
       columns
       |> Enum.reject(&Mapper.sequence?/1)
       |> Enum.map(fn
-        # No update has set a column yet, so each one's revision is created_at - see
+        # A column without a given revision has created_at as its own, so it isn't listed - see
         # Hologram.DB.Revisions.
-        %{source: :revisions} -> %{}
-        column -> encoded_column_value(stamped_entity, column)
+        %{source: :revisions} ->
+          for {column, revision} <- column_revisions,
+              revision != stamp,
+              into: %{},
+              do: {column.name, revision}
+
+        column ->
+          encoded_column_value(stamped_entity, column)
       end)
 
     column_list = Enum.map_join(columns, ", ", &Mapper.quote_identifier(&1.name))

@@ -117,6 +117,12 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_job_module7",
                "test_fixtures_mix_tasks_compile_hologram_module12",
                "test_fixtures_mutation_module1",
+               "test_fixtures_mutation_module10",
+               "test_fixtures_mutation_module11",
+               "test_fixtures_mutation_module11_places_$join",
+               "test_fixtures_mutation_module12",
+               "test_fixtures_mutation_module12_helpers_$join",
+               "test_fixtures_mutation_module13",
                "test_fixtures_mutation_module2",
                "test_fixtures_mutation_module3",
                "test_fixtures_mutation_module4",
@@ -126,6 +132,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_mutation_module6_tags_$join",
                "test_fixtures_mutation_module7",
                "test_fixtures_mutation_module8",
+               "test_fixtures_mutation_module9",
                "test_fixtures_policy_module1",
                "test_fixtures_policy_module10",
                "test_fixtures_policy_module11",
@@ -236,7 +243,14 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_policy_readers_module6",
                "test_fixtures_policy_readers_module7",
                "test_fixtures_policy_readers_module8",
-               "test_fixtures_policy_readers_module9"
+               "test_fixtures_policy_readers_module9",
+               "test_fixtures_sync_lens_related_module1",
+               "test_fixtures_sync_lens_related_module1_tags_$join",
+               "test_fixtures_sync_lens_related_module2",
+               "test_fixtures_sync_lens_related_module3",
+               "test_fixtures_sync_lens_related_module4",
+               "test_fixtures_sync_lens_related_module5",
+               "test_fixtures_sync_lens_related_module6"
              ]
     end
 
@@ -714,6 +728,10 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Job.Module7",
                  "Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12",
                  "Hologram.Test.Fixtures.Mutation.Module1",
+                 "Hologram.Test.Fixtures.Mutation.Module10",
+                 "Hologram.Test.Fixtures.Mutation.Module11",
+                 "Hologram.Test.Fixtures.Mutation.Module12",
+                 "Hologram.Test.Fixtures.Mutation.Module13",
                  "Hologram.Test.Fixtures.Mutation.Module2",
                  "Hologram.Test.Fixtures.Mutation.Module3",
                  "Hologram.Test.Fixtures.Mutation.Module4",
@@ -721,6 +739,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Mutation.Module6",
                  "Hologram.Test.Fixtures.Mutation.Module7",
                  "Hologram.Test.Fixtures.Mutation.Module8",
+                 "Hologram.Test.Fixtures.Mutation.Module9",
                  "Hologram.Test.Fixtures.Policy.Module1",
                  "Hologram.Test.Fixtures.Policy.Module10",
                  "Hologram.Test.Fixtures.Policy.Module11",
@@ -819,7 +838,13 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Policy.Readers.Module6",
                  "Hologram.Test.Fixtures.Policy.Readers.Module7",
                  "Hologram.Test.Fixtures.Policy.Readers.Module8",
-                 "Hologram.Test.Fixtures.Policy.Readers.Module9"
+                 "Hologram.Test.Fixtures.Policy.Readers.Module9",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module1",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module2",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module3",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module4",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module5",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module6"
                ],
                "hologram_role_grant_role_$enum" => [
                  "Hologram.Test.Fixtures.Role.Module1",

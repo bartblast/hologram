@@ -301,6 +301,18 @@ defmodule Hologram.Migration.HistoryCheckTest do
       assert report(@fn_body, @fn_body) == []
     end
 
+    test "reports nothing for the same old_clients_get fn compiled as another module" do
+      body = """
+      modify_entity MyApp.Task do
+        delete_attribute :slug, old_clients_get: fn title -> String.upcase(title) end
+      end
+      """
+
+      assert report(body, body) == []
+
+      assert report(body, edit(body, "upcase", "downcase")) == [{:edited, @version, @path}]
+    end
+
     test "reports nothing for a comment or formatting edit" do
       body = """
       # The tasks.

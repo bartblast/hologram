@@ -15,6 +15,7 @@ defmodule Hologram.Sync.LiveTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Oplog
   alias Hologram.Entity
+  alias Hologram.Entity.Model
   alias Hologram.Policy.Edges
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
@@ -33,6 +34,8 @@ defmodule Hologram.Sync.LiveTest do
   alias Hologram.Test.Fixtures.Policy.Module65, as: LazyPolicy
   alias Hologram.Test.Fixtures.Policy.Readers.Module15, as: ReadersModule15
   alias Hologram.Test.Fixtures.Policy.Readers.Module16, as: ReadersModule16
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module1, as: RelatedTrip
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module2, as: RelatedPlace
 
   use_module_stub :query_cache
 
@@ -133,11 +136,11 @@ defmodule Hologram.Sync.LiveTest do
   end
 
   # A session of the given user in a process of its own, passing on what it is sent.
-  defp start_forwarding_session(user_id) do
+  defp start_forwarding_session(user_id, reads \\ nil) do
     test_pid = self()
 
     spawn_link(fn ->
-      Sessions.register(user_id)
+      Sessions.register(user_id, reads)
       send(test_pid, :registered)
       forward(test_pid)
     end)
@@ -1096,6 +1099,104 @@ defmodule Hologram.Sync.LiveTest do
       assert bob_part.readable[PolicyModule17] == %{}
 
       refute_received {:live, _part}
+    end
+
+    # A trip to a place, whose city the batch changes, with the sessions' tabs knowing both types.
+    defp city_change do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        route_query_cache(true)
+        | synced_types: [RelatedPlace, RelatedTrip]
+      })
+
+      place = create!(RelatedPlace, city: "Rome")
+      trip = create!(RelatedTrip, place_id: place.id)
+
+      {effect(:update, RelatedPlace, place.id, %{"city" => "Rome"}), place, trip}
+    end
+
+    # What a tab whose trips have the city of their place is given values read from.
+    defp city_reads(data_model_digest \\ Model.digest()),
+      do: {data_model_digest, %{RelatedTrip => [{[:place], RelatedPlace, [:city]}]}}
+
+    # How many times the batch is worked out, as the number of reads of the synced types tells.
+    defp count_cache_reads(effect) do
+      test_pid = self()
+
+      stub(QueryCacheMock, :persistent_term_key, fn ->
+        send(test_pid, :cache_read)
+
+        QueryCacheStub.persistent_term_key()
+      end)
+
+      route([effect], @place)
+
+      count_received(:cache_read)
+    end
+
+    defp count_received(message, count \\ 0) do
+      receive do
+        ^message -> count_received(message, count + 1)
+      after
+        0 -> count
+      end
+    end
+
+    test "sends a tab given values read from related rows the rows a change of one moves them of" do
+      {effect, place, trip} = city_change()
+
+      Sessions.register(nil, city_reads())
+      route([effect], @place)
+
+      assert_received {:live, part}
+      assert readable_ids(part, RelatedPlace) == MapSet.new([place.id])
+      assert readable_ids(part, RelatedTrip) == MapSet.new([trip.id])
+    end
+
+    test "sends a current tab the same part with an older one beside it" do
+      {effect, _place, _trip} = city_change()
+
+      Sessions.register(nil)
+      route([effect], @place)
+      assert_received {:live, alone}
+
+      start_forwarding_session(nil, city_reads())
+      route([effect], @place)
+
+      assert_received {:live, ^alone}
+      assert alone.readable[RelatedTrip] == nil
+      assert_receive {:forwarded, {:live, old_part}}
+      assert map_size(old_part.readable[RelatedTrip]) == 1
+    end
+
+    test "works a batch out once for current tabs, and once for the older ones reading the same",
+         context do
+      {effect, _place, _trip} = city_change()
+
+      start_forwarding_session(nil)
+      once = count_cache_reads(effect)
+      assert once > 0
+
+      start_forwarding_session(context.alice)
+      start_forwarding_session(context.bob)
+      assert count_cache_reads(effect) == once
+
+      start_forwarding_session(nil, city_reads())
+      start_forwarding_session(context.alice, city_reads())
+      assert count_cache_reads(effect) == 2 * once
+    end
+
+    # What such a tab's values are read from can be gone.
+    test "takes a tab of a model no longer running as a current one" do
+      {effect, _place, _trip} = city_change()
+
+      Sessions.register(nil, {"0ld", %{MyApp.Gone => [{[:place], MyApp.GoneToo, [:city]}]}})
+      once = count_cache_reads(effect)
+
+      assert_received {:live, part}
+      assert part.readable[RelatedTrip] == nil
+
+      start_forwarding_session(nil)
+      assert count_cache_reads(effect) == once
     end
 
     test "sends each session a part dated by the given final seq", context do
