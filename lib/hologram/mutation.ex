@@ -292,7 +292,7 @@ defmodule Hologram.Mutation do
         )
 
       answer ->
-        warn_left_out(info.left_out, raw)
+        warn_left_out(translation)
 
         answer
     end
@@ -795,7 +795,7 @@ defmodule Hologram.Mutation do
       answer
       |> Map.get("left_out", %{})
       |> Map.reject(fn {position, _values} ->
-        match?(%{"op" => "create"}, sent_write(translation.raw, position))
+        match?(%{"op" => "create"}, sent_write(translation.sent, position))
       end)
 
     dropped =
@@ -813,9 +813,9 @@ defmodule Hologram.Mutation do
   defp old_answer(answer, _translation), do: answer
 
   # What the writes sent back unchanged. The browser keeps the value it held, with its revision.
-  defp unchanged_values(%{info: info, raw: raw}) do
+  defp unchanged_values(%{info: info, sent: sent}) do
     for {position, names} <- info.unchanged,
-        %{"data" => %{} = data} <- [sent_write(raw, position)],
+        %{"data" => %{} = data} <- [sent_write(sent, position)],
         into: %{},
         do: {position, Map.take(data, names)}
   end
@@ -826,14 +826,14 @@ defmodule Hologram.Mutation do
   # were sent under, or another made from them, in this row or another. The moved fields are what the other
   # rows the write's values moved to hold of it, where the links a reference became are lost or stand
   # together.
-  defp old_dropped(lost, position, moved_fields, %{info: info, raw: raw}) do
+  defp old_dropped(lost, position, moved_fields, %{info: info, sent: sent_writes}) do
     names = Map.get(info.names, position, %{})
     filled = Map.get(info.filled, position, [])
     {moved, own} = Enum.split_with(lost, fn {key, _values} -> is_map_key(info.moved, key) end)
     own_values = Enum.reduce(own, %{}, fn {_key, values}, acc -> Map.merge(acc, values) end)
 
     sent =
-      case sent_write(raw, position) do
+      case sent_write(sent_writes, position) do
         %{"data" => %{} = data} -> data
         _no_values -> %{}
       end
@@ -873,7 +873,14 @@ defmodule Hologram.Mutation do
   defp old_kept(kept, %{translated: %{}} = translation) do
     case Lens.for_hash(translation.raw["model_hash"]) do
       {:ok, lens} ->
-        Enum.reduce(kept, %{}, &put_old_kept(&1, &2, lens, translation))
+        positions = List.to_tuple(translation.info.positions)
+        rewritten = List.to_tuple(translation.translated["writes"])
+
+        Enum.reduce(
+          kept,
+          %{},
+          &put_old_kept(&1, &2, lens, translation, {positions, rewritten})
+        )
 
       :error ->
         old_withheld(kept, translation.info.positions)
@@ -883,19 +890,21 @@ defmodule Hologram.Mutation do
   defp old_kept(kept, translation), do: old_withheld(kept, translation.info.positions)
 
   defp old_withheld(kept, positions) do
+    positions = List.to_tuple(positions)
+
     for {key, %{"$withheld" => true} = entry} <- kept,
         into: %{},
         do: {position_key(positions, String.to_integer(key)), entry}
   end
 
-  defp put_old_kept({key, entry}, acc, lens, %{info: info, raw: raw, translated: translated}) do
+  defp put_old_kept({key, entry}, acc, lens, %{info: info, sent: sent}, {positions, rewritten}) do
     index = String.to_integer(key)
-    position = position_key(info.positions, index)
+    position = position_key(positions, index)
 
     old_entry =
       case info.moved do
-        %{^key => fields} -> moved_kept_entry(lens, sent_write(raw, position), fields, entry)
-        _own -> old_kept_entry(lens, Enum.at(translated["writes"], index)["type"], entry)
+        %{^key => fields} -> moved_kept_entry(lens, sent_write(sent, position), fields, entry)
+        _own -> old_kept_entry(lens, elem(rewritten, index)["type"], entry)
       end
 
     if old_entry == nil,
@@ -1063,10 +1072,9 @@ defmodule Hologram.Mutation do
 
   defp put_other_replica(answer, _record, _batch), do: Map.put(answer, "other_replica", true)
 
-  defp put_made_for(writes, %{info: %{made_for: made_for}, raw: raw}, clock_allowance_ms)
+  defp put_made_for(writes, %{info: %{made_for: made_for}, sent: sent_writes}, clock_allowance_ms)
        when made_for != %{} do
     rewritten = List.to_tuple(writes)
-    arrived = List.to_tuple(raw["writes"])
 
     writes
     |> Enum.with_index()
@@ -1074,7 +1082,7 @@ defmodule Hologram.Mutation do
       case made_for do
         %{^index => %{field: field, place: place, sent: sent}} ->
           %{entity_type: entity_type, id: id} = elem(rewritten, place)
-          sent = sent_stamps(write, sent, arrived, clock_allowance_ms)
+          sent = sent_stamps(write, sent, sent_writes, clock_allowance_ms)
           field = String.to_existing_atom(field)
 
           %{write | made_for: %{entity_type: entity_type, field: field, id: id, sent: sent}}
@@ -1362,10 +1370,10 @@ defmodule Hologram.Mutation do
           {translated, writes} ->
             answer
             |> current_answer(writes, actor_id)
-            |> old_answer(%{info: info, raw: raw, translated: translated})
+            |> old_answer(new_translation(raw, info, translated))
 
           _not_rewritten ->
-            old_answer(answer, %{info: info, raw: raw, translated: nil})
+            old_answer(answer, new_translation(raw, info, nil))
         end
     end
   end
@@ -1433,7 +1441,7 @@ defmodule Hologram.Mutation do
         remade =
           writes
           |> remade_grants(%{}, actor_id)
-          |> old_kept(%{info: info, raw: raw, translated: translated})
+          |> old_kept(new_translation(raw, info, translated))
 
         %{rejudged | "kept" => Map.merge(remade, rejudged["kept"])}
 
@@ -1443,6 +1451,14 @@ defmodule Hologram.Mutation do
   end
 
   defp native_answer(answer, _raw, actor_id), do: current_answer(answer, [], actor_id)
+
+  # The batch as sent has whatever its sender chose for writes. They're looked up by place once a write, so
+  # they're kept as a tuple.
+  defp new_translation(raw, info, translated) do
+    sent = if is_list(raw["writes"]), do: List.to_tuple(raw["writes"]), else: {}
+
+    %{info: info, raw: raw, sent: sent, translated: translated}
+  end
 
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same. What the resend leaves unchanged is
@@ -1511,11 +1527,11 @@ defmodule Hologram.Mutation do
   defp seen_revisions(_write), do: %{}
 
   # The batch as a resend has it is whatever its sender chose, so the write may not be there.
-  defp sent_write(%{"writes" => writes}, position) when is_list(writes) do
-    Enum.at(writes, String.to_integer(position))
-  end
+  defp sent_write(sent_writes, position) do
+    index = String.to_integer(position)
 
-  defp sent_write(_raw, _position), do: nil
+    if index < tuple_size(sent_writes), do: elem(sent_writes, index)
+  end
 
   # Violations name the fields they're about. An exception names none.
   defp spelled_reason(%_struct{} = reason, _names), do: reason
@@ -1592,7 +1608,7 @@ defmodule Hologram.Mutation do
 
         case Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)) do
           {:ok, translated, info} ->
-            translation = %{info: info, raw: raw, translated: translated}
+            translation = new_translation(raw, info, translated)
 
             apply_translated(translation, server_struct, clock_allowance_ms, translations_left)
 
@@ -1641,9 +1657,9 @@ defmodule Hologram.Mutation do
   end
 
   # The values are the user's, so the log names only where they were headed.
-  defp warn_left_out(left_out, raw) do
-    for {position, fields} <- left_out do
-      type = Enum.at(raw["writes"], String.to_integer(position))["type"]
+  defp warn_left_out(%{info: info, sent: sent}) do
+    for {position, fields} <- info.left_out do
+      type = sent_write(sent, position)["type"]
 
       {amounts, values} = Map.pop(fields, "$deltas", %{})
 
@@ -1674,14 +1690,14 @@ defmodule Hologram.Mutation do
   # index, the place of its update in the batch as sent and the target the update set.
   defp widened_references(_writes, nil), do: []
 
-  defp widened_references(writes, %{info: info, raw: raw}) do
+  defp widened_references(writes, %{info: info, sent: sent}) do
     for {{%Write{op: op} = write, position}, index} <-
           writes
           |> Enum.zip(info.positions)
           |> Enum.with_index(),
         op in [:add_relationship, :delete_relationship],
         key = Integer.to_string(position),
-        %{"op" => "update", "data" => %{} = data} <- [sent_write(raw, key)],
+        %{"op" => "update", "data" => %{} = data} <- [sent_write(sent, key)],
         field = widened_field(info, index, key, Atom.to_string(write.relationship)),
         is_map_key(data, field) do
       write
