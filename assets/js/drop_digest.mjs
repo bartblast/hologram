@@ -1,13 +1,13 @@
 "use strict";
 
-// The hash a server names a row by when it tells a client to drop it without telling it the row's
+// The digest a server names a row by when it tells a client to drop it without telling it the row's
 // id - the client finds the rows it holds whose ids hash to one it was sent, and nothing else.
-// Hologram.Sync.Frame.drop_hash/2 works out the same one: the first 64 bits of the SHA-256 of the
+// Hologram.Sync.Frame.drop_digest/2 works out the same one: the first 64 bits of the SHA-256 of the
 // salt followed by the id, as 16 lowercase hex digits.
 //
 // Worked out here rather than through the browser's own SubtleCrypto, which only answers through a
-// promise: a frame is applied in one go, and one frame can ask for the hashes of every row of a type
-// the client holds. Ids and salts are ASCII, so each character's code is the byte the server
+// promise: a frame is applied in one go, and one frame can ask for the digests of every row of a
+// type the client holds. Ids and salts are ASCII, so each character's code is the byte the server
 // hashes.
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
@@ -28,11 +28,11 @@ const INITIAL = [
   0x1f83d9ab, 0x5be0cd19,
 ];
 
-export default class DropHash {
-  static hash(salt, id) {
-    const [first, second] = DropHash.#sha256(salt + id);
+export default class DropDigest {
+  static digest(salt, id) {
+    const [first, second] = DropDigest.#sha256(salt + id);
 
-    return DropHash.#hex(first) + DropHash.#hex(second);
+    return DropDigest.#hex(first) + DropDigest.#hex(second);
   }
 
   static #hex(word) {
@@ -64,7 +64,7 @@ export default class DropHash {
   }
 
   static #sha256(text) {
-    const view = DropHash.#blocks(text);
+    const view = DropDigest.#blocks(text);
     const state = INITIAL.slice();
     const words = new Uint32Array(64);
 
@@ -78,13 +78,13 @@ export default class DropHash {
         const later = words[index - 2];
 
         const s0 =
-          DropHash.#rotate(before, 7) ^
-          DropHash.#rotate(before, 18) ^
+          DropDigest.#rotate(before, 7) ^
+          DropDigest.#rotate(before, 18) ^
           (before >>> 3);
 
         const s1 =
-          DropHash.#rotate(later, 17) ^
-          DropHash.#rotate(later, 19) ^
+          DropDigest.#rotate(later, 17) ^
+          DropDigest.#rotate(later, 19) ^
           (later >>> 10);
 
         words[index] = (words[index - 16] + s0 + words[index - 7] + s1) | 0;
@@ -94,17 +94,17 @@ export default class DropHash {
 
       for (let index = 0; index < 64; index++) {
         const s1 =
-          DropHash.#rotate(e, 6) ^
-          DropHash.#rotate(e, 11) ^
-          DropHash.#rotate(e, 25);
+          DropDigest.#rotate(e, 6) ^
+          DropDigest.#rotate(e, 11) ^
+          DropDigest.#rotate(e, 25);
 
         const choice = (e & f) ^ (~e & g);
         const first = (h + s1 + choice + K[index] + words[index]) | 0;
 
         const s0 =
-          DropHash.#rotate(a, 2) ^
-          DropHash.#rotate(a, 13) ^
-          DropHash.#rotate(a, 22);
+          DropDigest.#rotate(a, 2) ^
+          DropDigest.#rotate(a, 13) ^
+          DropDigest.#rotate(a, 22);
 
         const majority = (a & b) ^ (a & c) ^ (b & c);
         const second = (s0 + majority) | 0;

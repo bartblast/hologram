@@ -88,9 +88,10 @@ defmodule Hologram.Mutation do
   only for the user who sent it. It is the same batch whichever replica sends it again, and an
   answer recorded for another replica says so.
 
-  The answer to a batch that landed names, as `"log_id"`, the log the numbers of its rows come from,
-  unless no log is known (see `Hologram.Sync.FinalSeq.log_id/0`). It's the log known as the answer is
-  sent, so a replay names the one its rows are read under, and the record holds none.
+  The answer to a batch that landed names, as `"sync_tokens_digest"`, the digest of the sync tokens
+  the numbers of its rows were taken under, unless none is known (see
+  `Hologram.Sync.FinalSeq.sync_tokens_digest/0`). It's the one known as the answer is sent, so a
+  replay names the one its rows are read under, and the record holds none.
 
   Only tests give the `:clock_allowance_ms` option, to reach the clock allowance with a stamp close
   to the server's clock.
@@ -104,14 +105,14 @@ defmodule Hologram.Mutation do
       # Checked before anything is parsed: a client built against another model has its batch
       # rewritten into this model's names first, rather than tripping over a field name its model
       # no longer has.
-      not is_binary(raw["model_hash"]) ->
-        {:invalid, "model_hash must be a string"}
+      not is_binary(raw["model_digest"]) ->
+        {:invalid, "model_digest must be a string"}
 
-      raw["model_hash"] != Model.hash() ->
-        put_log_id(translate_and_apply(raw, server_struct, clock_allowance_ms))
+      raw["model_digest"] != Model.digest() ->
+        put_sync_tokens_digest(translate_and_apply(raw, server_struct, clock_allowance_ms))
 
       true ->
-        put_log_id(parse_and_apply(raw, server_struct, nil, clock_allowance_ms))
+        put_sync_tokens_digest(parse_and_apply(raw, server_struct, nil, clock_allowance_ms))
     end
   end
 
@@ -229,7 +230,7 @@ defmodule Hologram.Mutation do
         envelope.seq,
         envelope.batch_id,
         record_actor_id,
-        envelope.model_hash
+        envelope.model_digest
       )
 
       result =
@@ -699,7 +700,7 @@ defmodule Hologram.Mutation do
         batch.seq,
         batch.batch_id,
         actor_id,
-        batch.model_hash,
+        batch.model_digest,
         raw,
         answer
       )
@@ -803,7 +804,7 @@ defmodule Hologram.Mutation do
   defp old_kept(kept, _translation) when kept == %{}, do: %{}
 
   defp old_kept(kept, %{translated: %{"writes" => writes}} = translation) do
-    case Lens.for_hash(translation.raw["model_hash"]) do
+    case Lens.for_digest(translation.raw["model_digest"]) do
       {:ok, lens} ->
         Enum.reduce(kept, %{}, &put_old_kept(&1, &2, lens, writes, translation.info.positions))
 
@@ -893,18 +894,18 @@ defmodule Hologram.Mutation do
 
   defp put_created(verdicts, _write), do: verdicts
 
-  # Only an answer that can carry a row names the log. A row it carries is numbered by the log: one
-  # the batch reads as it runs, or a grant a replay reads again (see current_answer/3). The columns
-  # of an update or a cancel carry no numbers, and the browser takes none from the row a delete is
-  # answered with.
-  defp put_log_id({:ok, %{"status" => "confirmed"} = answer} = result) do
-    case FinalSeq.log_id() do
+  # Only an answer that can carry a row names the digest of the sync tokens. A row it carries is
+  # numbered by the log: one the batch reads as it runs, or a grant a replay reads again (see
+  # current_answer/3). The columns of an update or a cancel carry no numbers, and the browser takes
+  # none from the row a delete is answered with.
+  defp put_sync_tokens_digest({:ok, %{"status" => "confirmed"} = answer} = result) do
+    case FinalSeq.sync_tokens_digest() do
       nil -> result
-      log_id -> {:ok, Map.put(answer, "log_id", log_id)}
+      sync_tokens_digest -> {:ok, Map.put(answer, "sync_tokens_digest", sync_tokens_digest)}
     end
   end
 
-  defp put_log_id(result), do: result
+  defp put_sync_tokens_digest(result), do: result
 
   # The batch is recorded under another replica, so no frame of this one's stream will ever name it,
   # and the browser has to leave its rows to the stream. Said of this arrival only, so it is added to
@@ -1020,7 +1021,7 @@ defmodule Hologram.Mutation do
   end
 
   defp replayed_answer(result, batch, raw, actor_id) do
-    if Map.has_key?(result, "$translation") or raw["model_hash"] != Model.hash() do
+    if Map.has_key?(result, "$translation") or raw["model_digest"] != Model.digest() do
       replay(result, raw, actor_id)
     else
       current_answer(result, Map.get(batch, :writes, []), actor_id)
@@ -1037,7 +1038,7 @@ defmodule Hologram.Mutation do
     stored = %{
       "filled" => translation.info.filled,
       "holds" => translation.info.holds,
-      "model_hash" => Model.hash(),
+      "model_digest" => Model.digest(),
       "names" => translation.info.names,
       "positions" => translation.info.positions
     }
@@ -1137,7 +1138,7 @@ defmodule Hologram.Mutation do
           positions: positions
         }
 
-        case recorded["model_hash"] == Model.hash() && retranslate(raw, positions, actor_id) do
+        case recorded["model_digest"] == Model.digest() && retranslate(raw, positions, actor_id) do
           {translated, writes} ->
             answer
             |> current_answer(writes, actor_id)
@@ -1194,7 +1195,7 @@ defmodule Hologram.Mutation do
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same.
   defp retranslate(raw, positions, actor_id) do
-    with {:ok, steps} <- History.steps_since(raw["model_hash"]),
+    with {:ok, steps} <- History.steps_since(raw["model_digest"]),
          {:ok, translated, %{positions: ^positions}} <-
            Translation.translate(raw, steps, actor_id),
          {:ok, envelope} <- Envelope.parse(translated) do
@@ -1256,9 +1257,9 @@ defmodule Hologram.Mutation do
   # A batch built against an older model is first answered from its record, before anything is
   # rewritten: a resend after a further deploy answers what it answered the first time, even when
   # the model it was built against can no longer be placed. A model that can't be placed is a
-  # build too old - or too new, or one whose hash stands for models that use a name differently - to
-  # say what its writes mean, answered as before. Otherwise the batch is rewritten into the current
-  # model's names and runs as any other, and its answer goes back in its own terms.
+  # build too old - or too new, or one whose digest stands for models that use a name differently -
+  # to say what its writes mean, answered as before. Otherwise the batch is rewritten into the
+  # current model's names and runs as any other, and its answer goes back in its own terms.
   defp translate_and_apply(raw, server_struct, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
@@ -1276,7 +1277,7 @@ defmodule Hologram.Mutation do
   end
 
   defp translate_new(raw, server_struct, clock_allowance_ms) do
-    case History.steps_since(raw["model_hash"]) do
+    case History.steps_since(raw["model_digest"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 

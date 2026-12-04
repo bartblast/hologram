@@ -147,7 +147,7 @@ describe("Tabs", () => {
 
     globalThis.Hologram.sync = {
       model: {},
-      policyHash: "0123456789abcdef",
+      policyDigest: "0123456789abcdef",
       protocolVersion: 1,
     };
   });
@@ -1506,16 +1506,16 @@ describe("Tabs", () => {
 
         assert.isTrue(await Tabs.join(group, heard));
 
-        say(group, [{...state, servedModelHash: "b7e1d4"}]);
+        say(group, [{...state, servedModelDigest: "b7e1d4"}]);
         await heard.hasHeard;
 
         try {
           Tabs.ready();
 
           assert.deepStrictEqual(heard.seen, [barrier]);
-          assert.equal(SyncStream.servedModelHash, "b7e1d4");
+          assert.equal(SyncStream.servedModelDigest, "b7e1d4");
         } finally {
-          SyncStream.servedModelHash = null;
+          SyncStream.servedModelDigest = null;
         }
       });
 
@@ -1897,7 +1897,7 @@ describe("Tabs", () => {
       LocalDatabase.reset();
       Replica.reset();
 
-      SyncStream.servedModelHash = null;
+      SyncStream.servedModelDigest = null;
       SyncStream.stopReason = null;
       SyncStream.syncCursor = null;
     });
@@ -1911,11 +1911,11 @@ describe("Tabs", () => {
       LocalDatabase.markTypesSynced(["MyApp.Task"]);
       Replica.offer({id: "r-group", token: "statement-group"});
 
-      SyncStream.servedModelHash = "b7e1d4";
-      SyncStream.stopReason = "model_hash";
+      SyncStream.servedModelDigest = "b7e1d4";
+      SyncStream.stopReason = "model_digest";
       SyncStream.syncCursor = "place-1";
       Durability.writeId = "write-1";
-      LocalDatabase.enterLog("log-1");
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
       LocalDatabase.raiseFinal(12);
 
       Tabs.postState();
@@ -1927,11 +1927,11 @@ describe("Tabs", () => {
         kind: "state",
         lazy: {served: false, tab: null},
         lazyTypes: [],
-        logId: "log-1",
         replica: {id: "r-group", token: "statement-group"},
         rules: null,
-        servedModelHash: "b7e1d4",
-        stopReason: "model_hash",
+        servedModelDigest: "b7e1d4",
+        stopReason: "model_digest",
+        syncTokensDigest: "digest-1",
         synced: [],
         writeId: "write-1",
       });
@@ -2013,7 +2013,7 @@ describe("Tabs", () => {
 
       globalThis.Hologram.sync = {
         model: {"MyApp.Doc": {policy: {}}},
-        policyHash: "0123456789abcdef",
+        policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
@@ -2026,7 +2026,7 @@ describe("Tabs", () => {
       }
 
       assert.deepStrictEqual(posting.firstCall.args[0].rules, {
-        policy_hash: "0123456789abcdef",
+        policy_digest: "0123456789abcdef",
         protocol_version: 1,
         rules: {"MyApp.Doc": {constraints: {}, defaults: {}, policy: {}}},
       });
@@ -2035,7 +2035,7 @@ describe("Tabs", () => {
     it("hands over the rules the server handed this tab in place of its bundle's", () => {
       const posting = sinon.stub(Tabs, "post");
       const rules = {
-        policy_hash: "fedcba9876543210",
+        policy_digest: "fedcba9876543210",
         protocol_version: 1,
         rules: {},
       };
@@ -2116,7 +2116,7 @@ describe("Tabs", () => {
 
     // A follower greets with nothing and is told nothing, so this is how it learns.
     it("takes a stop another tab was told about", () => {
-      const frame = {protocol_version: 1, reason: "model_hash"};
+      const frame = {protocol_version: 1, reason: "model_digest"};
 
       Tabs.receive({event: "sync_reload", frame, kind: "frame"});
 
@@ -2442,23 +2442,23 @@ describe("Tabs", () => {
       }
     });
 
-    // It leads with no place, so it takes the state's, whatever log its own page named.
-    describe("the log a state names, in a tab that leads with no place", () => {
+    // It leads with no place, so it takes the state's, whatever digest its own page named.
+    describe("the digest of the sync tokens a state names, in a tab that leads with no place", () => {
       const TASK = "MyApp.Task";
 
-      const receive = (logId, finalSeq) =>
+      const receive = (syncTokensDigest, finalSeq) =>
         Tabs.receive({
           cursor: "place-1",
           finalSeq,
           kind: "state",
-          logId,
+          syncTokensDigest,
           replica: {id: null, token: null},
           completeness: {all: false, types: []},
           synced: [],
         });
 
       beforeEach(() => {
-        LocalDatabase.enterLog("log-1");
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(10);
 
         LocalDatabase.putRow(
@@ -2471,13 +2471,13 @@ describe("Tabs", () => {
         );
       });
 
-      it("forgets the point and the numbers for another log", () => {
+      it("forgets the point and the numbers for another digest", () => {
         const rendering = sinon.stub(SyncStream, "scheduleRender");
 
-        receive("log-2", 10);
+        receive("digest-2", 10);
 
         assert.equal(SyncStream.syncCursor, "place-1");
-        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
         assert.equal(LocalDatabase.finalSeq(), 10);
         assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_created_seq);
         assert.isNull(LocalDatabase.waitingNumbers(TASK, "t1"));
@@ -2486,18 +2486,19 @@ describe("Tabs", () => {
         sinon.assert.calledOnce(rendering);
       });
 
-      // A state naming no log enters none, so its point may be of a log other than the one held.
-      for (const [logId, finalSeq] of [
-        ["log-1", 12],
+      // A state naming no digest has none adopted, so its point may be taken under another than the
+      // one held.
+      for (const [syncTokensDigest, finalSeq] of [
+        ["digest-1", 12],
         [null, 10],
         [undefined, 10],
       ]) {
-        it(`keeps the numbers for ${logId}, the point at ${finalSeq}`, () => {
+        it(`keeps the numbers for ${syncTokensDigest}, the point at ${finalSeq}`, () => {
           sinon.stub(SyncStream, "scheduleRender");
 
-          receive(logId, 12);
+          receive(syncTokensDigest, 12);
 
-          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
           assert.equal(LocalDatabase.finalSeq(), finalSeq);
 
           assert.equal(LocalDatabase.baseRow(TASK, "t1").server_created_seq, 5);
@@ -2545,12 +2546,12 @@ describe("Tabs", () => {
     // answers by others takes those.
     it("takes the rules the group syncs under when its bundle's are others", () => {
       const rules = {
-        policy_hash: "fedcba9876543210",
+        policy_digest: "fedcba9876543210",
         protocol_version: 1,
         rules: {},
       };
 
-      globalThis.Hologram.sync = {policyHash: "0123456789abcdef"};
+      globalThis.Hologram.sync = {policyDigest: "0123456789abcdef"};
 
       Tabs.receive({
         cursor: null,
@@ -2569,14 +2570,14 @@ describe("Tabs", () => {
     });
 
     it("keeps its bundle's rules when they are the ones the group syncs under", () => {
-      globalThis.Hologram.sync = {policyHash: "fedcba9876543210"};
+      globalThis.Hologram.sync = {policyDigest: "fedcba9876543210"};
 
       Tabs.receive({
         cursor: null,
         kind: "state",
         replica: {id: null, token: null},
         rules: {
-          policy_hash: "fedcba9876543210",
+          policy_digest: "fedcba9876543210",
           protocol_version: 1,
           rules: {},
         },
@@ -2613,7 +2614,7 @@ describe("Tabs", () => {
         cursor: null,
         kind: "state",
         replica: {id: null, token: null},
-        servedModelHash: "b7e1d4",
+        servedModelDigest: "b7e1d4",
         stopReason: null,
         completeness: {all: false, types: []},
         synced: [],
@@ -2802,7 +2803,8 @@ describe("Tabs", () => {
         ["the same", 1, false],
       ]) {
         it(`takes up a store of ${title} rebuild over the lazy rows of its pages`, async () => {
-          const placeOf = (seq) => `12.7.1700000000000000.log-1.p0.t0.${seq}`;
+          const placeOf = (seq) =>
+            `12.7.1700000000000000.digest-1.p0.t0.${seq}`;
 
           globalThis.Hologram.sync.lazyTypes = ["MyApp.Task"];
 
@@ -2933,9 +2935,9 @@ describe("Tabs", () => {
         );
       });
 
-      // A number a page of another log showed says nothing of the stored row.
-      it("takes up the store of another log without the numbers held", async () => {
-        LocalDatabase.enterLog("log-1");
+      // A number a page of another digest of the sync tokens showed says nothing of the stored row.
+      it("takes up the store of another digest of the sync tokens without the numbers held", async () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(1000);
 
         LocalDatabase.putRow(
@@ -2943,7 +2945,7 @@ describe("Tabs", () => {
           LocalDatabase.carryNumbers(
             "MyApp.Task",
             {id: "t-stored", server_updated_seq: 1014, title: "vouched"},
-            "log-1",
+            "digest-1",
           ),
         );
 
@@ -2958,12 +2960,12 @@ describe("Tabs", () => {
         sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",
           finalSeq: 10,
-          logId: "log-2",
           records: [
             Object.assign(record("t-stored", "stored"), {
               waiting: {numbers: {server_updated_seq: 1014}, own: false},
             }),
           ],
+          syncTokensDigest: "digest-2",
         });
 
         await follow();
@@ -2971,7 +2973,7 @@ describe("Tabs", () => {
         Tabs.receive(state("place-3"));
         await waitForEventLoop();
 
-        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.syncTokensDigest(), "digest-2");
         assert.equal(LocalDatabase.finalSeq(), 10);
 
         assert.isNull(
@@ -2985,12 +2987,12 @@ describe("Tabs", () => {
       });
 
       for (const [name, held, stored] of [
-        ["of the same log", "log-1", "log-1"],
-        ["naming no log", "log-1", null],
-        ["of a log, with none held,", null, "log-1"],
+        ["of the same digest", "digest-1", "digest-1"],
+        ["naming no digest", "digest-1", null],
+        ["of a digest, with none held,", null, "digest-1"],
       ]) {
         it(`takes up the store ${name} with the numbers the page showed`, async () => {
-          LocalDatabase.enterLog(held);
+          LocalDatabase.adoptSyncTokensDigest(held);
 
           if (held !== null) {
             LocalDatabase.raiseFinal(10);
@@ -3008,12 +3010,12 @@ describe("Tabs", () => {
           sinon.stub(Durability, "readBase").resolves({
             cursor: "place-2",
             finalSeq: 10,
-            logId: stored,
             records: [
               Object.assign(record("t-stored", "stored"), {
                 waiting: {numbers: {server_updated_seq: 14}, own: false},
               }),
             ],
+            syncTokensDigest: stored,
           });
 
           await follow();
@@ -3021,7 +3023,7 @@ describe("Tabs", () => {
           Tabs.receive(state("place-3"));
           await waitForEventLoop();
 
-          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
           assert.deepStrictEqual(
             LocalDatabase.waitingNumbers("MyApp.Task", "t-stored"),
@@ -3584,7 +3586,7 @@ describe("Tabs", () => {
 
         await follow();
 
-        Tabs.receive(state("place-2", {stopReason: "model_hash"}));
+        Tabs.receive(state("place-2", {stopReason: "model_digest"}));
         await waitForEventLoop();
 
         assert.equal(SyncStream.syncCursor, "place-1");
@@ -3595,7 +3597,7 @@ describe("Tabs", () => {
           SyncStream.receiveFrame,
           "sync_reload",
           {
-            reason: "model_hash",
+            reason: "model_digest",
           },
         );
       });
@@ -3784,7 +3786,7 @@ describe("Tabs", () => {
             state("place-1", {
               lazyTypes: [],
               replica,
-              servedModelHash: "b7e1d4",
+              servedModelDigest: "b7e1d4",
             }),
           );
 
@@ -4803,7 +4805,7 @@ describe("Tabs", () => {
       lazy: {served, tab},
       replica: null,
       rules: null,
-      servedModelHash: null,
+      servedModelDigest: null,
       stopReason: null,
       synced: [],
     });
@@ -5108,7 +5110,7 @@ describe("Tabs", () => {
           const {channel, group} = await lead();
           await holdPresence(group, "tab_2");
 
-          SyncStream.syncCursor = "12.7.1700000000000000.log-1.p0.t0.2";
+          SyncStream.syncCursor = "12.7.1700000000000000.digest-1.p0.t0.2";
 
           await say(channel, {
             kind: "shown",
@@ -5587,7 +5589,8 @@ describe("Tabs", () => {
         ["the same", 1, false],
       ]) {
         it(`hands over the rows a page carried as of a group of ${title} rebuild`, async () => {
-          const placeOf = (seq) => `12.7.1700000000000000.log-1.p0.t0.${seq}`;
+          const placeOf = (seq) =>
+            `12.7.1700000000000000.digest-1.p0.t0.${seq}`;
           const {channel} = await follow();
           const heard = listen(channel, "shown");
 

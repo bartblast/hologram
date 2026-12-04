@@ -123,7 +123,7 @@ describe("Client", () => {
         Hologram.dataLayer = {
           commandIdentity: () => ({
             identityTag: "1.tag-1",
-            modelHash: "model-1",
+            modelDigest: "model-1",
           }),
         };
 
@@ -132,7 +132,7 @@ describe("Client", () => {
         const expected = Type.map([
           [Type.atom("identity_tag"), Type.bitstring("1.tag-1")],
           [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
-          [Type.atom("model_hash"), Type.bitstring("model-1")],
+          [Type.atom("model_digest"), Type.bitstring("model-1")],
           [Type.atom("module"), module],
           [Type.atom("name"), name],
           [Type.atom("params"), params],
@@ -1685,7 +1685,7 @@ describe("Client", () => {
           beforeEach(() => {
             Hologram.dataLayer.commandIdentity = () => ({
               identityTag: "1.tag-1",
-              modelHash: "model-1",
+              modelDigest: "model-1",
             });
           });
 
@@ -1710,7 +1710,7 @@ describe("Client", () => {
 
                 Hologram.dataLayer.commandIdentity = () => ({
                   identityTag: "2.tag-2",
-                  modelHash: "model-1",
+                  modelDigest: "model-1",
                 });
               }
 

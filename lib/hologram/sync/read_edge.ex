@@ -2,8 +2,9 @@ defmodule Hologram.Sync.ReadEdge do
   @moduledoc false
 
   # How far this node has read the oplog - the place of the entry it read up to (see
-  # `Hologram.DB.Oplog.place/1`), which is where the next read starts, beside the id of the log it
-  # is a place in (see `Hologram.DB.Oplog.log_id/0`) - kept outside the process doing the reading.
+  # `Hologram.DB.Oplog.place/1`), which is where the next read starts, beside the digest of the sync
+  # tokens it was taken under (see `Hologram.DB.Oplog.sync_tokens_digest/0`) - kept outside the
+  # process doing the reading.
   #
   # A dispatcher moves its edge only once a round has been handed on, so that dying halfway means
   # reading the same effects again rather than passing them silently. That holds for as long as the
@@ -16,22 +17,23 @@ defmodule Hologram.Sync.ReadEdge do
   # move with it are alive, and those belong to connections this node holds: a node that goes down
   # takes them with it, and the clients come back naming places of their own to be caught up from.
   #
-  # Beside the edge it keeps a recovery under way: a loss found clears the edge, and the log takes a
-  # new id and the sessions are stopped after. A dispatcher dying in between would come back to no
-  # edge and nothing telling it the rest is owed, so it finds the recovery here and finishes it.
+  # Beside the edge it keeps a recovery under way: a loss found clears the edge, and the digest of
+  # the sync tokens changes and the sessions are stopped after. A dispatcher dying in between would
+  # come back to no edge and nothing telling it the rest is owed, so it finds the recovery here and
+  # finishes it.
 
   use GenServer
 
   alias Hologram.DB.Oplog
 
   @typedoc """
-  A place read up to, and the id of the log it is in.
+  A place read up to, and the digest of the sync tokens it was taken under.
   """
   @type edge :: {Oplog.place(), String.t()}
 
   @typedoc """
-  A recovery from a loss not finished yet, with the id the log was found to have lost commits
-  under, or nil when the id had moved already (see `Hologram.Sync.Dispatcher`).
+  A recovery from a loss not finished yet, with the digest of the sync tokens the loss was found
+  under, or nil when the digest had changed already (see `Hologram.Sync.Dispatcher`).
   """
   @type recovery :: {:recovering, String.t() | nil}
 
@@ -54,11 +56,12 @@ defmodule Hologram.Sync.ReadEdge do
 
   @doc """
   Forgets the place, as `put/2` with nil does, and records in the same step a recovery under way
-  from the loss found under the given log id, or nil when the id had moved already.
+  from the loss found under the given digest of the sync tokens, or nil when the digest had changed
+  already.
   """
   @spec lose(GenServer.server(), String.t() | nil) :: :ok
-  def lose(server, log_id) do
-    GenServer.call(server, {:lose, log_id})
+  def lose(server, sync_tokens_digest) do
+    GenServer.call(server, {:lose, sync_tokens_digest})
   end
 
   @doc """
@@ -105,8 +108,8 @@ defmodule Hologram.Sync.ReadEdge do
     {:reply, :ok, %{state | edge: edge}}
   end
 
-  def handle_call({:lose, log_id}, _from, _state) do
-    {:reply, :ok, %{edge: nil, recovery: {:recovering, log_id}}}
+  def handle_call({:lose, sync_tokens_digest}, _from, _state) do
+    {:reply, :ok, %{edge: nil, recovery: {:recovering, sync_tokens_digest}}}
   end
 
   def handle_call(:recovered, _from, state) do

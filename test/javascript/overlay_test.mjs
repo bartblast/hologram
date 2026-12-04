@@ -1829,11 +1829,13 @@ describe("Overlay", () => {
         return [row.server_created_seq, row.server_updated_seq];
       };
 
-      it("lands final ones and holds back the others when the answer names the log held", () => {
-        LocalDatabase.enterLog("log-1");
+      it("lands final ones and holds back the others when the answer names the digest held", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(100);
 
-        Overlay.promote(pushed(createWrite()), kept, {logId: "log-1"});
+        Overlay.promote(pushed(createWrite()), kept, {
+          syncTokensDigest: "digest-1",
+        });
 
         assert.deepStrictEqual(numbers(), [70, null]);
 
@@ -1842,11 +1844,13 @@ describe("Overlay", () => {
         assert.deepStrictEqual(numbers(), [70, 170]);
       });
 
-      it("drops them when the answer names another log", () => {
-        LocalDatabase.enterLog("log-1");
+      it("drops them when the answer names another digest", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(100);
 
-        Overlay.promote(pushed(createWrite()), kept, {logId: "log-2"});
+        Overlay.promote(pushed(createWrite()), kept, {
+          syncTokensDigest: "digest-2",
+        });
 
         assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "Theirs");
         assert.deepStrictEqual(numbers(), [null, null]);
@@ -1856,8 +1860,8 @@ describe("Overlay", () => {
         assert.deepStrictEqual(numbers(), [null, null]);
       });
 
-      it("drops them when the answer names no log", () => {
-        LocalDatabase.enterLog("log-1");
+      it("drops them when the answer names no digest", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(200);
 
         Overlay.promote(pushed(createWrite()), kept);
@@ -1866,16 +1870,18 @@ describe("Overlay", () => {
         assert.deepStrictEqual(numbers(), [null, null]);
       });
 
-      it("drops them when the answer names a log and none is held", () => {
+      it("drops them when the answer names a digest and none is held", () => {
         LocalDatabase.raiseFinal(200);
 
-        Overlay.promote(pushed(createWrite()), kept, {logId: "log-1"});
+        Overlay.promote(pushed(createWrite()), kept, {
+          syncTokensDigest: "digest-1",
+        });
 
         assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "Theirs");
         assert.deepStrictEqual(numbers(), [null, null]);
       });
 
-      it("lands them when the answer names no log and none is held", () => {
+      it("lands them when the answer names no digest and none is held", () => {
         LocalDatabase.raiseFinal(200);
 
         Overlay.promote(pushed(createWrite()), kept);

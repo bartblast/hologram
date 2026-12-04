@@ -17,7 +17,7 @@ defmodule App1.SyncTest do
     Map.merge(
       %{
         cursor: nil,
-        model_hash: Model.hash(),
+        model_digest: Model.digest(),
         page: App3.Page,
         protocol_version: Frame.protocol_version()
       },
@@ -40,9 +40,9 @@ defmodule App1.SyncTest do
       # pass this by holding nothing at all.
       assert String.contains?(bundle, "Hologram.config")
 
-      # The hash rather than the word: the reader of these constants is in every bundle and names
+      # The digest rather than the word: the reader of these constants is in every bundle and names
       # them whatever the build declares, so only the VALUE says whether this one was told.
-      refute String.contains?(bundle, Model.hash())
+      refute String.contains?(bundle, Model.digest())
 
       # And what IS assigned is null, explicitly - not an empty object, which is truthy, so a
       # client finding one would greet with undefined fields rather than staying quiet. One
@@ -65,7 +65,7 @@ defmodule App1.SyncTest do
     # Ahead of the bundle checks on purpose: with no data layer there is nothing to serve whatever
     # the client's bundle says, and a reload notice would send it away to come back to the same no.
     test "says so rather than sending the client away to reload" do
-      stale_bundle = greeting(%{model_hash: "a3f9c2"})
+      stale_bundle = greeting(%{model_digest: "a3f9c2"})
       stale_protocol = greeting(%{protocol_version: 99})
 
       assert Handshake.check(stale_bundle) == :no_sync

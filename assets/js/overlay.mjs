@@ -167,12 +167,12 @@ export default class Overlay {
   // its session. Asked of the base before the write, since #absorb can file the row itself. A
   // create over a row the base holds files nothing.
   //
-  // `logId` is the log the answer named, which the numbers of a row it answers with come from, or
-  // null when it named none.
+  // `syncTokensDigest` is the digest of the sync tokens the answer named, which the numbers of a
+  // row it answers with were taken under, or null when it named none.
   static promote(
     batch,
     kept,
-    {dropped, fillPending = false, logId = null} = {},
+    {dropped, fillPending = false, syncTokensDigest = null} = {},
   ) {
     batch.writes.forEach((write, index) => {
       // A write whose frame has already arrived is in the base as the server resolved it, so
@@ -201,7 +201,7 @@ export default class Overlay {
         write.op === "create" &&
         LocalDatabase.baseRow(write.type, write.id) === null;
 
-      Overlay.#absorb(write, keptEntry, logId);
+      Overlay.#absorb(write, keptEntry, syncTokensDigest);
 
       // A delete answered with a whole row leaves that row standing: the server dropped it, or a
       // resent revocation's grant was made again since. Its stamp can't be weighed against that
@@ -300,7 +300,7 @@ export default class Overlay {
   //
   // A row the base no longer holds is passed over: the client has been told to let it go, and
   // filing it again would put back a row the server says is not this client's to have.
-  static #absorb(write, kept, logId) {
+  static #absorb(write, kept, syncTokensDigest) {
     if (!kept) {
       return;
     }
@@ -323,13 +323,13 @@ export default class Overlay {
     // server wrote nothing. So the answer's row is filed as the row, whole - its sort keys are
     // computed by #promoteWrite, which re-files whatever the base holds under the id next. Its
     // numbers are the server's, held back as a frame's are until they are final, or left out when
-    // they come from another log than the one held.
+    // they were taken under another digest of the sync tokens than the one held.
     if (base === null && write.op === "create" && "id" in kept) {
       LocalDatabase.putRow(
         write.type,
         Model.readIntegers(
           write.type,
-          LocalDatabase.holdAnsweredNumbers(write.type, kept, logId),
+          LocalDatabase.holdAnsweredNumbers(write.type, kept, syncTokensDigest),
         ),
       );
 

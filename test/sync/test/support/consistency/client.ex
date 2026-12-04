@@ -495,12 +495,12 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   defp apply_group(state, op, type, items, origin) when op in ["keep_hashed", "unsync_hashed"] do
-    Enum.reduce(items, state, fn %{"hashes" => hashes, "salt" => salt}, acc ->
-      named = MapSet.new(hashes)
+    Enum.reduce(items, state, fn %{"digests" => digests, "salt" => salt}, acc ->
+      named = MapSet.new(digests)
 
       dropped =
         for id <- held_or_named_ids(acc, type),
-            MapSet.member?(named, Frame.drop_hash(salt, id)) == (op == "unsync_hashed"),
+            MapSet.member?(named, Frame.drop_digest(salt, id)) == (op == "unsync_hashed"),
             do: id
 
       drop_rows(acc, type, dropped, origin)
@@ -980,8 +980,11 @@ defmodule HologramSyncTests.Consistency.Client do
 
   defp cursor_seq(cursor) do
     case Cursor.decode(cursor) do
-      {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} -> {:ok, seq}
-      :error -> :error
+      {:ok, {seq, _tx, _at}, _sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} ->
+        {:ok, seq}
+
+      :error ->
+        :error
     end
   end
 

@@ -82,17 +82,17 @@ defmodule Hologram.LiveReload do
       FileSystem.subscribe(pid)
     end
 
-    {:ok, initial_state(Reflection.phoenix_endpoint()), {:continue, :read_cursor_hash}}
+    {:ok, initial_state(Reflection.phoenix_endpoint()), {:continue, :read_cursor_digest}}
   end
 
-  # The cursor hash a pass compares with is read as live reload starts, not first at a save: a
+  # The cursor digest a pass compares with is read as live reload starts, not first at a save: a
   # request through Phoenix's code reloader can compile the saved rules before the save's event
-  # arrives, and a hash read then would already be of them, hiding the change (see
-  # check_cursor_hash/1). A read that fails leaves it to the first save. Read after init/1
+  # arrives, and a digest read then would already be of them, hiding the change (see
+  # check_cursor_digest/1). A read that fails leaves it to the first save. Read after init/1
   # returns, so the supervisor's start doesn't wait on it.
   @impl GenServer
-  def handle_continue(:read_cursor_hash, state) do
-    {:noreply, %{state | cursor_hash: read_cursor_hash()}}
+  def handle_continue(:read_cursor_digest, state) do
+    {:noreply, %{state | cursor_digest: read_cursor_digest()}}
   end
 
   # Kept until the pass releases the model or ends with it held and none to follow (see
@@ -155,7 +155,7 @@ defmodule Hologram.LiveReload do
         # reload into a released model, unless a save since holds it again.
         state
         |> maybe_release_model()
-        |> check_cursor_hash()
+        |> check_cursor_digest()
       end
 
     # A rebuilt runtime bundle no longer matches the page bundles any tab holds, so every tab
@@ -163,11 +163,11 @@ defmodule Hologram.LiveReload do
     # which is then built next. Rebuilt chunks reload every tab too: a tab that loaded a chunk
     # holds its old code, and no page bundle carries the implementation that changed, so only a
     # reload brings the new code in. So does a rewritten data model bundle: every tab holds the
-    # data model it loaded with, which no longer is the server's. So does a moved cursor hash (see
-    # check_cursor_hash/1).
-    cursor_hash_moved? = state.pass.cursor_hash_moved? and not state.pass.registries_reloaded?
+    # data model it loaded with, which no longer is the server's. So does a moved cursor digest (see
+    # check_cursor_digest/1).
+    cursor_digest_moved? = state.pass.cursor_digest_moved? and not state.pass.registries_reloaded?
 
-    if cursor_hash_moved? or Enum.any?([:chunks, :data_model, :runtime], &(&1 in built)) do
+    if cursor_digest_moved? or Enum.any?([:chunks, :data_model, :runtime], &(&1 in built)) do
       broadcast_reload(:all)
     else
       broadcast_reload(pages)
@@ -286,10 +286,11 @@ defmodule Hologram.LiveReload do
       {:code, target_file_path} ->
         # Held from the save itself, not from the pass it starts: Phoenix's code reloader loads the
         # new code on the first request after the save, which can come before the pass. The pass
-        # that follows releases it (see maybe_release_model/1). The cursor hash the pass compares
+        # that follows releases it (see maybe_release_model/1). The cursor digest the pass compares
         # with is read first, while the model still matches the loaded code (see
-        # check_cursor_hash/1).
-        state = if state.cursor_hash, do: state, else: %{state | cursor_hash: read_cursor_hash()}
+        # check_cursor_digest/1).
+        state =
+          if state.cursor_digest, do: state, else: %{state | cursor_digest: read_cursor_digest()}
 
         :ok = Model.hold()
 
@@ -376,8 +377,8 @@ defmodule Hologram.LiveReload do
       if result == :ok do
         state
         |> maybe_release_model()
-        |> check_cursor_hash()
-        |> reload_all_on_cursor_hash_move()
+        |> check_cursor_digest()
+        |> reload_all_on_cursor_digest_move()
       else
         state
       end
@@ -477,9 +478,10 @@ defmodule Hologram.LiveReload do
       # The static files and dirs changed since the asset timer started, by their paths relative to
       # the static dir.
       changed_static_paths: MapSet.new(),
-      # The hash returning clients' cursors name the rules by (see Hologram.Policy.cursor_hash/0), as
-      # the last read of it found, nil before any read succeeded (see check_cursor_hash/1).
-      cursor_hash: nil,
+      # The digest returning clients' cursors name the rules by (see
+      # Hologram.Policy.cursor_digest/0), as the last read of it found, nil before any read
+      # succeeded (see check_cursor_digest/1).
+      cursor_digest: nil,
       # Counts the CSS changes the tabs were told about, from 1, so that a tab rendered before this
       # process started, whose CSS it can't vouch for, counts as older (see replay_asset_change/2).
       css_version: 1,
@@ -496,7 +498,7 @@ defmodule Hologram.LiveReload do
       # The outcome the last pass reported, as broadcast, nil before any did and while a pass runs.
       outcome: nil,
       # The live reload pass running, if any, with the hold the data model was under as it started,
-      # and whether it compared the cursor hash and found it moved (see check_cursor_hash/1).
+      # and whether it compared the cursor digest and found it moved (see check_cursor_digest/1).
       pass: nil,
       # The pages the running or the last pass has not built.
       pending: MapSet.new(),
@@ -748,26 +750,26 @@ defmodule Hologram.LiveReload do
     Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", {:reload, pages})
   end
 
-  # Compares the cursor hash with the one last read, once per pass, after the pass released the
+  # Compares the cursor digest with the one last read, once per pass, after the pass released the
   # model, and records it. A tab whose session survives the pass's hold keeps stamping its cursor
-  # with the hash it synced under, and a change to the rules that rewrites no bundle, as a change to
-  # a value only the server compares, would leave it holding verdicts of the old rules. A moved hash
-  # reloads every tab (see the callers), and each tab's cursor then has it resynced fully. Not
-  # counted as a reload version: a tab that missed it reconnects with the same cursor.
+  # with the digest it synced under, and a change to the rules that rewrites no bundle, as a change
+  # to a value only the server compares, would leave it holding verdicts of the old rules. A moved
+  # digest reloads every tab (see the callers), and each tab's cursor then has it resynced fully.
+  # Not counted as a reload version: a tab that missed it reconnects with the same cursor.
   #
   # A model with no entity types has no rules to name, and a read that fails, as with no secret key
-  # base, leaves the hash last read in place and reloads nothing.
-  defp check_cursor_hash(state) do
-    if state.pass.cursor_hash_checked? or Model.current_hold() != nil do
+  # base, leaves the digest last read in place and reloads nothing.
+  defp check_cursor_digest(state) do
+    if state.pass.cursor_digest_checked? or Model.current_hold() != nil do
       state
     else
-      cursor_hash = read_cursor_hash() || state.cursor_hash
-      moved? = state.cursor_hash != nil and cursor_hash != state.cursor_hash
+      cursor_digest = read_cursor_digest() || state.cursor_digest
+      moved? = state.cursor_digest != nil and cursor_digest != state.cursor_digest
 
       %{
         state
-        | cursor_hash: cursor_hash,
-          pass: %{state.pass | cursor_hash_checked?: true, cursor_hash_moved?: moved?}
+        | cursor_digest: cursor_digest,
+          pass: %{state.pass | cursor_digest_checked?: true, cursor_digest_moved?: moved?}
       }
     end
   end
@@ -865,21 +867,21 @@ defmodule Hologram.LiveReload do
       {:error, Diagnostic.exception_to_lines(error, __STACKTRACE__)}
   end
 
-  # A pass that built no bundle tells the tabs here when the cursor hash moved. One that built some
-  # told them with its first batch.
-  defp reload_all_on_cursor_hash_move(state) do
-    if state.pass.cursor_hash_moved? and not state.pass.registries_reloaded? do
+  # A pass that built no bundle tells the tabs here when the cursor digest moved. One that built
+  # some told them with its first batch.
+  defp reload_all_on_cursor_digest_move(state) do
+    if state.pass.cursor_digest_moved? and not state.pass.registries_reloaded? do
       broadcast_reload(:all)
     end
 
     state
   end
 
-  # The hash returning clients' cursors name the rules by, nil when the model has no entity types or
-  # the hash can't be read: under a hold, with no secret key base or with a model the runtime can't
-  # load.
-  defp read_cursor_hash do
-    if Model.entity_types() != [], do: Policy.cursor_hash()
+  # The digest returning clients' cursors name the rules by, nil when the model has no entity types
+  # or the digest can't be read: under a hold, with no secret key base or with a model the runtime
+  # can't load.
+  defp read_cursor_digest do
+    if Model.entity_types() != [], do: Policy.cursor_digest()
   rescue
     _error -> nil
   end
@@ -1039,8 +1041,8 @@ defmodule Hologram.LiveReload do
     # reloaded or opened meanwhile must not be shown an error a newer save may have fixed. A stream
     # attached by the time the pass ends gets its outcome broadcast.
     pass = %{
-      cursor_hash_checked?: false,
-      cursor_hash_moved?: false,
+      cursor_digest_checked?: false,
+      cursor_digest_moved?: false,
       hold: hold,
       ref: task.ref,
       registries_reloaded?: false

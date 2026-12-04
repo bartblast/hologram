@@ -29,7 +29,7 @@ defmodule Hologram.DB.Oplog do
     "type",
     "entity_id",
     "data",
-    "model_hash",
+    "model_digest",
     "actor_id",
     "authority",
     "revisions",
@@ -45,7 +45,7 @@ defmodule Hologram.DB.Oplog do
   @max_rows_per_insert div(65_535, length(@columns))
 
   # The columns every read of effects ends with, after the seq, op, type, id and data.
-  @event_tail ~s|"tx", "model_hash", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
+  @event_tail ~s|"tx", "model_digest", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
 
   @relationship_ops [:add_relationship, :delete_relationship]
 
@@ -115,18 +115,18 @@ defmodule Hologram.DB.Oplog do
   def append([]), do: :ok
 
   def append(effects) do
-    {model_hash, model} = Model.identified()
+    {model_digest, model} = Model.identified()
     actor_id = Codec.encode(Context.actor_entity_id(), :id)
     authority = Authority.get()
     mutation_ref = Ref.get()
 
     effects
     |> Stream.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
-    |> insert_all(model_hash, actor_id, authority, mutation_ref)
+    |> insert_all(model_digest, actor_id, authority, mutation_ref)
 
-    if not notify(model_hash) do
+    if not notify(model_digest) do
       hologram_version = to_string(Application.spec(:hologram, :vsn))
-      ModelHistory.record_model(model_hash, model, hologram_version)
+      ModelHistory.record_model(model_digest, model, hologram_version)
     end
 
     :ok
@@ -139,16 +139,16 @@ defmodule Hologram.DB.Oplog do
   module here that could say how to encode them. The `:data` of a relationship op holds its
   `:relationship` and its `:target_id`.
 
-  The given model hash is the one of the model the migration leaves, which the running model can be
-  past. The caller records that model in the same transaction. The entries carry no actor and no
+  The given model digest is the one of the model the migration leaves, which the running model can
+  be past. The caller records that model in the same transaction. The entries carry no actor and no
   batch of client writes, and their authority is the framework's.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
-  def append_encoded([], _model_hash), do: :ok
+  def append_encoded([], _model_digest), do: :ok
 
-  def append_encoded(effects, model_hash) do
-    insert_all(effects, model_hash, nil, :framework, nil)
-    notify(model_hash)
+  def append_encoded(effects, model_digest) do
+    insert_all(effects, model_digest, nil, :framework, nil)
+    notify(model_digest)
 
     :ok
   end
@@ -190,10 +190,10 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Fills the view holding the sync token renewed on a dump restore (see `log_id/0`) when it's empty,
-  as a schema-only restore leaves it, or one that died before its last step. Reading the log id
-  raises until it's filled. A view already filled is left alone, since filling it again renews the
-  token.
+  Fills the view holding the sync token renewed on a dump restore (see `sync_tokens_digest/0`) when
+  it's empty, as a schema-only restore leaves it, or one that died before its last step. Reading the
+  digest of the sync tokens raises until it's filled. A view already filled is left alone, since
+  filling it again renews the token.
 
   Nodes starting together take turns, so one that finds the view empty fills it before the next
   looks, and the next finds it filled.
@@ -255,13 +255,13 @@ defmodule Hologram.DB.Oplog do
   Postgres drops a save's lock after its commit is visible, so once a save is gone from this list a
   new read sees what it wrote.
 
-  The run names one life of the server: the log id (see `log_id/0`) and the time the server started,
-  which a clean restart moves (see `run_log_id/1`). Part of the log id is the sync token renewed on
-  write loss, a row in an unlogged table, which PostgreSQL empties after a crash and leaves empty on
-  a promoted standby. A loss Hologram finds itself renews the token too (see `rotate_log_id/1`).
-  Each statement reads the run itself, since one statement can't span a crash: two reads naming one
-  run happened in one life of the server. Nil means the token's row is gone, or the two reads were
-  in different runs.
+  The run names one life of the server: the digest of the sync tokens (see `sync_tokens_digest/0`)
+  and the time the server started, which a clean restart moves (see `run_sync_tokens_digest/1`). One
+  of the tokens is the one renewed on write loss, a row in an unlogged table, which PostgreSQL
+  empties after a crash and leaves empty on a promoted standby. A loss Hologram finds itself renews
+  the token too (see `rotate_sync_tokens_digest/1`). Each statement reads the run itself, since one
+  statement can't span a crash: two reads naming one run happened in one life of the server. Nil
+  means the token's row is gone, or the two reads were in different runs.
   """
   @spec serials_in_flight() :: {non_neg_integer, MapSet.t(String.t()), String.t() | nil}
   def serials_in_flight do
@@ -289,59 +289,62 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Returns the id this log goes by, as 32 hex digits, or nil while the table of the sync token
-  renewed on write loss is empty (see `ensure_sync_token_renewed_on_write_loss/0`). A place is a
-  place in the log only beside the id it was taken under.
+  Returns the digest of the sync tokens, as 32 hex digits, or nil while the table of the sync token
+  renewed on write loss is empty (see `ensure_sync_token_renewed_on_write_loss/0`). A place says
+  where in the log it is only beside the digest it was taken under.
 
-  The id changes whenever the server may have lost commits a client was sent: a crash and a
+  The digest changes whenever the server may have lost commits a client was sent: a crash and a
   promoted standby renew one sync token (see `ensure_sync_token_renewed_on_write_loss/0`), a
-  restored dump renews the other (see `populate_sync_token_renewed_on_dump_restore/0`), a reload of
-  the log in place gives it a new file, and a database dropped and claimed again, which starts its
-  serials over, has new values of both tokens.
-  A clean restart loses nothing, and keeps it. A client holds rows sent above the place it claims,
-  so only a new id reaches every one that holds a lost commit, offline ones included (see
-  `rotate_log_id/1` for a loss found otherwise).
+  restored dump renews another (see `populate_sync_token_renewed_on_dump_restore/0`), a reload of
+  the log in place gives it a new file, whose number is the third, and a database dropped and
+  claimed again, which starts its serials over, has new values of the first two. A clean restart
+  loses nothing, and keeps it. A client holds rows sent above the place it claims, so only a changed
+  digest reaches every one that holds a lost commit, offline ones included (see
+  `rotate_sync_tokens_digest/1` for a loss found otherwise).
 
-  Anything else that rewrites the log's file loses nothing but changes the id too, so every client
-  is sent everything again: `VACUUM FULL`, `CLUSTER`, `TRUNCATE`, a column change that rewrites the
-  table, or moving it to another tablespace. So does refreshing the view of the sync token renewed
-  on a dump restore by hand.
+  Anything else that rewrites the log's file loses nothing but changes the digest too, so every
+  client is sent everything again: `VACUUM FULL`, `CLUSTER`, `TRUNCATE`, a column change that
+  rewrites the table, or moving it to another tablespace. So does refreshing the view of the sync
+  token renewed on a dump restore by hand.
   """
-  @spec log_id() :: String.t() | nil
-  def log_id do
-    %Postgrex.Result{rows: [[log_id]]} = Connection.query!("SELECT #{log_id_sql()}")
+  @spec sync_tokens_digest() :: String.t() | nil
+  def sync_tokens_digest do
+    %Postgrex.Result{rows: [[sync_tokens_digest]]} =
+      Connection.query!("SELECT #{sync_tokens_digest_sql()}")
 
-    log_id
+    sync_tokens_digest
   end
 
   @doc """
-  Gives the log a new id (see `log_id/0`), unless it has moved off the given one already. For a
-  server found to have lost commits under the id it kept, so every cursor issued before the loss
-  is refused. Nodes finding the same loss rotate it once between them.
+  Changes the digest of the sync tokens (see `sync_tokens_digest/0`) by renewing the token renewed
+  on write loss, unless the digest has moved off the given one already. For a server found to have
+  lost commits under a digest that stayed the same, so every cursor issued before the loss is
+  refused. Nodes finding the same loss rotate it once between them.
   """
-  @spec rotate_log_id(String.t()) :: :ok
-  def rotate_log_id(log_id) do
+  @spec rotate_sync_tokens_digest(String.t()) :: :ok
+  def rotate_sync_tokens_digest(sync_tokens_digest) do
     # The updated row's own token, not a read of the table it updates: every update evaluating a
     # subquery over it sees the token before any of them, so each would renew it.
     statement = """
     UPDATE "#{Mapper.system_schema()}"."sync_token_renewed_on_write_loss"
     SET "value" = gen_random_uuid()
-    WHERE #{log_id_expression()} = $1
+    WHERE #{sync_tokens_digest_expression()} = $1
     """
 
-    {:ok, _result} = Connection.query(statement, [log_id])
+    {:ok, _result} = Connection.query(statement, [sync_tokens_digest])
 
     :ok
   end
 
   @doc """
-  Returns the log id the given server run was read under (see `log_id/0`).
+  Returns the digest of the sync tokens the given server run was read under (see
+  `sync_tokens_digest/0`).
   """
-  @spec run_log_id(String.t()) :: String.t()
-  def run_log_id(run) do
-    [log_id, _started_at] = String.split(run, "/")
+  @spec run_sync_tokens_digest(String.t()) :: String.t()
+  def run_sync_tokens_digest(run) do
+    [sync_tokens_digest, _started_at] = String.split(run, "/")
 
-    log_id
+    sync_tokens_digest
   end
 
   @doc """
@@ -462,16 +465,16 @@ defmodule Hologram.DB.Oplog do
 
   @doc """
   Returns how many effects have a seq above the given one, counting no further than `limit`,
-  and whether any of the ones counted was written under a model other than the given hash's - the
+  and whether any of the ones counted was written under a model other than the given digest's - the
   two things a returning client's resume is decided by, in one statement, with none of the effects
   read back.
   """
   @spec count_after(non_neg_integer, pos_integer, String.t()) :: {non_neg_integer, boolean}
-  def count_after(seq, limit, model_hash) do
+  def count_after(seq, limit, model_digest) do
     statement = """
-    SELECT count(*), coalesce(bool_or("model_hash" <> $3), false)
+    SELECT count(*), coalesce(bool_or("model_digest" <> $3), false)
     FROM (
-      SELECT "model_hash"
+      SELECT "model_digest"
       FROM "#{Mapper.system_schema()}"."oplog"
       WHERE "seq" > $1
       ORDER BY "seq"
@@ -480,7 +483,7 @@ defmodule Hologram.DB.Oplog do
     """
 
     %Postgrex.Result{rows: [[count, other_model?]]} =
-      Connection.query!(statement, [seq, limit, model_hash])
+      Connection.query!(statement, [seq, limit, model_digest])
 
     {count, other_model?}
   end
@@ -668,7 +671,7 @@ defmodule Hologram.DB.Oplog do
          entity_id,
          data,
          tx,
-         model_hash,
+         model_digest,
          actor_id,
          revisions,
          old,
@@ -680,7 +683,7 @@ defmodule Hologram.DB.Oplog do
       data: data,
       entity_id: Codec.decode(entity_id, :id),
       inserted_at: inserted_at,
-      model_hash: model_hash,
+      model_digest: model_digest,
       mutation_ref: mutation_ref,
       old: old,
       op: operation(op),
@@ -703,8 +706,8 @@ defmodule Hologram.DB.Oplog do
   end
 
   # sobelow_skip ["SQL.Query"]
-  defp insert(effects, model_hash, actor_id, authority, mutation_ref) do
-    values = Enum.flat_map(effects, &row(&1, model_hash, actor_id, authority, mutation_ref))
+  defp insert(effects, model_digest, actor_id, authority, mutation_ref) do
+    values = Enum.flat_map(effects, &row(&1, model_digest, actor_id, authority, mutation_ref))
 
     column_list = Enum.map_join(@columns, ", ", &Mapper.quote_identifier/1)
     row_list = row_placeholders(length(effects))
@@ -716,24 +719,24 @@ defmodule Hologram.DB.Oplog do
   end
 
   # Effects encoded by a stream are encoded a statement's worth at a time.
-  defp insert_all(effects, model_hash, actor_id, authority, mutation_ref) do
+  defp insert_all(effects, model_digest, actor_id, authority, mutation_ref) do
     effects
     |> Stream.chunk_every(@max_rows_per_insert)
-    |> Enum.each(&insert(&1, model_hash, actor_id, authority, mutation_ref))
+    |> Enum.each(&insert(&1, model_digest, actor_id, authority, mutation_ref))
   end
 
-  # Wakes the dispatchers and returns whether the model under the given hash is recorded, in one
+  # Wakes the dispatchers and returns whether the model under the given digest is recorded, in one
   # statement, so that asking costs a write no round trip. Asked of the database each time: a cached
   # yes would outlive a rolled back transaction, or a database reset under a running node.
-  defp notify(model_hash) do
+  defp notify(model_digest) do
     statement = """
     SELECT
       pg_notify($1, ''),
-      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "hash" = $2)
+      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "digest" = $2)
     """
 
     {:ok, %Postgrex.Result{rows: [[_notified, recorded?]]}} =
-      Connection.query(statement, [@channel, model_hash])
+      Connection.query(statement, [@channel, model_digest])
 
     recorded?
   end
@@ -744,7 +747,7 @@ defmodule Hologram.DB.Oplog do
 
   defp row(
          %{op: op, entity_type: entity_type, entity_id: entity_id} = effect,
-         model_hash,
+         model_digest,
          actor_id,
          authority,
          mutation_ref
@@ -755,7 +758,7 @@ defmodule Hologram.DB.Oplog do
       Codec.encode_enum_value(entity_type),
       Codec.encode(entity_id, :id),
       Map.get(effect, :data),
-      model_hash,
+      model_digest,
       actor_id,
       Atom.to_string(authority),
       Map.get(effect, :revisions),
@@ -801,12 +804,16 @@ defmodule Hologram.DB.Oplog do
     end
   end
 
+  # A sync token is any value whose change has to make browsers download their data again. Hologram
+  # keeps two of them in tables of its own, and PostgreSQL keeps the third, the number of the
+  # oplog's file.
+  #
   # The token renewed on a dump restore tells a restored dump apart, in this cluster or another,
   # since the dump carries the token renewed on write loss over and can land the log on the same
-  # file. The log's file tells a reload in place apart, since a data-only one into the truncated
-  # tables leaves the token renewed on a dump restore as it was. The token renewed on write loss is
-  # the value of the row the statement around it reads or updates.
-  defp log_id_expression do
+  # file. The number of the log's file tells a reload in place apart, since a data-only one into the
+  # truncated tables leaves the token renewed on a dump restore as it was. The token renewed on
+  # write loss is the value of the row the statement around it reads or updates.
+  defp sync_tokens_digest_expression do
     schema = Mapper.system_schema()
 
     ~s|md5("sync_token_renewed_on_write_loss"."value"::text \|\| '/' \|\| | <>
@@ -814,14 +821,14 @@ defmodule Hologram.DB.Oplog do
       ~s|pg_catalog.pg_relation_filenode('"#{schema}"."oplog"'::pg_catalog.regclass)::text)|
   end
 
-  defp log_id_sql do
-    ~s|(SELECT #{log_id_expression()} FROM "#{Mapper.system_schema()}"."sync_token_renewed_on_write_loss")|
+  defp sync_tokens_digest_sql do
+    ~s|(SELECT #{sync_tokens_digest_expression()} FROM "#{Mapper.system_schema()}"."sync_token_renewed_on_write_loss")|
   end
 
-  # The log id and the start time as a number, since its text form follows each session's
-  # settings: a clean restart keeps the log id and starts a new run.
+  # The digest of the sync tokens and the start time as a number, since its text form follows each
+  # session's settings: a clean restart keeps the digest and starts a new run.
   defp run_sql do
-    ~s|(#{log_id_sql()} \|\| '/' \|\| | <>
+    ~s|(#{sync_tokens_digest_sql()} \|\| '/' \|\| | <>
       ~s|(extract(epoch FROM pg_catalog.pg_postmaster_start_time()) * 1000000)::bigint::text)|
   end
 

@@ -68,11 +68,11 @@ defmodule Hologram.Policy do
   alias Hologram.Reflection
   alias Plug.Crypto.KeyGenerator
 
-  @hash_bytes 16
+  @digest_bytes 16
 
-  @cursor_hash_key {__MODULE__, :cursor_hash}
+  @cursor_digest_key {__MODULE__, :cursor_digest}
 
-  @hash_key {__MODULE__, :hash}
+  @digest_key {__MODULE__, :digest}
 
   @locked_set_links_key {__MODULE__, :locked_set_links}
 
@@ -332,8 +332,8 @@ defmodule Hologram.Policy do
   # That is each predicate reading a server-only attribute - of the row it is read on, of one a path
   # leads to, or of a row above inside a quantifier - by its name or by an attribute operand, and
   # each quantifier over a derived set, whose rows a client never holds, so what its condition
-  # compares stays hidden too. The bundle and the public hashes both read this (see hash/1 and
-  # verdict_key/2), so the hashes move exactly when what a client holds of the rules does.
+  # compares stays hidden too. The bundle and the public digests both read this (see digest/1 and
+  # verdict_key/2), so the digests move exactly when what a client holds of the rules does.
   # Every part this hides has its client answer wait for the operation's verdict, so
   # reads_server_only?/2 and deciding_clause?/2 must find it too, or the operation gets no verdict
   # and the client never grants it.
@@ -428,6 +428,100 @@ defmodule Hologram.Policy do
   def delegation(operation, relationship), do: {operation, chain(relationship)}
 
   @doc """
+  Returns the digest identifying the rules of the project's compiled data model (see `digest/1`).
+
+  Cached, with the model facts: every client arriving to sync is asked about it. Raises while the
+  data model is under a hold (see `Hologram.Entity.Model.ensure_released!/0`).
+  """
+  @spec digest() :: String.t()
+  def digest do
+    Model.ensure_released!()
+
+    case :persistent_term.get(@digest_key, nil) do
+      nil ->
+        rules_digest = digest(Model.entity_types())
+
+        :persistent_term.put(@digest_key, rules_digest)
+
+        rules_digest
+
+      rules_digest ->
+        rules_digest
+    end
+  end
+
+  @doc """
+  Returns the digest identifying what decides who may do what to the rows of the given entity
+  types - a lowercase hex string of the truncated SHA-256 of a pinned encoding, so a build and the
+  node running it agree across OTP releases.
+
+  It covers what the model digest leaves out on purpose and the rules read: each type's rules as a
+  browser sees them and the operations they name, each operation the server sends its verdict on
+  with the types its rules read, the definitions of the derived fields the rules read, and the
+  inverse relationships their chains walk. A derived field or an inverse no rule reads is left out,
+  so changing one moves no digest. Rules are OR'd, so their order within an operation, and the order
+  of the types, move nothing either.
+
+  A browser sees a rule with every part reading a server-only attribute, and every quantifier over
+  a derived set, hidden (see `masked_predicates/2`), so a change to a hidden compared value moves no
+  digest, and the digest lets nobody check a guess of one. Only `cursor_digest/0` moves with it.
+  """
+  @spec digest(list(module)) :: String.t()
+  def digest(entity_types) do
+    entity_types
+    |> rules_binary(true)
+    |> CryptographicUtils.short_digest(@digest_bytes)
+  end
+
+  @doc """
+  Returns the digest a cursor names the rules of the project's compiled data model by (see
+  `cursor_digest/1`).
+
+  Cached, with the model facts: every returning client is asked about it. Raises while the data
+  model is under a hold (see `Hologram.Entity.Model.ensure_released!/0`), and when no secret key
+  base resolves (see `Hologram.secret_key_base/0`).
+  """
+  @spec cursor_digest() :: String.t()
+  def cursor_digest do
+    Model.ensure_released!()
+
+    case :persistent_term.get(@cursor_digest_key, nil) do
+      nil ->
+        rules_digest = cursor_digest(Model.entity_types())
+
+        :persistent_term.put(@cursor_digest_key, rules_digest)
+
+        rules_digest
+
+      rules_digest ->
+        rules_digest
+    end
+  end
+
+  # The digest a cursor names the rules of the given entity types by: what `digest/1` covers, as a
+  # lowercase hex string of the truncated HMAC-SHA256 keyed by the app's secret key base. Only the
+  # server can compute it, so a client holding a cursor cannot check a guess of the rules against
+  # it - not even of a compared value the browser never sees.
+  @doc false
+  @spec cursor_digest(list(module)) :: String.t()
+  def cursor_digest(entity_types) do
+    # The label still says hash, because it goes into the key: another one would change every
+    # digest.
+    key = KeyGenerator.generate(Hologram.secret_key_base(), "hologram policy hash")
+
+    CryptographicUtils.short_hmac(key, rules_binary(entity_types, false), @digest_bytes)
+  end
+
+  # The pinned encoding of the given entity types' rules both digests are taken over, so a build and
+  # the node running it agree across OTP releases - masked, as a browser sees them, or whole (see
+  # rules_term/2).
+  defp rules_binary(entity_types, masked?) do
+    entity_types
+    |> Map.new(&{&1, rules_term(&1, masked?)})
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
+  end
+
+  @doc """
   Returns the given global role module together with every global role module of the project's
   data model whose extends chain reaches it, sorted.
 
@@ -494,98 +588,6 @@ defmodule Hologram.Policy do
   @spec grant_role_qualifying_roles(module, atom) :: list(atom)
   def grant_role_qualifying_roles(entity_type, role_name) do
     own_role_names(entity_type, {:grant_role, role_name})
-  end
-
-  @doc """
-  Returns the hash identifying the rules of the project's compiled data model (see `hash/1`).
-
-  Cached, with the model facts: every client arriving to sync is asked about it. Raises while the
-  data model is under a hold (see `Hologram.Entity.Model.ensure_released!/0`).
-  """
-  @spec hash() :: String.t()
-  def hash do
-    Model.ensure_released!()
-
-    case :persistent_term.get(@hash_key, nil) do
-      nil ->
-        rules_hash = hash(Model.entity_types())
-
-        :persistent_term.put(@hash_key, rules_hash)
-
-        rules_hash
-
-      rules_hash ->
-        rules_hash
-    end
-  end
-
-  @doc """
-  Returns the hash identifying what decides who may do what to the rows of the given entity types -
-  a lowercase hex string of the truncated SHA-256 of a pinned encoding, so a build and the node
-  running it agree across OTP releases.
-
-  It covers what the model hash leaves out on purpose and the rules read: each type's rules as a
-  browser sees them and the operations they name, each operation the server sends its verdict on
-  with the types its rules read, the definitions of the derived fields the rules read, and the
-  inverse relationships their chains walk. A derived field or an inverse no rule reads is left out,
-  so changing one moves no hash. Rules are OR'd, so their order within an operation, and the order
-  of the types, move nothing either.
-
-  A browser sees a rule with every part reading a server-only attribute, and every quantifier over
-  a derived set, hidden (see `masked_predicates/2`), so a change to a hidden compared value moves no
-  hash, and the hash lets nobody check a guess of one. Only `cursor_hash/0` moves with it.
-  """
-  @spec hash(list(module)) :: String.t()
-  def hash(entity_types) do
-    entity_types
-    |> rules_binary(true)
-    |> CryptographicUtils.short_digest(@hash_bytes)
-  end
-
-  @doc """
-  Returns the hash a cursor names the rules of the project's compiled data model by (see
-  `cursor_hash/1`).
-
-  Cached, with the model facts: every returning client is asked about it. Raises while the data
-  model is under a hold (see `Hologram.Entity.Model.ensure_released!/0`), and when no secret key
-  base resolves (see `Hologram.secret_key_base/0`).
-  """
-  @spec cursor_hash() :: String.t()
-  def cursor_hash do
-    Model.ensure_released!()
-
-    case :persistent_term.get(@cursor_hash_key, nil) do
-      nil ->
-        rules_hash = cursor_hash(Model.entity_types())
-
-        :persistent_term.put(@cursor_hash_key, rules_hash)
-
-        rules_hash
-
-      rules_hash ->
-        rules_hash
-    end
-  end
-
-  # The hash a cursor names the rules of the given entity types by: what `hash/1` covers, as a
-  # lowercase hex string of the truncated HMAC-SHA256 keyed by the app's secret key base. Only the
-  # server can compute it, so a client holding a cursor cannot check a guess of the rules against
-  # it - not even of a compared value the browser never sees.
-  @doc false
-  @spec cursor_hash(list(module)) :: String.t()
-  def cursor_hash(entity_types) do
-    key = KeyGenerator.generate(Hologram.secret_key_base(), "hologram policy hash")
-
-    CryptographicUtils.short_hmac(key, rules_binary(entity_types, false), @hash_bytes)
-  end
-
-  # The pinned encoding of the given entity types' rules both hashes digest, so a build and the node
-  # running it agree across OTP releases - masked, as a browser sees them, or whole (see
-  # rules_term/2).
-  defp rules_binary(entity_types, masked?) do
-    entity_types
-    |> Map.new(&{&1, rules_term(&1, masked?)})
-    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
   end
 
   # The names the given entity type's update lines carry, sorted.
@@ -947,8 +949,8 @@ defmodule Hologram.Policy do
   @doc false
   @spec reset_model_facts_cache() :: :ok
   def reset_model_facts_cache do
-    :persistent_term.erase(@cursor_hash_key)
-    :persistent_term.erase(@hash_key)
+    :persistent_term.erase(@cursor_digest_key)
+    :persistent_term.erase(@digest_key)
     :persistent_term.erase(@locked_set_links_key)
     :persistent_term.erase(@model_facts_key)
     :persistent_term.erase(@verdict_operations_key)
@@ -1048,12 +1050,12 @@ defmodule Hologram.Policy do
   under, and the client finds it by: the operation's key - `update` for a field of an update - a
   colon, and a short digest of what the answer rests on - the operation's rules (see
   `operation_rules/2`) as a browser sees them (see `masked_predicates/2`), the definitions of the
-  derived fields their clauses read, and the hash of the rules of every type their delegations read
-  (see `hash/1`) but the grant store's, whose rules every type's grant lifecycle lines make. A
-  changed rule, definition or delegated rule gets a new key, so a client holding a verdict on what
+  derived fields their clauses read, and the digest of the rules of every type their delegations
+  read (see `digest/1`) but the grant store's, whose rules every type's grant lifecycle lines make.
+  A changed rule, definition or delegated rule gets a new key, so a client holding a verdict on what
   the rules used to mean never reads it for what they mean now - a deploy changing only policies or
   derived fields reloads no bundle. A change to a hidden compared value moves no key, so the key
-  lets nobody check a guess of one; such a change moves `cursor_hash/0` instead, which drops the
+  lets nobody check a guess of one; such a change moves `cursor_digest/0` instead, which drops the
   verdicts a returning client holds. The digest's encoding is pinned, so a build and the node
   running it agree across OTP releases.
 
@@ -1079,19 +1081,19 @@ defmodule Hologram.Policy do
       |> Derived.read_fields(clauses)
       |> Enum.map(fn {type, name} -> {name, Derived.definition(type, name)} end)
 
-    rules_hash =
+    rules_digest =
       items
       |> Enum.filter(&match?({:via, _via}, &1))
       |> Enum.flat_map(&verdict_related_reads(entity_type, &1))
       |> Enum.uniq()
       |> Enum.sort()
       |> List.delete(RoleGrant)
-      |> hash()
+      |> digest()
 
     digested =
       case covering_line_positions(entity_type, operation) do
-        [] -> {masked_rules(entity_type, rules), definitions, rules_hash}
-        positions -> {masked_rules(entity_type, rules), definitions, rules_hash, positions}
+        [] -> {masked_rules(entity_type, rules), definitions, rules_digest}
+        positions -> {masked_rules(entity_type, rules), definitions, rules_digest, positions}
       end
 
     "#{verdict_key_prefix(operation)}:#{verdict_digest(digested)}"
@@ -2238,9 +2240,9 @@ defmodule Hologram.Policy do
     Enum.flat_map(items, &verdict_related_reads(entity_type, &1))
   end
 
-  # What the policy hash covers of the given entity type: its rules, each operation's sorted, the
+  # What the policy digest covers of the given entity type: its rules, each operation's sorted, the
   # operations its lines name, and what the rules read beyond the row's stored values. A derived
-  # field's declaration and definition and an inverse's declaration are code the model hash never
+  # field's declaration and definition and an inverse's declaration are code the model digest never
   # sees, so a rule reading one changes what it decides when they change - a derived enum's values
   # order what a comparison with one of them decides as much as its body does.
   #

@@ -3328,10 +3328,10 @@ defmodule Hologram.Template.RendererTest do
                :sync_count_types,
                :sync_counts,
                :sync_lazy_keys,
-               :sync_log_id,
                :sync_point,
                :sync_rebuild_seq,
-               :sync_rows
+               :sync_rows,
+               :sync_tokens_digest
              ]
 
       assert mount_data.actor_user_id == nil
@@ -3361,26 +3361,27 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.sync_point == "9007199254740993"
     end
 
-    # A point says nothing of another log, so the browser reads it by the log the page names.
-    test "carries the id of the log the sync point is from" do
+    # A point says nothing under another digest of the sync tokens, so the browser reads it by the
+    # one the page names.
+    test "carries the digest of the sync tokens the sync point was taken under" do
       ETS.put(
         PageDigestRegistryStub.ets_table_name(),
         Module48,
         "102790adb6c3b1956db310be523a7693"
       )
 
-      log_id = "0123456789abcdef0123456789abcdef"
+      sync_tokens_digest = "0123456789abcdef0123456789abcdef"
 
       %{mount_data: mount_data} =
-        FinalSeq.with_pinned(4_216, log_id, fn ->
+        FinalSeq.with_pinned(4_216, sync_tokens_digest, fn ->
           render_page(Module48, @params, @server, @opts)
         end)
 
-      assert mount_data.sync_log_id == log_id
+      assert mount_data.sync_tokens_digest == sync_tokens_digest
       assert mount_data.sync_point == "4216"
     end
 
-    test "carries no log id when the sync point comes from no log" do
+    test "carries no digest of the sync tokens when the sync point was taken under none" do
       ETS.put(
         PageDigestRegistryStub.ets_table_name(),
         Module48,
@@ -3392,7 +3393,7 @@ defmodule Hologram.Template.RendererTest do
           render_page(Module48, @params, @server, @opts)
         end)
 
-      assert mount_data.sync_log_id == nil
+      assert mount_data.sync_tokens_digest == nil
       assert mount_data.sync_point == "4216"
     end
 

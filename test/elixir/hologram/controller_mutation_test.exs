@@ -115,7 +115,7 @@ defmodule Hologram.ControllerMutationTest do
     raw = %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => @instance_id,
-      "model_hash" => Keyword.get(opts, :model_hash, Model.hash()),
+      "model_digest" => Keyword.get(opts, :model_digest, Model.digest()),
       "replica_id" => replica_id,
       "seq" => 1,
       "writes" => writes
@@ -456,7 +456,7 @@ defmodule Hologram.ControllerMutationTest do
     end
 
     test "answers a batch built against a model the history can't place with no write" do
-      raw = envelope([public_write(Entity.generate_id())], model_hash: "other")
+      raw = envelope([public_write(Entity.generate_id())], model_digest: "other")
 
       conn = post_batch(raw)
 

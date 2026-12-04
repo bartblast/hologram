@@ -16,18 +16,18 @@ defmodule Hologram.Entity.Model do
   @flag_opts [:optional, :server_only, :unique]
 
   # A to-many's order shapes its reads and nothing stored, so it stays on the declaration and out
-  # of the model: declaring or changing one needs no migration and no new hash.
+  # of the model: declaring or changing one needs no migration and no new digest.
   @read_opts [:sort]
 
   # One-time transition values ride the migration op, never the model: a backfill is
   # what existing rows receive as the column arrives, not something the entity declares.
   @transition_opts [:backfill]
 
-  @hash_bytes 16
+  @digest_bytes 16
 
   @compiler_key {__MODULE__, :compiler}
+  @digest_key {__MODULE__, :digest}
   @facts_key {__MODULE__, :facts}
-  @hash_key {__MODULE__, :hash}
   @hold_key {__MODULE__, :hold}
 
   @doc """
@@ -48,15 +48,15 @@ defmodule Hologram.Entity.Model do
   end
 
   @doc """
-  Returns the term of the project's compiled data model, the one `hash/0` is the hash of.
+  Returns the term of the project's compiled data model, the one `digest/0` is the digest of.
 
-  Derived and cached with the hash (see `identified/0`), so the two describe the same model as long
-  as no compile replaces it between the two calls. Raises while the model is under a hold (see
+  Derived and cached with the digest (see `identified/0`), so the two describe the same model as
+  long as no compile replaces it between the two calls. Raises while the model is under a hold (see
   `ensure_released!/0`).
   """
   @spec current() :: %{atom => any}
   def current do
-    {_model_hash, model} = identified()
+    {_model_digest, model} = identified()
 
     model
   end
@@ -66,6 +66,38 @@ defmodule Hologram.Entity.Model do
   """
   @spec current_hold() :: pos_integer | nil
   def current_hold, do: :persistent_term.get(@hold_key, nil)
+
+  @doc """
+  Returns the digest identifying the project's compiled data model.
+
+  Derived and cached with the term it is the digest of (see `identified/0`). Raises while the model
+  is under a hold (see `ensure_released!/0`).
+  """
+  @spec digest() :: String.t()
+  def digest do
+    {model_digest, _model} = identified()
+
+    model_digest
+  end
+
+  @doc """
+  Returns the digest identifying the given model term - a lowercase hex string of the truncated
+  SHA-256 of the term's deterministic external representation.
+
+  Terms describing the same model share a digest, across builds and machines - the term is
+  normalized, so a model spelled two ways hashes once, and any declared change to it hashes
+  differently. What the term leaves out is left out here too: policies never reach the digest, so
+  changing who may read a row is not a change to the data itself. The grant store's fixed part and
+  the system attributes are carried in the term from the running Hologram, so a Hologram version
+  that changes either changes every digest (changing the grant store's in a deployed database is
+  #1939), and the rest of the store and the system columns derive from the term.
+  """
+  @spec digest(%{atom => any}) :: String.t()
+  def digest(model) do
+    model
+    |> :erlang.term_to_binary([:deterministic])
+    |> CryptographicUtils.short_digest(@digest_bytes)
+  end
 
   @doc """
   Returns the empty model term - a model with no entity types, no global roles, and no
@@ -144,14 +176,14 @@ defmodule Hologram.Entity.Model do
   always, also when the model derives no store. The parts the rest of the term supplies (its enum
   values are the entity type and global role module names and the entity role names, its targets
   the user entity type) are placeholders, filled in when the physical mapping is derived, at any
-  point in history. A Hologram version that changes the fixed part changes every hash; changing
+  point in history. A Hologram version that changes the fixed part changes every digest; changing
   it in a deployed database is #1939. No fold op touches it.
 
   :system_attributes is the attributes every row carries beside the ones it declares, the grant
   store's included, in the shape `Hologram.Entity.system_attributes/0` returns, from the running
   Hologram like :role_grant, so the physical mapping derives the system columns a row was written
   under: it takes each one's name, type and optionality from the term, and the id column stays the
-  mapper's own. A Hologram version that changes them changes every hash. No fold op touches it.
+  mapper's own. A Hologram version that changes them changes every digest. No fold op touches it.
   """
   @spec from_modules(list(module), list(module)) :: %{atom => any}
   def from_modules(entity_types, role_modules \\ []) do
@@ -195,38 +227,6 @@ defmodule Hologram.Entity.Model do
   def exists?, do: facts().entity_types != []
 
   @doc """
-  Returns the hash identifying the project's compiled data model.
-
-  Derived and cached with the term it is the hash of (see `identified/0`). Raises while the model is
-  under a hold (see `ensure_released!/0`).
-  """
-  @spec hash() :: String.t()
-  def hash do
-    {model_hash, _model} = identified()
-
-    model_hash
-  end
-
-  @doc """
-  Returns the hash identifying the given model term - a lowercase hex string of the truncated
-  SHA-256 of the term's deterministic external representation.
-
-  Terms describing the same model share a hash, across builds and machines - the term is
-  normalized, so a model spelled two ways hashes once, and any declared change to it hashes
-  differently. What the term leaves out is left out here too: policies never reach the hash, so
-  changing who may read a row is not a change to the data itself. The grant store's fixed part and
-  the system attributes are carried in the term from the running Hologram, so a Hologram version
-  that changes either changes every hash (changing the grant store's in a deployed database is
-  #1939), and the rest of the store and the system columns derive from the term.
-  """
-  @spec hash(%{atom => any}) :: String.t()
-  def hash(model) do
-    model
-    |> :erlang.term_to_binary([:deterministic])
-    |> CryptographicUtils.short_digest(@hash_bytes)
-  end
-
-  @doc """
   Returns whether the calling process may not read the data model (see `ensure_released!/0`).
   """
   @spec held?() :: boolean
@@ -250,27 +250,27 @@ defmodule Hologram.Entity.Model do
   end
 
   @doc """
-  Returns the hash of the project's compiled data model together with the term it is the hash of, in
-  one read, so that the two describe the same model whatever a compile replaces meanwhile.
+  Returns the digest of the project's compiled data model together with the term it is the digest
+  of, in one read, so that the two describe the same model whatever a compile replaces meanwhile.
 
   Derived from the cached entity types and global roles (see `entity_types/0` and `roles/0`) on
   the first call, which reads what every one of them declares and costs far more than the writes
-  the hash stamps, so the answer is cached beside them. Filling or resetting the cache drops it, so
-  a recompiled data model is picked up. Raises while the model is under a hold (see
+  the digest stamps, so the answer is cached beside them. Filling or resetting the cache drops it,
+  so a recompiled data model is picked up. Raises while the model is under a hold (see
   `ensure_released!/0`).
   """
   @spec identified() :: {String.t(), %{atom => any}}
   def identified do
     ensure_released!()
 
-    case :persistent_term.get(@hash_key, nil) do
+    case :persistent_term.get(@digest_key, nil) do
       nil ->
         %{entity_types: entity_types, roles: role_modules} = facts()
 
         model = from_modules(entity_types, role_modules)
-        identified = {hash(model), model}
+        identified = {digest(model), model}
 
-        :persistent_term.put(@hash_key, identified)
+        :persistent_term.put(@digest_key, identified)
 
         identified
 
@@ -294,14 +294,14 @@ defmodule Hologram.Entity.Model do
   @doc """
   Fills the cache of the project's compiled data model with the given entity type modules, global
   role modules and user entity type (nil when none is designated), replacing what it held, and
-  drops the term and the hash derived from the previous ones.
+  drops the term and the digest derived from the previous ones.
   """
   @spec put_facts(list(module), list(module), module | nil) :: :ok
   def put_facts(entity_types, role_modules, user_entity) do
     facts = %{entity_types: entity_types, roles: role_modules, user_entity: user_entity}
 
     :persistent_term.put(@facts_key, facts)
-    :persistent_term.erase(@hash_key)
+    :persistent_term.erase(@digest_key)
 
     :ok
   end
@@ -320,7 +320,7 @@ defmodule Hologram.Entity.Model do
   @spec reset_caches() :: :ok
   def reset_caches do
     :persistent_term.erase(@facts_key)
-    :persistent_term.erase(@hash_key)
+    :persistent_term.erase(@digest_key)
 
     :ok
   end

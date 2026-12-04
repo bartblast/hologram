@@ -2051,7 +2051,7 @@ describe("Model", () => {
             relationships: {},
           },
         },
-        policyHash: "aaaa",
+        policyDigest: "aaaa",
       };
 
       Model.reset();

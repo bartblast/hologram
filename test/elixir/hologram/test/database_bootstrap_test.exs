@@ -377,14 +377,15 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       }
     end
 
-    test "creates a marked copy with a log of its own, held by the connection it returns", %{
-      base: base,
-      database_opts: database_opts,
-      maintenance_pid: maintenance_pid,
-      scratch: scratch,
-      scratch_opts: scratch_opts,
-      template: template
-    } do
+    test "creates a marked copy with sync tokens of its own, held by the connection it returns",
+         %{
+           base: base,
+           database_opts: database_opts,
+           maintenance_pid: maintenance_pid,
+           scratch: scratch,
+           scratch_opts: scratch_opts,
+           template: template
+         } do
       slots = Enum.map([1, 2], &slot_database_name(base, "0123abcd", &1))
 
       hold_pids =
@@ -399,11 +400,14 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
         assert session_count(scratch, slot) == 1
       end
 
-      log_ids =
-        Enum.map([template | slots], &in_database(scratch_opts, &1, fn -> Oplog.log_id() end))
+      sync_tokens_digests =
+        Enum.map(
+          [template | slots],
+          &in_database(scratch_opts, &1, fn -> Oplog.sync_tokens_digest() end)
+        )
 
-      assert Enum.all?(log_ids)
-      assert Enum.uniq(log_ids) == log_ids
+      assert Enum.all?(sync_tokens_digests)
+      assert Enum.uniq(sync_tokens_digests) == sync_tokens_digests
 
       registries =
         Enum.map([template | slots], fn database ->
@@ -607,19 +611,19 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       assert in_database(scratch_opts, slot, &row_counts/0) == initial_counts
     end
 
-    test "gives the database a log of its own again", %{
+    test "gives the database sync tokens of its own again", %{
       hold_pid: hold_pid,
       scratch_opts: scratch_opts,
       slot: slot
     } do
-      log_id = in_database(scratch_opts, slot, &Oplog.log_id/0)
+      sync_tokens_digest = in_database(scratch_opts, slot, &Oplog.sync_tokens_digest/0)
 
       empty_slot!(hold_pid)
 
-      new_log_id = in_database(scratch_opts, slot, &Oplog.log_id/0)
+      new_sync_tokens_digest = in_database(scratch_opts, slot, &Oplog.sync_tokens_digest/0)
 
-      assert new_log_id
-      assert new_log_id != log_id
+      assert new_sync_tokens_digest
+      assert new_sync_tokens_digest != sync_tokens_digest
     end
 
     test "leaves the schema and its record alone", %{

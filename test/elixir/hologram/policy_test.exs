@@ -4,10 +4,11 @@ defmodule Hologram.PolicyTest do
   import Hologram.Policy,
     only: [
       build: 1,
-      cursor_hash: 1,
+      cursor_digest: 1,
       dead_entity_types: 1,
       deciding_quantifier?: 3,
       delegation: 2,
+      digest: 1,
       expand_global_role: 1,
       expand_global_role: 2,
       field_rules: 2,
@@ -15,7 +16,6 @@ defmodule Hologram.PolicyTest do
       framework_operations: 1,
       grant_role_qualifying_roles: 1,
       grant_role_qualifying_roles: 2,
-      hash: 1,
       held_chains: 2,
       job_operations: 0,
       line_held_chains: 2,
@@ -1570,6 +1570,307 @@ defmodule Hologram.PolicyTest do
     end
   end
 
+  describe "digest/1" do
+    defmodule HashedTask do
+      use Hologram.Entity
+
+      attribute :first, :string
+
+      derived :label, :string, fn first -> first <> "!" end
+
+      allow :read, when: label == "x"
+    end
+
+    defmodule HashedNote do
+      use Hologram.Entity
+
+      attribute :first, :string
+
+      derived :label, :string, fn first -> first <> "!" end
+
+      allow :read, when: first == "x"
+    end
+
+    defmodule HashedMember do
+      use Hologram.Entity
+
+      attribute :seat, :string
+
+      relationship :archive, Hologram.PolicyTest.HashedProject, optional: true
+      relationship :project, Hologram.PolicyTest.HashedProject, optional: true
+
+      allow :read
+    end
+
+    test "gives the same types the same digest, in any order" do
+      put_derived_definitions([HashedTask, HashedNote])
+
+      assert digest([HashedTask, HashedNote]) == digest([HashedNote, HashedTask])
+    end
+
+    test "gives a type a new digest when its rules change" do
+      narrow = """
+      attribute :archived, :boolean
+      attribute :public, :boolean
+
+      allow :read, when: public == true and archived == false
+      """
+
+      wide = """
+      attribute :archived, :boolean
+      attribute :public, :boolean
+
+      allow :read, when: public == true
+      """
+
+      assert digest_of_project(narrow) != digest_of_project(wide)
+    end
+
+    # The rules under each key are the same either way, and a browser asking about one change refuses
+    # a name no update line carries.
+    test "gives a type a new digest when a name moves between an update line and another" do
+      on_update = """
+      attribute :public, :boolean
+
+      role :editor
+
+      allow :update, as: :publish, to: :editor
+      allow :create, to: :editor
+      """
+
+      on_create = """
+      attribute :public, :boolean
+
+      role :editor
+
+      allow :update, to: :editor
+      allow :create, as: :publish, to: :editor
+      """
+
+      assert digest_of_project(on_update) != digest_of_project(on_create)
+    end
+
+    # Rules are OR'd, so lines written in another order decide the same thing.
+    test "gives a type the same digest when its allow lines are reordered" do
+      read_first = """
+      attribute :public, :boolean
+
+      allow :read, when: public == true
+      allow :read, when: public == false
+      """
+
+      read_second = """
+      attribute :public, :boolean
+
+      allow :read, when: public == false
+      allow :read, when: public == true
+      """
+
+      assert digest_of_project(read_first) == digest_of_project(read_second)
+    end
+
+    test "gives a type a new digest when a derived field its rules read changes" do
+      put_derived_definitions([HashedTask])
+
+      rules_digest = digest([HashedTask])
+
+      Derived.put_definitions(%{{HashedTask, :label} => {:value, "y"}})
+
+      assert digest([HashedTask]) != rules_digest
+    end
+
+    # An enum's values order what a comparison with one of them decides, whatever the body says.
+    test "gives a type a new digest when the declaration of a derived field its rules read changes" do
+      high_first = """
+      attribute :score, :integer
+
+      derived :rank, :enum, [values: [:high, :low]], fn score ->
+        if score > 5, do: :high, else: :low
+      end
+
+      allow :read, when: rank > :high
+      """
+
+      low_first = String.replace(high_first, "[:high, :low]", "[:low, :high]")
+
+      assert digest_of_project(high_first) != digest_of_project(low_first)
+    end
+
+    test "gives a type the same digest when a derived field no rule reads changes" do
+      put_derived_definitions([HashedNote])
+
+      rules_digest = digest([HashedNote])
+
+      Derived.put_definitions(%{{HashedNote, :label} => {:value, "y"}})
+
+      assert digest([HashedNote]) == rules_digest
+    end
+
+    test "gives a type a new digest when an inverse its rules walk changes" do
+      through_project = """
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
+
+      allow :read, when: any(member <- members, member.seat == "full")
+      """
+
+      through_archive = """
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: archive
+
+      allow :read, when: any(member <- members, member.seat == "full")
+      """
+
+      assert digest_of_project(through_project) != digest_of_project(through_archive)
+    end
+
+    test "gives a type a new digest when an inverse a derived set its rules read walks changes" do
+      through_project = """
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
+
+      derived :full_members, [Hologram.PolicyTest.HashedMember], fn members ->
+        filter(members, seat == "full")
+      end
+
+      allow :read, when: any(member <- full_members, member.seat == "full")
+      """
+
+      through_archive = String.replace(through_project, "inverse: project", "inverse: archive")
+
+      assert digest_of_project(through_project) != digest_of_project(through_archive)
+    end
+
+    test "gives a type a new digest when an inverse a derived count its rules read walks changes" do
+      through_project = """
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
+
+      derived :member_count, :integer, fn members -> count(members) end
+
+      allow :read, when: member_count > 0
+      """
+
+      through_archive = String.replace(through_project, "inverse: project", "inverse: archive")
+
+      assert digest_of_project(through_project) != digest_of_project(through_archive)
+    end
+
+    # A derived query's filter can read the owning row, which sits above the rows the query reads.
+    test "gives a type a new digest when an inverse a derived query reading the owning row walks changes" do
+      through_project = """
+      attribute :seats, :string
+
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
+
+      derived :seated_count, :integer, fn members, seats ->
+        members
+        |> filter(seat == ^seats)
+        |> count()
+      end
+
+      allow :read, when: seated_count > 0
+      """
+
+      through_archive = String.replace(through_project, "inverse: project", "inverse: archive")
+
+      assert digest_of_project(through_project) != digest_of_project(through_archive)
+    end
+
+    # The raw form, since it's the only way a filter's name of the owning row reaches an inverse: the
+    # quantifier's source is the owning row's alumni, read from inside the query over its members.
+    test "gives a type a new digest when an inverse of the owning row a derived query's filter walks changes" do
+      through_project = """
+      relationship :alumni, [Hologram.PolicyTest.HashedMember], inverse: project
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: archive
+
+      derived :alumni_count, :integer, fn members ->
+        members
+        |> filter(^[{:any, {{:outer, 1, [:alumni]}, [seat: "x"]}}])
+        |> count()
+      end
+
+      allow :read, when: alumni_count > 0
+      """
+
+      through_archive =
+        String.replace(
+          through_project,
+          "alumni, [Hologram.PolicyTest.HashedMember], inverse: project",
+          "alumni, [Hologram.PolicyTest.HashedMember], inverse: archive"
+        )
+
+      assert digest_of_project(through_project) != digest_of_project(through_archive)
+    end
+
+    # A quantifier over a derived set reads its rows' own relationships too, past the definition.
+    test "gives a type a new digest when an inverse a rule reads on a derived set's rows changes" do
+      through_idol = """
+      relationship :idol, Hologram.PolicyTest.HashedProject, optional: true
+      relationship :parent, Hologram.PolicyTest.HashedProject, optional: true
+
+      relationship :fans, [Hologram.PolicyTest.HashedProject], inverse: idol
+      relationship :kids, [Hologram.PolicyTest.HashedProject], inverse: parent
+
+      derived :first_kids, [Hologram.PolicyTest.HashedProject], fn kids -> take(kids, 2) end
+
+      allow :read, when: any(kid <- first_kids, any(kid.fans))
+      """
+
+      through_parent = String.replace(through_idol, "inverse: idol", "inverse: parent")
+
+      assert digest_of_project(through_idol) != digest_of_project(through_parent)
+    end
+
+    test "gives a type the same digest when an inverse no rule walks changes" do
+      through_project = """
+      attribute :public, :boolean
+
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
+
+      allow :read, when: public == true
+      """
+
+      through_archive = """
+      attribute :public, :boolean
+
+      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: archive
+
+      allow :read, when: public == true
+      """
+
+      assert digest_of_project(through_project) == digest_of_project(through_archive)
+    end
+  end
+
+  describe "cursor_digest/1" do
+    @cursor_rules """
+    attribute :public, :boolean
+
+    allow :read, when: public == true
+    """
+
+    test "differs from the policy digest of the same types" do
+      assert digest_of_project(@cursor_rules, &cursor_digest/1) !=
+               digest_of_project(@cursor_rules)
+    end
+
+    test "gives the same types the same digest" do
+      assert digest_of_project(@cursor_rules, &cursor_digest/1) ==
+               digest_of_project(@cursor_rules, &cursor_digest/1)
+    end
+
+    test "spells the digest as lowercase hex of the policy digest's width" do
+      cursor_digest = digest_of_project(@cursor_rules, &cursor_digest/1)
+
+      assert cursor_digest =~ ~r/\A[0-9a-f]+\z/
+      assert byte_size(cursor_digest) == byte_size(digest_of_project(@cursor_rules))
+    end
+
+    test "gives a type a new digest when its rules change" do
+      other_rules = String.replace(@cursor_rules, "public == true", "public == false")
+
+      assert digest_of_project(@cursor_rules, &cursor_digest/1) !=
+               digest_of_project(other_rules, &cursor_digest/1)
+    end
+  end
+
   describe "expand_global_role/1" do
     test "returns the module alone for a role no other module extends" do
       assert expand_global_role(Role.Module2) == [Role.Module2]
@@ -1678,307 +1979,6 @@ defmodule Hologram.PolicyTest do
     end
   end
 
-  describe "hash/1" do
-    defmodule HashedTask do
-      use Hologram.Entity
-
-      attribute :first, :string
-
-      derived :label, :string, fn first -> first <> "!" end
-
-      allow :read, when: label == "x"
-    end
-
-    defmodule HashedNote do
-      use Hologram.Entity
-
-      attribute :first, :string
-
-      derived :label, :string, fn first -> first <> "!" end
-
-      allow :read, when: first == "x"
-    end
-
-    defmodule HashedMember do
-      use Hologram.Entity
-
-      attribute :seat, :string
-
-      relationship :archive, Hologram.PolicyTest.HashedProject, optional: true
-      relationship :project, Hologram.PolicyTest.HashedProject, optional: true
-
-      allow :read
-    end
-
-    test "gives the same types the same hash, in any order" do
-      put_derived_definitions([HashedTask, HashedNote])
-
-      assert hash([HashedTask, HashedNote]) == hash([HashedNote, HashedTask])
-    end
-
-    test "gives a type a new hash when its rules change" do
-      narrow = """
-      attribute :archived, :boolean
-      attribute :public, :boolean
-
-      allow :read, when: public == true and archived == false
-      """
-
-      wide = """
-      attribute :archived, :boolean
-      attribute :public, :boolean
-
-      allow :read, when: public == true
-      """
-
-      assert hash_of_project(narrow) != hash_of_project(wide)
-    end
-
-    # The rules under each key are the same either way, and a browser asking about one change refuses
-    # a name no update line carries.
-    test "gives a type a new hash when a name moves between an update line and another" do
-      on_update = """
-      attribute :public, :boolean
-
-      role :editor
-
-      allow :update, as: :publish, to: :editor
-      allow :create, to: :editor
-      """
-
-      on_create = """
-      attribute :public, :boolean
-
-      role :editor
-
-      allow :update, to: :editor
-      allow :create, as: :publish, to: :editor
-      """
-
-      assert hash_of_project(on_update) != hash_of_project(on_create)
-    end
-
-    # Rules are OR'd, so lines written in another order decide the same thing.
-    test "gives a type the same hash when its allow lines are reordered" do
-      read_first = """
-      attribute :public, :boolean
-
-      allow :read, when: public == true
-      allow :read, when: public == false
-      """
-
-      read_second = """
-      attribute :public, :boolean
-
-      allow :read, when: public == false
-      allow :read, when: public == true
-      """
-
-      assert hash_of_project(read_first) == hash_of_project(read_second)
-    end
-
-    test "gives a type a new hash when a derived field its rules read changes" do
-      put_derived_definitions([HashedTask])
-
-      rules_hash = hash([HashedTask])
-
-      Derived.put_definitions(%{{HashedTask, :label} => {:value, "y"}})
-
-      assert hash([HashedTask]) != rules_hash
-    end
-
-    # An enum's values order what a comparison with one of them decides, whatever the body says.
-    test "gives a type a new hash when the declaration of a derived field its rules read changes" do
-      high_first = """
-      attribute :score, :integer
-
-      derived :rank, :enum, [values: [:high, :low]], fn score ->
-        if score > 5, do: :high, else: :low
-      end
-
-      allow :read, when: rank > :high
-      """
-
-      low_first = String.replace(high_first, "[:high, :low]", "[:low, :high]")
-
-      assert hash_of_project(high_first) != hash_of_project(low_first)
-    end
-
-    test "gives a type the same hash when a derived field no rule reads changes" do
-      put_derived_definitions([HashedNote])
-
-      rules_hash = hash([HashedNote])
-
-      Derived.put_definitions(%{{HashedNote, :label} => {:value, "y"}})
-
-      assert hash([HashedNote]) == rules_hash
-    end
-
-    test "gives a type a new hash when an inverse its rules walk changes" do
-      through_project = """
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
-
-      allow :read, when: any(member <- members, member.seat == "full")
-      """
-
-      through_archive = """
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: archive
-
-      allow :read, when: any(member <- members, member.seat == "full")
-      """
-
-      assert hash_of_project(through_project) != hash_of_project(through_archive)
-    end
-
-    test "gives a type a new hash when an inverse a derived set its rules read walks changes" do
-      through_project = """
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
-
-      derived :full_members, [Hologram.PolicyTest.HashedMember], fn members ->
-        filter(members, seat == "full")
-      end
-
-      allow :read, when: any(member <- full_members, member.seat == "full")
-      """
-
-      through_archive = String.replace(through_project, "inverse: project", "inverse: archive")
-
-      assert hash_of_project(through_project) != hash_of_project(through_archive)
-    end
-
-    test "gives a type a new hash when an inverse a derived count its rules read walks changes" do
-      through_project = """
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
-
-      derived :member_count, :integer, fn members -> count(members) end
-
-      allow :read, when: member_count > 0
-      """
-
-      through_archive = String.replace(through_project, "inverse: project", "inverse: archive")
-
-      assert hash_of_project(through_project) != hash_of_project(through_archive)
-    end
-
-    # A derived query's filter can read the owning row, which sits above the rows the query reads.
-    test "gives a type a new hash when an inverse a derived query reading the owning row walks changes" do
-      through_project = """
-      attribute :seats, :string
-
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
-
-      derived :seated_count, :integer, fn members, seats ->
-        members
-        |> filter(seat == ^seats)
-        |> count()
-      end
-
-      allow :read, when: seated_count > 0
-      """
-
-      through_archive = String.replace(through_project, "inverse: project", "inverse: archive")
-
-      assert hash_of_project(through_project) != hash_of_project(through_archive)
-    end
-
-    # The raw form, since it's the only way a filter's name of the owning row reaches an inverse: the
-    # quantifier's source is the owning row's alumni, read from inside the query over its members.
-    test "gives a type a new hash when an inverse of the owning row a derived query's filter walks changes" do
-      through_project = """
-      relationship :alumni, [Hologram.PolicyTest.HashedMember], inverse: project
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: archive
-
-      derived :alumni_count, :integer, fn members ->
-        members
-        |> filter(^[{:any, {{:outer, 1, [:alumni]}, [seat: "x"]}}])
-        |> count()
-      end
-
-      allow :read, when: alumni_count > 0
-      """
-
-      through_archive =
-        String.replace(
-          through_project,
-          "alumni, [Hologram.PolicyTest.HashedMember], inverse: project",
-          "alumni, [Hologram.PolicyTest.HashedMember], inverse: archive"
-        )
-
-      assert hash_of_project(through_project) != hash_of_project(through_archive)
-    end
-
-    # A quantifier over a derived set reads its rows' own relationships too, past the definition.
-    test "gives a type a new hash when an inverse a rule reads on a derived set's rows changes" do
-      through_idol = """
-      relationship :idol, Hologram.PolicyTest.HashedProject, optional: true
-      relationship :parent, Hologram.PolicyTest.HashedProject, optional: true
-
-      relationship :fans, [Hologram.PolicyTest.HashedProject], inverse: idol
-      relationship :kids, [Hologram.PolicyTest.HashedProject], inverse: parent
-
-      derived :first_kids, [Hologram.PolicyTest.HashedProject], fn kids -> take(kids, 2) end
-
-      allow :read, when: any(kid <- first_kids, any(kid.fans))
-      """
-
-      through_parent = String.replace(through_idol, "inverse: idol", "inverse: parent")
-
-      assert hash_of_project(through_idol) != hash_of_project(through_parent)
-    end
-
-    test "gives a type the same hash when an inverse no rule walks changes" do
-      through_project = """
-      attribute :public, :boolean
-
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: project
-
-      allow :read, when: public == true
-      """
-
-      through_archive = """
-      attribute :public, :boolean
-
-      relationship :members, [Hologram.PolicyTest.HashedMember], inverse: archive
-
-      allow :read, when: public == true
-      """
-
-      assert hash_of_project(through_project) == hash_of_project(through_archive)
-    end
-  end
-
-  describe "cursor_hash/1" do
-    @cursor_hashed_rules """
-    attribute :public, :boolean
-
-    allow :read, when: public == true
-    """
-
-    test "differs from the policy hash of the same types" do
-      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) !=
-               hash_of_project(@cursor_hashed_rules)
-    end
-
-    test "gives the same types the same hash" do
-      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) ==
-               hash_of_project(@cursor_hashed_rules, &cursor_hash/1)
-    end
-
-    test "spells the hash as lowercase hex of the policy hash's width" do
-      cursor_hash = hash_of_project(@cursor_hashed_rules, &cursor_hash/1)
-
-      assert cursor_hash =~ ~r/\A[0-9a-f]+\z/
-      assert byte_size(cursor_hash) == byte_size(hash_of_project(@cursor_hashed_rules))
-    end
-
-    test "gives a type a new hash when its rules change" do
-      other_rules = String.replace(@cursor_hashed_rules, "public == true", "public == false")
-
-      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) !=
-               hash_of_project(other_rules, &cursor_hash/1)
-    end
-  end
-
   describe "what a rule reading the row after the change reads" do
     defmodule NewReadChannel do
       use Hologram.Entity
@@ -2033,12 +2033,12 @@ defmodule Hologram.PolicyTest do
                MapSet.new([{:reference, NewReadMessage, :channel_id, NewReadChannel}])
     end
 
-    test "gives a type a new hash when a derived field only new() reads changes" do
-      rules_hash = hash([NewReadMessage])
+    test "gives a type a new digest when a derived field only new() reads changes" do
+      rules_digest = digest([NewReadMessage])
 
       Derived.put_definitions(%{{NewReadMessage, :label} => {:value, "y"}})
 
-      assert hash([NewReadMessage]) != rules_hash
+      assert digest([NewReadMessage]) != rules_digest
     end
   end
 
@@ -3402,9 +3402,9 @@ defmodule Hologram.PolicyTest do
   end
 
   # A browser never sees a server-only value or a quantifier over a derived set, so the digests it
-  # holds - the verdict keys and the policy hash - must not let it check a guess of one. Only the
-  # cursor hash, which no browser can compute, moves with one.
-  describe "verdict_key/2 and hash/1 over parts a browser never sees" do
+  # holds - the verdict keys and the policy digest - must not let it check a guess of one. Only the
+  # cursor digest, which no browser can compute, moves with one.
+  describe "verdict_key/2 and digest/1 over parts a browser never sees" do
     defmodule MaskedNote do
       use Hologram.Entity
 
@@ -3535,14 +3535,14 @@ defmodule Hologram.PolicyTest do
 
     # The two rules look alike to a browser, but read other types, which a client's writes to
     # either make the verdict stale over.
-    test "moves the policy hash when a hidden predicate's path changes what it reads" do
-      {key, hash, _cursor_hash} = masked_digests(~s/allow :read, when: code == "a"/)
+    test "moves the policy digest when a hidden predicate's path changes what it reads" do
+      {key, digest, _cursor_digest} = masked_digests(~s/allow :read, when: code == "a"/)
 
-      {other_key, other_hash, _other_cursor_hash} =
+      {other_key, other_digest, _other_cursor_digest} =
         masked_digests(~s/allow :read, when: lead.secret == "a"/)
 
       assert other_key == key
-      assert other_hash != hash
+      assert other_digest != digest
     end
 
     # Every field key shares the update prefix, and the two lines look alike to a browser.
@@ -3552,9 +3552,9 @@ defmodule Hologram.PolicyTest do
       allow :update, only: [beta], when: any(note <- top_notes, note.title == "2")
       """
 
-      {alpha_key, _hash, _cursor_hash} = masked_digests(rules, {:update, :alpha})
-      {beta_key, _hash, _cursor_hash} = masked_digests(rules, {:update, :beta})
-      {gamma_key, _hash, _cursor_hash} = masked_digests(rules, {:update, :gamma})
+      {alpha_key, _digest, _cursor_digest} = masked_digests(rules, {:update, :alpha})
+      {beta_key, _digest, _cursor_digest} = masked_digests(rules, {:update, :beta})
+      {gamma_key, _digest, _cursor_digest} = masked_digests(rules, {:update, :gamma})
 
       assert alpha_key != beta_key
       assert alpha_key == gamma_key
@@ -3975,7 +3975,7 @@ defmodule Hologram.PolicyTest do
 
   # A deploy changes what a type declares while its name stays, so the type is defined again under
   # one name for each version of it.
-  defp hash_of_project(body, hash_fun \\ &hash/1) do
+  defp digest_of_project(body, digest_fun \\ &digest/1) do
     ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
 
@@ -3993,41 +3993,41 @@ defmodule Hologram.PolicyTest do
 
     put_derived_definitions([Hologram.PolicyTest.HashedProject])
 
-    hash_fun.([Hologram.PolicyTest.HashedProject])
+    digest_fun.([Hologram.PolicyTest.HashedProject])
   end
 
   # The given rules with the given part changed move neither the verdict key of the given operation
-  # nor the policy hash, only the cursor hash.
+  # nor the policy digest, only the cursor digest.
   defp assert_hidden_change(rules, part, other_part, operation \\ :read) do
     other_rules = String.replace(rules, part, other_part, global: false)
 
     assert other_rules != rules
 
-    {key, hash, cursor_hash} = masked_digests(rules, operation)
-    {other_key, other_hash, other_cursor_hash} = masked_digests(other_rules, operation)
+    {key, digest, cursor_digest} = masked_digests(rules, operation)
+    {other_key, other_digest, other_cursor_digest} = masked_digests(other_rules, operation)
 
     assert other_key == key
-    assert other_hash == hash
-    assert other_cursor_hash != cursor_hash
+    assert other_digest == digest
+    assert other_cursor_digest != cursor_digest
   end
 
   # The given rules with the given part changed move the verdict key of the given operation and the
-  # policy hash.
+  # policy digest.
   defp assert_visible_change(rules, part, other_part, operation \\ :read) do
     other_rules = String.replace(rules, part, other_part, global: false)
 
     assert other_rules != rules
 
-    {key, hash, _cursor_hash} = masked_digests(rules, operation)
-    {other_key, other_hash, _other_cursor_hash} = masked_digests(other_rules, operation)
+    {key, digest, _cursor_digest} = masked_digests(rules, operation)
+    {other_key, other_digest, _other_cursor_digest} = masked_digests(other_rules, operation)
 
     assert other_key != key
-    assert other_hash != hash
+    assert other_digest != digest
   end
 
-  # The verdict key of the given operation, the policy hash and the cursor hash of a project with a
-  # server-only attribute, a set of notes, a derived set of them and a note it leads to, defined with
-  # the given rules.
+  # The verdict key of the given operation, the policy digest and the cursor digest of a project
+  # with a server-only attribute, a set of notes, a derived set of them and a note it leads to,
+  # defined with the given rules.
   defp masked_digests(rules, operation \\ :read) do
     ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
@@ -4059,7 +4059,8 @@ defmodule Hologram.PolicyTest do
 
     types = [Hologram.PolicyTest.MaskedProject]
 
-    {verdict_key(Hologram.PolicyTest.MaskedProject, operation), hash(types), cursor_hash(types)}
+    {verdict_key(Hologram.PolicyTest.MaskedProject, operation), digest(types),
+     cursor_digest(types)}
   end
 
   # Defines KeyedParcel's vault with the given rules and no read rule.

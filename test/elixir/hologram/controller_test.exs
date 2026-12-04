@@ -755,8 +755,8 @@ defmodule Hologram.ControllerTest do
       %{
         state
         | pass: %{
-            cursor_hash_checked?: false,
-            cursor_hash_moved?: false,
+            cursor_digest_checked?: false,
+            cursor_digest_moved?: false,
             hold: nil,
             ref: pass_ref,
             registries_reloaded?: true
@@ -1099,10 +1099,10 @@ defmodule Hologram.ControllerTest do
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
-          sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "9007199254740993",
           sync_rebuild_seq: 3,
-          sync_rows: %{"posts" => []}
+          sync_rows: %{"posts" => []},
+          sync_tokens_digest: "0123456789abcdef0123456789abcdef"
         },
         page_digest: "abcdef1234567890",
         replica_id: "my_replica_id",
@@ -1146,10 +1146,10 @@ defmodule Hologram.ControllerTest do
                :syncCountTypes,
                :syncCounts,
                :syncLazyKeys,
-               :syncLogId,
                :syncPoint,
                :syncRebuildSeq,
-               :syncRows
+               :syncRows,
+               :syncTokensDigest
              ]
     end
 
@@ -1160,15 +1160,15 @@ defmodule Hologram.ControllerTest do
       assert boot_data.actorUserId == "i7"
     end
 
-    test "sends no log id as null", %{fields: fields} do
+    test "sends no digest of the sync tokens as null", %{fields: fields} do
       decoded =
         fields
-        |> put_in([:mount_data, :sync_log_id], nil)
+        |> put_in([:mount_data, :sync_tokens_digest], nil)
         |> build_boot_data()
         |> Jason.encode!()
         |> Jason.decode!()
 
-      assert Map.fetch!(decoded, "syncLogId") == nil
+      assert Map.fetch!(decoded, "syncTokensDigest") == nil
     end
 
     test "carries the requested page of an error page as a navigation's payload does", %{
@@ -1228,10 +1228,10 @@ defmodule Hologram.ControllerTest do
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
-      assert decoded["syncLogId"] == "0123456789abcdef0123456789abcdef"
       assert decoded["syncPoint"] == "9007199254740993"
       assert decoded["syncRebuildSeq"] == 3
       assert decoded["syncRows"] == %{"posts" => []}
+      assert decoded["syncTokensDigest"] == "0123456789abcdef0123456789abcdef"
     end
   end
 
@@ -1247,10 +1247,10 @@ defmodule Hologram.ControllerTest do
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
-          sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "9007199254740993",
           sync_rebuild_seq: 3,
-          sync_rows: %{"posts" => []}
+          sync_rows: %{"posts" => []},
+          sync_tokens_digest: "0123456789abcdef0123456789abcdef"
         },
         page_digest: "abcdef1234567890",
         requested_page: nil,
@@ -1301,7 +1301,7 @@ defmodule Hologram.ControllerTest do
     # before the render is patched in and never pays the escaping round trip the tree would cost.
     # The data layer reads the acting user and the rows as plain JSON, so they are nested as they
     # are rather than serialized as terms.
-    test "carries the acting user, the rows the render read, its point and log id as plain JSON",
+    test "carries the acting user, the rows the render read, its point and digest of the sync tokens as plain JSON",
          %{
            fields: fields
          } do
@@ -1318,10 +1318,10 @@ defmodule Hologram.ControllerTest do
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
-      assert decoded["syncLogId"] == "0123456789abcdef0123456789abcdef"
       assert decoded["syncPoint"] == "9007199254740993"
       assert decoded["syncRebuildSeq"] == 3
       assert decoded["syncRows"] == %{"posts" => []}
+      assert decoded["syncTokensDigest"] == "0123456789abcdef0123456789abcdef"
     end
 
     # The browser's rules read the acting user as the server's data layer does, so a user id no user
@@ -1359,15 +1359,15 @@ defmodule Hologram.ControllerTest do
       assert payload.actorUserId == nil
     end
 
-    test "sends no log id as null", %{fields: fields} do
+    test "sends no digest of the sync tokens as null", %{fields: fields} do
       decoded =
         fields
-        |> put_in([:mount_data, :sync_log_id], nil)
+        |> put_in([:mount_data, :sync_tokens_digest], nil)
         |> build_page_data_payload()
         |> Jason.encode!()
         |> Jason.decode!()
 
-      assert Map.fetch!(decoded, "syncLogId") == nil
+      assert Map.fetch!(decoded, "syncTokensDigest") == nil
     end
 
     test "carries what a mount reads beside the tree", %{fields: fields} do
@@ -1388,10 +1388,10 @@ defmodule Hologram.ControllerTest do
                :syncCountTypes,
                :syncCounts,
                :syncLazyKeys,
-               :syncLogId,
                :syncPoint,
                :syncRebuildSeq,
                :syncRows,
+               :syncTokensDigest,
                :tree,
                :type
              ]
@@ -5426,8 +5426,8 @@ defmodule Hologram.ControllerTest do
         %{
           state
           | pass: %{
-              cursor_hash_checked?: false,
-              cursor_hash_moved?: false,
+              cursor_digest_checked?: false,
+              cursor_digest_moved?: false,
               hold: nil,
               ref: pass_ref,
               registries_reloaded?: true

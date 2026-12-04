@@ -10,7 +10,7 @@ defmodule HologramSyncTests.Consistency.RunTest do
   alias HologramSyncTests.Consistency.Run
   alias HologramSyncTests.Entities.Tag
 
-  @hash String.duplicate("0", 32)
+  @digest String.duplicate("0", 32)
   @schedule [:await_synced, :cut, :await_writers, :connect]
 
   setup do
@@ -42,7 +42,8 @@ defmodule HologramSyncTests.Consistency.RunTest do
 
     refute Run.missed_resync?(%{events: told, schedule: @schedule})
 
-    # The server checks the place's log before the gap, so a start over for that answers it too.
+    # The server checks the place's digest of the sync tokens before the gap, so a start over for
+    # that answers it too.
     retention = %{resync | reason: "retention"}
 
     refute Run.missed_resync?(%{
@@ -62,6 +63,6 @@ defmodule HologramSyncTests.Consistency.RunTest do
 
     entry
     |> Oplog.place()
-    |> Cursor.encode(Oplog.log_id(), @hash, @hash, 0)
+    |> Cursor.encode(Oplog.sync_tokens_digest(), @digest, @digest, 0)
   end
 end

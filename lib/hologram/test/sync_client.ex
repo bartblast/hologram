@@ -71,10 +71,10 @@ defmodule Hologram.Test.SyncClient do
 
   What the browser does, done directly: GET `:cookie_path` for the session cookie, and the CSRF
   token when it is a Hologram page, POST the handshake, then GET the SSE stream carrying the sync
-  greeting. The greeting's `:model_hash` and `:protocol_version` default to this build's own - a
+  greeting. The greeting's `:model_digest` and `:protocol_version` default to this build's own - a
   test speaking as a stale client overrides them - and `:page` names the page the client claims to
   be on. `:cursor` is the place a returning client hands back, absent for a first visit, and
-  `:policy_hash` the rules a bundle was built with, absent for a client the server is to take as
+  `:policy_digest` the rules a bundle was built with, absent for a client the server is to take as
   current. `:synced_types` are the entity types the bundle names, as a list of modules or labels,
   absent for a bundle naming none, and `:lazy_types` those of them it syncs lazily, absent for a
   client the server is to take as current.
@@ -114,21 +114,22 @@ defmodule Hologram.Test.SyncClient do
   @doc """
   Returns the sync greeting the given options spell, as query parameters.
 
-  The `:model_hash` and `:protocol_version` default to this build's own, so a client built here
+  The `:model_digest` and `:protocol_version` default to this build's own, so a client built here
   claims what is true of it. A `:cursor` travels only when given, the same as the browser's
-  first visit, and so does a `:policy_hash` - a client naming no rules is served as one holding the
-  current ones - and `:synced_types` and `:lazy_types`, joined by commas as the browser joins them.
+  first visit, and so does a `:policy_digest` - a client naming no rules is served as one holding
+  the current ones - and `:synced_types` and `:lazy_types`, joined by commas as the browser joins
+  them.
   """
   @spec greeting_params(keyword) :: keyword
   def greeting_params(opts) do
     base = [
-      model_hash: Keyword.get(opts, :model_hash, Model.hash()),
+      model_digest: Keyword.get(opts, :model_digest, Model.digest()),
       page: Keyword.fetch!(opts, :page),
       protocol_version: Keyword.get(opts, :protocol_version, Frame.protocol_version())
     ]
 
     base
-    |> put_given(opts, :policy_hash)
+    |> put_given(opts, :policy_digest)
     |> put_given(opts, :cursor)
     |> put_types(:synced_types, Keyword.get(opts, :synced_types))
     |> put_types(:lazy_types, Keyword.get(opts, :lazy_types))

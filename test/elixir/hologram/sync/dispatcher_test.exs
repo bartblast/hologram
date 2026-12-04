@@ -74,7 +74,7 @@ defmodule Hologram.Sync.DispatcherTest do
   # Given a seq, the entry takes it, as a save that took its serial earlier commits it.
   defp seed(tx, entity_id, seq \\ nil) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "tx", "model_hash", "authority")
+    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "tx", "model_digest", "authority")
     VALUES (
       COALESCE($3::bigint, #{Oplog.next_seq_sql()}),
       'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded', 'framework'
@@ -117,7 +117,8 @@ defmodule Hologram.Sync.DispatcherTest do
   end
 
   # What a crash or a promoted standby does to the sync token renewed on write loss (see
-  # `Hologram.DB.Oplog.ensure_sync_token_renewed_on_write_loss/0`), which gives the log a new id.
+  # `Hologram.DB.Oplog.ensure_sync_token_renewed_on_write_loss/0`), which changes the digest of the
+  # sync tokens.
   defp crash_server do
     {:ok, _result} =
       Connection.query(
@@ -251,7 +252,8 @@ defmodule Hologram.Sync.DispatcherTest do
       first = seed(200, @entity_id)
       seed(201, @entity_id)
 
-      dispatcher = start_dispatcher!(read_edge: start_read_edge!({first, Oplog.log_id()}))
+      dispatcher =
+        start_dispatcher!(read_edge: start_read_edge!({first, Oplog.sync_tokens_digest()}))
 
       assert_receive {:dispatched, [%{tx: 201}], ^first}, 1_000
       refute_received :lost
@@ -264,23 +266,23 @@ defmodule Hologram.Sync.DispatcherTest do
     test "hands over the effects above where it resumed from before its first limit" do
       first = seed(200, @entity_id)
       seed(201, @entity_id)
-      read_edge = start_read_edge!({first, Oplog.log_id()})
+      read_edge = start_read_edge!({first, Oplog.sync_tokens_digest()})
 
       dispatcher =
         start_dispatcher!(advance: sandbox_advance(running: ["a"]), read_edge: read_edge)
 
       assert_receive {:dispatched, [%{tx: 201}], ^first}, 1_000
       assert :sys.get_state(dispatcher).cursor == first
-      assert ReadEdge.get(read_edge) == {first, Oplog.log_id()}
+      assert ReadEdge.get(read_edge) == {first, Oplog.sync_tokens_digest()}
 
       settle(dispatcher)
     end
 
     # A dispatcher crashing as the database fails over resumes on a server that can have lost the
     # commits it read, which nothing watched for while it was down.
-    test "stops the sessions when the place it resumed from is in a log of another id" do
+    test "stops the sessions when the place it resumed from is under another digest of the sync tokens" do
       place = seed(200, @entity_id)
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!({place, "0123456789abcdef0123456789abcdef"})
 
       dispatcher = start_dispatcher!(read_edge: read_edge)
@@ -288,7 +290,7 @@ defmodule Hologram.Sync.DispatcherTest do
       assert_receive :lost, 1_000
       assert :sys.get_state(dispatcher).cursor == place
       refute_received {:dispatched, _effects, _place}
-      assert ReadEdge.get(read_edge) == {place, log_id}
+      assert ReadEdge.get(read_edge) == {place, sync_tokens_digest}
 
       settle(dispatcher)
     end
@@ -313,7 +315,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       :sys.get_state(dispatcher)
 
-      assert ReadEdge.get(read_edge) == {place, Oplog.log_id()}
+      assert ReadEdge.get(read_edge) == {place, Oplog.sync_tokens_digest()}
 
       settle(dispatcher)
     end
@@ -327,7 +329,7 @@ defmodule Hologram.Sync.DispatcherTest do
     defp publishing do
       test_pid = self()
 
-      fn seq, log_id -> send(test_pid, {:published, seq, log_id}) end
+      fn seq, sync_tokens_digest -> send(test_pid, {:published, seq, sync_tokens_digest}) end
     end
 
     test "publishes nothing final at start with nowhere to resume from, then the first limit" do
@@ -335,50 +337,50 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(publish: publishing())
 
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
-      assert_receive {:published, first, first_log_id}, 1_000
-      assert {first, first_log_id} == {0, nil}
+      assert_receive {:published, first, first_sync_tokens_digest}, 1_000
+      assert {first, first_sync_tokens_digest} == {0, nil}
 
-      assert_receive {:published, second, second_log_id}, 1_000
-      assert {second, second_log_id} == {seq, log_id}
+      assert_receive {:published, second, second_sync_tokens_digest}, 1_000
+      assert {second, second_sync_tokens_digest} == {seq, sync_tokens_digest}
 
       settle(dispatcher)
     end
 
-    test "publishes the log id with the limit of a log holding no entry" do
-      log_id = Oplog.log_id()
+    test "publishes the digest of the sync tokens with the limit of a log holding no entry" do
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       dispatcher = start_dispatcher!(publish: publishing())
 
-      assert_receive {:published, first, first_log_id}, 1_000
-      assert {first, first_log_id} == {0, nil}
+      assert_receive {:published, first, first_sync_tokens_digest}, 1_000
+      assert {first, first_sync_tokens_digest} == {0, nil}
 
-      assert_receive {:published, second, second_log_id}, 1_000
-      assert {second, second_log_id} == {0, log_id}
+      assert_receive {:published, second, second_sync_tokens_digest}, 1_000
+      assert {second, second_sync_tokens_digest} == {0, sync_tokens_digest}
 
       # The same pair isn't published again.
       wake(dispatcher)
       :sys.get_state(dispatcher)
-      refute_received {:published, _seq, _log_id}
+      refute_received {:published, _seq, _sync_tokens_digest}
 
       settle(dispatcher)
     end
 
     test "publishes the place it resumed from at start" do
       {seq, _tx, _at} = first = seed(200, @entity_id)
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       dispatcher =
         start_dispatcher!(
           advance: sandbox_advance(running: ["a"]),
           publish: publishing(),
-          read_edge: start_read_edge!({first, log_id})
+          read_edge: start_read_edge!({first, sync_tokens_digest})
         )
 
-      assert_receive {:published, ^seq, ^log_id}, 1_000
+      assert_receive {:published, ^seq, ^sync_tokens_digest}, 1_000
       :sys.get_state(dispatcher)
-      refute_received {:published, 0, _log_id}
+      refute_received {:published, 0, _sync_tokens_digest}
 
       settle(dispatcher)
     end
@@ -388,52 +390,53 @@ defmodule Hologram.Sync.DispatcherTest do
     test "publishes the limit published before it at start when it is above the place resumed" do
       {seq, _tx, _at} = first = seed(200, @entity_id)
       published_seq = seq + 9
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       dispatcher =
         start_dispatcher!(
           advance: sandbox_advance(running: ["a"]),
           publish: publishing(),
           published: fn -> published_seq end,
-          read_edge: start_read_edge!({first, log_id})
+          read_edge: start_read_edge!({first, sync_tokens_digest})
         )
 
-      assert_receive {:published, ^published_seq, ^log_id}, 1_000
+      assert_receive {:published, ^published_seq, ^sync_tokens_digest}, 1_000
       :sys.get_state(dispatcher)
-      refute_received {:published, ^seq, _log_id}
+      refute_received {:published, ^seq, _sync_tokens_digest}
 
       settle(dispatcher)
     end
 
     # The place is resumed from a log since replaced, which the first round finds.
-    test "publishes the id remembered with the place it resumed from, not the log's own" do
+    test "publishes the digest remembered with the place it resumed from, not the current one" do
       {seq, _tx, _at} = first = seed(200, @entity_id)
-      log_id = Oplog.log_id()
-      old_log_id = "0123456789abcdef0123456789abcdef"
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+      old_sync_tokens_digest = "0123456789abcdef0123456789abcdef"
 
       dispatcher =
         start_dispatcher!(
           publish: publishing(),
-          read_edge: start_read_edge!({first, old_log_id})
+          read_edge: start_read_edge!({first, old_sync_tokens_digest})
         )
 
-      assert_receive {:published, first, first_log_id}, 1_000
-      assert {first, first_log_id} == {seq, old_log_id}
+      assert_receive {:published, first, first_sync_tokens_digest}, 1_000
+      assert {first, first_sync_tokens_digest} == {seq, old_sync_tokens_digest}
 
-      assert_receive {:published, second, second_log_id}, 1_000
-      assert {second, second_log_id} == {0, nil}
+      assert_receive {:published, second, second_sync_tokens_digest}, 1_000
+      assert {second, second_sync_tokens_digest} == {0, nil}
 
-      assert_receive {:published, third, third_log_id}, 1_000
-      assert {third, third_log_id} == {seq, log_id}
+      assert_receive {:published, third, third_sync_tokens_digest}, 1_000
+      assert {third, third_sync_tokens_digest} == {seq, sync_tokens_digest}
 
       settle(dispatcher)
     end
 
-    # A cursor given names no log, so its id is only known once the first round has run.
-    test "keeps the limit published before when the log id of its place becomes known" do
+    # A cursor given names no digest of the sync tokens, so it's only known once the first round has
+    # run.
+    test "keeps the limit published before when the digest of its place becomes known" do
       {seq, _tx, _at} = place = seed(200, @entity_id)
       published_seq = seq + 9
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       dispatcher =
         start_dispatcher!(
@@ -442,18 +445,18 @@ defmodule Hologram.Sync.DispatcherTest do
           published: fn -> published_seq end
         )
 
-      assert_receive {:published, first, first_log_id}, 1_000
-      assert {first, first_log_id} == {published_seq, nil}
+      assert_receive {:published, first, first_sync_tokens_digest}, 1_000
+      assert {first, first_sync_tokens_digest} == {published_seq, nil}
 
-      assert_receive {:published, second, second_log_id}, 1_000
-      assert {second, second_log_id} == {published_seq, log_id}
+      assert_receive {:published, second, second_sync_tokens_digest}, 1_000
+      assert {second, second_sync_tokens_digest} == {published_seq, sync_tokens_digest}
 
       settle(dispatcher)
     end
 
     test "publishes the place each round moves to" do
       place = seed(200, @entity_id)
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       dispatcher = start_dispatcher!(cursor: place, publish: publishing())
       :sys.get_state(dispatcher)
@@ -461,7 +464,7 @@ defmodule Hologram.Sync.DispatcherTest do
       {seq, _tx, _at} = seed(201, @entity_id)
       wake(dispatcher)
 
-      assert_receive {:published, ^seq, ^log_id}, 1_000
+      assert_receive {:published, ^seq, ^sync_tokens_digest}, 1_000
 
       settle(dispatcher)
     end
@@ -487,7 +490,7 @@ defmodule Hologram.Sync.DispatcherTest do
       wake(dispatcher)
 
       assert_receive {:handling, ^seq}, 1_000
-      assert_received {:published, ^seq, _log_id}
+      assert_received {:published, ^seq, _sync_tokens_digest}
 
       send(dispatcher, :go)
       settle(dispatcher)
@@ -500,9 +503,9 @@ defmodule Hologram.Sync.DispatcherTest do
       test_pid = self()
       published = publishing()
 
-      publish = fn value, log_id ->
-        Process.put(:last_published, {value, log_id})
-        published.(value, log_id)
+      publish = fn value, sync_tokens_digest ->
+        Process.put(:last_published, {value, sync_tokens_digest})
+        published.(value, sync_tokens_digest)
       end
 
       on_loss = fn -> send(test_pid, {:lost, Process.get(:last_published)}) end
@@ -517,10 +520,10 @@ defmodule Hologram.Sync.DispatcherTest do
       assert_receive {:lost, published_at_loss}, 1_000
       assert published_at_loss == {0, nil}
 
-      new_log_id = Oplog.log_id()
+      new_sync_tokens_digest = Oplog.sync_tokens_digest()
 
       # The limit worked out after the loss is below the place resumed, and still goes out.
-      assert_receive {:published, ^seq, ^new_log_id}, 1_000
+      assert_receive {:published, ^seq, ^new_sync_tokens_digest}, 1_000
 
       settle(dispatcher)
     end
@@ -588,7 +591,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       refute_receive {:dispatched, _effects, _place}, 100
       assert :sys.get_state(dispatcher).cursor == first
-      assert ReadEdge.get(read_edge) == {first, Oplog.log_id()}
+      assert ReadEdge.get(read_edge) == {first, Oplog.sync_tokens_digest()}
 
       settle(dispatcher)
     end
@@ -791,14 +794,17 @@ defmodule Hologram.Sync.DispatcherTest do
     test "stops the sessions and begins again at a final limit below its place" do
       place = seed(200, @entity_id)
       {seq, tx, inserted_at} = place
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       dispatcher = start_dispatcher!(cursor: {seq + 5, tx, inserted_at})
 
       assert_receive :lost, 1_000
-      assert %{cursor: ^place, log_id: new_log_id} = :sys.get_state(dispatcher)
-      assert new_log_id == Oplog.log_id()
-      refute new_log_id == log_id
+
+      assert %{cursor: ^place, sync_tokens_digest: new_sync_tokens_digest} =
+               :sys.get_state(dispatcher)
+
+      assert new_sync_tokens_digest == Oplog.sync_tokens_digest()
+      refute new_sync_tokens_digest == sync_tokens_digest
 
       settle(dispatcher)
     end
@@ -821,7 +827,7 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher = start_dispatcher!(advance: losing_on_second)
       :sys.get_state(dispatcher)
       refute_received :lost
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
 
       place = seed(201, @entity_id)
       wake(dispatcher)
@@ -829,7 +835,7 @@ defmodule Hologram.Sync.DispatcherTest do
       assert_receive :lost, 1_000
       assert :sys.get_state(dispatcher).cursor == place
       refute_received {:dispatched, _effects, _place}
-      refute Oplog.log_id() == log_id
+      refute Oplog.sync_tokens_digest() == sync_tokens_digest
 
       settle(dispatcher)
     end
@@ -848,7 +854,7 @@ defmodule Hologram.Sync.DispatcherTest do
       assert_receive :lost, 1_000
       assert :sys.get_state(dispatcher).cursor == place
       refute_received {:dispatched, _effects, _place}
-      assert ReadEdge.get(read_edge) == {place, Oplog.log_id()}
+      assert ReadEdge.get(read_edge) == {place, Oplog.sync_tokens_digest()}
 
       settle(dispatcher)
     end
@@ -859,12 +865,12 @@ defmodule Hologram.Sync.DispatcherTest do
       {:ok, rounds} = Agent.start_link(fn -> 0 end)
       advance = sandbox_advance()
 
-      # A clean restart keeps the log id and moves the start time.
+      # A clean restart keeps the digest of the sync tokens and moves the start time.
       restarted_on_second = fn state ->
         advanced = advance.(state)
 
         case Agent.get_and_update(rounds, &{&1 + 1, &1 + 1}) do
-          2 -> %{advanced | run: Oplog.run_log_id(advanced.run) <> "/0"}
+          2 -> %{advanced | run: Oplog.run_sync_tokens_digest(advanced.run) <> "/0"}
           _round -> advanced
         end
       end
@@ -881,25 +887,27 @@ defmodule Hologram.Sync.DispatcherTest do
       settle(dispatcher)
     end
 
-    test "clears the read edge and moves the log id before it stops the sessions" do
+    test "clears the read edge and changes the digest of the sync tokens before it stops the sessions" do
       place = seed(200, @entity_id)
       {seq, tx, inserted_at} = place
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       test_pid = self()
 
       dispatcher =
         start_dispatcher!(
           cursor: {seq + 5, tx, inserted_at},
-          on_loss: fn -> send(test_pid, {:lost, ReadEdge.get(read_edge), Oplog.log_id()}) end,
+          on_loss: fn ->
+            send(test_pid, {:lost, ReadEdge.get(read_edge), Oplog.sync_tokens_digest()})
+          end,
           read_edge: read_edge
         )
 
-      assert_receive {:lost, nil, new_log_id}, 1_000
-      refute new_log_id == log_id
+      assert_receive {:lost, nil, new_sync_tokens_digest}, 1_000
+      refute new_sync_tokens_digest == sync_tokens_digest
 
       :sys.get_state(dispatcher)
-      assert ReadEdge.get(read_edge) == {place, new_log_id}
+      assert ReadEdge.get(read_edge) == {place, new_sync_tokens_digest}
 
       settle(dispatcher)
     end
@@ -907,14 +915,14 @@ defmodule Hologram.Sync.DispatcherTest do
     # One that died between clearing the edge and stopping the sessions left the rest owed.
     test "finishes a recovery the dispatcher before it died in the middle of" do
       seed(200, @entity_id)
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
-      :ok = ReadEdge.lose(read_edge, log_id)
+      :ok = ReadEdge.lose(read_edge, sync_tokens_digest)
 
       dispatcher = start_dispatcher!(read_edge: read_edge)
 
       assert_receive :lost, 1_000
-      refute Oplog.log_id() == log_id
+      refute Oplog.sync_tokens_digest() == sync_tokens_digest
 
       :sys.get_state(dispatcher)
       assert ReadEdge.recovery(read_edge) == nil
@@ -922,16 +930,16 @@ defmodule Hologram.Sync.DispatcherTest do
       settle(dispatcher)
     end
 
-    test "stops the sessions of a recovery left owed whose log id had moved already" do
+    test "stops the sessions of a recovery left owed whose digest had changed already" do
       seed(200, @entity_id)
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       :ok = ReadEdge.lose(read_edge, nil)
 
       dispatcher = start_dispatcher!(read_edge: read_edge)
 
       assert_receive :lost, 1_000
-      assert Oplog.log_id() == log_id
+      assert Oplog.sync_tokens_digest() == sync_tokens_digest
 
       :sys.get_state(dispatcher)
       assert ReadEdge.recovery(read_edge) == nil
@@ -958,19 +966,21 @@ defmodule Hologram.Sync.DispatcherTest do
       settle(dispatcher)
     end
 
-    test "sends nothing in a round that found a loss and couldn't give the log a new id" do
+    test "sends nothing in a round that found a loss and couldn't change the digest of the sync tokens" do
       place = seed(200, @entity_id)
       {seq, tx, inserted_at} = place
       Enum.each(1..5, fn _index -> take_serial() end)
       seed(201, @entity_id)
 
-      failing = fn _old_log_id -> raise DBConnection.ConnectionError, "the connection dropped" end
+      failing = fn _old_sync_tokens_digest ->
+        raise DBConnection.ConnectionError, "the connection dropped"
+      end
 
       dispatcher =
         start_dispatcher!(
           advance: sandbox_advance(high: seq),
           cursor: {seq + 5, tx, inserted_at},
-          rotate_log_id: failing
+          rotate_sync_tokens_digest: failing
         )
 
       assert is_binary(:sys.get_state(dispatcher).pending_rotation)
@@ -979,17 +989,17 @@ defmodule Hologram.Sync.DispatcherTest do
       settle(dispatcher)
     end
 
-    test "stops the sessions once the log takes a new id, though the first try failed" do
+    test "stops the sessions once the digest of the sync tokens changes, though the first try failed" do
       place = seed(200, @entity_id)
       {seq, tx, inserted_at} = place
-      log_id = Oplog.log_id()
+      sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       {:ok, tries} = Agent.start_link(fn -> 0 end)
 
-      failing_once = fn old_log_id ->
+      failing_once = fn old_sync_tokens_digest ->
         case Agent.get_and_update(tries, &{&1, &1 + 1}) do
           0 -> raise DBConnection.ConnectionError, "the connection dropped"
-          _try -> Oplog.rotate_log_id(old_log_id)
+          _try -> Oplog.rotate_sync_tokens_digest(old_sync_tokens_digest)
         end
       end
 
@@ -997,7 +1007,7 @@ defmodule Hologram.Sync.DispatcherTest do
         start_dispatcher!(
           cursor: {seq + 5, tx, inserted_at},
           read_edge: read_edge,
-          rotate_log_id: failing_once
+          rotate_sync_tokens_digest: failing_once
         )
 
       :sys.get_state(dispatcher)
@@ -1009,10 +1019,10 @@ defmodule Hologram.Sync.DispatcherTest do
       wake(dispatcher)
 
       assert_receive :lost, 1_000
-      refute Oplog.log_id() == log_id
+      refute Oplog.sync_tokens_digest() == sync_tokens_digest
 
       :sys.get_state(dispatcher)
-      assert ReadEdge.get(read_edge) == {last, Oplog.log_id()}
+      assert ReadEdge.get(read_edge) == {last, Oplog.sync_tokens_digest()}
 
       settle(dispatcher)
     end
@@ -1048,7 +1058,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       # Past the effects just handed over rather than back at their place, which is the difference
       # between a replacement carrying on and one repeating what the client already has.
-      assert ReadEdge.get(read_edge) == {last, Oplog.log_id()}
+      assert ReadEdge.get(read_edge) == {last, Oplog.sync_tokens_digest()}
 
       settle(dispatcher)
     end

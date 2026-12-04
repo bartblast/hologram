@@ -101,18 +101,18 @@ defmodule Hologram.Sync.Catchup do
   can move in between.
   """
   @spec check(term, String.t(), String.t(), non_neg_integer) :: :ok | {:full_resync, atom}
-  def check(cursor, policy_hash, types_hash, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash,
-          cursor_rebuild_seq} <- decode_place(cursor),
+  def check(cursor, policy_digest, types_digest, rebuild_seq) do
+    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+          cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
-         :ok <- check_rules(cursor_policy_hash, policy_hash),
-         :ok <- check_types(cursor_types_hash, types_hash),
-         :ok <- check_retention(place, log_id) do
+         :ok <- check_rules(cursor_policy_digest, policy_digest),
+         :ok <- check_types(cursor_types_digest, types_digest),
+         :ok <- check_retention(place, sync_tokens_digest) do
       limit = gap_limit()
 
-      case Oplog.count_after(seq, limit + 1, Model.hash()) do
+      case Oplog.count_after(seq, limit + 1, Model.digest()) do
         {count, _other_model?} when count > limit -> {:full_resync, :gap_too_large}
-        {_count, true} -> {:full_resync, :model_hash}
+        {_count, true} -> {:full_resync, :model_digest}
         {_count, false} -> :ok
       end
     end
@@ -121,9 +121,10 @@ defmodule Hologram.Sync.Catchup do
   @doc """
   Returns the effects written since the given cursor, in seq order and without their payloads (see
   `Hologram.DB.Oplog.read_after/2`) - or why everything must be sent again: a cursor judged under
-  rules other than the given policy hash's (see `Hologram.Policy.cursor_hash/0`), one filled with
-  entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/4`), and one
-  naming a rebuild before the given one (see `Hologram.Sync.Rebuild.seq/0`), among the reasons.
+  rules other than the given policy digest's (see `Hologram.Policy.cursor_digest/0`), one filled
+  with entity types other than the given types digest's (see `Hologram.Sync.Cursor.types_digest/4`),
+  and one naming a rebuild before the given one (see `Hologram.Sync.Rebuild.seq/0`), among the
+  reasons.
 
   What comes back names WHICH rows moved, never what they now hold - the values come from reading
   those rows as they stand. That is what makes the log safe to read as history: its order is not
@@ -142,13 +143,13 @@ defmodule Hologram.Sync.Catchup do
           String.t(),
           non_neg_integer
         ) :: {:ok, list(map)} | {:full_resync, atom}
-  def gap(cursor, _actor_user_id, policy_hash, types_hash, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash,
-          cursor_rebuild_seq} <- decode_place(cursor),
+  def gap(cursor, _actor_user_id, policy_digest, types_digest, rebuild_seq) do
+    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+          cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
-         :ok <- check_rules(cursor_policy_hash, policy_hash),
-         :ok <- check_types(cursor_types_hash, types_hash),
-         :ok <- check_retention(place, log_id) do
+         :ok <- check_rules(cursor_policy_digest, policy_digest),
+         :ok <- check_types(cursor_types_digest, types_digest),
+         :ok <- check_retention(place, sync_tokens_digest) do
       seq
       |> Oplog.read_after(gap_limit() + 1)
       |> check_size()
@@ -168,12 +169,12 @@ defmodule Hologram.Sync.Catchup do
   # A gap spanning a deploy is refused whole rather than in part: the client's bundle reads rows of
   # one model, and half a replay would hand it rows of two.
   defp check_model(effects) do
-    model_hash = Model.hash()
+    model_digest = Model.digest()
 
-    if Enum.all?(effects, &(&1.model_hash == model_hash)) do
+    if Enum.all?(effects, &(&1.model_digest == model_digest)) do
       {:ok, effects}
     else
-      {:full_resync, :model_hash}
+      {:full_resync, :model_digest}
     end
   end
 
@@ -191,25 +192,26 @@ defmodule Hologram.Sync.Catchup do
   # protects nothing, and it would empty every returning client's pages on every deploy that
   # touches a rule. It is the same window a grant revoked under a connected client has, until the
   # round that takes its rows away.
-  defp check_rules(policy_hash, policy_hash), do: :ok
+  defp check_rules(policy_digest, policy_digest), do: :ok
 
-  defp check_rules(_cursor_policy_hash, _policy_hash), do: {:full_resync, :policy_hash}
+  defp check_rules(_cursor_policy_digest, _policy_digest), do: {:full_resync, :policy_digest}
 
   # A client filled before a deploy changed which types sync sends holds none of a type added since,
   # and nothing in the log says so - the rows were always there, the client was just never sent
   # them. Only filling it again does. The same goes for one filled under another model, whose rows a
-  # migration can have changed at rest (see `Hologram.Sync.Cursor.types_hash/4`).
-  defp check_types(types_hash, types_hash), do: :ok
+  # migration can have changed at rest (see `Hologram.Sync.Cursor.types_digest/4`).
+  defp check_types(types_digest, types_digest), do: :ok
 
-  defp check_types(_cursor_types_hash, _types_hash), do: {:full_resync, :synced_types}
+  defp check_types(_cursor_types_digest, _types_digest), do: {:full_resync, :synced_types}
 
-  # The cursor came from a frame, so the entry it names was written, in the log it names. A log of
-  # another id is one a dropped database was claimed again with, whose serials start over. And an
-  # entry no longer there, or another one at its seq, is a place the log no longer speaks for: the
-  # entry was pruned, or the server lost its commit, and the serials above it went to other saves.
-  # The place before the first entry names none (see `Hologram.DB.Oplog.place/1`).
-  defp check_retention(place, log_id) do
-    if log_id == Oplog.log_id() and Oplog.holds_place?(place) do
+  # The cursor came from a frame, so the entry it names was written, under the digest of the sync
+  # tokens it names. Another digest than the database's is one from before a loss, or from a dropped
+  # database that was claimed again, whose serials start over. And an entry no longer there, or
+  # another one at its seq, is a place the log no longer speaks for: the entry was pruned, or the
+  # server lost its commit, and the serials above it went to other saves. The place before the first
+  # entry names none (see `Hologram.DB.Oplog.place/1`).
+  defp check_retention(place, sync_tokens_digest) do
+    if sync_tokens_digest == Oplog.sync_tokens_digest() and Oplog.holds_place?(place) do
       :ok
     else
       {:full_resync, :retention}

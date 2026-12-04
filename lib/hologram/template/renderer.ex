@@ -501,10 +501,10 @@ defmodule Hologram.Template.Renderer do
           sync_count_types: %{},
           sync_counts: %{},
           sync_lazy_keys: %{},
-          sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "1234",
           sync_rebuild_seq: 0,
-          sync_rows: %{}
+          sync_rows: %{},
+          sync_tokens_digest: "0123456789abcdef0123456789abcdef"
         },
         server_struct: %Server{session: %{user_id: 123}},
         tree: [{:element, "div", [{"$key", [text: "k2xq91:0"]}], [{:text, "full page content including layout"}]}]
@@ -525,10 +525,10 @@ defmodule Hologram.Template.Renderer do
               sync_count_types: %{String.t() => [String.t()]},
               sync_counts: %{String.t() => integer},
               sync_lazy_keys: %{String.t() => [any] | nil},
-              sync_log_id: String.t() | nil,
               sync_point: String.t(),
               sync_rebuild_seq: non_neg_integer,
-              sync_rows: map
+              sync_rows: map,
+              sync_tokens_digest: String.t() | nil
             },
             server_struct: Server.t(),
             tree: tree
@@ -633,14 +633,14 @@ defmodule Hologram.Template.Renderer do
   end
 
   # The session user's row (see session_user_rows/1) for telling a tab that its session changed
-  # user, with the id of the log its numbers belong to. Both are read under one pin, so the id
-  # belongs to the limit the row was read under. With no row there's no id either. Both are nil when
-  # the row can't be read: a raise would keep the tab from hearing of the change. The tab then holds
-  # the row once its stream fills it or its next page carries it.
+  # user, with the digest of the sync tokens its numbers were taken under. Both are read under one
+  # pin, so the digest belongs to the limit the row was read under. With no row there's no digest
+  # either. Both are nil when the row can't be read: a raise would keep the tab from hearing of the
+  # change. The tab then holds the row once its stream fills it or its next page carries it.
   #
   # Nor is it read for a tab of another model, which the given function answers: the row is spelled
   # the way the current model names it, and that tab reads the old names, which only its sync
-  # translates to. Asked in here, since the current model's hash raises while a live reload holds
+  # translates to. Asked in here, since the current model's digest raises while a live reload holds
   # the data model.
   @doc false
   @spec try_session_user_rows(Server.identity_id() | nil, (-> boolean)) ::
@@ -650,7 +650,7 @@ defmodule Hologram.Template.Renderer do
       FinalSeq.with_pinned(fn ->
         user_rows = session_user_rows(user_id)
 
-        {user_rows, user_rows && FinalSeq.log_id()}
+        {user_rows, user_rows && FinalSeq.sync_tokens_digest()}
       end)
     else
       {nil, nil}
@@ -2455,11 +2455,11 @@ defmodule Hologram.Template.Renderer do
     # point is the final limit the render read under: every save at or below it had ended, so the
     # rows lack only changes above it, which tells the browser whether its stored place is past
     # them. It goes as a string, since a JavaScript number can't hold every bigint - the limit a
-    # test sandbox reads (see FinalSeq.all_final/0) is 2^63 - 1. The log id names the log the point
-    # was worked out in, the only one it says anything about, and is nil when the point comes from
-    # no log (see FinalSeq.log_id/0). The rebuild seq is the one the node had when the render
-    # started, so the browser can tell a page rendered before the last rebuild it did (see
-    # Hologram.Sync.Rebuild).
+    # test sandbox reads (see FinalSeq.all_final/0) is 2^63 - 1. The digest of the sync tokens is
+    # the one the point was worked out under, the only one it says anything about, and is nil when
+    # the point was worked out under none (see FinalSeq.sync_tokens_digest/0). The rebuild seq is
+    # the one the node had when the render started, so the browser can tell a page rendered before
+    # the last rebuild it did (see Hologram.Sync.Rebuild).
     mount_data = %{
       actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
@@ -2468,10 +2468,10 @@ defmodule Hologram.Template.Renderer do
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
       sync_lazy_keys: Carry.take_lazy_keys(),
-      sync_log_id: FinalSeq.log_id(),
       sync_point: Integer.to_string(FinalSeq.current()),
       sync_rebuild_seq: rebuild_seq,
-      sync_rows: Carry.take(final_server_struct.user_id)
+      sync_rows: Carry.take(final_server_struct.user_id),
+      sync_tokens_digest: FinalSeq.sync_tokens_digest()
     }
 
     %{

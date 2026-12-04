@@ -19,7 +19,7 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  @protocol_version 4
+  @protocol_version 5
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
@@ -72,21 +72,21 @@ defmodule Hologram.Sync.Frame do
   end
 
   @doc """
-  Returns the hash a client is told to drop a row by (see `unsync_hashed/3`): the first 64 bits of
+  Returns the digest a client is told to drop a row by (see `unsync_hashed/3`): the first 64 bits of
   the SHA-256 of the given salt followed by the row's id, as 16 lowercase hex digits. The browser
-  works the same hash out over the ids it holds (`assets/js/drop_hash.mjs`).
+  works the same digest out over the ids it holds (`assets/js/drop_digest.mjs`).
 
   It has to keep the id from being read back, which holds for an id with random bits in it - not
   for one worked out from what it names, like a grant's, which is never dropped by hash, only kept
   by it (see `keep_hashed/3`). An id `Hologram.Entity.generate_id/0` makes holds the bits of a UUIDv7: a
   creation time to the millisecond and 74 random bits. Finding ids that hash to a given one means trying the random
   bits one guess at a time - there is no shortcut back through SHA-256 - and even a search that
-  could finish would leave a thousand ids per hash for every millisecond the row may have been
+  could finish would leave a thousand ids per digest for every millisecond the row may have been
   created in, 74 bits against 64, with nothing to tell the dropped one apart. Telling one apart
   takes knowing it already.
   """
-  @spec drop_hash(String.t(), String.t()) :: String.t()
-  def drop_hash(salt, id) do
+  @spec drop_digest(String.t(), String.t()) :: String.t()
+  def drop_digest(salt, id) do
     <<prefix::binary-size(8), _rest::binary>> = :crypto.hash(:sha256, salt <> id)
 
     Base.encode16(prefix, case: :lower)
@@ -94,7 +94,7 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Returns a fresh salt for hashing the ids of the rows a client is told to drop: 16 random bytes,
-  url-safe base64 without padding. One per catch-up, so the same row is told under another hash
+  url-safe base64 without padding. One per catch-up, so the same row is told under another digest
   each time, and two clients' drops can't be laid side by side.
   """
   @spec drop_salt() :: String.t()
@@ -112,11 +112,11 @@ defmodule Hologram.Sync.Frame do
   (see `Hologram.Sync.Cursor`): the rest is the server's business, so its shape can change without
   the protocol changing.
 
-  The model hash is stamped once for the frame rather than once per delta, and it is the hash of
-  the model the server runs. Every value in the frame was read from the rows as they stand, so a
+  The model digest is stamped once for the frame rather than once per delta, and it is the digest
+  of the model the server runs. Every value in the frame was read from the rows as they stand, so a
   frame's deltas are always of one model - the server's, or, for a client built against an older
   one, that client's, translated through its lens (see `Hologram.Sync.Lens`). Such a client tells
-  from the hash that the server runs another model than its own, and loads its next page afresh
+  from the digest that the server runs another model than its own, and loads its next page afresh
   rather than running the new build's page code over its own runtime and store.
 
   The deltas travel grouped op -> type, with the payload alone as the delta: a whole row for a
@@ -133,12 +133,14 @@ defmodule Hologram.Sync.Frame do
   every row it may read numbered at or below it, so a number there tells it nothing it holds is
   missing below it, and a number above it may still be passed by a save that hasn't ended. Nil says
   nothing, as on every frame of a batch but its last, which a client cut off among them replays.
-  Each node works out its own, so a client keeps the highest it was told under one log id.
+  Each node works out its own, so a client keeps the highest it was told under one digest of the
+  sync tokens.
 
-  The log id (see `Hologram.DB.Oplog.log_id/0`) names the log the final sequence number and the
-  rows' numbers belong to, on every frame, whether or not it says how far they are final or names a
-  place. The numbers of another log may have been given out again in this one, so the number a
-  client was told under one log says nothing about the rows of another.
+  The digest of the sync tokens (see `Hologram.DB.Oplog.sync_tokens_digest/0`) is the one the final
+  sequence number and the rows' numbers were taken under, on every frame, whether or not it says how
+  far they are final or names a place. The numbers taken under another digest may have been given
+  out again under this one, so the number a client was told under one digest says nothing about the
+  rows sent under another.
 
   The applied sequence number says how far the receiving replica's own writes are reflected in
   what this frame carries: every batch it sent up to that number has been applied to the rows the
@@ -161,15 +163,15 @@ defmodule Hologram.Sync.Frame do
           non_neg_integer | nil,
           String.t() | nil
         ) :: String.t()
-  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq, log_id) do
+  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq, sync_tokens_digest) do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
-      log_id: log_id,
-      model_hash: Model.hash(),
-      protocol_version: @protocol_version
+      model_digest: Model.digest(),
+      protocol_version: @protocol_version,
+      sync_tokens_digest: sync_tokens_digest
     }
 
     "event: sync_deltas\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
@@ -205,7 +207,7 @@ defmodule Hologram.Sync.Frame do
   deltas frame's does. Past what a JavaScript number holds exactly it travels as its decimal
   text, as the rows' numbers do (see `Hologram.DB.Codec.encode_wire/2`). A fill has one for all of it, read before its first type, so a marker for
   some types says it of those, and the rows a fill sends carry none until their type's marker.
-  The log id names the log it belongs to, as a deltas frame's does.
+  The digest of the sync tokens is the one the number was taken under, as a deltas frame's is.
 
   Whether the marker names a place is about the CLIENT, not the scope. A first arrival holds a
   whole pot only once `:all` has been announced, so its types markers name none - the scope is
@@ -218,16 +220,16 @@ defmodule Hologram.Sync.Frame do
           non_neg_integer | nil,
           String.t() | nil
         ) :: String.t()
-  def encode_synced_envelope(id, scope, cursor, final_seq, log_id) do
+  def encode_synced_envelope(id, scope, cursor, final_seq, sync_tokens_digest) do
     payload =
       scope
       |> scope_payload()
       |> Map.merge(%{
         cursor: cursor,
         final_seq: Codec.encode_wire(final_seq, :integer),
-        log_id: log_id,
-        model_hash: Model.hash(),
-        protocol_version: @protocol_version
+        model_digest: Model.digest(),
+        protocol_version: @protocol_version,
+        sync_tokens_digest: sync_tokens_digest
       })
 
     "event: synced\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
@@ -316,8 +318,9 @@ defmodule Hologram.Sync.Frame do
   `Hologram.Runtime.Session.identity_tag/1`), with the user's row spelled the way a page carries its
   rows (see `Hologram.Template.Renderer.session_user_rows/1`), or nil when there's none to carry.
 
-  The log id names the log the row's numbers belong to, as a page names the one of its rows (see
-  `Hologram.Sync.FinalSeq.log_id/0`), or is nil when there's no row or its numbers come from no log.
+  The digest of the sync tokens is the one the row's numbers were taken under, as a page names the
+  one of its rows (see `Hologram.Sync.FinalSeq.sync_tokens_digest/0`), or is nil when there's no row
+  or its numbers were taken under no digest.
 
   Sent on every stream of a session whose identity changed, whether or not it syncs, so that every
   tab hears it from its own stream, whichever tab leads its group. It carries no replica pair: each
@@ -330,13 +333,13 @@ defmodule Hologram.Sync.Frame do
           map | nil,
           String.t() | nil
         ) :: String.t()
-  def encode_identity_envelope(id, user_id, identity_tag, user_rows, log_id) do
+  def encode_identity_envelope(id, user_id, identity_tag, user_rows, sync_tokens_digest) do
     payload =
       %{
         actor_entity_id: Auth.canonical_id(user_id),
         actor_user_id: Auth.owner_key(user_id),
-        log_id: log_id,
-        protocol_version: @protocol_version
+        protocol_version: @protocol_version,
+        sync_tokens_digest: sync_tokens_digest
       }
       |> maybe_put_identity_tag(identity_tag)
       |> maybe_put_user_rows(user_rows)
@@ -365,18 +368,18 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Builds the SSE event-stream chunk handing a client the rules this build enforces, rendered (see
-  `Hologram.Compiler.render_rules/1`), with the hash they go by.
+  `Hologram.Compiler.render_rules/1`), with the digest they go by.
 
   Sent to a client whose bundle was built with other rules but the same model - a deploy that
   changed only policies - so it answers permission checks the way the server does from its next
-  render, without reloading. The hash is what the client greets with from then on, so a reconnect
+  render, without reloading. The digest is what the client greets with from then on, so a reconnect
   is not sent them again. The rules are spliced in as rendered rather than encoded again: they are
   JSON already, cached once for every client a deploy sends back.
   """
   @spec encode_rules_envelope(integer, String.t(), String.t()) :: String.t()
-  def encode_rules_envelope(id, policy_hash, rules) do
+  def encode_rules_envelope(id, policy_digest, rules) do
     payload = %{
-      policy_hash: policy_hash,
+      policy_digest: policy_digest,
       protocol_version: @protocol_version,
       rules: Jason.Fragment.new(rules)
     }
@@ -455,7 +458,7 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Returns the delta telling a client to keep only the given rows of the given entity type, each
-  named by its hash under the given salt (see `drop_hash/2`), and to drop every other row of the
+  named by its digest under the given salt (see `drop_digest/2`), and to drop every other row of the
   type it holds, along with every pair naming a row of the type off the list.
 
   For a returning client whose user lost a grant reaching every row of a type: the rows the grant
@@ -469,7 +472,7 @@ defmodule Hologram.Sync.Frame do
   @spec keep_hashed(module, String.t(), list(String.t())) :: map
   def keep_hashed(entity_type, salt, ids) do
     %{
-      data: %{hashes: Enum.map(ids, &drop_hash(salt, &1)), salt: salt},
+      data: %{digests: Enum.map(ids, &drop_digest(salt, &1)), salt: salt},
       op: :keep_hashed,
       type: Codec.encode_enum_value(entity_type)
     }
@@ -477,18 +480,18 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Returns the delta telling a client to drop whichever of the given rows of the given entity type
-  it holds, and the pairs naming them, each named by its hash under the given salt rather than by
-  its id (see `drop_hash/2`).
+  it holds, and the pairs naming them, each named by its digest under the given salt rather than by
+  its id (see `drop_digest/2`).
 
   For rows a client may hold that the session can't say it does: their user lost them before the
   session read what a returning client holds. Telling a client the ids of rows it never had would
-  tell it rows exist that it may not read, while a hash names a row only to a client that already
+  tell it rows exist that it may not read, while a digest names a row only to a client that already
   has its id, in the row or in a pair a cut stream left naming it.
   """
   @spec unsync_hashed(module, String.t(), list(String.t())) :: map
   def unsync_hashed(entity_type, salt, ids) do
     %{
-      data: %{hashes: Enum.map(ids, &drop_hash(salt, &1)), salt: salt},
+      data: %{digests: Enum.map(ids, &drop_digest(salt, &1)), salt: salt},
       op: :unsync_hashed,
       type: Codec.encode_enum_value(entity_type)
     }

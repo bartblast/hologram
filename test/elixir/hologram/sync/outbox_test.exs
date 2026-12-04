@@ -7,8 +7,8 @@ defmodule Hologram.Sync.OutboxTest do
   alias Hologram.Test.Fixtures.Entity.Module2
 
   @cursor "g8uxAAAAZQ"
-  @log_id "ffeeddccbbaa99887766554433221100"
   @marker {:sync_synced, :all, nil, nil}
+  @sync_tokens_digest "ffeeddccbbaa99887766554433221100"
 
   # The id is the one part of a chunk the outbox picks, so the chunk is compared with what the
   # frame encodes under the id it was given.
@@ -104,8 +104,8 @@ defmodule Hologram.Sync.OutboxTest do
       assert chunk == Frame.encode_synced_envelope(id, {:types, [Module2], 7}, nil, 9, nil)
     end
 
-    test "names the log it holds in the chunks it sends" do
-      outbox = %{new(self(), []) | log_id: @log_id}
+    test "names the digest of the sync tokens it holds in the chunks it sends" do
+      outbox = %{new(self(), []) | sync_tokens_digest: @sync_tokens_digest}
 
       {:ok, once} = put(outbox, {:sync_deltas, @cursor, [], 7, 9})
       assert_receive {:sync_frame, _session, deltas_chunk}
@@ -117,9 +117,10 @@ defmodule Hologram.Sync.OutboxTest do
       synced_id = event_id(synced_chunk)
 
       assert deltas_chunk ==
-               Frame.encode_deltas_envelope(deltas_id, @cursor, [], 7, 9, @log_id)
+               Frame.encode_deltas_envelope(deltas_id, @cursor, [], 7, 9, @sync_tokens_digest)
 
-      assert synced_chunk == Frame.encode_synced_envelope(synced_id, :all, @cursor, 9, @log_id)
+      assert synced_chunk ==
+               Frame.encode_synced_envelope(synced_id, :all, @cursor, 9, @sync_tokens_digest)
     end
 
     test "sends the message as the term it is when raw" do

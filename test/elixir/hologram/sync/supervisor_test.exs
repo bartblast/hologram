@@ -137,7 +137,7 @@ defmodule Hologram.Sync.SupervisorTest do
       assert opts[:instance] == Instance.default()
     end
 
-    test "publishes the final limit with its log id for the node's queries" do
+    test "publishes the final limit with its digest of the sync tokens for the node's queries" do
       spec = child_spec_of(Dispatcher)
 
       assert {Dispatcher, :start_link, [opts]} = spec.start

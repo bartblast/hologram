@@ -300,8 +300,8 @@ defmodule Hologram.Auth.RoleGrant do
           relationships: list({atom, atom, keyword})
         }
   # The part of the store's shape Hologram's code fixes, carried in the model term so that the
-  # model hash covers it and a stored term derives the store as it stood under its hash. The parts
-  # the rest of the term supplies are placeholders naming their source - :entity_types (the
+  # model digest covers it and a stored term derives the store as it stood under its digest. The
+  # parts the rest of the term supplies are placeholders naming their source - :entity_types (the
   # model's entity type modules), :roles (entity role names and global role modules) and
   # :user_entity (the designated user entity type) - none of which can be a module name. Members
   # are sorted by name and opts by key, like the rest of the term. :identity is the store's key,

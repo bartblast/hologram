@@ -35,12 +35,12 @@ defmodule Hologram.Mutation.Record do
   is answered from its record rather than applied again.
   """
   @spec claim!(String.t(), non_neg_integer, String.t(), String.t() | nil, String.t()) :: :ok
-  def claim!(replica_id, seq, batch_id, actor_id, model_hash) do
+  def claim!(replica_id, seq, batch_id, actor_id, model_digest) do
     # A conflict inserts nothing rather than raising, because PostgreSQL logs a unique violation
     # with the key it met, which can be the batch id.
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."mutation"
-      ("replica_id", "seq", "batch_id", "actor_id", "model_hash")
+      ("replica_id", "seq", "batch_id", "actor_id", "model_digest")
     VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT DO NOTHING
     """
@@ -50,7 +50,7 @@ defmodule Hologram.Mutation.Record do
       seq,
       Codec.encode(batch_id, :id),
       Codec.encode(actor_id, :id),
-      model_hash
+      model_digest
     ]
 
     case Connection.query!(statement, params) do
@@ -155,12 +155,12 @@ defmodule Hologram.Mutation.Record do
   refused batch do not collide, nor do two batches under one number.
   """
   @spec refuse!(String.t(), non_neg_integer, String.t(), String.t(), String.t(), map, map) :: :ok
-  def refuse!(replica_id, seq, batch_id, actor_id, model_hash, envelope, answer) do
+  def refuse!(replica_id, seq, batch_id, actor_id, model_digest, envelope, answer) do
     # Outside any transaction by intent: the refusal already took the batch's transaction back, if
     # it got as far as having one, and this is the one statement that outlives it.
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."mutation"
-      ("replica_id", "seq", "batch_id", "actor_id", "model_hash", "envelope", "result")
+      ("replica_id", "seq", "batch_id", "actor_id", "model_digest", "envelope", "result")
     VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT DO NOTHING
     """
@@ -170,7 +170,7 @@ defmodule Hologram.Mutation.Record do
       seq,
       Codec.encode(batch_id, :id),
       Codec.encode(actor_id, :id),
-      model_hash,
+      model_digest,
       without_nul(envelope),
       answer
     ]

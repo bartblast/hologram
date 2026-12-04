@@ -32,7 +32,7 @@ defmodule Hologram.Mutation.Envelope do
 
   defstruct batch_id: nil,
             instance_id: nil,
-            model_hash: nil,
+            model_digest: nil,
             replica_id: nil,
             seq: nil,
             writes: []
@@ -40,7 +40,7 @@ defmodule Hologram.Mutation.Envelope do
   @type t :: %__MODULE__{
           batch_id: String.t() | nil,
           instance_id: String.t() | nil,
-          model_hash: String.t() | nil,
+          model_digest: String.t() | nil,
           replica_id: String.t() | nil,
           seq: non_neg_integer | nil,
           writes: list(Write.t())
@@ -48,15 +48,15 @@ defmodule Hologram.Mutation.Envelope do
 
   @doc """
   Returns the identity of the given decoded JSON object's batch - its own id, its replica id, its
-  sequence number and the model hash it was built against - read the way `parse/1` reads them, or `:error`
-  when one of them is malformed. Asked before a batch built against an older model is rewritten,
-  which its writes have to be before they can be parsed.
+  sequence number and the model digest it was built against - read the way `parse/1` reads
+  them, or `:error` when one of them is malformed. Asked before a batch built against an older model
+  is rewritten, which its writes have to be before they can be parsed.
   """
   @spec identity(map) ::
           {:ok,
            %{
              batch_id: String.t(),
-             model_hash: String.t(),
+             model_digest: String.t(),
              replica_id: String.t(),
              seq: non_neg_integer
            }}
@@ -65,8 +65,8 @@ defmodule Hologram.Mutation.Envelope do
     with {:ok, batch_id} <- batch_id(raw),
          {:ok, replica_id} <- string(raw, "replica_id"),
          {:ok, seq} <- non_negative_integer(raw, "seq"),
-         {:ok, model_hash} <- string(raw, "model_hash") do
-      {:ok, %{batch_id: batch_id, model_hash: model_hash, replica_id: replica_id, seq: seq}}
+         {:ok, model_digest} <- string(raw, "model_digest") do
+      {:ok, %{batch_id: batch_id, model_digest: model_digest, replica_id: replica_id, seq: seq}}
     else
       {:error, _message} -> :error
     end
@@ -90,11 +90,11 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, instance_id} <- string(raw, "instance_id"),
          {:ok, replica_id} <- string(raw, "replica_id"),
          {:ok, seq} <- non_negative_integer(raw, "seq"),
-         {:ok, model_hash} <- string(raw, "model_hash") do
+         {:ok, model_digest} <- string(raw, "model_digest") do
       envelope = %__MODULE__{
         batch_id: batch_id,
         instance_id: instance_id,
-        model_hash: model_hash,
+        model_digest: model_digest,
         replica_id: replica_id,
         seq: seq
       }

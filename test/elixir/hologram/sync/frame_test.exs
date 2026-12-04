@@ -17,7 +17,7 @@ defmodule Hologram.Sync.FrameTest do
   alias Hologram.Test.Fixtures.Entity.Module3
 
   @cursor "g8uxAAAAZQ"
-  @log_id "ffeeddccbbaa99887766554433221100"
+  @sync_tokens_digest "ffeeddccbbaa99887766554433221100"
 
   use_module_stub :query_cache
 
@@ -90,7 +90,7 @@ defmodule Hologram.Sync.FrameTest do
              }
     end
 
-    test "names the rows a client may hold that no longer reach it by their hashes" do
+    test "names the rows a client may hold that no longer reach it by their digests" do
       id = Entity.generate_id()
 
       assert deltas(news(%{hidden: [{Module2, "q3Vx", [id]}]}), nil) == [
@@ -305,28 +305,29 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  # The same vectors test/javascript/drop_hash_test.mjs checks the browser's hash against.
-  describe "drop_hash/2" do
+  # The same vectors test/javascript/drop_digest_test.mjs checks the browser's digest against.
+  describe "drop_digest/2" do
     test "hashes a salt and an id the way the browser does" do
-      assert drop_hash("salt", "02y1zRviSAYGVwSyzxs4q7") == "cb73f507346fd15a"
+      assert drop_digest("salt", "02y1zRviSAYGVwSyzxs4q7") == "cb73f507346fd15a"
     end
 
     test "hashes nothing at all as SHA-256 does" do
-      assert drop_hash("", "") == "e3b0c44298fc1c14"
+      assert drop_digest("", "") == "e3b0c44298fc1c14"
     end
 
     test "hashes a short message as SHA-256 does" do
-      assert drop_hash("a", "b") == "fb8e20fc2e4c3f24"
+      assert drop_digest("a", "b") == "fb8e20fc2e4c3f24"
     end
 
     test "hashes a message longer than one block" do
-      assert drop_hash(String.duplicate("x", 40), String.duplicate("y", 40)) == "5f23e845240fffa4"
+      assert drop_digest(String.duplicate("x", 40), String.duplicate("y", 40)) ==
+               "5f23e845240fffa4"
     end
 
     test "hashes the same id differently under another salt" do
       id = Entity.generate_id()
 
-      refute drop_hash("salt", id) == drop_hash("other", id)
+      refute drop_digest("salt", id) == drop_digest("other", id)
     end
   end
 
@@ -371,7 +372,7 @@ defmodule Hologram.Sync.FrameTest do
       Jason.decode!(json)["deltas"]
     end
 
-    test "carries a hashed drop as its salt and hashes, under its type" do
+    test "carries a hashed drop as its salt and digests, under its type" do
       id = Entity.generate_id()
 
       envelope =
@@ -380,13 +381,13 @@ defmodule Hologram.Sync.FrameTest do
       assert decoded_deltas(envelope) == %{
                "unsync_hashed" => %{
                  "Hologram.Test.Fixtures.Entity.Module2" => [
-                   %{"hashes" => [drop_hash("q3Vx", id)], "salt" => "q3Vx"}
+                   %{"digests" => [drop_digest("q3Vx", id)], "salt" => "q3Vx"}
                  ]
                }
              }
     end
 
-    test "carries a keep list as its salt and hashes, under its type" do
+    test "carries a keep list as its salt and digests, under its type" do
       id = Entity.generate_id()
 
       envelope =
@@ -395,7 +396,7 @@ defmodule Hologram.Sync.FrameTest do
       assert decoded_deltas(envelope) == %{
                "keep_hashed" => %{
                  "Hologram.Test.Fixtures.Entity.Module2" => [
-                   %{"hashes" => [drop_hash("q3Vx", id)], "salt" => "q3Vx"}
+                   %{"digests" => [drop_digest("q3Vx", id)], "salt" => "q3Vx"}
                  ]
                }
              }
@@ -409,9 +410,9 @@ defmodule Hologram.Sync.FrameTest do
         cursor: @cursor,
         deltas: %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module2" => [WireData.row(row)]}},
         final_seq: nil,
-        log_id: nil,
-        model_hash: Model.hash(),
-        protocol_version: 4
+        model_digest: Model.digest(),
+        protocol_version: 5,
+        sync_tokens_digest: nil
       }
 
       encoded = Jason.encode!(payload)
@@ -508,7 +509,7 @@ defmodule Hologram.Sync.FrameTest do
     test "stamps the model the values were read under" do
       envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil)
 
-      assert String.contains?(envelope, Model.hash())
+      assert String.contains?(envelope, Model.digest())
     end
 
     test "stamps the protocol version the frame is spelled in" do
@@ -562,10 +563,10 @@ defmodule Hologram.Sync.FrameTest do
       assert String.contains?(envelope, ~s["final_seq":null])
     end
 
-    test "names the log its numbers belong to" do
-      envelope = encode_deltas_envelope(42, nil, [], nil, nil, @log_id)
+    test "names the digest of the sync tokens its numbers were taken under" do
+      envelope = encode_deltas_envelope(42, nil, [], nil, nil, @sync_tokens_digest)
 
-      assert envelope_data(envelope)["log_id"] == @log_id
+      assert envelope_data(envelope)["sync_tokens_digest"] == @sync_tokens_digest
     end
 
     test "never carries the value of a server-only attribute" do
@@ -584,17 +585,17 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_reload_envelope/2" do
     test "wraps the notice in a sync_reload SSE event envelope" do
-      payload = %{protocol_version: 4, reason: :model_hash}
+      payload = %{protocol_version: 5, reason: :model_digest}
       encoded = Jason.encode!(payload)
 
-      assert encode_reload_envelope(42, :model_hash) ==
+      assert encode_reload_envelope(42, :model_digest) ==
                "event: sync_reload\nid: 42\ndata: #{encoded}\n\n"
     end
 
     # A notice that its bundle is stale and an order to drop what it holds are different things,
     # and a client told the wrong one either reloads for nothing or throws away rows it still has.
     test "is a kind of its own, not the one that says to start over" do
-      envelope = encode_reload_envelope(42, :model_hash)
+      envelope = encode_reload_envelope(42, :model_digest)
 
       refute String.contains?(envelope, "sync_resync")
     end
@@ -612,7 +613,7 @@ defmodule Hologram.Sync.FrameTest do
                "applied_seq" => 7,
                "ids" => ["id_2", "id_1"],
                "key" => "my_key",
-               "protocol_version" => 4,
+               "protocol_version" => 5,
                "scope" => "ready"
              }
     end
@@ -622,7 +623,7 @@ defmodule Hologram.Sync.FrameTest do
                "applied_seq" => nil,
                "key" => "my_key",
                "n" => 12,
-               "protocol_version" => 4,
+               "protocol_version" => 5,
                "scope" => "count"
              }
     end
@@ -633,7 +634,7 @@ defmodule Hologram.Sync.FrameTest do
       assert query_payload({:held, ids_by_label, []}) == %{
                "ids" => ids_by_label,
                "links" => %{},
-               "protocol_version" => 4,
+               "protocol_version" => 5,
                "scope" => "held"
              }
     end
@@ -666,7 +667,7 @@ defmodule Hologram.Sync.FrameTest do
     test "says why a query is refused" do
       assert query_payload({:refused, "my_key", :stale}) == %{
                "key" => "my_key",
-               "protocol_version" => 4,
+               "protocol_version" => 5,
                "reason" => "stale",
                "scope" => "refused"
              }
@@ -681,7 +682,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_resync_envelope/2" do
     test "wraps the discard marker in a sync_resync SSE event envelope" do
-      payload = %{protocol_version: 4, reason: :retention}
+      payload = %{protocol_version: 5, reason: :retention}
       encoded = Jason.encode!(payload)
 
       assert encode_resync_envelope(42, :retention) ==
@@ -689,9 +690,9 @@ defmodule Hologram.Sync.FrameTest do
     end
 
     test "says which door the client came through" do
-      envelope = encode_resync_envelope(42, :model_hash)
+      envelope = encode_resync_envelope(42, :model_digest)
 
-      assert String.contains?(envelope, ~s["reason":"model_hash"])
+      assert String.contains?(envelope, ~s["reason":"model_digest"])
     end
 
     # A client that already followed the change lets the resync pass.
@@ -701,7 +702,7 @@ defmodule Hologram.Sync.FrameTest do
 
       assert Jason.decode!(data) == %{
                "identity_tag" => "1.tag",
-               "protocol_version" => 4,
+               "protocol_version" => 5,
                "reason" => "identity"
              }
     end
@@ -724,8 +725,8 @@ defmodule Hologram.Sync.FrameTest do
                "actor_entity_id" => user_id,
                "actor_user_id" => Auth.owner_key(user_id),
                "identity_tag" => "1.tag",
-               "log_id" => nil,
-               "protocol_version" => 4
+               "protocol_version" => 5,
+               "sync_tokens_digest" => nil
              }
     end
 
@@ -758,15 +759,15 @@ defmodule Hologram.Sync.FrameTest do
              }
     end
 
-    test "names the log the row's numbers belong to" do
+    test "names the digest of the sync tokens the row's numbers were taken under" do
       user_id = "3rrX7lDxWDEFgiyP0LHGP9"
       user_rows = %{put_entity: %{"MyApp.User" => [%{id: user_id}]}}
-      log_id = "0123456789abcdef0123456789abcdef"
+      sync_tokens_digest = "0123456789abcdef0123456789abcdef"
 
       "event: sync_identity\nid: 42\ndata: " <> data =
-        encode_identity_envelope(42, user_id, "1.tag", user_rows, log_id)
+        encode_identity_envelope(42, user_id, "1.tag", user_rows, sync_tokens_digest)
 
-      assert Jason.decode!(data)["log_id"] == log_id
+      assert Jason.decode!(data)["sync_tokens_digest"] == sync_tokens_digest
     end
 
     test "names no row when there's none to carry" do
@@ -781,7 +782,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_rules_envelope/3" do
     # The rules arrive rendered, so they are carried as JSON rather than as a string holding it.
-    test "wraps the rules and their hash in a sync_rules SSE event envelope" do
+    test "wraps the rules and their digest in a sync_rules SSE event envelope" do
       rules = ~s({"derived":{},"inverses":{},"policies":{}})
 
       assert "event: sync_rules\nid: 42\ndata: " <> data =
@@ -790,8 +791,8 @@ defmodule Hologram.Sync.FrameTest do
       assert String.ends_with?(data, "\n\n")
 
       assert Jason.decode!(data) == %{
-               "policy_hash" => "0123456789abcdef",
-               "protocol_version" => 4,
+               "policy_digest" => "0123456789abcdef",
+               "protocol_version" => 5,
                "rules" => %{"derived" => %{}, "inverses" => %{}, "policies" => %{}}
              }
     end
@@ -799,7 +800,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_session_envelope/2" do
     test "names the session by its token" do
-      encoded = Jason.encode!(%{protocol_version: 4, token: "my_token"})
+      encoded = Jason.encode!(%{protocol_version: 5, token: "my_token"})
 
       assert encode_session_envelope(42, "my_token") ==
                "event: sync_session\nid: 42\ndata: #{encoded}\n\n"
@@ -812,10 +813,10 @@ defmodule Hologram.Sync.FrameTest do
         applied_seq: nil,
         cursor: nil,
         final_seq: nil,
-        log_id: nil,
-        model_hash: Model.hash(),
-        protocol_version: 4,
+        model_digest: Model.digest(),
+        protocol_version: 5,
         scope: :types,
+        sync_tokens_digest: nil,
         types: ["Hologram.Test.Fixtures.Entity.Module2"]
       }
 
@@ -830,10 +831,10 @@ defmodule Hologram.Sync.FrameTest do
         applied_seq: nil,
         cursor: nil,
         final_seq: nil,
-        log_id: nil,
-        model_hash: Model.hash(),
-        protocol_version: 4,
+        model_digest: Model.digest(),
+        protocol_version: 5,
         scope: :types,
+        sync_tokens_digest: nil,
         types: ["Hologram.Test.Fixtures.Entity.Module2", "Hologram.Test.Fixtures.Entity.Module3"]
       }
 
@@ -848,10 +849,10 @@ defmodule Hologram.Sync.FrameTest do
         applied_seq: 7,
         cursor: nil,
         final_seq: nil,
-        log_id: nil,
-        model_hash: Model.hash(),
-        protocol_version: 4,
+        model_digest: Model.digest(),
+        protocol_version: 5,
         scope: :types,
+        sync_tokens_digest: nil,
         types: ["Hologram.Test.Fixtures.Entity.Module2"]
       }
 
@@ -865,10 +866,10 @@ defmodule Hologram.Sync.FrameTest do
       payload = %{
         cursor: nil,
         final_seq: nil,
-        log_id: nil,
-        model_hash: Model.hash(),
-        protocol_version: 4,
-        scope: :all
+        model_digest: Model.digest(),
+        protocol_version: 5,
+        scope: :all,
+        sync_tokens_digest: nil
       }
 
       encoded = Jason.encode!(payload)
@@ -897,22 +898,22 @@ defmodule Hologram.Sync.FrameTest do
       assert envelope_data(all)["final_seq"] == "9007199254740993"
     end
 
-    test "names the log its numbers belong to" do
-      types = encode_synced_envelope(42, {:types, [Module2], nil}, nil, nil, @log_id)
-      all = encode_synced_envelope(42, :all, nil, nil, @log_id)
+    test "names the digest of the sync tokens its numbers were taken under" do
+      types = encode_synced_envelope(42, {:types, [Module2], nil}, nil, nil, @sync_tokens_digest)
+      all = encode_synced_envelope(42, :all, nil, nil, @sync_tokens_digest)
 
-      assert envelope_data(types)["log_id"] == @log_id
-      assert envelope_data(all)["log_id"] == @log_id
+      assert envelope_data(types)["sync_tokens_digest"] == @sync_tokens_digest
+      assert envelope_data(all)["sync_tokens_digest"] == @sync_tokens_digest
     end
 
     test "hands over the place the client may come back from" do
       payload = %{
         cursor: "Nzc4LjA",
         final_seq: nil,
-        log_id: nil,
-        model_hash: Model.hash(),
-        protocol_version: 4,
-        scope: :all
+        model_digest: Model.digest(),
+        protocol_version: 5,
+        scope: :all,
+        sync_tokens_digest: nil
       }
 
       encoded = Jason.encode!(payload)
@@ -924,7 +925,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "protocol_version/0" do
     test "returns the version this build speaks" do
-      assert protocol_version() == 4
+      assert protocol_version() == 5
     end
   end
 
@@ -1025,11 +1026,11 @@ defmodule Hologram.Sync.FrameTest do
   end
 
   describe "keep_hashed/3" do
-    test "names the given rows of the given type to keep by their hashes under the given salt" do
+    test "names the given rows of the given type to keep by their digests under the given salt" do
       id = Entity.generate_id()
 
       assert keep_hashed(Module2, "q3Vx", [id]) == %{
-               data: %{hashes: [drop_hash("q3Vx", id)], salt: "q3Vx"},
+               data: %{digests: [drop_digest("q3Vx", id)], salt: "q3Vx"},
                op: :keep_hashed,
                type: "Hologram.Test.Fixtures.Entity.Module2"
              }
@@ -1037,12 +1038,12 @@ defmodule Hologram.Sync.FrameTest do
   end
 
   describe "unsync_hashed/3" do
-    test "names the given rows of the given type by their hashes under the given salt" do
+    test "names the given rows of the given type by their digests under the given salt" do
       [first, second] = [Entity.generate_id(), Entity.generate_id()]
 
       assert unsync_hashed(Module2, "q3Vx", [first, second]) == %{
                data: %{
-                 hashes: [drop_hash("q3Vx", first), drop_hash("q3Vx", second)],
+                 digests: [drop_digest("q3Vx", first), drop_digest("q3Vx", second)],
                  salt: "q3Vx"
                },
                op: :unsync_hashed,

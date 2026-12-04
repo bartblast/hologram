@@ -4,10 +4,10 @@ alias Hologram.Reflection
 
 # What the compile task pays to render the statement the data model bundle sets the client's data
 # layer constants with, once per compile that derives the data layer: the model of the entity
-# types the client holds, the prop params and the model hash.
+# types the client holds, the prop params and the model digest.
 #
-# The sync constants carry the model hash, nil for a project with no data model at all, so the
-# function lists no module and derives no hash: the number is the rendering alone.
+# The sync constants carry the model digest, nil for a project with no data model at all, so the
+# function lists no module and derives no digest: the number is the rendering alone.
 #
 # The fixtures give it a model of 11 entity types, the ones the 10 pages with a query reach, and
 # the prop params of two components. The statement is 4,593 bytes.

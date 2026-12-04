@@ -139,16 +139,16 @@ defmodule HologramClusterTests.MigrationHelpers do
   end
 
   @doc """
-  Returns the model hash the migration table records for the given version.
+  Returns the model digest the migration table records for the given version.
   """
-  @spec recorded_hash(String.t()) :: String.t()
-  def recorded_hash(version) do
-    statement = ~s(SELECT "model_hash" FROM "hologram_system"."migration" WHERE "version" = $1)
+  @spec recorded_digest(String.t()) :: String.t()
+  def recorded_digest(version) do
+    statement = ~s(SELECT "model_digest" FROM "hologram_system"."migration" WHERE "version" = $1)
 
     with_migrations_db(fn ->
-      {:ok, %{rows: [[model_hash]]}} = Connection.query(statement, [version])
+      {:ok, %{rows: [[model_digest]]}} = Connection.query(statement, [version])
 
-      model_hash
+      model_digest
     end)
   end
 
