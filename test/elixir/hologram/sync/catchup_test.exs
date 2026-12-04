@@ -49,12 +49,12 @@ defmodule Hologram.Sync.CatchupTest do
     |> Enum.sort()
   end
 
-  # What a crash or a promoted standby does to the database's incarnation, which can lose
+  # What a crash or a promoted standby does to the sync token renewed on write loss. Either can lose
   # commits the client holds although its entry is still in the log.
   defp crash_server do
     {:ok, _result} =
       Connection.query(
-        ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|
+        ~s|UPDATE "hologram_system"."sync_token_renewed_on_write_loss" SET "value" = gen_random_uuid()|
       )
 
     :ok
@@ -135,10 +135,11 @@ defmodule Hologram.Sync.CatchupTest do
       assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
     end
 
-    test "sends everything again while the database names no incarnation" do
+    test "sends everything again while the sync token renewed on write loss is missing" do
       cursor = cursor(seed(200))
 
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+      {:ok, _result} =
+        Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
 
       assert check(cursor, @policy_hash, @types_hash, 0) == {:full_resync, :retention}
     end

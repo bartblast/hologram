@@ -60,9 +60,10 @@ defmodule Hologram.DB.Oplog do
   @serial_lock_key -7_797_217_468_688_855_007
 
   # Fixed application-defined key a node holds, for its transaction, while it checks whether the
-  # view naming this copy of the database is filled and fills it. Provenance (for uniqueness, not
-  # for re-derivation): first 8 bytes of md5("hologram_database_copy") as a signed 64-bit integer.
-  @database_copy_lock_key 4_596_668_662_837_798_245
+  # view holding the sync token renewed on a dump restore is filled and fills it. Provenance (for
+  # uniqueness, not for re-derivation): first 8 bytes of
+  # md5("hologram_sync_token_renewed_on_dump_restore") as a signed 64-bit integer.
+  @dump_restore_token_lock_key 2_126_211_436_789_114_366
 
   @doc """
   Appends the given effects to the log in the caller's transaction, and wakes the dispatchers
@@ -166,17 +167,17 @@ defmodule Hologram.DB.Oplog do
   def serial_lock_key, do: @serial_lock_key
 
   @doc """
-  Puts the row naming the database's incarnation back, after a crash or a failover emptied its
-  table. The row put back names a new incarnation. A row already there is left alone.
+  Puts the row of the sync token renewed on write loss back, after a crash or a failover emptied
+  its table. The row put back holds a new token. A row already there is left alone.
 
   Naming the index makes PostgreSQL refuse the insert while the index is missing, as it is during a
   restore. A row added then would collide with the restored one and leave the table with two, so
   this returns `:no_index` and adds nothing.
   """
-  @spec ensure_database_incarnation() :: :ok | :no_index
-  def ensure_database_incarnation do
+  @spec ensure_sync_token_renewed_on_write_loss() :: :ok | :no_index
+  def ensure_sync_token_renewed_on_write_loss do
     statement = """
-    INSERT INTO "#{Mapper.system_schema()}"."database_incarnation" DEFAULT VALUES
+    INSERT INTO "#{Mapper.system_schema()}"."sync_token_renewed_on_write_loss" DEFAULT VALUES
     ON CONFLICT ((true)) DO NOTHING
     """
 
@@ -189,25 +190,26 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Fills the view naming this copy of the database (see `log_id/0`) when it's empty, as a
-  schema-only restore leaves it, or one that died before its last step. Reading the log id raises
-  until it's filled. A view already filled is left alone, since filling it again names a new copy.
+  Fills the view holding the sync token renewed on a dump restore (see `log_id/0`) when it's empty,
+  as a schema-only restore leaves it, or one that died before its last step. Reading the log id
+  raises until it's filled. A view already filled is left alone, since filling it again renews the
+  token.
 
   Nodes starting together take turns, so one that finds the view empty fills it before the next
   looks, and the next finds it filled.
   """
-  @spec populate_database_copy() :: :ok
-  def populate_database_copy do
+  @spec populate_sync_token_renewed_on_dump_restore() :: :ok
+  def populate_sync_token_renewed_on_dump_restore do
     schema = Mapper.system_schema()
 
     statement = """
     DO $body$
     BEGIN
-      PERFORM pg_catalog.pg_advisory_xact_lock(#{@database_copy_lock_key});
+      PERFORM pg_catalog.pg_advisory_xact_lock(#{@dump_restore_token_lock_key});
 
       IF NOT (SELECT "relispopulated" FROM pg_catalog.pg_class
-              WHERE "oid" = '"#{schema}"."database_copy"'::pg_catalog.regclass) THEN
-        REFRESH MATERIALIZED VIEW "#{schema}"."database_copy";
+              WHERE "oid" = '"#{schema}"."sync_token_renewed_on_dump_restore"'::pg_catalog.regclass) THEN
+        REFRESH MATERIALIZED VIEW "#{schema}"."sync_token_renewed_on_dump_restore";
       END IF;
     END
     $body$
@@ -254,12 +256,12 @@ defmodule Hologram.DB.Oplog do
   new read sees what it wrote.
 
   The run names one life of the server: the log id (see `log_id/0`) and the time the server started,
-  which a clean restart moves (see `run_log_id/1`). Part of the log id is the database's
-  incarnation, a row in an unlogged table, which PostgreSQL empties after a crash and leaves empty
-  on a promoted standby. A loss Hologram finds itself starts a new incarnation too (see
-  `rotate_log_id/1`). Each statement reads the run itself, since one statement can't span a crash:
-  two reads naming one run happened in one life of the server. Nil means the incarnation's row is
-  gone, or the two reads were in different runs.
+  which a clean restart moves (see `run_log_id/1`). Part of the log id is the sync token renewed on
+  write loss, a row in an unlogged table, which PostgreSQL empties after a crash and leaves empty on
+  a promoted standby. A loss Hologram finds itself renews the token too (see `rotate_log_id/1`).
+  Each statement reads the run itself, since one statement can't span a crash: two reads naming one
+  run happened in one life of the server. Nil means the token's row is gone, or the two reads were
+  in different runs.
   """
   @spec serials_in_flight() :: {non_neg_integer, MapSet.t(String.t()), String.t() | nil}
   def serials_in_flight do
@@ -287,21 +289,23 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Returns the id this log goes by, as 32 hex digits, or nil while the table naming the database's
-  incarnation is empty (see `ensure_database_incarnation/0`). A place is a place in the log only
-  beside the id it was taken under.
+  Returns the id this log goes by, as 32 hex digits, or nil while the table of the sync token
+  renewed on write loss is empty (see `ensure_sync_token_renewed_on_write_loss/0`). A place is a
+  place in the log only beside the id it was taken under.
 
   The id changes whenever the server may have lost commits a client was sent: a crash and a
-  promoted standby start a new incarnation of the database, a restored dump is a new copy of it (see
-  `populate_database_copy/0`), a reload of the log in place gives it a new file, and a database
-  dropped and claimed again, which starts its serials over, has a new incarnation and is a new copy.
+  promoted standby renew one sync token (see `ensure_sync_token_renewed_on_write_loss/0`), a
+  restored dump renews the other (see `populate_sync_token_renewed_on_dump_restore/0`), a reload of
+  the log in place gives it a new file, and a database dropped and claimed again, which starts its
+  serials over, has new values of both tokens.
   A clean restart loses nothing, and keeps it. A client holds rows sent above the place it claims,
   so only a new id reaches every one that holds a lost commit, offline ones included (see
   `rotate_log_id/1` for a loss found otherwise).
 
   Anything else that rewrites the log's file loses nothing but changes the id too, so every client
   is sent everything again: `VACUUM FULL`, `CLUSTER`, `TRUNCATE`, a column change that rewrites the
-  table, or moving it to another tablespace. So does refreshing the database copy's view by hand.
+  table, or moving it to another tablespace. So does refreshing the view of the sync token renewed
+  on a dump restore by hand.
   """
   @spec log_id() :: String.t() | nil
   def log_id do
@@ -317,11 +321,11 @@ defmodule Hologram.DB.Oplog do
   """
   @spec rotate_log_id(String.t()) :: :ok
   def rotate_log_id(log_id) do
-    # The updated row's own id, not a read of the table it updates: every update evaluating a
-    # subquery over it sees the id before any of them, so each would rotate it.
+    # The updated row's own token, not a read of the table it updates: every update evaluating a
+    # subquery over it sees the token before any of them, so each would renew it.
     statement = """
-    UPDATE "#{Mapper.system_schema()}"."database_incarnation"
-    SET "id" = gen_random_uuid()
+    UPDATE "#{Mapper.system_schema()}"."sync_token_renewed_on_write_loss"
+    SET "value" = gen_random_uuid()
     WHERE #{log_id_expression()} = $1
     """
 
@@ -797,20 +801,21 @@ defmodule Hologram.DB.Oplog do
     end
   end
 
-  # The copy of the database names a restored dump, into this cluster or another, which carries the
-  # incarnation over and can land the log on the same file. The log's file names a reload in place,
-  # a data-only one into the truncated tables leaving the copy as it was. The incarnation is the id
-  # of the database_incarnation row the statement around it reads or updates.
+  # The token renewed on a dump restore tells a restored dump apart, in this cluster or another,
+  # since the dump carries the token renewed on write loss over and can land the log on the same
+  # file. The log's file tells a reload in place apart, since a data-only one into the truncated
+  # tables leaves the token renewed on a dump restore as it was. The token renewed on write loss is
+  # the value of the row the statement around it reads or updates.
   defp log_id_expression do
     schema = Mapper.system_schema()
 
-    ~s|md5("database_incarnation"."id"::text \|\| '/' \|\| | <>
-      ~s|(SELECT "id" FROM "#{schema}"."database_copy")::text \|\| '/' \|\| | <>
+    ~s|md5("sync_token_renewed_on_write_loss"."value"::text \|\| '/' \|\| | <>
+      ~s|(SELECT "value" FROM "#{schema}"."sync_token_renewed_on_dump_restore")::text \|\| '/' \|\| | <>
       ~s|pg_catalog.pg_relation_filenode('"#{schema}"."oplog"'::pg_catalog.regclass)::text)|
   end
 
   defp log_id_sql do
-    ~s|(SELECT #{log_id_expression()} FROM "#{Mapper.system_schema()}"."database_incarnation")|
+    ~s|(SELECT #{log_id_expression()} FROM "#{Mapper.system_schema()}"."sync_token_renewed_on_write_loss")|
   end
 
   # The log id and the start time as a number, since its text form follows each session's

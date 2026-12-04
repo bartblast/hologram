@@ -79,8 +79,8 @@ defmodule Hologram.Test.DatabaseBootstrap do
   connection breaks, leaves an unmarked copy, which the test env's mix holo.db.reset drops by name.
   """
   @spec create_slot!(pid, keyword, String.t(), String.t()) :: pid
-  # The template's view naming its copy of the database is filled, and a copy takes it over, so
-  # unrefreshed every slot would give out places in one and the same log.
+  # The template's sync token renewed on a dump restore is filled in, and a copy takes it over, so
+  # unless it's renewed every slot would give out places in one and the same log.
   def create_slot!(maintenance_pid, database_opts, slot, template) do
     Connection.query!(
       maintenance_pid,
@@ -88,7 +88,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
         "TEMPLATE #{Mapper.quote_identifier(template)}"
     )
 
-    hold_database!(maintenance_pid, database_opts, slot, &refresh_copy!/1)
+    hold_database!(maintenance_pid, database_opts, slot, &renew_dump_restore_token!/1)
   end
 
   @doc """
@@ -170,7 +170,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
     Connection.query!(connection_pid, empty_statement())
 
-    refresh_copy!(connection_pid)
+    renew_dump_restore_token!(connection_pid)
 
     :ok
   end
@@ -619,16 +619,6 @@ defmodule Hologram.Test.DatabaseBootstrap do
     """)
   end
 
-  # Gives the database a log of its own (see Hologram.DB.Oplog.log_id/0).
-  defp refresh_copy!(connection_pid) do
-    quoted_schema = Mapper.quote_identifier(Mapper.system_schema())
-
-    Connection.query!(
-      connection_pid,
-      ~s(REFRESH MATERIALIZED VIEW #{quoted_schema}."database_copy")
-    )
-  end
-
   # The prod path this closes is one line in a release console: the :test atom passed to
   # Config.resolve!/2 supplies defaults only, so the app's real config wins, and the run's
   # databases would be created on whatever server it names, with the running app's config
@@ -643,6 +633,16 @@ defmodule Hologram.Test.DatabaseBootstrap do
               "When neither HOLOGRAM_ENV nor MIX_ENV is set, the test env is recognized by the " <>
               "running ExUnit server, so call #{function} after ExUnit.start()."
     end
+  end
+
+  # Gives the database a log of its own (see Hologram.DB.Oplog.log_id/0).
+  defp renew_dump_restore_token!(connection_pid) do
+    quoted_schema = Mapper.quote_identifier(Mapper.system_schema())
+
+    Connection.query!(
+      connection_pid,
+      ~s(REFRESH MATERIALIZED VIEW #{quoted_schema}."sync_token_renewed_on_dump_restore")
+    )
   end
 
   # The maintenance database always exists, so connecting to it doubles as the server

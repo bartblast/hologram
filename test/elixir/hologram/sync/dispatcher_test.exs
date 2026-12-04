@@ -116,12 +116,12 @@ defmodule Hologram.Sync.DispatcherTest do
     stop_supervised!(Dispatcher)
   end
 
-  # What a crash or a promoted standby does to the database's incarnation (see
-  # `Hologram.DB.Oplog.ensure_database_incarnation/0`), which gives the log a new id.
+  # What a crash or a promoted standby does to the sync token renewed on write loss (see
+  # `Hologram.DB.Oplog.ensure_sync_token_renewed_on_write_loss/0`), which gives the log a new id.
   defp crash_server do
     {:ok, _result} =
       Connection.query(
-        ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|
+        ~s|UPDATE "hologram_system"."sync_token_renewed_on_write_loss" SET "value" = gen_random_uuid()|
       )
 
     :ok
@@ -1102,8 +1102,8 @@ defmodule Hologram.Sync.DispatcherTest do
       settle(dispatcher)
     end
 
-    # A hot standby can't read the table naming the database's incarnation, and a restore drops
-    # the system tables for a while. Neither moves the log.
+    # A hot standby can't read the table of the sync token renewed on write loss, and a restore
+    # drops the system tables for a while. Neither moves the log.
     test "keeps its place and its limit through a round that can't reach the database" do
       place = seed(200, @entity_id)
 
