@@ -19,7 +19,9 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  @protocol_version 5
+  # Stays 1 until the data layer's first release, whatever changes in the messages before it. After
+  # the release, it goes up with each change that makes old and new messages incompatible.
+  @protocol_version 1
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
