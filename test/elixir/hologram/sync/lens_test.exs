@@ -3577,6 +3577,30 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "reordered_enums/1" do
+    test "tells the enums whose values were reordered, on every entity type" do
+      ops = [
+        @reorder_status,
+        %{@reorder_status | attribute: :kind},
+        %{@reorder_status | entity: @stop}
+      ]
+
+      enums =
+        ops
+        |> reordered_lens!()
+        |> reordered_enums()
+
+      assert Enum.sort(enums) == [{@stop, :status}, {@trip, :kind}, {@trip, :status}]
+    end
+
+    test "tells none without a reorder, or once the attribute is deleted" do
+      delete = trip_op(:delete_attribute, line: 1, name: :status, opts: [old_clients_get: :draft])
+
+      assert reordered_enums(reordered_lens!([])) == []
+      assert reordered_enums(reordered_lens!([@reorder_status, delete])) == []
+    end
+  end
+
   describe "replaced_fields/1" do
     test "tells the fields new since that a member given to the tab is computed from" do
       given = %{

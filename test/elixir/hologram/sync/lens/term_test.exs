@@ -95,6 +95,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     derived :open?, :boolean, fn status -> status == :open end
     derived :project_title, :string, fn project -> project.title end
     derived :stage, :enum, [values: [:done, :open]], fn status -> status end
+    derived :started?, :boolean, fn phase -> phase > :todo end
 
     allow :read
   end
@@ -102,6 +103,14 @@ defmodule Hologram.Sync.Lens.TermTest do
   # What the tab calls things the tests rename. Only names are read, so the modules need not exist.
   @board MyApp.Board
   @card MyApp.Card
+
+  @add_in_review %{
+    op: :add_enum_value,
+    entity: Task,
+    attribute: :phase,
+    value: :in_review,
+    opts: [after: :in_progress, old_clients_get: :in_progress]
+  }
 
   @rename_label_text %{op: :rename_attribute, entity: Label, from: :name, to: :text}
   @rename_labels %{op: :rename_relationship, entity: Task, from: :tags, to: :labels}
@@ -119,6 +128,13 @@ defmodule Hologram.Sync.Lens.TermTest do
     to: :done
   }
 
+  @reorder_phase %{
+    op: :reorder_enum_values,
+    entity: Task,
+    attribute: :phase,
+    values: [:todo, :in_progress, :in_review, :done]
+  }
+
   @reorder_status %{
     op: :reorder_enum_values,
     entity: Task,
@@ -132,6 +148,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     definitions = %{
       attributes: [
+        {:phase, :enum, [values: [:done, :in_review, :todo, :in_progress]]},
         {:previous_status, :enum, enum_opts},
         {:state, :enum, enum_opts},
         {:status, :enum, enum_opts}
@@ -167,6 +184,24 @@ defmodule Hologram.Sync.Lens.TermTest do
       |> to_old(Stage.normalize(query))
 
     old_term
+  end
+
+  # The clause the tab has for the given one of its tasks, whose ones in review it has as in progress.
+  defp old_phase_clause(clause) do
+    {:ok, %Query{filter: [old_clause]}} =
+      to_old(shared_lens!(), %Query{entity: Task, filter: [clause]})
+
+    old_clause
+  end
+
+  # Labels with two tasks whose statuses compare by the given operator.
+  defp status_of_two_rows(operator) do
+    inner = {:status, operator, {:attribute, {:outer, 1, :status}}}
+
+    %Query{
+      entity: Label,
+      filter: [{:any, {[:tasks], [{:any, {{:outer, 1, [:tasks]}, [inner]}}]}}]
+    }
   end
 
   defp refused?(query, ops) do
@@ -521,14 +556,13 @@ defmodule Hologram.Sync.Lens.TermTest do
   end
 
   describe "to_old/2 - reordered enums" do
-    test "refuses a query sorted by a reordered enum" do
-      assert refused?(sort(Task, status), [@reorder_status])
-      assert refused?(sort(Task, position: :asc, status: :desc), [@reorder_status])
-      refute refused?(sort(Task, previous_status), [@reorder_status])
-      refute refused?(sort(Task, position), [@reorder_status])
+    test "names a reordered enum a query is sorted by" do
+      for query <- [sort(Task, status), sort(Task, position: :asc, status: :desc)] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
     end
 
-    test "refuses a range comparison of a reordered enum" do
+    test "names a reordered enum compared with a value by its order" do
       for query <- [
             filter(Task, status < :open),
             filter(Task, status <= :open),
@@ -536,8 +570,7 @@ defmodule Hologram.Sync.Lens.TermTest do
             filter(Task, status >= :done),
             filter(Task, title == "a" or status > :done)
           ] do
-        assert refused?(query, [@reorder_status])
-        refute refused?(query, [])
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
       end
     end
 
@@ -549,7 +582,16 @@ defmodule Hologram.Sync.Lens.TermTest do
       refute refused?(query, [%{@reorder_status | entity: Project}])
     end
 
-    test "refuses one inside an include, a quantifier and a path" do
+    test "refuses a reordered enum compared by order with the same one of a row above" do
+      for operator <- [:<, :<=, :>, :>=] do
+        term = status_of_two_rows(operator)
+
+        assert to_old(lens!([@reorder_status]), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "names one inside an include, a quantifier and a path" do
       terms = [
         %Query{
           entity: Project,
@@ -560,15 +602,49 @@ defmodule Hologram.Sync.Lens.TermTest do
       ]
 
       for term <- terms do
-        assert to_old(lens!([@reorder_status]), term) == :error
-        assert to_old(lens!([]), term) == {:ok, term}
+        assert to_old(lens!([@reorder_status]), term) == {:ok, term}
       end
     end
 
-    test "refuses one renamed since the reorder" do
-      ops = [%{@reorder_status | attribute: :state}, @rename_status]
+    test "names one renamed since the reorder, and its values" do
+      ops = [%{@reorder_status | attribute: :state}, @rename_status, @rename_done]
 
-      assert refused?(sort(Task, status), ops)
+      assert %Query{filter: [{:state, :<=, :closed}], sort: [state: :asc, id: :asc]} =
+               Task
+               |> filter(status <= :done)
+               |> sort(status)
+               |> old!(ops)
+    end
+
+    test "keeps the list a reordered enum is compared with as it's written" do
+      for query <- [
+            filter(Task, status in [:done, :done]),
+            filter(Task, status not in [:open, :done, :open])
+          ] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
+    end
+
+    # The tab computes it by its own order, whatever the definition does with the value.
+    test "refuses a derived field computed from a reordered enum" do
+      put_derived_definitions([Project, Task])
+
+      for query <- [
+            filter(Task, open? == true),
+            filter(Task, stage == :open),
+            filter(Task, project.open_count > 1),
+            filter(Project, any(done_tasks)),
+            include(Project, done_tasks),
+            include(Task, started?),
+            sort(Project, open_count)
+          ] do
+        assert refused?(query, [@reorder_status, @reorder_phase])
+        refute refused?(query, [])
+      end
+
+      assert refused?(filter(Task, started? == true), [@reorder_phase])
+      refute refused?(filter(Task, started? == true), [@reorder_status])
+      refute refused?(filter(Task, heading == "a!"), [@reorder_phase, @reorder_status])
     end
 
     test "names a reordered enum a query only tests for equality" do
@@ -612,19 +688,67 @@ defmodule Hologram.Sync.Lens.TermTest do
       put_derived_definitions([Project, Task])
     end
 
-    test "refuses the enum compared with any value" do
-      for query <- [
-            filter(Task, status == :open),
-            filter(Task, status == :done),
-            filter(Task, status != :open),
-            filter(Task, status in [:open, nil]),
-            filter(Task, status > :done),
-            filter(Task, title == "a" or status == :open),
-            filter(Subtask, task.status == :open),
-            filter(Project, any(task <- tasks, task.status == :open))
+    test "names the older value for either one the enum is compared with" do
+      for value <- [:done, :open], operator <- [:==, :!=, :<, :<=, :>, :>=] do
+        for {entity_type, clause_with} <- [
+              {Task, & &1},
+              {Task, &{:or, [[&1], [{:title, :==, "a"}]]}},
+              {Project, &{:any, {[:tasks], [&1]}}},
+              {Label,
+               &{:any,
+                {[:tasks], [{:none, {[:labels], [put_elem(&1, 0, {:outer, 1, :status})]}}]}}},
+              {Subtask, &put_elem(&1, 0, [:task, :status])}
+            ] do
+          term = %Query{entity: entity_type, filter: [clause_with.({:status, operator, value})]}
+          old = %{term | filter: [clause_with.({:status, operator, :open})]}
+
+          assert to_old(lens!([@add_done_as_open]), term) == {:ok, old}
+        end
+      end
+    end
+
+    test "names each older value of a list once, in its first place" do
+      for {values, old_values} <- [
+            {[:done, :in_review, :in_progress], [:done, :in_progress]},
+            {[:in_review, :todo, :in_progress], [:in_progress, :todo]},
+            {[:in_progress, nil, :in_review], [:in_progress, nil]},
+            {[nil, :in_review], [nil, :in_progress]},
+            {[:in_review], [:in_progress]},
+            {[nil], [nil]}
+          ],
+          operator <- [:in, :not_in] do
+        assert old_phase_clause({:phase, operator, values}) == {:phase, operator, old_values}
+      end
+    end
+
+    test "names a comparison for a list of several values the tab has as one" do
+      values = [:in_review, :in_progress]
+
+      assert old_phase_clause({:phase, :in, values}) == {:phase, :==, :in_progress}
+      assert old_phase_clause({:phase, :not_in, values}) == {:phase, :!=, :in_progress}
+    end
+
+    test "keeps the lists other fields are compared with as they're written" do
+      for clause <- [
+            {:position, :in, [1, 1]},
+            {:previous_status, :in, [:open, :open]},
+            {:status, :not_in, [:done, :open, :done]},
+            {:title, :in, ["a", "b", "a"]}
           ] do
-        assert refused?(query, [@add_done_as_open])
-        refute refused?(query, [])
+        assert old_phase_clause(clause) == clause
+      end
+    end
+
+    test "refuses a value new since that goes out as no other" do
+      ops = [@add_in_review, %{@add_in_review | opts: [], value: :done}]
+      lens = phase_lens!([:todo, :in_progress], ops)
+
+      for query <- [
+            filter(Task, phase == :done),
+            filter(Task, phase < :done),
+            filter(Task, phase in [:todo, :done])
+          ] do
+        assert to_old(lens, Stage.normalize(query)) == :error
       end
     end
 
@@ -646,9 +770,20 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert refused?(filter(Task, status == previous_status), ops)
     end
 
-    test "refuses a query sorted by the enum" do
-      assert refused?(sort(Task, status), [@add_done_as_open])
-      assert refused?(sort(Task, position: :asc, status: :desc), [@add_done_as_open])
+    # Two rows can have equal names and other values.
+    test "refuses the enum compared with the same one of a row above" do
+      for operator <- [:==, :!=, :<, :<=, :>, :>=] do
+        term = status_of_two_rows(operator)
+
+        assert to_old(lens!([@add_done_as_open]), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "names the enum a query is sorted by" do
+      for query <- [sort(Task, status), sort(Task, position: :asc, status: :desc)] do
+        assert old!(query, [@add_done_as_open]) == Stage.normalize(query)
+      end
     end
 
     test "leaves a derived boolean compared with a value name of an enum it isn't computed from" do
@@ -948,21 +1083,6 @@ defmodule Hologram.Sync.Lens.TermTest do
   end
 
   describe "widen/2" do
-    @add_in_review %{
-      op: :add_enum_value,
-      entity: Task,
-      attribute: :phase,
-      value: :in_review,
-      opts: [after: :in_progress, old_clients_get: :in_progress]
-    }
-
-    @reorder_phase %{
-      op: :reorder_enum_values,
-      entity: Task,
-      attribute: :phase,
-      values: [:todo, :in_progress, :in_review, :done]
-    }
-
     # A lens of a tab whose tasks have the given phases, in its order.
     defp phase_lens!(old_values, ops, name \\ :phase) do
       definitions = %{
@@ -1101,6 +1221,12 @@ defmodule Hologram.Sync.Lens.TermTest do
              ]
     end
 
+    defp old_key(query, lens) do
+      {:ok, old_term} = to_old(lens, Stage.normalize(query))
+
+      Carry.spell_query(old_term)
+    end
+
     test "widens terms with one key to the same term" do
       lens = shared_lens!()
 
@@ -1118,6 +1244,7 @@ defmodule Hologram.Sync.Lens.TermTest do
             {filter(Task, phase == :in_progress or phase == :done),
              filter(Task, phase == :in_review or phase == :done)}
           ] do
+        assert old_key(query, lens) == old_key(other_query, lens)
         assert widened(query, lens) == widened(other_query, lens)
       end
     end

@@ -7,7 +7,9 @@ defmodule Hologram.Sync.Subscription do
   # A browser never sends a query, which could ask anything. It names the derived field that ran it,
   # with the values of the field's arguments, and the server has the field's own function build the
   # query again and checks it as a render does, so what is read is always a query of the app's code,
-  # read through the rules for the session's user.
+  # read through the rules for the session's user. For a browser built against an older model, that
+  # query is widened to what it means there, by the app's own migrations (see
+  # `Hologram.Sync.Lens.Term.widen/2`).
 
   alias Hologram.Auth.Context
   alias Hologram.Component.Derived
@@ -141,8 +143,10 @@ defmodule Hologram.Sync.Subscription do
       `Hologram.Sync.Lens.resolve/2`), or nil, the default. Its key and the arguments are in that
       model's names, while the term returned is in the current ones. The function runs for each
       reading of the arguments (see `Hologram.Sync.Lens.Args.candidates/2`) until one gives a query
-      with that key, and the refusal is the first reading's when none does. A query can have the key
-      and still mean other rows only within the known limits of `Hologram.Sync.Lens.Term.to_old/2`.
+      with that key, and the refusal is the first reading's when none does. The key is only compared.
+      The term returned is the function's own, widened to what it means in that model (see
+      `Hologram.Sync.Lens.Term.widen/2`), so its own key can be another. It can still mean other rows
+      than the browser's only within the known limits of `Hologram.Sync.Lens.Term.to_old/2`.
 
     * `:synced_types` - the entity types the browser syncs, by their current names.
 
@@ -238,7 +242,7 @@ defmodule Hologram.Sync.Subscription do
 
   defp find_module(_module_name), do: {:refused, :stale}
 
-  # The term with the given key, among the ones the readings of the arguments give.
+  # The term to run for the given key, which one of the readings of the arguments has to give.
   defp find_term(key, entry, module, args, opts) do
     actor_user_id = Keyword.fetch!(opts, :actor_user_id)
     lens = Keyword.get(opts, :lens)
@@ -248,7 +252,7 @@ defmodule Hologram.Sync.Subscription do
     |> Enum.reduce_while(nil, fn reading, first_refusal ->
       with {:ok, term} <- build_term(entry, module, reading, actor_user_id),
            :ok <- check_key(term, key, lens) do
-        {:halt, {:ok, term}}
+        {:halt, {:ok, widened_term(term, lens)}}
       else
         refusal -> {:cont, first_refusal || refusal}
       end
@@ -284,4 +288,8 @@ defmodule Hologram.Sync.Subscription do
        do: {:refused, :raised}
 
   defp refuse_data_exception(error, stacktrace), do: reraise(error, stacktrace)
+
+  defp widened_term(term, nil), do: term
+
+  defp widened_term(term, lens), do: Lens.Term.widen(lens, term)
 end

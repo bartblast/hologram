@@ -206,6 +206,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_policy_module64",
                "test_fixtures_policy_module65",
                "test_fixtures_policy_module66",
+               "test_fixtures_policy_module67",
                "test_fixtures_policy_module7",
                "test_fixtures_policy_module8",
                "test_fixtures_policy_module9",
@@ -803,6 +804,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Policy.Module64",
                  "Hologram.Test.Fixtures.Policy.Module65",
                  "Hologram.Test.Fixtures.Policy.Module66",
+                 "Hologram.Test.Fixtures.Policy.Module67",
                  "Hologram.Test.Fixtures.Policy.Module7",
                  "Hologram.Test.Fixtures.Policy.Module8",
                  "Hologram.Test.Fixtures.Policy.Module9",
@@ -857,6 +859,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "viewer"
                ],
                "test_fixtures_policy_module59_status_$enum" => ["pending", "approved", "rejected"],
+               "test_fixtures_policy_module67_status_$enum" => ["draft", "paid", "sent"],
                "test_fixtures_entity_module17_priority_$enum" => ["low", "medium", "high"],
                "test_fixtures_entity_module24_level_$enum" => ["low", "medium", "high"],
                "test_fixtures_entity_module24_priority_$enum" => ["low", "medium", "high"],

@@ -901,6 +901,16 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
+  Returns the enum attributes `reordered?/3` is true for, each with its entity type.
+  """
+  @spec reordered_enums(t) :: list({module, atom})
+  def reordered_enums(lens) do
+    for {entity_type, attributes} <- lens.reordered,
+        {attribute, _old_values} <- attributes,
+        do: {entity_type, attribute}
+  end
+
+  @doc """
   Returns the attributes, reference fields and to-manys new since that the tab has other values for,
   each with its entity type: the field of a member given to the tab as it was before a change, and any
   other a given member is computed from, of the row itself or of a related one. One the tab is sent
