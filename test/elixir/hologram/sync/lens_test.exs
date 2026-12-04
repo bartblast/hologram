@@ -31,7 +31,7 @@ defmodule Hologram.Sync.LensTest do
   @trip MyApp.Trip
   @journey MyApp.Journey
   @stop MyApp.Stop
-  @id_1 "02y1zRviSAYGVwSyzxs4pv"
+  @related_id "02y1zRviSAYGVwSyzxs4pv"
   @admin MyApp.Roles.Admin
   @staff MyApp.Roles.Staff
 
@@ -793,7 +793,7 @@ defmodule Hologram.Sync.LensTest do
 
       assert %{owner: owner} = lens.types[@trip].given
       assert %{kind: :relationship, required?: true, type: @stop} = owner
-      assert StandIn.value(owner.stand_in, %{guide_id: @id_1}) == {:ok, @id_1}
+      assert StandIn.value(owner.stand_in, %{guide_id: @related_id}) == {:ok, @related_id}
       assert StandIn.fields(owner.stand_in) == [:guide_id]
       assert old_relationship(lens, @trip, :guide) == new_since()
     end
@@ -1263,9 +1263,11 @@ defmodule Hologram.Sync.LensTest do
       assert related_paths(lens) == %{@trip => [{[:stops], @stop, []}]}
 
       assert given_value(lens, :stop, %{stops: []}) == {:ok, nil}
-      assert given_value(lens, :stop, %{stops: [%{id: @id_1}]}) == {:ok, @id_1}
+      assert given_value(lens, :stop, %{stops: [%{id: @related_id}]}) == {:ok, @related_id}
 
-      assert given_value(lens, :stop, %{stops: [%{id: @id_1}, %{id: "02y1zRviSAYGVwSyzxs4pw"}]}) ==
+      assert given_value(lens, :stop, %{
+               stops: [%{id: @related_id}, %{id: "02y1zRviSAYGVwSyzxs4pw"}]
+             }) ==
                :none
     end
 
@@ -1274,13 +1276,16 @@ defmodule Hologram.Sync.LensTest do
       op = modify_relationship(:stop, old_clients_get: name(:last_id), type: [@stop])
       lens = lens!([op], model)
 
-      several = [%{id: @id_1}, %{id: "02y1zRviSAYGVwSyzxs4px"}]
+      several = [%{id: @related_id}, %{id: "02y1zRviSAYGVwSyzxs4px"}]
 
       assert given_value(lens, :stop, %{last_id: "02y1zRviSAYGVwSyzxs4pw", stop: []}) ==
                {:ok, nil}
 
-      assert given_value(lens, :stop, %{last_id: "02y1zRviSAYGVwSyzxs4pw", stop: [%{id: @id_1}]}) ==
-               {:ok, @id_1}
+      assert given_value(lens, :stop, %{
+               last_id: "02y1zRviSAYGVwSyzxs4pw",
+               stop: [%{id: @related_id}]
+             }) ==
+               {:ok, @related_id}
 
       assert given_value(lens, :stop, %{last_id: "02y1zRviSAYGVwSyzxs4pw", stop: several}) ==
                {:ok, "02y1zRviSAYGVwSyzxs4pw"}
@@ -1353,8 +1358,8 @@ defmodule Hologram.Sync.LensTest do
       assert given_value(lens, :title, %{title: nil}) == {:ok, "none"}
       assert given_value(lens, :title, %{title: "Rome"}) == {:ok, "Rome"}
 
-      assert given_value(lens, :owner, %{creator_id: @id_1, owner_id: nil}) ==
-               {:ok, @id_1}
+      assert given_value(lens, :owner, %{creator_id: @related_id, owner_id: nil}) ==
+               {:ok, @related_id}
 
       assert old_attribute(lens, @trip, :title) == new_since()
       assert old_relationship(lens, @trip, :owner) == new_since()
