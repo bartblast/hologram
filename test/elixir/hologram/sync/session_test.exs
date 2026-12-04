@@ -6472,7 +6472,7 @@ defmodule Hologram.Sync.SessionTest do
       {trip, place} = create_trip()
       other_trip = create_related(RelatedTrip, %{place_id: place.id})
 
-      start_reading_session!([city_member()])
+      session = start_reading_session!([city_member()])
       await_fill()
 
       effect = update_related(place, city: "Bern")
@@ -6480,19 +6480,17 @@ defmodule Hologram.Sync.SessionTest do
 
       route([effect], seq)
 
-      {ends, ids} =
-        1..2
-        |> Enum.map(fn _index ->
-          assert_receive {:sync_deltas, cursor, [%{data: %{city: "Bern"}, id: id}], _claim,
-                          final_seq},
-                         1_000
+      await_live(session)
 
-          {{cursor, final_seq}, id}
-        end)
-        |> Enum.unzip()
+      assert_received {:sync_deltas, nil, [%{data: %{city: "Bern"}, id: first_id}], _claim, nil}
 
-      assert ends == [{nil, nil}, {cursor_at(seq), seq}]
-      assert Enum.sort(ids) == Enum.sort([trip.id, other_trip.id])
+      assert_received {:sync_deltas, cursor, [%{data: %{city: "Bern"}, id: last_id}], _claim,
+                       ^seq}
+
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
+
+      assert cursor == cursor_at(seq)
+      assert Enum.sort([first_id, last_id]) == Enum.sort([trip.id, other_trip.id])
     end
 
     test "patches a row whose own reference moved" do
@@ -7344,10 +7342,16 @@ defmodule Hologram.Sync.SessionTest do
       assert {^key, ids, deltas} = await_ready()
       assert ids == [first.id, second.id]
 
-      assert Map.new(deltas, &{&1.id, &1.data.status}) == %{
-               first.id => "draft",
-               second.id => "paid"
-             }
+      told =
+        deltas
+        |> Enum.map(&{&1.op, &1.id, &1.data.status})
+        |> Enum.sort()
+
+      assert told ==
+               Enum.sort([
+                 {:put_entity, first.id, "draft"},
+                 {:put_entity, second.id, "paid"}
+               ])
     end
 
     test "counts the rows holding a value the tab gets as an older one, after a batch too" do
