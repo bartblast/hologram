@@ -366,11 +366,16 @@ defmodule Hologram.Entity do
 
       derived :recent_messages, [MyApp.Message], fn messages -> recent(messages, @limit) end
 
-  A module attribute is plain `@x` there, and a body that also needs an operator, `if` or a query
-  stage in the arguments needs `query(...)` around the whole body. A builder called inside a query
-  stands where a query goes, and its module attributes are pinned:
+  A module attribute is plain `@x` there, and a body that also needs `<>`, `if` or a query stage in
+  the arguments needs `query(...)` around the whole body. A comparison is no argument of its own, only
+  the condition of an `if`. A builder called inside a query stands where a query goes, and its module
+  attributes are pinned:
 
       derived :recent_count, :integer, fn messages -> count(recent(messages, ^@limit)) end
+
+      derived :top_messages, [MyApp.Message], fn messages, score ->
+        query(recent(messages, if(score > 1, do: 20, else: 10)))
+      end
 
   A call to a function the module defines or imports is that function rather than a query stage of
   the same name, unless the body is wrapped in `query(...)`, where the name is always the stage. A
