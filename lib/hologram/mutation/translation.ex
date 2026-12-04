@@ -1879,12 +1879,12 @@ defmodule Hologram.Mutation.Translation do
     |> Map.new(fn {row, changes} -> {row, {false, changes}} end)
   end
 
-  # For each field of a row, the calls with the updates setting it.
+  # For each field of a row, the calls with the updates setting it, each with the update's stamp.
   defp sets(indexed) do
     sets =
       for {{%{"data" => %{} = data, "op" => "update"} = entry, _key}, index} <- indexed,
           {field, _value} <- data,
-          do: {{row(entry), field}, index}
+          do: {{row(entry), field}, {index, entry["stamp"]}}
 
     Enum.group_by(sets, &elem(&1, 0), &elem(&1, 1))
   end
@@ -1975,13 +1975,13 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  # A field a later write of the batch sets is left to it, as the update could beat it, unless the row is
-  # deleted before and made again.
+  # A field a later write of the batch sets is left to it when the update would beat it, unless the row is
+  # deleted before and made again. Any other one is set, as the writes in between can need it.
   defp cut(order, index, awaited, named) do
     {[{entry, _key} = write | followers], references} = order.calls[index]
 
     fields = Enum.map(named, & &1.field)
-    to_set = Enum.reject(fields, &set_later?(order, row(entry), &1, index))
+    to_set = Enum.reject(fields, &beats_later?(order, entry, &1, index))
 
     {created, update} = split_create(write, fields, to_set)
 
@@ -1999,7 +1999,9 @@ defmodule Hologram.Mutation.Translation do
     }
   end
 
-  defp set_later?(order, row, field, index) do
+  defp beats_later?(order, entry, field, index) do
+    row = row(entry)
+    update_stamp = next_stamp(entry["stamp"])
     {_created?, changes} = order.lives[row]
 
     deleted =
@@ -2007,7 +2009,9 @@ defmodule Hologram.Mutation.Translation do
 
     order.sets
     |> Map.get({row, field}, [])
-    |> Enum.any?(&(&1 > index and (deleted == nil or &1 < deleted)))
+    |> Enum.any?(fn {set, stamp} ->
+      set > index and (deleted == nil or set < deleted) and stamp <= update_stamp
+    end)
   end
 
   # The role grants sent before a create that moves go along, as it may need the role, unless the grant

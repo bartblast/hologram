@@ -3821,11 +3821,18 @@ defmodule Hologram.Mutation.TranslationTest do
              "type" => @label_type
            }
 
-    # A later write setting it is left to set it alone, as its stamp may be no higher.
+    # A later write setting it is left to set it alone when its stamp is no higher.
     later = update_label(%{"task_id" => "2"}, "7")
 
     assert {:ok, %{"writes" => [^label, ^task, _set, ^later]}, %{positions: [1, 0, 2, 3]}} =
              translate(batch(Enum.concat(writes, [later])), steps(ops, model))
+
+    # One with a higher stamp wins anyway, and the writes before it can need the reference.
+    between = update_label(%{"street" => "Side"}, "7")
+    newer = %{later | "stamp" => 7}
+
+    assert {:ok, %{"writes" => [^label, ^task, ^label_set, _set, ^between, ^newer]}, _info} =
+             translate(batch(Enum.concat(writes, [between, newer])), steps(ops, model))
 
     # One setting it on the row made again isn't of the one deleted.
     again = [delete_entry(@label_type, "7"), create_label(%{}, "7"), later]
