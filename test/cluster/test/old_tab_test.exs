@@ -33,6 +33,13 @@ defmodule HologramClusterTests.OldTabTest do
   # this point get instead.
   @trip_version "20261203130000"
 
+  # The point before the file that reorders Ticket's `status`.
+  @order_version "20261203140000"
+
+  # The point right after that file, and before the one that adds `:waiting` to the `status`, which the
+  # tabs of both points get as `:open`.
+  @waiting_version "20261205120000"
+
   # A production peer applies the chain at boot, recording the model digest after each file - what
   # a tab built at that point greets with.
   setup do
@@ -139,10 +146,23 @@ defmodule HologramClusterTests.OldTabTest do
     {Jason.decode!(frame["data"]), client}
   end
 
-  # The key the tab spells for FirstTickets' query. The term is written by hand, since the stages
+  # The key the tab spells for a query of FirstTickets. The term is written by hand, since the stages
   # refuse a name the model no longer has.
-  defp old_tickets_key do
-    Carry.spell_query(%Query{entity: Ticket, sort: [subject: :asc, id: :asc], take: 2})
+  defp old_tickets_key(fields) do
+    Query
+    |> struct!([{:entity, Ticket} | fields])
+    |> Carry.spell_query()
+  end
+
+  # A tab of the given point, with everything but the lazy tickets.
+  defp connect_ticket_tab(peer, version) do
+    peer
+    |> connect(
+      lazy_types: [Ticket],
+      model_digest: recorded_digest(version),
+      synced_types: [Item, Ticket]
+    )
+    |> drain_fill()
   end
 
   # Every completeness marker of the fill, up to the one saying the client holds everything.
@@ -198,20 +218,12 @@ defmodule HologramClusterTests.OldTabTest do
     c_id = create_ticket(peer, "c", :closed)
     d_id = create_ticket(peer, "d", :open)
 
-    key = old_tickets_key()
-
-    filled =
-      peer
-      |> connect(
-        lazy_types: [Ticket],
-        model_digest: recorded_digest(@ticket_version),
-        synced_types: [Item, Ticket]
-      )
-      |> drain_fill()
+    key = old_tickets_key(sort: [subject: :asc, id: :asc], take: 2)
 
     # The page is full without the ticket whose status the tab doesn't know.
     {rows, after_rows} =
-      filled
+      peer
+      |> connect_ticket_tab(@ticket_version)
       |> SyncClient.subscribe(key, FirstTickets, :tickets, [])
       |> put_rows(Ticket)
 
@@ -281,6 +293,101 @@ defmodule HologramClusterTests.OldTabTest do
     {frame, _client} = SyncClient.await_frame(client, "sync_reload")
 
     assert frame["data"] =~ ~s("reason":"model_digest")
+  end
+
+  # The tabs of both points have the waiting tickets as open ones. The tab of the first has the statuses
+  # as open, closed and archived, and the tab of the second as archived, open and closed. The current
+  # order is archived, open, closed and waiting.
+  describe "an old tab's lazy query on an enum changed since" do
+    test "is answered with the rows of both values of one name, and again after a write", %{
+      peer: peer
+    } do
+      open_id = create_ticket(peer, "a", :open)
+      waiting_id = create_ticket(peer, "b", :waiting)
+      closed_id = create_ticket(peer, "c", :closed)
+      create_ticket(peer, "d", :archived)
+
+      key = old_tickets_key(filter: [{:status, :==, :open}], sort: [id: :asc])
+
+      answered_tabs =
+        for version <- [@order_version, @waiting_version] do
+          {rows, after_rows} =
+            peer
+            |> connect_ticket_tab(version)
+            |> SyncClient.subscribe(key, FirstTickets, :with_status, [:open])
+            |> put_rows(Ticket)
+
+          assert [
+                   %{"id" => ^open_id, "status" => "open"},
+                   %{"id" => ^waiting_id, "status" => "open"}
+                 ] = Enum.sort_by(rows, & &1["title"])
+
+          {answer, answered} = query_answer(after_rows)
+
+          assert %{"ids" => ids, "key" => ^key} = answer
+          assert Enum.sort(ids) == Enum.sort([open_id, waiting_id])
+
+          answered
+        end
+
+      rpc(peer, DB, :update!, [Ticket, closed_id, [status: :waiting]])
+
+      for tab <- answered_tabs do
+        {rows, after_rows} = put_rows(tab, Ticket)
+
+        assert [%{"id" => ^closed_id, "status" => "open"}] = rows
+
+        {answer, _client} = query_answer(after_rows)
+
+        assert %{"ids" => ids, "key" => ^key} = answer
+        assert Enum.sort(ids) == Enum.sort([open_id, waiting_id, closed_id])
+      end
+    end
+
+    test "is answered with a page in the tab's order", %{peer: peer} do
+      closed_id = create_ticket(peer, "a", :closed)
+      waiting_id = create_ticket(peer, "b", :waiting)
+      archived_id = create_ticket(peer, "c", :archived)
+      open_id = create_ticket(peer, "d", :open)
+
+      key = old_tickets_key(sort: [status: :asc, id: :asc], take: 3)
+
+      # One status to the tabs, so sorted by id.
+      open_ids = Enum.sort([open_id, waiting_id])
+
+      for {version, page_ids} <- [
+            {@order_version, Enum.concat(open_ids, [closed_id])},
+            {@waiting_version, [archived_id | open_ids]}
+          ] do
+        {answer, _client} =
+          peer
+          |> connect_ticket_tab(version)
+          |> SyncClient.subscribe(key, FirstTickets, :by_status, [])
+          |> query_answer()
+
+        assert %{"ids" => ^page_ids, "key" => ^key} = answer
+      end
+    end
+
+    test "is answered with a count in the tab's order", %{peer: peer} do
+      # Each status has another number of tickets, so a count tells which ones it's taken over.
+      for {status, count} <- [archived: 1, open: 2, closed: 4, waiting: 8], _index <- 1..count do
+        create_ticket(peer, "a", status)
+      end
+
+      key = old_tickets_key(cardinality: :count, filter: [{:status, :>, :open}])
+
+      # The closed and the archived ones, then the closed ones alone.
+      for {version, count} <- [{@order_version, 5}, {@waiting_version, 4}] do
+        {answer, _client} =
+          peer
+          |> connect_ticket_tab(version)
+          |> SyncClient.subscribe(key, FirstTickets, :count_past, [:open])
+          |> query_answer()
+
+        assert %{"key" => ^key, "n" => ^count} = answer
+      end
+    end
   end
 
   describe "an old tab of a reshaped type" do
