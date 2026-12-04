@@ -1051,39 +1051,22 @@ defmodule Hologram.DB.QueryRunnerTest do
   end
 
   describe "run/2 - empty lists" do
-    defp filtered_ids(entity_type, clause) do
-      term = %{Stage.normalize(entity_type) | filter: [clause]}
+    test "matches no row with a membership" do
+      create_module_2_entities()
 
-      term
-      |> run(@mapping)
-      |> Enum.map(& &1.id)
-      |> Enum.sort()
+      assert run(%{Stage.normalize(Module2) | filter: [{:b, :in, []}]}, @mapping) == []
     end
 
-    test "matches no row with a membership and every row with a negated one" do
-      ids =
-        create_module_2_entities()
-        |> Tuple.to_list()
-        |> Enum.map(& &1.id)
-        |> Enum.sort()
-
-      assert filtered_ids(Module2, {:b, :in, []}) == []
-      assert filtered_ids(Module2, {:b, :not_in, []}) == ids
-    end
-
-    test "reads a path to a missing row as any other value" do
+    test "matches no row with a membership on a path, also one to a missing row" do
       {related, _second, _third} = create_module_2_entities()
       without_related = create_module_3_entity()
 
-      {:ok, with_related} =
+      {:ok, _with_related} =
         %{b_id: related.id, c_id: without_related.c_id}
         |> Module3.new()
         |> create()
 
-      assert filtered_ids(Module3, {[:b, :b], :in, []}) == []
-
-      assert filtered_ids(Module3, {[:b, :b], :not_in, []}) ==
-               Enum.sort([with_related.id, without_related.id])
+      assert run(%{Stage.normalize(Module3) | filter: [{[:b, :b], :in, []}]}, @mapping) == []
     end
   end
 

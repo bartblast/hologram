@@ -1087,14 +1087,6 @@ defmodule Hologram.DB.QueryCompilerTest do
       assert String.contains?(sql, " WHERE FALSE ORDER BY")
     end
 
-    test "compiles empty negated membership as TRUE without a bind slot" do
-      mapping = Mapper.derive!([Module2], [])
-      term = %{Stage.normalize(Module2) | filter: [{:b, :not_in, []}]}
-
-      assert %{params: [], sql: sql} = compile(term, mapping)
-      assert String.contains?(sql, " WHERE TRUE ORDER BY")
-    end
-
     test "aliases sibling includes distinctly" do
       mapping = Mapper.derive!([Module1, Module2, Module3], [])
 
@@ -3009,21 +3001,10 @@ defmodule Hologram.DB.QueryCompilerTest do
       mapping = path_mapping([PathSource1, PathTarget1])
       policy = %{rules: Policy.build(PathSource1)[:read]}
 
-      member_term = %{
-        Stage.normalize(PathSource1)
-        | filter: [{[:target, :name], :in, []}]
-      }
+      term = %{Stage.normalize(PathSource1) | filter: [{[:target, :name], :in, []}]}
 
-      non_member_term = %{
-        Stage.normalize(PathSource1)
-        | filter: [{[:target, :name], :not_in, []}]
-      }
-
-      assert %{params: [], sql: member_sql} = compile(member_term, mapping, policy)
-      assert String.contains?(member_sql, " WHERE FALSE ORDER BY")
-
-      assert %{params: [], sql: non_member_sql} = compile(non_member_term, mapping, policy)
-      assert String.contains?(non_member_sql, " WHERE TRUE ORDER BY")
+      assert %{params: [], sql: sql} = compile(term, mapping, policy)
+      assert String.contains?(sql, " WHERE FALSE ORDER BY")
     end
 
     test "applies the hop type's read policy to the row a hop reads under a policied read" do

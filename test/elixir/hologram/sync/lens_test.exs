@@ -14,6 +14,7 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module17
   alias Hologram.Test.Fixtures.Entity.Module21
+  alias Hologram.Test.Fixtures.Entity.Module24
   alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module34
   alias Hologram.Test.Fixtures.Entity.Module39
@@ -3578,26 +3579,90 @@ defmodule Hologram.Sync.LensTest do
   end
 
   describe "reordered_enums/1" do
+    @reorder_priority %{
+      op: :reorder_enum_values,
+      entity: Module24,
+      attribute: :priority,
+      values: [:low, :medium, :high]
+    }
+
+    # The enums told for a tab that has the given values of each enum the tests change.
+    defp reordered_enums_of(ops, old_values) do
+      opts = [optional: true, values: old_values]
+
+      definitions = %{
+        attributes: [{:level, :enum, opts}, {:priority, :enum, opts}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      ops
+      |> lens!(%{@model | entities: %{Module17 => definitions, Module24 => definitions}})
+      |> reordered_enums()
+      |> Enum.sort()
+    end
+
+    defp priority_op(kind, fields),
+      do: Enum.into(fields, %{op: kind, entity: Module24, attribute: :priority})
+
     test "tells the enums whose values were reordered, on every entity type" do
       ops = [
-        @reorder_status,
-        %{@reorder_status | attribute: :kind},
-        %{@reorder_status | entity: @stop}
+        @reorder_priority,
+        %{@reorder_priority | attribute: :level},
+        %{@reorder_priority | entity: Module17}
       ]
 
-      enums =
-        ops
-        |> reordered_lens!()
-        |> reordered_enums()
-
-      assert Enum.sort(enums) == [{@stop, :status}, {@trip, :kind}, {@trip, :status}]
+      assert reordered_enums_of(ops, [:high, :medium, :low]) ==
+               [{Module17, :priority}, {Module24, :level}, {Module24, :priority}]
     end
 
     test "tells none without a reorder, or once the attribute is deleted" do
-      delete = trip_op(:delete_attribute, line: 1, name: :status, opts: [old_clients_get: :draft])
+      delete = %{
+        op: :delete_attribute,
+        entity: Module24,
+        line: 1,
+        name: :priority,
+        opts: [old_clients_get: :low]
+      }
 
-      assert reordered_enums(reordered_lens!([])) == []
-      assert reordered_enums(reordered_lens!([@reorder_status, delete])) == []
+      assert reordered_enums_of([], [:low, :medium, :high]) == []
+      assert reordered_enums_of([@reorder_priority, delete], [:high, :medium, :low]) == []
+    end
+
+    test "tells none whose order a later file took back, also with a value renamed or added since" do
+      reorder = %{@reorder_priority | values: [:high, :medium, :low]}
+
+      assert reordered_enums_of([reorder, @reorder_priority], [:low, :medium, :high]) == []
+
+      ops = [
+        priority_op(:reorder_enum_values, values: [:top, :low]),
+        priority_op(:reorder_enum_values, values: [:low, :top]),
+        priority_op(:rename_enum_value, from: :top, to: :high),
+        priority_op(:add_enum_value, opts: [after: :low], value: :medium)
+      ]
+
+      assert reordered_enums_of(ops, [:low, :top]) == []
+    end
+
+    test "tells an enum by where an added value stands that took a deleted one's name" do
+      ops = [
+        priority_op(:add_enum_value, opts: [after: :low, old_clients_get: :mid], value: :medium),
+        priority_op(:delete_enum_value, value: :mid)
+      ]
+
+      assert reordered_enums_of(ops, [:low, :mid, :high]) == []
+      assert reordered_enums_of(ops, [:mid, :low, :high]) == [{Module24, :priority}]
+    end
+
+    test "leaves out the place of a value deleted since" do
+      ops = [
+        priority_op(:reorder_enum_values, values: [:low, :medium, :none, :high]),
+        priority_op(:delete_enum_value, value: :none)
+      ]
+
+      assert reordered_enums_of(ops, [:none, :low, :medium, :high]) == []
+      assert reordered_enums_of(ops, [:none, :high, :medium, :low]) == [{Module24, :priority}]
     end
   end
 

@@ -647,6 +647,45 @@ defmodule Hologram.Sync.Lens.TermTest do
       refute refused?(filter(Task, heading == "a!"), [@reorder_phase, @reorder_status])
     end
 
+    test "names a derived field computed from an enum whose order was taken back" do
+      put_derived_definitions([Project, Task])
+
+      ops = [%{@reorder_phase | values: [:done, :in_review, :in_progress, :todo]}, @reorder_phase]
+      lens = phase_lens!([:todo, :in_progress, :in_review, :done], ops)
+
+      term =
+        Task
+        |> filter(started? == true)
+        |> Stage.normalize()
+
+      assert to_old(lens, term) == {:ok, term}
+    end
+
+    test "names a derived field computed from an enum by where an added value took a deleted one's place" do
+      put_derived_definitions([Project, Task])
+
+      add_in_review = %{
+        @add_in_review
+        | opts: [after: :in_progress, old_clients_get: :paused]
+      }
+
+      ops = [
+        add_in_review,
+        %{op: :delete_enum_value, entity: Task, attribute: :phase, value: :paused}
+      ]
+
+      term =
+        Task
+        |> filter(started? == true)
+        |> Stage.normalize()
+
+      same_place_lens = phase_lens!([:todo, :in_progress, :paused, :done], ops)
+      assert to_old(same_place_lens, term) == {:ok, term}
+
+      other_place_lens = phase_lens!([:paused, :todo, :in_progress, :done], ops)
+      assert to_old(other_place_lens, term) == :error
+    end
+
     test "names a reordered enum a query only tests for equality" do
       for query <- [
             filter(Task, status == :done),

@@ -787,21 +787,13 @@ defmodule Hologram.Sync.Lens do
     {_name, :enum, opts} = List.keyfind!(entity_type.__attributes__(), attribute, 0)
     values = Keyword.fetch!(opts, :values)
 
-    merged =
-      lens
-      |> type_entry(entity_type)
-      |> merged_values(attribute)
-
     old_values =
       case lens.reordered do
         %{^entity_type => %{^attribute => old_values}} ->
           old_values
 
         _not_reordered ->
-          for value <- values -- merged,
-              old_value = old_enum_value(lens, entity_type, attribute, value),
-              old_value != @new,
-              do: old_value
+          declared_order(lens, entity_type, attribute)
       end
 
     current_values = Enum.group_by(values, &old_enum_value(lens, entity_type, attribute, &1))
@@ -901,12 +893,16 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Returns the enum attributes `reordered?/3` is true for, each with its entity type.
+  Returns the enum attributes whose values stand in another order for the tab than in the current
+  model, each with its entity type. Unlike with `reordered?/3`, an order a later file takes back doesn't
+  count. Neither does the place of a value deleted since, which no row has.
   """
   @spec reordered_enums(t) :: list({module, atom})
   def reordered_enums(lens) do
     for {entity_type, attributes} <- lens.reordered,
-        {attribute, _old_values} <- attributes,
+        {attribute, old_values} <- attributes,
+        declared_order = declared_order(lens, entity_type, attribute),
+        Enum.filter(old_values, &(&1 in declared_order)) != declared_order,
         do: {entity_type, attribute}
   end
 
@@ -1597,6 +1593,22 @@ defmodule Hologram.Sync.Lens do
   # A user designation that moves, arrives or leaves, the grants deleted with it, a draft op, and any
   # op this doesn't know.
   defp apply_op(_op, _lens, _old_model), do: :unservable
+
+  # The tab's names of the current values of an enum attribute, in the order the current model declares
+  # them. A value that goes out as an older one has no name of its own, and one new since has none.
+  defp declared_order(lens, entity_type, attribute) do
+    {_name, :enum, opts} = List.keyfind!(entity_type.__attributes__(), attribute, 0)
+
+    merged =
+      lens
+      |> type_entry(entity_type)
+      |> merged_values(attribute)
+
+    for value <- Keyword.fetch!(opts, :values) -- merged,
+        old_value = old_enum_value(lens, entity_type, attribute, value),
+        old_value != @new,
+        do: old_value
+  end
 
   # The tab goes without what it never had, and is given what the op says old clients get for a
   # member it has. The option's value is in the enum's labels right before the op, so it's mapped to

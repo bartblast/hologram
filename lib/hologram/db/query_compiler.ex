@@ -116,9 +116,9 @@ defmodule Hologram.DB.QueryCompiler do
   inequality matches missing values (`!=` widens with `OR IS NULL` on optional
   attributes), membership lists may hold nil (compiled into the `IS [NOT] NULL`
   branch alongside the stripped array), and negated membership without nil matches
-  missing values. An empty list, which no app query holds, compiles to `FALSE` for membership and
-  `TRUE` for negated membership. Ordering comparisons match actual values only. No param slot binds
-  nil - a nil compiles to its `IS [NOT] NULL` form instead.
+  missing values. Membership in an empty list, which no app query holds, compiles to `FALSE`.
+  Ordering comparisons match actual values only. No param slot binds nil - a nil compiles to its
+  `IS [NOT] NULL` form instead.
 
   A comparison between two attributes of the row binds no slot. Equality compiles to
   `IS NOT DISTINCT FROM` and inequality to `IS DISTINCT FROM`, so nil keeps its meaning,
@@ -845,9 +845,6 @@ defmodule Hologram.DB.QueryCompiler do
   # The subject isn't rendered, since it could bind slots the statement would then not refer to.
   defp compared_condition({_name, :in, []}, _scope, reversed_params),
     do: {"FALSE", reversed_params}
-
-  defp compared_condition({_name, :not_in, []}, _scope, reversed_params),
-    do: {"TRUE", reversed_params}
 
   defp compared_condition({name, :in, values}, scope, reversed_params) do
     {subject_sql, column, params_after_subject} = subject_sql(scope, name, reversed_params)

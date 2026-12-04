@@ -50,7 +50,8 @@ defmodule Hologram.Sync.Lens.Term do
   Comparing such an attribute with another field is refused: with `<`, `<=`, `>` or `>=` in both cases,
   and with any operator when several of its values have one name. A query naming a derived field
   computed from such an attribute is refused too, whatever the field does with it: the tab computes it
-  from its own names, in its own order. The same goes for a derived field computed from a field the tab
+  from its own names, in its own order. Reordered values that stand in the tab's order again don't
+  count there (see `Hologram.Sync.Lens.reordered_enums/1`). The same goes for a derived field computed from a field the tab
   has another value for (see `Hologram.Sync.Lens.replaced_fields/1`). In each case that's also through
   a related row, or a derived field it reads or includes. What the rows of a derived field include
   counts only where the query includes the field, not where it filters by it.
