@@ -147,8 +147,9 @@ defmodule Hologram.Migration do
   Where this departs from an entity's derived field: a query reaches the rows pointing at this one
   by `Type |> filter(<ref>_id == ^id)`, since a migration's history records no declared inverse,
   and it takes only the words above, with no `if` and no comparison outside that filter. In an
-  entity, a function the module defines or imports also wins over a word of the same name inside a
-  query, unless the body is wrapped in `query(...)`.
+  entity, a function the module defines or imports wins over a query stage of the same name, as the
+  body or in a stage's source, unless the body is wrapped in `query(...)`. A word in a stage's other
+  arguments stays the word.
 
   A to-one relationship takes an entity of its target, or the id of one:
 
