@@ -6208,9 +6208,16 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(lens: deleted_types_lens(), synced_types: [])
 
       assert [
-               {:sync_deltas, nil, [%{op: :keep_hashed}, %{op: :keep_hashed}], nil, nil},
+               {:sync_deltas, nil, keeps, nil, nil},
                {:sync_synced, {:types, ^deleted_types, _applied_seq}, nil, _final_seq}
              ] = fill_frames_with_markers()
+
+      assert [
+               %{data: %{hashes: []}, op: :keep_hashed, type: reused_label},
+               %{data: %{hashes: []}, op: :keep_hashed, type: "MyApp.Comment"}
+             ] = keeps
+
+      assert reused_label == Codec.encode_enum_value(Module40)
     end
 
     test "a client isn't told of the deleted types once the log is another" do
