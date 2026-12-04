@@ -1293,7 +1293,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       stand_in = after_ops!({:field, :count}, ops, model)
 
-      assert value(stand_in, %{count: "7"}) == {:ok, 7}
+      assert value(stand_in, %{count: "7"}) === {:ok, 7}
       assert value(stand_in, %{count: "7.5"}) == :none
     end
 
@@ -1416,7 +1416,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       stand_in = after_ops!({:field, :count}, [op, rename(:count, :amount)], model)
 
       assert fields(stand_in) == [:amount]
-      assert value(stand_in, %{amount: "007"}) == {:ok, 7}
+      assert value(stand_in, %{amount: "007"}) === {:ok, 7}
     end
 
     test "a name used again after a delete" do
@@ -1934,9 +1934,9 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "casts a string to a number, one spelled as its cast spells it only" do
-      assert cast_back_value("7", :string, :integer) == {:ok, 7}
+      assert cast_back_value("7", :string, :integer) === {:ok, 7}
 
-      assert cast_back_value("9007199254740993", :string, :integer) ==
+      assert cast_back_value("9007199254740993", :string, :integer) ===
                {:ok, 9_007_199_254_740_993}
 
       assert cast_back_value("007", :string, :integer) == :none
