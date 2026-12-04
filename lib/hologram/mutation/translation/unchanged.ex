@@ -99,13 +99,12 @@ defmodule Hologram.Mutation.Translation.Unchanged do
     end
   end
 
-  # A revision the parse refuses, which it wouldn't see with the value taken out.
-  defp malformed_based_on?(%{"based_on" => %{} = revisions}, name)
-       when is_map_key(revisions, name),
-       do: not (is_integer(revisions[name]) and revisions[name] > 0)
+  # A revision of any field the parse refuses, as with every value taken out the update is gone.
+  defp malformed_based_on?(%{"based_on" => %{} = revisions}) do
+    Enum.any?(revisions, fn {_name, revision} -> not (is_integer(revision) and revision > 0) end)
+  end
 
-  defp malformed_based_on?(entry, _name),
-    do: not (entry["based_on"] == nil or is_map(entry["based_on"]))
+  defp malformed_based_on?(entry), do: entry["based_on"] != nil
 
   # A previous target the parse refuses, which it wouldn't see with the value taken out.
   defp malformed_was?(%{"was" => %{} = targets}, name) when is_map_key(targets, name),
@@ -159,15 +158,16 @@ defmodule Hologram.Mutation.Translation.Unchanged do
 
   defp row_key(_malformed), do: nil
 
-  # An update with a same_call marker or a malformed stamp is no write a client sends, so it's left for the
-  # parse to refuse.
+  # An update with a same_call marker, a malformed stamp or a malformed revision is no write a client
+  # sends, so it's left for the parse to refuse.
   defp sets_fields?(%{"same_call" => marker}) when marker != nil, do: false
 
   defp sets_fields?(
          %{"op" => "update", "type" => label, "data" => %{} = data, "stamp" => stamp} = entry
        )
-       when is_binary(label) and data != %{} and is_integer(stamp) and stamp > 0,
-       do: Validator.attribute_value_valid?(entry["id"], :id)
+       when is_binary(label) and data != %{} and is_integer(stamp) and stamp > 0 do
+    Validator.attribute_value_valid?(entry["id"], :id) and not malformed_based_on?(entry)
+  end
 
   defp sets_fields?(_entry), do: false
 
@@ -182,7 +182,6 @@ defmodule Hologram.Mutation.Translation.Unchanged do
       %{^entity_type => %{^id => row}} ->
         for {name, field} <- fields,
             name not in changed_fields,
-            not malformed_based_on?(entry, name),
             not malformed_was?(entry, name),
             gives?(data[name], field, row),
             do: name

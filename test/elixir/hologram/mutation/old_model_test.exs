@@ -5334,7 +5334,19 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert unchanged([write]) == %{"0" => ["status"]}
 
-    for based_on <- [5, false, %{"status" => "5"}, %{"status" => 0}, %{"status" => nil}] do
+    assert unchanged([%{write | "based_on" => %{"phase" => 1, "status" => 1}}]) == %{
+             "0" => ["status"]
+           }
+
+    for based_on <- [
+          5,
+          false,
+          %{"status" => "5"},
+          %{"status" => 0},
+          %{"status" => nil},
+          %{"status" => 1, "phase" => 0},
+          %{"phase" => "5"}
+        ] do
       malformed = %{write | "based_on" => based_on}
 
       assert unchanged([malformed]) == %{}
