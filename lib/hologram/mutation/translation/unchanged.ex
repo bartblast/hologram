@@ -151,12 +151,15 @@ defmodule Hologram.Mutation.Translation.Unchanged do
 
   defp row_key(_malformed), do: nil
 
-  # An update with a same_call marker is no write a client sends, so it's left for the parse to refuse.
+  # An update with a same_call marker or a malformed stamp is no write a client sends, so it's left for the
+  # parse to refuse.
   defp sets_fields?(%{"same_call" => marker}) when marker != nil, do: false
 
-  defp sets_fields?(%{"op" => "update", "type" => label, "id" => id, "data" => %{} = data})
-       when is_binary(label) and data != %{},
-       do: Validator.attribute_value_valid?(id, :id)
+  defp sets_fields?(
+         %{"op" => "update", "type" => label, "data" => %{} = data, "stamp" => stamp} = entry
+       )
+       when is_binary(label) and data != %{} and is_integer(stamp) and stamp > 0,
+       do: Validator.attribute_value_valid?(entry["id"], :id)
 
   defp sets_fields?(_entry), do: false
 

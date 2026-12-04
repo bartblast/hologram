@@ -5262,6 +5262,24 @@ defmodule Hologram.Mutation.OldModelTest do
     end
   end
 
+  test "takes no value for unchanged of an old update with a malformed stamp" do
+    stand_split()
+
+    note = create_note(%{a: "Ada", b: "King"})
+    write = old_note_update(note, %{"first" => "Ada King"})
+
+    malformed = [Map.delete(write, "stamp") | Enum.map([nil, 0, "5"], &%{write | "stamp" => &1})]
+
+    for entry <- malformed do
+      assert unchanged([entry]) == %{}
+
+      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+               run(envelope([entry]), server())
+
+      assert reason =~ "stamp must be a positive integer"
+    end
+  end
+
   test "takes no value for unchanged of a row an old batch created or deleted before" do
     stand_split()
 
