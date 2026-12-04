@@ -217,15 +217,16 @@ defmodule Hologram.Sync.Lens.StandIn do
   def merge_reads(trees), do: Enum.reduce(trees, %{}, &deep_merge(nil, &1, &2))
 
   @doc """
-  Returns true if the given stand-in has no value to give for any row, whatever the row holds: it
-  needs a constant the older model has no value for. A fn is taken as able to give one.
+  Returns true if the given stand-in has no value to give for any row of the given entity type in the
+  given model, whatever the row holds: it needs a constant the older model has no value for. A fn is
+  taken as able to give one. The model is the one `nilable?/3` takes.
   """
-  @spec never_gives?(t) :: boolean
-  def never_gives?(stand_in) do
+  @spec never_gives?(t, %{atom => any}, module) :: boolean
+  def never_gives?(stand_in, model, entity_type) do
     fixed_value(stand_in) == :none or
       stand_in
       |> needed()
-      |> Enum.any?(&never_gives?/1)
+      |> Enum.any?(&needs_none?(&1, model, entity_type))
   end
 
   @doc """
@@ -738,26 +739,33 @@ defmodule Hologram.Sync.Lens.StandIn do
     if always_nil?(inner), do: [inner, other], else: [inner]
   end
 
-  # What's read of related rows isn't needed, since a row may have none. Nor is what only a fallback
-  # reads.
+  # What only a fallback reads isn't needed.
   defp needed({:term, resolved, reads, _origin}) do
-    always_read =
-      resolved
-      |> without_fallbacks(reads)
-      |> own_reads(reads)
-
-    for {_key, read} <- always_read,
-        not match?({:related, _link, _type, _reads}, read),
-        do: read
+    resolved
+    |> without_fallbacks(reads)
+    |> own_reads(reads)
+    |> Map.values()
   end
 
   # What stands in for several links isn't needed, since a row may have fewer.
   defp needed(_one_link_leaf_or_constant), do: []
 
+  # Whether a needed stand-in, or one of what's read of related rows, never gives a value. Those are
+  # needed only through a required to-one, since a row may have none of any others.
+  defp needs_none?({:related, {:to_one, name}, type, reads}, model, entity_type) do
+    not nilable?({:reference, reference_field(name)}, model, entity_type) and
+      Enum.any?(reads, fn {_key, read} -> needs_none?(read, model, type) end)
+  end
+
+  defp needs_none?({:related, _set_link, _type, _reads}, _model, _entity_type), do: false
+
+  defp needs_none?(stand_in, model, entity_type), do: never_gives?(stand_in, model, entity_type)
+
+  # One that gives no value for any row gives nothing but nil either.
   defp only_nil_path?([name], reads) do
-    reads
-    |> Map.fetch!(name)
-    |> always_nil?()
+    read = Map.fetch!(reads, name)
+
+    always_nil?(read) or fixed_value(read) == :none
   end
 
   defp only_nil_path?([key | rest], reads) do

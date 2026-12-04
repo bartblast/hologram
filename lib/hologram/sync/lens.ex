@@ -222,7 +222,7 @@ defmodule Hologram.Sync.Lens do
         :unservable
 
       {lens, _user_entity, model} ->
-        if keeps_all_rows?(lens),
+        if keeps_all_rows?(lens, model),
           do: :unservable,
           else: {:ok, put_required(lens, old_model, model)}
     end
@@ -1898,10 +1898,10 @@ defmodule Hologram.Sync.Lens do
   # Whether a member has no value the tab can take for any row, as with a constant that is an enum
   # value new since, or a nil where it requires a value. The tab would lose all rows of the type, so
   # it's better off reloading.
-  defp keeps_all_rows?(lens) do
-    Enum.any?(lens.types, fn {_entity_type, entry} ->
+  defp keeps_all_rows?(lens, model) do
+    Enum.any?(lens.types, fn {entity_type, entry} ->
       Enum.any?(entry.given, fn {_name, given} ->
-        StandIn.never_gives?(given.stand_in) or
+        StandIn.never_gives?(given.stand_in, model, entity_type) or
           (given.required? and StandIn.always_nil?(given.stand_in))
       end)
     end)

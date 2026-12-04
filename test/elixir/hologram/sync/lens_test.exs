@@ -899,6 +899,40 @@ defmodule Hologram.Sync.LensTest do
       assert {:ok, _lens} = build(model, [delete(:title, fallback), delete_city])
     end
 
+    test "a member read through a to-one that never has a value for it makes the chain unservable" do
+      add_status = %{add(:status, :enum, optional: true, values: [:open]) | entity: @stop}
+
+      add_fresh =
+        trip_op(:add_enum_value, attribute: :status, value: :fresh, opts: [], entity: @stop)
+
+      delete_status = %{delete(:status, :fresh) | entity: @stop}
+
+      ops = [
+        add_status,
+        delete(:title, expression({:name, [:stop, :status]})),
+        add_fresh,
+        delete_status
+      ]
+
+      build_with = fn title_opts, stop_opts ->
+        build(
+          trip_model([{:title, :enum, [values: [:open]] ++ title_opts}], [
+            {:stop, @stop, stop_opts}
+          ]),
+          ops
+        )
+      end
+
+      optional = [optional: true]
+
+      assert build_with.([], []) == :unservable
+      assert build_with.([], optional) == :unservable
+      assert build_with.(optional, []) == :unservable
+
+      # The trips with no stop are given nil.
+      assert {:ok, _lens} = build_with.(optional, optional)
+    end
+
     test "a deleted enum value added since to what a given member is computed from isn't new" do
       ops = [
         add(:state, :enum, backfill: name(:status), values: [:open, :closed]),

@@ -247,6 +247,13 @@ defmodule Hologram.Sync.Lens.StandInTest do
       refute always_nil?({:term, {:coalesce, [city, {:name, [:name], :string}]}, reads, %{}})
     end
 
+    test "is true for what reads related rows that never have a value" do
+      none = {:labels, %{stuck: Lens.new_since()}, {:constant, :stuck}}
+      area = {:related, {:to_one, :area}, MyApp.Place, %{status: none}}
+
+      assert always_nil?({:term, {:name, [:area, :status], :string}, %{area: area}, %{}})
+    end
+
     test "is false for another constant, one with no value and a field" do
       refute always_nil?({:constant, "none"})
       refute always_nil?({:labels, %{stuck: Lens.new_since()}, {:constant, :stuck}})
@@ -593,9 +600,27 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
   end
 
-  describe "never_gives?/1" do
+  describe "never_gives?/3" do
     setup do
       [none: {:labels, %{stuck: Lens.new_since()}, {:constant, :stuck}}]
+    end
+
+    # Each trip has a place, and may have an area.
+    defp never_gives?(stand_in) do
+      relationships = [
+        {:area, MyApp.Place, optional: true},
+        {:place, MyApp.Place, []},
+        {:tags, [MyApp.Tag], []}
+      ]
+
+      place = %{
+        attributes: [],
+        relationships: [{:area, MyApp.Place, optional: true}, {:owner, MyApp.User, []}]
+      }
+
+      model = put_in(model([], relationships).entities[MyApp.Place], place)
+
+      never_gives?(stand_in, model, MyApp.Trip)
     end
 
     test "is true for a constant the older model has no value for", %{none: none} do
@@ -696,13 +721,36 @@ defmodule Hologram.Sync.Lens.StandInTest do
       end
     end
 
-    test "is false for what's read of related rows, which a row may have none of", %{none: none} do
-      place = %{place: {:related, {:to_one, :place}, MyApp.Place, %{status: none}}}
+    test "is false for what's read of related rows a row may have none of", %{none: none} do
+      area = {:related, {:to_one, :area}, MyApp.Place, %{status: none}}
       tags = %{tags: {:related, {:to_many, :tags}, MyApp.Tag, %{status: none}}}
       most_common = {:most_common, {:relationship, [:tags]}, :status, :string, nil}
 
-      refute never_gives?({:term, {:name, [:place, :status], :string}, place, %{}})
+      refute never_gives?({:term, {:name, [:area, :status], :string}, %{area: area}, %{}})
       refute never_gives?({:term, most_common, tags, %{}})
+
+      place = {:related, {:to_one, :place}, MyApp.Place, %{area: area}}
+
+      refute never_gives?(
+               {:term, {:name, [:place, :area, :status], :string}, %{place: place}, %{}}
+             )
+    end
+
+    test "is true for what's read through required to-ones", %{none: none} do
+      status = {:name, [:place, :status], :string}
+      name = {:name, [:name], :string}
+      place = {:related, {:to_one, :place}, MyApp.Place, %{status: none}}
+      reads = %{name: {:field, :name}, place: place}
+
+      assert never_gives?({:term, status, reads, %{}})
+      assert never_gives?({:term, {:coalesce, [status, name]}, reads, %{}})
+      refute never_gives?({:term, {:coalesce, [name, status]}, reads, %{}})
+
+      owner = {:related, {:to_one, :owner}, MyApp.User, %{status: none}}
+      owned = {:related, {:to_one, :place}, MyApp.Place, %{owner: owner}}
+      path = {:name, [:place, :owner, :status], :string}
+
+      assert never_gives?({:term, path, %{place: owned}, %{}})
     end
 
     test "is false for a to-one turned into a to-many, as a row may have one link" do
