@@ -18,18 +18,16 @@ defmodule Hologram.Sync.PoolTest do
   end
 
   describe "child_spec/1" do
-    test "starts none when the configured size is 0" do
-      put_app_env(:sync, pool_size: 0)
-
-      assert Pool.child_spec() == nil
-    end
-
     test "starts a pool of the configured size under the pool's name" do
       put_app_env(:sync, pool_size: 2)
 
       spec = Pool.child_spec()
 
       assert spec.id == Pool.name()
+
+      assert %{start: {DBConnection.ConnectionPool, :start_link, [{Protocol, opts}]}} = spec
+      assert opts[:name] == Pool.name()
+      assert opts[:pool_size] == 2
     end
 
     test "starts none for any instance but the default one" do
@@ -91,26 +89,42 @@ defmodule Hologram.Sync.PoolTest do
 
     # Each catch-up the gate lets in has a connection of its own.
     test "answers how many catch-ups run at once when none is configured" do
-      sync = Application.get_env(:hologram, :sync)
-      on_exit(fn -> Application.put_env(:hologram, :sync, sync) end)
-      Application.put_env(:hologram, :sync, Keyword.delete(sync, :pool_size))
+      # Registers the restore of the config as it was.
+      put_app_env(:sync, [])
+      Application.delete_env(:hologram, :sync)
 
       assert Pool.size() == Gate.catchups_at_once()
       assert Pool.size() == 4
     end
 
-    test "raises for anything but a non-negative integer" do
+    test "raises for 0" do
+      put_app_env(:sync, pool_size: 0)
+
+      assert_error ArgumentError,
+                   "config :hologram, :sync, pool_size: expects a positive integer, got: 0",
+                   fn -> Pool.size() end
+    end
+
+    test "raises for a negative integer" do
       put_app_env(:sync, pool_size: -1)
 
-      assert_raise ArgumentError, ~r/expects a non-negative integer, got: -1/, fn ->
-        Pool.size()
-      end
+      assert_error ArgumentError,
+                   "config :hologram, :sync, pool_size: expects a positive integer, got: -1",
+                   fn -> Pool.size() end
+    end
+
+    test "raises for anything but an integer" do
+      put_app_env(:sync, pool_size: 1.5)
+
+      assert_error ArgumentError,
+                   "config :hologram, :sync, pool_size: expects a positive integer, got: 1.5",
+                   fn -> Pool.size() end
     end
   end
 
   describe "Hologram.Sync.Supervisor" do
     # The sessions read through it, so they go when it is replaced.
-    test "starts the pool before the gate and the sessions when it opens any connection" do
+    test "starts the pool before the gate and the sessions" do
       put_app_env(:sync, pool_size: 2)
 
       {:ok, {_flags, children}} = Hologram.Sync.Supervisor.init([])
