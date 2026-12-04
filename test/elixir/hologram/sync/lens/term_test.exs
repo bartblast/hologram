@@ -433,6 +433,18 @@ defmodule Hologram.Sync.Lens.TermTest do
       refute refused?(filter(Task, title == "a"), ops)
     end
 
+    test "refuses an attribute an include is sorted by" do
+      ops = [%{op: :add_attribute, entity: Task, name: :notes, type: :string, opts: []}]
+
+      term = %Query{
+        entity: Project,
+        include: %{tasks: %Query{entity: Task, sort: [notes: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!(ops), term) == :error
+      assert to_old(lens!([]), term) == {:ok, term}
+    end
+
     test "refuses a to-one relationship wherever the term reads it" do
       ops = [%{op: :add_relationship, entity: Task, name: :project, type: Project, opts: []}]
 
@@ -562,12 +574,8 @@ defmodule Hologram.Sync.Lens.TermTest do
       refute refused?(query, [%{@reorder_status | entity: Project}])
     end
 
-    test "refuses one inside an include, a quantifier and a path" do
+    test "refuses one inside a quantifier and a path" do
       terms = [
-        %Query{
-          entity: Project,
-          include: %{tasks: %Query{entity: Task, sort: [status: :asc, id: :asc]}}
-        },
         %Query{entity: Project, filter: [{:any, {[:tasks], [{:status, :>, :done}]}}]},
         %Query{entity: Subtask, filter: [{[:task, :status], :>, :done}]}
       ]
@@ -582,6 +590,23 @@ defmodule Hologram.Sync.Lens.TermTest do
       ops = [%{@reorder_status | attribute: :state}, @rename_status]
 
       assert refused?(sort(Task, status), ops)
+    end
+
+    # The tab orders the rows of an include itself.
+    test "names one an include is sorted by, at any level" do
+      tasks_term = %Query{entity: Task, sort: [status: :desc, id: :asc]}
+      old_tasks_term = %{tasks_term | sort: [state: :desc, id: :asc]}
+
+      ops = [%{@reorder_status | attribute: :state}, @rename_status]
+
+      assert to_old(lens!(ops), %Query{entity: Project, include: %{tasks: tasks_term}}) ==
+               {:ok, %Query{entity: Project, include: %{tasks: old_tasks_term}}}
+
+      project_term = %Query{entity: Project, include: %{tasks: tasks_term}}
+      old_project_term = %{project_term | include: %{tasks: old_tasks_term}}
+
+      assert to_old(lens!(ops), %Query{entity: Task, include: %{project: project_term}}) ==
+               {:ok, %Query{entity: Task, include: %{project: old_project_term}}}
     end
 
     test "names a reordered enum a query only tests for equality" do
@@ -830,6 +855,16 @@ defmodule Hologram.Sync.Lens.TermTest do
     test "refuses a query sorted by the enum" do
       assert refused?(sort(Task, status), [@add_done_as_open])
       assert refused?(sort(Task, position: :asc, status: :desc), [@add_done_as_open])
+    end
+
+    # The tab orders the rows of an include itself, by the values it has.
+    test "names an include sorted by the enum" do
+      term = %Query{
+        entity: Project,
+        include: %{tasks: %Query{entity: Task, sort: [status: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!([@add_done_as_open]), term) == {:ok, term}
     end
 
     test "leaves a derived boolean compared with a value name of an enum it isn't computed from" do
@@ -1105,6 +1140,15 @@ defmodule Hologram.Sync.Lens.TermTest do
       end
 
       refute refused?(filter(RoleGrant, role == :maintainer), moved)
+    end
+
+    test "names an include ordered by a role a rename has moved among the others" do
+      term = %Query{
+        entity: Member,
+        include: %{grants: %Query{entity: RoleGrant, sort: [role: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!(rename_role(:zookeeper, :maintainer)), term) == {:ok, term}
     end
 
     test "refuses a derived field taking the first grants by a role a rename has moved" do

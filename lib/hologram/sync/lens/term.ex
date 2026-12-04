@@ -41,7 +41,8 @@ defmodule Hologram.Sync.Lens.Term do
   `<`, `<=`, `>` or `>=`, is refused once its values have been reordered: a page would be cut in
   another order than the tab's. A value added among them moves none the tab has, so it's no reason to
   refuse. A derived enum field handing on the values of such an attribute is ordered as the attribute
-  is, so it counts as one, but for an include sorted by it, which the tab orders itself.
+  is, so it counts as one. An include sorted by either is no reason to refuse: its rows are all sent,
+  and the tab orders them itself, by the values it has.
 
   A derived field can go by that order too: compare by it, or sort by it the rows it takes some of. The
   server computes one that a filter, a path or the query's own sort reads, so a query reading it is
@@ -52,19 +53,21 @@ defmodule Hologram.Sync.Lens.Term do
 
   Once a value added since goes out as an older one, the tab takes rows for equal that the current
   values tell apart. So a query sorted by such an enum attribute, or comparing it with a value or with
-  another field, is refused, whichever value it names. One testing it for nil isn't. A query naming a
-  derived field computed from such an attribute is refused too, whatever the field does with it: the
-  tab computes it from the older value. The same goes for a derived field computed from a field the
-  tab has another value for (see `Hologram.Sync.Lens.replaced_fields/1`). In both cases that's also
-  through a related row, or a derived field it reads or includes. What the rows of a derived field
-  include counts only where the query includes the field, not where it filters by it.
+  another field, is refused, whichever value it names. One testing it for nil, or with an include
+  sorted by it, isn't. A query naming a derived field computed from such an attribute is refused too,
+  whatever the field does with it: the tab computes it from the older value. The same goes for a
+  derived field computed from a field the tab has another value for (see
+  `Hologram.Sync.Lens.replaced_fields/1`). In both cases that's also through a related row, or a
+  derived field it reads or includes. What the rows of a derived field include counts only where the
+  query includes the field, not where it filters by it.
 
   A role grant's entity type and role are values the model supplies. A role takes its old name only
   when every entity type and global role declaring it has it under that name for the tab, and nothing
   else the tab calls by it has another name now. So a role renamed on one entity type alone is refused
   when others share its name, and so is one that an entity type has had added since: a quantifier
   over grants counts the new ones too. Both values are ordered by their names, so a query ordered by
-  one is refused once a rename has moved it among the others, or when a role's old name is refused.
+  one is refused once a rename has moved it among the others, or when a role's old name is refused. An
+  include ordered by one isn't.
 
   Known limits, where a query keeps its key and is answered with other rows than the tab means:
 
@@ -386,15 +389,11 @@ defmodule Hologram.Sync.Lens.Term do
 
   defp old_path(lens, entity_type, name), do: old_field(lens, entity_type, name, :read)
 
-  # The tab orders the rows of an include itself, so what a derived sort key there hands on is in its
-  # own order.
+  # The rows of the query itself are shown in the server's order. Those of an include are all sent, and
+  # the tab orders them itself.
   defp old_sort(lens, term, kind) do
     Enum.map(term.sort, fn {name, direction} ->
-      field = {term.entity, name}
-
-      if kind == :read,
-        do: ensure_same_read_order(lens, field),
-        else: ensure_same_order(lens, field)
+      if kind == :read, do: ensure_same_read_order(lens, {term.entity, name})
 
       {old_field(lens, term.entity, name, kind), direction}
     end)
