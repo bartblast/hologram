@@ -658,9 +658,12 @@ defmodule Hologram.Query.Expression do
 
   defp direction!(direction, _env) when is_atom(direction), do: direction
 
+  # A bare name is most likely a direction that lost its colon, so only an attribute is told to be pinned.
   defp direction!(ast, env) do
+    suffix = if match?({:@, _meta, [_attribute]}, ast), do: pin_suffix(ast), else: ""
+
     compile_error!(
-      "a direction is :asc, :desc or a pinned expression, got: #{Macro.to_string(ast)}",
+      "a direction is :asc, :desc or a pinned expression, got: #{Macro.to_string(ast)}#{suffix}",
       ast,
       env
     )
@@ -982,6 +985,11 @@ defmodule Hologram.Query.Expression do
 
   defp lower_predicates(list, env) when is_list(list),
     do: Enum.map(list, &keyword_entry!(&1, env))
+
+  # Only a whole filter is told to pin an attribute, since a part of one takes no pinned list.
+  defp lower_predicates({:@, _meta, [_attribute]} = ast, env) do
+    unsupported!(ast, @filter_names, env, pin_suffix(ast))
+  end
 
   defp lower_predicates(ast, env), do: predicate_list!(ast, @filter_names, env)
 
@@ -1528,7 +1536,7 @@ defmodule Hologram.Query.Expression do
     )
   end
 
-  defp predicate_list!(ast, names, env), do: unsupported!(ast, names, env)
+  defp predicate_list!(ast, names, env), do: unsupported!(ast, names, env, "")
 
   # The hint for a call of Hologram.Auth's function. A user it names and the values can? takes have
   # no place in a condition, which asks about the acting user and the row as it stands, so the hint
@@ -1939,10 +1947,10 @@ defmodule Hologram.Query.Expression do
     )
   end
 
-  @spec unsupported!(Macro.t(), map, Macro.Env.t()) :: no_return
-  defp unsupported!(ast, names, env) do
+  @spec unsupported!(Macro.t(), map, Macro.Env.t(), String.t()) :: no_return
+  defp unsupported!(ast, names, env, hint) do
     compile_error!(
-      "unsupported expression in #{names.subject}: #{Macro.to_string(ast)} - #{names.subject} is #{names.shapes}",
+      "unsupported expression in #{names.subject}: #{Macro.to_string(ast)} - #{names.subject} is #{names.shapes}#{hint}",
       ast,
       env
     )

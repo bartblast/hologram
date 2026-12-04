@@ -747,6 +747,12 @@ defmodule Hologram.Query.ExpressionTest do
       assert ordering({:^, [line: 12], [name]}, env()) == name
     end
 
+    test "raises on a module attribute as a direction" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: a direction is :asc, :desc or a pinned expression, got: @direction - a value from the surrounding code is pinned: ^@direction",
+                   fn -> lower_ordering("[priority: @direction]") end
+    end
+
     test "raises on a bare direction" do
       assert_error Hologram.CompileError,
                    "lib/my_app/queries.ex:12: a direction is :asc, :desc or a pinned expression, got: desc",
@@ -1643,6 +1649,12 @@ defmodule Hologram.Query.ExpressionTest do
       assert_error Hologram.CompileError,
                    "lib/my_app/queries.ex:12: a range bound is a literal or a pinned expression, got: f(x) - a value from the surrounding code is pinned: ^f(x)",
                    fn -> lower_predicates("b in 1..f(x)") end
+    end
+
+    test "raises on a module attribute as the whole argument" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: unsupported expression in a filter: @open - a filter is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), a keyword list of equalities, or a pinned list of predicates - a value from the surrounding code is pinned: ^@open",
+                   fn -> lower_predicates("@open") end
     end
 
     test "raises on a call as the whole argument" do

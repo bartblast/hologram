@@ -13,26 +13,30 @@ defmodule Hologram.Test.Fixtures.Entity.Module34 do
 
   relationship :channel, Module32, optional: true
 
-  derived :active, :boolean, fn score -> score > 0 and score < @busy end
+  derived :active, :boolean, fn score -> query(score > 0 and score < ^@busy) end
 
-  derived :badge, :string, fn score -> if score >= @busy, do: "top" end
+  derived :badge, :string, fn score -> query(if score >= ^@busy, do: "top") end
 
   derived :channel_load, :integer, fn channel -> channel.message_count end
 
   derived :display_name, :string, fn nickname, channel ->
-    nickname <> " (" <> channel.name <> ")"
+    query(nickname <> " (" <> channel.name <> ")")
   end
 
-  derived :featured, :boolean, fn score, nickname -> score not in [0] or nickname == "lead" end
+  derived :featured, :boolean, fn score, nickname ->
+    query(score not in [0] or nickname == "lead")
+  end
 
   derived :level, :enum, [values: [:busy, :quiet]], fn channel_load ->
-    if channel_load > @busy, do: :busy, else: :quiet
+    query(if channel_load > ^@busy, do: :busy, else: :quiet)
   end
 
-  derived :named_after_channel, :boolean, fn nickname, channel -> nickname == channel.name end
+  derived :named_after_channel, :boolean, fn nickname, channel ->
+    query(nickname == channel.name)
+  end
 
   derived :ranked, :boolean, fn score, channel ->
-    score in @ranks or (channel.name in ["general"] and score > -1)
+    query(score in ^@ranks or (channel.name in ["general"] and score > -1))
   end
 
   derived :recent_count, :integer, fn channel ->
@@ -42,11 +46,13 @@ defmodule Hologram.Test.Fixtures.Entity.Module34 do
   end
 
   derived :score_label, :string, fn score ->
-    if score > 5 do
-      "high"
-    else
-      "low"
-    end
+    query(
+      if score > 5 do
+        "high"
+      else
+        "low"
+      end
+    )
   end
 
   @busy 10

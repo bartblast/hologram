@@ -78,7 +78,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     relationship :project, Project
     relationship :subtask, Subtask, inverse: task
 
-    derived :heading, :string, fn title -> title <> "!" end
+    derived :heading, :string, fn title -> query(title <> "!") end
     derived :stage, :enum, [values: [:done, :open]], fn status -> status end
 
     allow :read

@@ -573,7 +573,7 @@ defmodule Hologram.Entity.DerivedTest do
       derived :picked_cards, [Hologram.Entity.DerivedTest.ReadCard], fn cards,
                                                                         label_count,
                                                                         pinned_cards ->
-        if label_count > 1, do: take(cards, 1), else: pinned_cards
+        query(if label_count > 1, do: take(cards, 1), else: pinned_cards)
       end
 
       derived :ranked_cards, [Hologram.Entity.DerivedTest.ReadCard], fn cards, min_rank ->
@@ -598,7 +598,7 @@ defmodule Hologram.Entity.DerivedTest do
 
       derived :tag_count, :integer, fn tags -> count(tags) end
 
-      derived :title_tag, :string, fn title -> title <> "!" end
+      derived :title_tag, :string, fn title -> query(title <> "!") end
     end
 
     defmodule ReadTag do

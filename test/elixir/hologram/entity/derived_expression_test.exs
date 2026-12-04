@@ -138,8 +138,8 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "reports a query builder called in a branch of if" do
       for code <- [
-            "fn score, messages -> if score > 1, do: take(recent(messages), 1), else: messages end",
-            "fn score, messages -> if score > 1, do: messages, else: take(recent(messages), 1) end"
+            "fn score, messages -> query(if score > 1, do: take(recent(messages), 1), else: messages) end",
+            "fn score, messages -> query(if score > 1, do: messages, else: take(recent(messages), 1)) end"
           ] do
         {_names, _body, builder_call?} = lower(code)
 
@@ -149,7 +149,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "reports a query builder called in an operand of <>" do
       {_names, _body, builder_call?} =
-        lower("fn name, messages -> name <> count(MyApp.Queries.recent(messages)) end")
+        lower("fn name, messages -> query(name <> count(MyApp.Queries.recent(messages))) end")
 
       assert builder_call?
     end
@@ -171,7 +171,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       attribute_values = %{high: 5, kinds: [:a, :b], label: "top"}
 
       {_names, body, _builder_call?} =
-        lower("fn score, kind -> if score > @high and kind in @kinds, do: @label end",
+        lower("fn score, kind -> query(if score > ^@high and kind in ^@kinds, do: ^@label) end",
           attribute_values: attribute_values
         )
 
@@ -345,7 +345,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} calls String.length/1 - #{@vocabulary_reason}"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score, nickname -> score > String.length(nickname) end")
+        lower("fn score, nickname -> query(score > String.length(nickname)) end")
       end
     end
 
@@ -392,7 +392,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} calls #{inspect(Module53)}.capitalized/1 where a value goes - a call to another module builds a query, so it stands where a query goes"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn name -> name <> capitalized(name) end", env: env)
+        lower("fn name -> query(name <> capitalized(name)) end", env: env)
       end
     end
 
@@ -403,7 +403,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} calls #{inspect(Module53)}.constant/0 where a value goes - a call to another module builds a query, so it stands where a query goes"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score -> score == constant() end", env: env)
+        lower("fn score -> query(score == constant()) end", env: env)
       end
     end
 
@@ -412,7 +412,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} calls MyApp.Queries.label/1 where a value goes - a call to another module builds a query, so it stands where a query goes"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn name, channel -> name <> MyApp.Queries.label(channel) end")
+        lower("fn name, channel -> query(name <> MyApp.Queries.label(channel)) end")
       end
     end
 
@@ -456,7 +456,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} compares count(messages) - compare a derived field instead: declare count(messages) as one and read it here"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn messages -> count(messages) > 5 end")
+        lower("fn messages -> query(count(messages) > 5) end")
       end
     end
 
@@ -465,16 +465,16 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} compares 0 on the left - a comparison reads a field on its left and what it is compared with on its right"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score -> 0 < score end")
+        lower("fn score -> query(0 < score) end")
       end
     end
 
     test "raises on a comparison with what is no value or field" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} compares with count(messages) - the other side of a comparison is a value, an @attribute or a field"
+        "lib/my_app/channel.ex:12: #{@field} compares with count(messages) - the other side of a comparison is a value, a ^@attribute or a field"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score, messages -> score > count(messages) end")
+        lower("fn score, messages -> query(score > count(messages)) end")
       end
     end
 
@@ -483,7 +483,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} compares score with itself, which is always false"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score -> score > score end")
+        lower("fn score -> query(score > score) end")
       end
     end
 
@@ -501,7 +501,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} compares score with itself, which is always true"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score -> if score == score, do: 1, else: 2 end")
+        lower("fn score -> query(if score == score, do: 1, else: 2) end")
       end
     end
 
@@ -510,18 +510,18 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} compares channel.score with itself, which is always true"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn channel -> channel.score == channel.score end")
+        lower("fn channel -> query(channel.score == channel.score) end")
       end
     end
 
     test "raises at the membership's line on a list holding a field" do
       expected_msg =
-        "lib/my_app/channel.ex:13: #{@field} looks a field up in [1, other] - the right side of in is a list of values or an @attribute"
+        "lib/my_app/channel.ex:13: #{@field} looks a field up in [1, other] - the right side of in is a list of values or a ^@attribute"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("""
         fn score, other ->
-          score in [1, other]
+          query(score in [1, other])
         end
         """)
       end
@@ -541,7 +541,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} branches on score - the condition of if compares fields with ==, !=, <, <=, >, >=, in and not in, joined by and and or"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score -> if score, do: 1, else: 2 end")
+        lower("fn score -> query(if score, do: 1, else: 2) end")
       end
     end
 
@@ -550,7 +550,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
         "lib/my_app/channel.ex:12: #{@field} uses if with [do: 1, after: 2] - #{@vocabulary_reason}"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        lower("fn score -> if score > 1, do: 1, after: 2 end")
+        lower("fn score -> query(if score > 1, do: 1, after: 2) end")
       end
     end
 
@@ -570,7 +570,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "raises on a condition where a value goes" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} holds the condition name == \"x\" where a value goes - a condition stands as the whole body or as the condition of if"
+        "lib/my_app/channel.ex:12: #{@field} holds the condition name == \"x\" where a value goes - a condition stands as all that query(...) wraps or as the condition of if"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower(~s[fn name -> name <> (name == "x") end])
@@ -807,10 +807,6 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "reads what query(...) wraps as the body" do
       for {head, body} <- [
-            {"name, nickname", "name <> nickname"},
-            {"score", "score > 1 and score < 5"},
-            {"kind", "kind not in [:a]"},
-            {"score", "if score > 1, do: :high, else: :low"},
             {"messages", "count(filter(messages, position > 1))"},
             {"messages", "messages |> filter(position > 1) |> count()"},
             {"channel", "channel.name"},
@@ -832,6 +828,129 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
+    test "reads an operator or if that query(...) wraps as the body" do
+      name = "Derived.field(MyApp.Channel, [:name])"
+      nickname = "Derived.field(MyApp.Channel, [:nickname])"
+
+      for {head, body, expected_body} <- [
+            {"name, nickname", "name <> nickname", "Derived.concat([#{name}, #{nickname}])"},
+            {"score", "score > 1 and score < 5",
+             "Derived.condition(MyApp.Channel, score: {:>, 1}, score: {:<, 5})"},
+            {"kind", "kind not in [:a]",
+             "Derived.condition(MyApp.Channel, kind: {:not_in, [:a]})"},
+            {"score", "if score > 1, do: :high, else: :low",
+             "Derived.if_value(Derived.condition(MyApp.Channel, score: {:>, 1}), :high, :low)"}
+          ],
+          marked <- ["query(#{body})", "(#{body}) |> query()", "query((#{body}))"] do
+        {_names, lowered_body, builder_call?} = lower("fn #{head} -> #{marked} end")
+
+        assert emitted(lowered_body) == expected_body
+        refute builder_call?
+      end
+    end
+
+    test "raises on an operator or if as the outermost part without query(...)" do
+      for {operator, body} <- [
+            {"<>", "name <> title"},
+            {"==", "score == 1"},
+            {"!=", "score != 1"},
+            {"<", "score < 1"},
+            {">", "score > 1"},
+            {"<=", "score <= 1"},
+            {">=", "score >= 1"},
+            {"and", "score > 1 and score < 5"},
+            {"or", "score < 1 or score > 5"},
+            {"in", "score in [1, 2]"},
+            {"not in", "score not in [1, 2]"},
+            {"if", "if score > 1, do: name, else: title"},
+            {"if", "(score > 1) |> if(do: name, else: title)"},
+            {"<>", "(name <> title)"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} starts with #{operator}, which only a query computes - wrap the whole body in query(...)"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn name, title, score -> #{body} end")
+        end
+      end
+    end
+
+    test "says to pin the module attributes of an operator or if without query(...)" do
+      for {operator, attribute, body} <- [
+            {"<>", "@label", "name <> @label"},
+            {"if", "@label", "if score > 1, do: @label"},
+            {">", "@limit", "score > @limit"},
+            {"in", "@scores", "score in @scores"},
+            {"in", "@limit", "score in [1, @limit]"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} starts with #{operator}, which only a query computes - wrap the whole body in query(...), and pin its module attributes there: ^#{attribute}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn name, score -> #{body} end",
+            attribute_values: %{label: "top", limit: 3, scores: [1, 2]}
+          )
+        end
+      end
+    end
+
+    test "raises on what query(...) wouldn't help with in an operator or if without it" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} calls String.upcase/1 - #{@vocabulary_reason}"
+
+      for body <- ["name <> String.upcase(name)", "if name == @label, do: String.upcase(name)"] do
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn name -> #{body} end", attribute_values: %{label: "top"})
+        end
+      end
+    end
+
+    test "raises on a module attribute without a pin in a query" do
+      attribute_values = %{label: "top", limit: 3, scores: [1, 2]}
+
+      for {attribute, body} <- [
+            {"@label", "query(name <> @label)"},
+            {"@label", "query(if score > 1, do: @label, else: name)"},
+            {"@label", "query(if score > 1, do: name, else: @label)"},
+            {"@limit", "query(if score > @limit, do: name)"},
+            {"@limit", "query(score > @limit)"},
+            {"@scores", "query(score in @scores)"},
+            {"@limit", "query(score not in [1, @limit])"},
+            {"@limit", "query(recent(messages, @limit))"},
+            {"@limit", "count(recent(messages, @limit))"},
+            {"@limit", "messages |> MyApp.Queries.recent(@limit) |> count()"},
+            {"@limit", "query(@limit)"}
+          ] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} reads #{attribute} without a pin - a module attribute is pinned in a query: ^#{attribute}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn name, score, messages -> #{body} end", attribute_values: attribute_values)
+        end
+      end
+    end
+
+    test "takes a pinned module attribute in a query builder's arguments below a query stage" do
+      {_names, body, builder_call?} =
+        lower("fn messages -> count(recent(messages, ^@limit)) end",
+          attribute_values: %{limit: 3}
+        )
+
+      assert emitted(body) ==
+               "Hologram.Query.count(recent(Derived.field(MyApp.Channel, [:messages]), 3))"
+
+      assert builder_call?
+    end
+
+    test "reads a body of only a module attribute as a constant" do
+      for body <- ["@limit", "(@limit)", "query(^@limit)"] do
+        {_names, lowered_body, _builder_call?} =
+          lower("fn -> #{body} end", attribute_values: %{limit: 3})
+
+        assert lowered_body == 3
+      end
+    end
+
     test "reads a body in a block of its own inside query(...)" do
       definition =
         quote do
@@ -848,25 +967,24 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       attribute_values = %{kinds: [:a, :b], label: "top", limit: 3}
 
       for {head, pinned, plain} <- [
-            {"name", "name <> ^@label", "name <> @label"},
+            {"name", "name <> ^@label", ~s|name <> "top"|},
             {"name", ~s|name <> ^"!"|, ~s|name <> "!"|},
             {"score", "if score > ^@limit, do: ^@label, else: ^nil",
-             "if score > @limit, do: @label, else: nil"},
+             ~s|if score > 3, do: "top", else: nil|},
             {"score", "score > ^-1", "score > -1"},
-            {"kind", "kind in ^@kinds", "kind in @kinds"},
+            {"kind", "kind in ^@kinds", "kind in [:a, :b]"},
             {"kind", "kind not in ^[:a, :b]", "kind not in [:a, :b]"},
-            {"kind", "kind in [^@label, ^:a, :b]", "kind in [@label, :a, :b]"},
-            {"messages", "recent(messages, ^@limit)", "recent(messages, @limit)"},
+            {"kind", "kind in [^@label, ^:a, :b]", ~s|kind in ["top", :a, :b]|},
+            {"messages", "recent(messages, ^@limit)", "recent(messages, 3)"},
             {"messages", "messages |> MyApp.Queries.recent(^5) |> take(1)",
              "messages |> MyApp.Queries.recent(5) |> take(1)"},
-            {"", "^@limit", "@limit"},
+            {"", "^@limit", "3"},
             {"", "^5", "5"}
           ] do
         {_names, pinned_body, _builder_call?} =
           lower("fn #{head} -> query(#{pinned}) end", attribute_values: attribute_values)
 
-        {_names, plain_body, _builder_call?} =
-          lower("fn #{head} -> query(#{plain}) end", attribute_values: attribute_values)
+        {_names, plain_body, _builder_call?} = lower("fn #{head} -> query(#{plain}) end")
 
         assert Macro.to_string(pinned_body) == Macro.to_string(plain_body)
       end
@@ -891,14 +1009,38 @@ defmodule Hologram.Entity.DerivedExpressionTest do
                """)
     end
 
-    test "raises on a pinned module attribute outside a stage's arguments without query(...)" do
-      for code <- [
-            "fn name -> name <> ^@label end",
-            "fn messages -> count(recent(messages, ^@limit)) end"
-          ] do
-        expected_msg = "lib/my_app/channel.ex:12: #{@field} uses ^ - #{@vocabulary_reason}"
+    test "raises on a pin as the outermost part without query(...)" do
+      for spelled <- ["@limit", "5", "title"] do
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} pins #{spelled} outside a query - a value is written plain there, so drop the pin: #{spelled}"
 
-        assert_error Hologram.CompileError, expected_msg, fn -> lower(code) end
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn title -> ^#{spelled} end", attribute_values: %{limit: 3})
+        end
+      end
+    end
+
+    test "raises on what a pin as the outermost part holds when the plain body is refused too" do
+      for {body, reason} <- [
+            {~s|name <> "!"|,
+             "starts with <>, which only a query computes - wrap the whole body in query(...)"},
+            {"name <> @label",
+             "starts with <>, which only a query computes - wrap the whole body in query(...), and pin its module attributes there: ^@label"},
+            {"if(score > 1, do: 1, else: 2)",
+             "starts with if, which only a query computes - wrap the whole body in query(...)"},
+            {"recent(count(messages))",
+             "mixes a function call with query words, got: recent(count(messages)) - wrap the whole body in query(...)"},
+            {"count(recent(messages, @limit))",
+             "reads @limit without a pin - a module attribute is pinned in a query: ^@limit"},
+            {"String.upcase(name)", "calls String.upcase/1 - #{@vocabulary_reason}"}
+          ] do
+        expected_msg = "lib/my_app/channel.ex:12: #{@field} #{reason}"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn name, score, messages -> ^(#{body}) end",
+            attribute_values: %{label: "top", limit: 3}
+          )
+        end
       end
     end
 
@@ -924,7 +1066,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     test "raises on a pinned field on the right side of in inside query(...)" do
       for list <- ["^title", "[^title]", "[1, ^channel.limit]"] do
         expected_msg =
-          "lib/my_app/channel.ex:12: #{@field} looks a field up in #{list} - the right side of in is a list of values or an @attribute"
+          "lib/my_app/channel.ex:12: #{@field} looks a field up in #{list} - the right side of in is a list of values or a ^@attribute"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
           lower("fn score, title, channel -> query(score in #{list}) end")
@@ -1159,7 +1301,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     end
 
     test "reads a condition in parentheses as the whole body" do
-      {_names, body, _builder_call?} = lower("fn kind -> (kind not in [:a]) end")
+      {_names, body, _builder_call?} = lower("fn kind -> (query((kind not in [:a]))) end")
 
       assert Macro.to_string(body) ==
                "Derived.condition(MyApp.Channel, kind: {:not_in, [:a]})"
@@ -1373,7 +1515,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "raises on a query condition given to the module's function named like a query stage" do
       condition_reason =
-        "holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if"
+        "holds the condition position > 1 where a value goes - a condition stands as all that query(...) wraps or as the condition of if"
 
       for {opts, taken} <- [
             {[defines?: &(&1 == {:filter, 2})], "the module's own function"},
@@ -1389,9 +1531,9 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
-    test "raises on a function named like a query stage where a value goes" do
+    test "says which functions are query words in query(...) when an operator or if calls them without it" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} calls count/1 where a value goes - a call to a query builder builds a query, so it stands where a query goes - count/1 is the module's own function here, so wrap the whole body in query(...) for the query word count"
+        "lib/my_app/channel.ex:12: #{@field} starts with if, which only a query computes - wrap the whole body in query(...), where count/1 is the query word, not the module's own function"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn score, messages -> if score > 1, do: count(messages), else: 0 end",
@@ -1413,7 +1555,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "names the function a query stage's name stands for once in nested calls" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter"
+        "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as all that query(...) wraps or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower(
@@ -1478,7 +1620,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
             {[defines?: &(&1 == {:filter, 2}), end_env: importing_env], import_remedy}
           ] do
         expected_msg =
-          "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as the whole body or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter, and #{remedy}"
+          "lib/my_app/channel.ex:12: #{@field} holds the condition position > 1 where a value goes - a condition stands as all that query(...) wraps or as the condition of if - filter/2 is the module's own function here, so wrap the whole body in query(...) for the query word filter, and #{remedy}"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
           lower("fn messages -> one(filter(messages, position > 1)) end", opts)
@@ -1638,7 +1780,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
             {"recent(messages, ^3)", "3"}
           ] do
         expected_msg =
-          "lib/my_app/channel.ex:12: #{@field} pins #{spelled} in the arguments of a function call - outside a query a value is written plain, so drop the pin: #{spelled}"
+          "lib/my_app/channel.ex:12: #{@field} pins #{spelled} outside a query - a value is written plain there, so drop the pin: #{spelled}"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
           lower("fn messages, channel -> #{body} end")
@@ -1648,10 +1790,22 @@ defmodule Hologram.Entity.DerivedExpressionTest do
 
     test "offers the query word for a pin given to the module's function named like a query stage" do
       expected_msg =
-        "lib/my_app/channel.ex:12: #{@field} pins @limit in the arguments of a function call - outside a query a value is written plain, so drop the pin: @limit - take/2 is the module's own function here, so wrap the whole body in query(...) for the query word take"
+        "lib/my_app/channel.ex:12: #{@field} pins @limit outside a query - a value is written plain there, so drop the pin: @limit - take/2 is the module's own function here, so wrap the whole body in query(...) for the query word take"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         lower("fn messages -> take(messages, ^@limit) end", defines?: &(&1 == {:take, 2}))
+      end
+    end
+
+    test "offers the query word for a missing pin in the module's function named like a query stage" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} reads @limit without a pin - a module attribute is pinned in a query: ^@limit - take/2 is the module's own function here, so wrap the whole body in query(...) for the query word take"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> messages |> take(@limit) |> count() end",
+          attribute_values: %{limit: 3},
+          defines?: &(&1 == {:take, 2})
+        )
       end
     end
 
@@ -1713,7 +1867,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
             {"recent(name <> String.upcase(name))",
              "calls String.upcase/1 - #{@vocabulary_reason}"},
             {"recent(messages, score > 1)",
-             "holds the condition score > 1 where a value goes - a condition stands as the whole body or as the condition of if"},
+             "holds the condition score > 1 where a value goes - a condition stands as all that query(...) wraps or as the condition of if"},
             {"recent(messages, ^(name <> \"!\"))",
              "pins name <> \"!\" - a pin here takes an @attribute or a literal"},
             {"recent(messages, ^String.upcase(name))",

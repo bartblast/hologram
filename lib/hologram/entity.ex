@@ -345,11 +345,36 @@ defmodule Hologram.Entity do
         |> count()
       end
 
-  A query builder computes the field when the body calls it where a query goes, a function of
-  another module or of the entity type's own, the fields passed in by position. A local call named
-  like a query stage is that stage:
+  The database computes the field, and the outermost part of the body decides how the body is read. A
+  field, a path like `channel.name` or a query stage makes it a query, as above. An operator (`<>`, a
+  comparison, `and`, `or`, `in`, `not in`) or `if` needs `query(...)` around the whole body, which
+  always marks a query:
 
-      derived :recent_messages, [MyApp.Message], fn messages -> recent(messages) end
+      derived :heading, :string, fn title, channel -> query(title <> " in " <> channel.name) end
+
+  Inside a query, a module attribute is pinned (`^@x`). A body of only a module attribute is a
+  constant, so it's plain `@x` there:
+
+      derived :load, :enum, [values: [:quiet, :busy]], fn unread_count ->
+        query(if unread_count > ^@busy_from, do: :busy, else: :quiet)
+      end
+
+      derived :max_members, :integer, fn -> @max_members end
+
+  When the outermost call is to another function, the body is Elixir. The function is a query
+  builder, one of another module or of the entity type's own, and it takes the fields by position:
+
+      derived :recent_messages, [MyApp.Message], fn messages -> recent(messages, @limit) end
+
+  A module attribute is plain `@x` there, and a body that also needs an operator, `if` or a query
+  stage in the arguments needs `query(...)` around the whole body. A builder called inside a query
+  stands where a query goes, and its module attributes are pinned:
+
+      derived :recent_count, :integer, fn messages -> count(recent(messages, ^@limit)) end
+
+  A call to a function the module defines or imports is that function rather than a query stage of
+  the same name, unless the body is wrapped in `query(...)`, where the name is always the stage. A
+  module can't define or import `query/1` beside a body using `query(...)`.
 
   A field reads its row, so a capture of a function, which leaves the fields it reads unwritten, is
   refused: a zero-arity one reads no field at all, and one with arguments hides them.

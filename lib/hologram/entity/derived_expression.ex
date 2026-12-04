@@ -14,8 +14,9 @@ defmodule Hologram.Entity.DerivedExpression do
   # position (a stage's other arguments, outside a pin) is left to the Hologram.Query macros as
   # written.
   #
-  # query(...) around the whole body marks it as a query. A value of the surrounding code is pinned in
-  # it wherever it stands, so there a pin is read in an Elixir position too.
+  # A body whose outermost part is a query stage is a query, and so is one query(...) wraps, which an
+  # operator or if needs. A module attribute is pinned in a query wherever it stands, so there a pin is
+  # read in an Elixir position too.
   #
   # A body whose outermost part calls a query builder is Elixir instead: the call's arguments take
   # fields, constants, module attributes written plain and other such calls, but nothing only a query
@@ -24,9 +25,6 @@ defmodule Hologram.Entity.DerivedExpression do
   # A derived field is computed by the database, so anything else is refused at its line: Elixir
   # over a row is a plain def in the module. A def a derived body calls is a query builder, held to
   # the query vocabulary by the build's walk.
-  #
-  # TODO(#1853): require query(...) around a body whose outermost part is an operator or if, and a
-  # module attribute in a query to be spelled ^@x.
 
   alias Hologram.Entity.Derived
   alias Hologram.Query.Expression
@@ -93,12 +91,14 @@ defmodule Hologram.Entity.DerivedExpression do
   attributes the function reads (see `module_attributes/1`) held at the declaration.
 
   `query(...)` around the whole body marks it as a query, and what it wraps is lowered as the body. A
-  module attribute or a literal can be pinned anywhere in it.
+  body whose outermost part is an operator or `if` needs it, and one whose outermost part is a query
+  stage is a query without it. A module attribute is always pinned in a query, and a literal can be. A
+  body of only a module attribute is a constant, which takes no pin.
 
   An argument read in the body becomes a `Hologram.Entity.Derived.field/2` call naming the field, a
   dot chain on one names the path, a pipe is unpiped, a module attribute becomes its value, and an
   alias its module. `<>` becomes `Derived.concat/1` over its flattened operands, `if` becomes
-  `Derived.if_value/3`, and a condition - the whole body, or the condition of `if` - becomes
+  `Derived.if_value/3`, and a condition - all `query(...)` wraps, or the condition of `if` - becomes
   `Derived.condition/2` over its comparisons in the filter data form.
 
   A local call named like a query stage is that stage, marked for `qualify_stages/1`, unless the
@@ -110,21 +110,23 @@ defmodule Hologram.Entity.DerivedExpression do
   `query(...)` wraps it. Its arguments, and those of the calls in them, take fields, constants, module
   attributes without a pin and other such calls.
 
-  Raises Hologram.CompileError, located at the offending node, on anything else: a query stage, an
-  operator or `if` in the arguments of such a call (naming `query(...)`, unless the lowering refuses the
-  body inside it too, which is raised instead), a pin there (naming the plain spelling), a local binding, a
-  call into Elixir's or Erlang's own modules, an imported one included, a local call to a function
-  the module neither defines nor imports, that it both defines and imports, or that an import below
-  the declaration brings in, a call the module's function named like a query stage can't take (naming
-  where that function comes from), a function of Hologram.Query that is no stage a derived body
-  calls, a query builder where a value goes, a query starting from an entity type, a condition
-  anywhere but the body and `if`, a comparison of something that is no field, a comparison of a field
-  with itself (naming what it always answers), `query(...)` around only a part of the body, or beside
-  a `query/1` the module defines or imports, a pipe into `query` without parentheses when it does
-  neither, a pinned field where its plain name reads it, `user_id()` in a query, a pinned name or
-  path on the right side of a query's comparison or search whose first name is a row a quantifier
-  binds or no argument (naming the spelling that reads the field), and a name no argument binds,
-  located at the head.
+  Raises Hologram.CompileError, located at the offending node, on anything else: an operator or `if`
+  as the outermost part of a body without `query(...)`, or a query stage, an operator or `if` in the
+  arguments of such a call (each naming `query(...)`, unless the lowering refuses the body inside it
+  too, which is raised instead), a pin in those arguments or around the whole body (naming the plain
+  spelling), a module attribute without a pin in a query (naming the pinned spelling), a local
+  binding, a call into Elixir's or Erlang's own modules, an imported one included, a local call to a
+  function the module neither defines nor imports, that it both defines and imports, or that an
+  import below the declaration brings in, a call the module's function named like a query stage
+  can't take (naming where that function comes from), a function of Hologram.Query that is no stage
+  a derived body calls, a query builder where a value goes, a query starting from an entity type, a
+  condition anywhere but as all `query(...)` wraps and in `if`, a comparison of something that is no
+  field, a comparison of a field with itself (naming what it always answers), `query(...)` around
+  only a part of the body, or beside a `query/1` the module defines or imports, a pipe into `query`
+  without parentheses when it does neither, a pinned field where its plain name reads it,
+  `user_id()` in a query, a pinned name or path on the right side of a query's comparison or search
+  whose first name is a row a quantifier binds or no argument (naming the spelling that reads the
+  field), and a name no argument binds, located at the head.
   """
   @spec function(
           Macro.t(),
@@ -155,7 +157,8 @@ defmodule Hologram.Entity.DerivedExpression do
       field: "derived field #{Macro.to_string(name)} in #{inspect(env.module)}",
       head_line: arrow_meta[:line] || meta[:line] || env.line,
       marked?: false,
-      names: names
+      names: names,
+      plain_attributes?: false
     }
 
     lowered_body = body(body, state)
@@ -281,8 +284,9 @@ defmodule Hologram.Entity.DerivedExpression do
     body_expression(inner, %{state | marked?: marked?})
   end
 
-  # The whole body: a condition, which makes a boolean field, or anything an Elixir position takes. One
-  # whose outermost part is a function call is Elixir, unless query(...) wraps it.
+  # The whole body: a condition, which makes a boolean field, or anything an Elixir position takes.
+  # Unless query(...) wraps it, its outermost part decides how it's read: one that calls a function is
+  # Elixir, an operator or if is refused, and a module attribute is a constant, which takes no pin.
   defp body_expression({:__block__, _meta, [ast]}, state), do: body_expression(ast, state)
 
   defp body_expression({:|>, _meta, [left, right]}, state) do
@@ -291,15 +295,33 @@ defmodule Hologram.Entity.DerivedExpression do
     |> body_expression(state)
   end
 
+  defp body_expression(ast, %{marked?: true} = state) do
+    if condition?(ast), do: condition_call(ast, state), else: elixir_position(ast, :query, state)
+  end
+
+  # What the pin holds is read as the whole body first, so dropping the pin is only told when that is
+  # taken.
+  defp body_expression({:^, _meta, [expr]} = pin, state) do
+    body_expression(expr, %{state | body: expr})
+
+    drop_pin_error!(pin, state)
+  end
+
   defp body_expression(ast, state) do
-    if condition?(ast) do
-      condition_call(ast, state)
-    else
-      elixir_body? = not state.marked? and function_call?(ast, state)
+    cond do
+      query_operator?(ast) ->
+        unmarked_operator_error!(ast, state)
 
-      if elixir_body?, do: validate_unmixed!(ast, state)
+      function_call?(ast, state) ->
+        validate_unmixed!(ast, state)
 
-      elixir_position(ast, :query, %{state | elixir_body?: elixir_body?})
+        elixir_position(ast, :query, %{state | elixir_body?: true, plain_attributes?: true})
+
+      module_attribute?(ast) ->
+        module_attribute_value(ast, state)
+
+      true ->
+        elixir_position(ast, :query, state)
     end
   end
 
@@ -405,8 +427,10 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
-  # What a comparison reads on its right: a value, an @attribute or another field of the row.
+  # What a comparison reads on its right: a value, a ^@attribute or another field of the row.
   defp condition_operand!(ast, comparison, state) do
+    validate_attribute_pinned!(ast, state)
+
     value = unpinned!(ast, state)
 
     cond do
@@ -427,7 +451,7 @@ defmodule Hologram.Entity.DerivedExpression do
 
       true ->
         compile_error!(
-          "#{state.field} compares with #{Macro.to_string(ast)} - the other side of a comparison is a value, an @attribute or a field",
+          "#{state.field} compares with #{Macro.to_string(ast)} - the other side of a comparison is a value, a ^@attribute or a field",
           comparison,
           state
         )
@@ -444,6 +468,17 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp described_use(ast), do: "holds #{Macro.to_string(ast)}"
 
+  @spec drop_pin_error!(Macro.t(), map) :: no_return
+  defp drop_pin_error!({:^, _meta, [expr]} = pin, state) do
+    spelled = Macro.to_string(expr)
+
+    compile_error!(
+      "#{state.field} pins #{spelled} outside a query - a value is written plain there, so drop the pin: #{spelled}",
+      pin,
+      state
+    )
+  end
+
   defp elixir_position({:|>, _meta, [left, right]}, where, state) do
     left
     |> Macro.pipe(right, 0)
@@ -452,26 +487,22 @@ defmodule Hologram.Entity.DerivedExpression do
 
   defp elixir_position({:@, _meta, [{_name, _name_meta, context}]} = ast, _where, state)
        when is_atom(context) do
-    module_attribute_value(ast, state)
-  end
+    validate_attribute_pinned!(ast, state)
 
-  defp elixir_position({:^, _meta, [_expr]} = ast, where, %{marked?: true} = state) do
-    ast
-    |> unpinned!(state)
-    |> elixir_position(where, state)
+    module_attribute_value(ast, state)
   end
 
   # What the pin holds is read first, so dropping the pin is only told when that is taken.
   defp elixir_position({:^, _meta, [expr]} = pin, where, %{elixir_body?: true} = state) do
     elixir_position(expr, where, state)
 
-    spelled = Macro.to_string(expr)
+    drop_pin_error!(pin, state)
+  end
 
-    compile_error!(
-      "#{state.field} pins #{spelled} in the arguments of a function call - outside a query a value is written plain, so drop the pin: #{spelled}",
-      pin,
-      state
-    )
+  defp elixir_position({:^, _meta, [_expr]} = ast, where, state) do
+    ast
+    |> unpinned!(state)
+    |> elixir_position(where, %{state | plain_attributes?: true})
   end
 
   defp elixir_position({:__aliases__, _meta, _segments} = ast, _where, state) do
@@ -670,8 +701,6 @@ defmodule Hologram.Entity.DerivedExpression do
        when is_list(args),
        do: args != [] or Expression.hops(ast) == nil
 
-  defp function_call?({:if, _meta, _args}, _state), do: false
-
   defp function_call?(ast, state) do
     if named_like_stage?(ast), do: stage_taken_by(ast, state) != nil, else: local_call?(ast)
   end
@@ -821,7 +850,7 @@ defmodule Hologram.Entity.DerivedExpression do
     ])
   end
 
-  # The right side of in: a list of values and @attributes, or an @attribute holding the list.
+  # The right side of in: a list of values and ^@attributes, or a ^@attribute holding the list.
   defp membership!(ast, comparison, state) do
     value = membership_value!(ast, ast, comparison, state)
 
@@ -845,7 +874,7 @@ defmodule Hologram.Entity.DerivedExpression do
   @spec membership_error!(Macro.t(), Macro.t(), map) :: no_return
   defp membership_error!(ast, comparison, state) do
     compile_error!(
-      "#{state.field} looks a field up in #{Macro.to_string(ast)} - the right side of in is a list of values or an @attribute",
+      "#{state.field} looks a field up in #{Macro.to_string(ast)} - the right side of in is a list of values or a ^@attribute",
       comparison,
       state
     )
@@ -853,18 +882,22 @@ defmodule Hologram.Entity.DerivedExpression do
 
   # A field doesn't stand on the right side of in, pinned or not, so a pinned one isn't told to drop the
   # pin.
-  defp membership_value!({:^, _meta, [expr]} = pin, list, comparison, %{marked?: true} = state) do
+  defp membership_value!({:^, _meta, [expr]} = pin, list, comparison, state) do
     if field_path(expr, state), do: membership_error!(list, comparison, state)
 
     unpinned!(pin, state)
   end
 
-  defp membership_value!(ast, _list, _comparison, _state), do: ast
+  defp membership_value!(ast, _list, _comparison, state) do
+    validate_attribute_pinned!(ast, state)
+
+    ast
+  end
 
   @spec misplaced_condition_error!(Macro.t(), map) :: no_return
   defp misplaced_condition_error!(ast, state) do
     compile_error!(
-      "#{state.field} holds the condition #{Macro.to_string(ast)} where a value goes - a condition stands as the whole body or as the condition of if",
+      "#{state.field} holds the condition #{Macro.to_string(ast)} where a value goes - a condition stands as all that query(...) wraps or as the condition of if",
       ast,
       state
     )
@@ -1307,10 +1340,29 @@ defmodule Hologram.Entity.DerivedExpression do
       line: state.head_line
   end
 
-  # What a pin in an Elixir position holds, in a body marked with query(...): an @attribute or
-  # a literal, judged by the position as if it weren't pinned. A field needs no pin there, since no
-  # other row's names are in reach. Any other code is returned as given.
-  defp unpinned!({:^, _meta, [expr]} = pin, %{marked?: true} = state) do
+  # A body whose outermost part is an operator or if has to be a query as a whole.
+  @spec unmarked_operator_error!(Macro.t(), map) :: no_return
+  defp unmarked_operator_error!({operator, _meta, args} = ast, state) do
+    {_query_part, taken_calls} = query_parts(ast, state)
+
+    validate_marked!(ast, taken_calls, state)
+
+    spelled =
+      if match?({:not, [{:in, _in_meta, _in_args}]}, {operator, args}),
+        do: "not in",
+        else: operator
+
+    compile_error!(
+      "#{state.field} starts with #{spelled}, which only a query computes - #{marker_remedy(taken_calls, state)}",
+      ast,
+      state
+    )
+  end
+
+  # What a pin in an Elixir position of a query holds: an @attribute or a literal, judged by the
+  # position as if it weren't pinned. A field needs no pin there, since no other row's names are in
+  # reach. Any other code is returned as given.
+  defp unpinned!({:^, _meta, [expr]} = pin, state) do
     cond do
       module_attribute?(expr) or literal?(expr) or Macro.quoted_literal?(expr) ->
         expr
@@ -1369,6 +1421,37 @@ defmodule Hologram.Entity.DerivedExpression do
     }
 
     Macro.Env.expand_import(env, meta, stage, arity, allow_locals: false)
+
+    :ok
+  end
+
+  # A module attribute is the surrounding code's, so a query takes it pinned wherever it stands, the
+  # same as in a stage's arguments.
+  defp validate_attribute_pinned!(ast, state) do
+    if module_attribute?(ast) and not state.plain_attributes? do
+      spelled = Macro.to_string(ast)
+
+      compile_error!(
+        "#{state.field} reads #{spelled} without a pin - a module attribute is pinned in a query: ^#{spelled}",
+        ast,
+        state
+      )
+    end
+
+    :ok
+  end
+
+  # Reads an unmarked body as if query(...) wrapped it, before a refusal that says to wrap it. What the
+  # lowering refuses there too is raised instead, since wrapping wouldn't help. A module attribute may be
+  # plain, as the refusal says to pin it.
+  defp validate_marked!(ast, taken_calls, state) do
+    marked_state = %{state | marked?: true, plain_attributes?: true}
+
+    Enum.each(taken_calls, fn {call, taken_by} ->
+      validate_word_arguments!(call, taken_by, marked_state)
+    end)
+
+    body_expression(ast, marked_state)
 
     :ok
   end
@@ -1443,20 +1526,11 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   # A body that calls a function holds nothing only a query computes, or it has to be a query as a whole.
-  # It's read as if query(...) wrapped it first, so what the lowering refuses there too is raised instead,
-  # since wrapping wouldn't help. A function named like a query stage isn't called in there, so the refusal
-  # says which those are.
   defp validate_unmixed!(ast, state) do
     {query_part, taken_calls} = query_parts(ast, state)
 
     if query_part do
-      marked_state = %{state | marked?: true}
-
-      Enum.each(taken_calls, fn {call, taken_by} ->
-        validate_word_arguments!(call, taken_by, marked_state)
-      end)
-
-      body_expression(ast, marked_state)
+      validate_marked!(ast, taken_calls, state)
 
       compile_error!(
         "#{state.field} mixes a function call with query words, got: #{Macro.to_string(state.body)} - #{marker_remedy(taken_calls, state)}",
