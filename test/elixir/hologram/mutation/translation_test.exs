@@ -3771,8 +3771,11 @@ defmodule Hologram.Mutation.TranslationTest do
       update(%{"board_id" => "7"})
     ]
 
-    assert {:ok, _raw, %{positions: [0, 1, 2, 3, 4, 5, 6, 7]}} =
+    assert {:ok, %{"writes" => translated}, %{positions: [0, 1, 2, 3, 4, 5, 6, 7]}} =
              translate(batch(writes), steps(move_board(), model))
+
+    assert List.first(translated) == create(%{})
+    assert List.last(translated) == update(%{"place_id" => "7"})
   end
 
   test "orders old writes a broken client marked as part of the call before them" do
