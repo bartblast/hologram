@@ -1014,6 +1014,30 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
+    test "takes a list written out as an argument of a query builder" do
+      for builder <- ["recent", "MyApp.Queries.recent"],
+          body <- [
+            "#{builder}(messages, [position: :desc])",
+            "query(#{builder}(messages, [position: :desc]))",
+            "query(#{builder}(messages, ^[position: :desc]))",
+            "count(#{builder}(messages, ^[position: :desc]))"
+          ] do
+        {_names, lowered_body, _builder_call?} = lower("fn messages -> #{body} end")
+
+        assert Macro.to_string(lowered_body) =~
+                 "#{builder}(Derived.field(MyApp.Channel, [:messages]), position: :desc)"
+      end
+    end
+
+    test "raises on a pinned list in the arguments of a query builder outside a query" do
+      expected_msg =
+        "lib/my_app/channel.ex:12: #{@field} pins [position: :desc] outside a query - a value is written plain there, so drop the pin: [position: :desc]"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        lower("fn messages -> recent(messages, ^[position: :desc]) end")
+      end
+    end
+
     test "takes a pinned list with a signed number in a stage's arguments" do
       {_names, body, _builder_call?} =
         lower("fn messages -> count(filter(messages, position in ^[-1, 1])) end")

@@ -336,6 +336,22 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
+  # An argument of a query builder takes a list written out, like any other literal. A list elsewhere
+  # stands only on the right side of in.
+  defp builder_argument({:^, _meta, [expr]} = pin, state) when is_list(expr) do
+    cond do
+      not written_out?(expr) -> elixir_position(pin, :query, state)
+      state.elixir_body? -> drop_pin_error!(pin, state)
+      true -> builder_argument(expr, state)
+    end
+  end
+
+  defp builder_argument(ast, state) do
+    if is_list(ast) and written_out?(ast),
+      do: Macro.expand_literals(ast, state.env),
+      else: elixir_position(ast, :query, state)
+  end
+
   # Whether the given lowered body calls a query builder - the build resolves such a body by
   # following the builder, so it is told which fields need that. A builder stands only where a query
   # goes: as the body, or as the source of a stage, which can itself be an operand of <> or a branch of
@@ -957,7 +973,7 @@ defmodule Hologram.Entity.DerivedExpression do
   # The arguments are read first, so what one of them refuses is raised before the call's own refusal.
   defp own_builder_call({name, meta, args} = ast, where, state) do
     arity = length(args)
-    lowered_args = Enum.map(args, &elixir_position(&1, :query, state))
+    lowered_args = Enum.map(args, &builder_argument(&1, state))
 
     if not state.defines?.({name, arity}) do
       vocabulary_error!("calls #{name}/#{arity}", ast, state)
@@ -1257,8 +1273,7 @@ defmodule Hologram.Entity.DerivedExpression do
   defp remote_call({{:., dot_meta, [_target, function]}, meta, args} = ast, :query, state) do
     module = builder_module!(ast, state)
 
-    {{:., dot_meta, [module, function]}, meta,
-     Enum.map(args, &elixir_position(&1, :query, state))}
+    {{:., dot_meta, [module, function]}, meta, Enum.map(args, &builder_argument(&1, state))}
   end
 
   defp remote_call?({{:., _dot_meta, [_module, _function]}, _meta, args}) when is_list(args),
