@@ -298,13 +298,15 @@ defmodule Hologram.Sync.Lens.ReaderTest do
         |> DB.create!()
       end
 
-      teams =
+      notes =
         Note
         |> include(team.players)
         |> read_query()
-        |> Map.new(&{&1.team_id, &1.team})
 
-      assert map_size(teams) == 2
+      assert length(notes) == 2
+
+      teams = Map.new(notes, &{&1.team_id, &1.team})
+
       assert %{^team_id => %Team{players: players}, nil => nil} = teams
       assert [2, 4] = scores(Enum.sort_by(players, & &1.score))
     end
