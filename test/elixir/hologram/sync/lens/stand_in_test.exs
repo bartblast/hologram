@@ -1828,8 +1828,15 @@ defmodule Hologram.Sync.Lens.StandInTest do
         "Hologram: the old_clients_get of :title on MyApp.Trip (line 3 of its migration) " <>
           "raised RuntimeError. Tabs of an older model aren't sent the rows it happens for."
 
-      assert length(String.split(log, warning)) == 2
-      assert length(String.split(log, "the old_clients_get of :title on MyApp.Trip")) == 2
+      assert [logged] =
+               log
+               |> String.split("\n")
+               |> Enum.filter(&(&1 =~ "the old_clients_get of :title on MyApp.Trip"))
+
+      assert logged =~ warning
+
+      # The exception's message can hold values of the row.
+      refute logged =~ "boom"
     end
 
     test "warns for each op" do
