@@ -429,12 +429,16 @@ defmodule Hologram.Mutation.Translation do
           do: row(entry)
 
     updates =
-      for {{%{"op" => "update"} = entry, key}, place} <- writes,
-          row(entry) not in created,
-          do: {key, entry, place}
+      writes
+      |> Enum.filter(fn {{entry, _key}, _place} ->
+        match?(%{"op" => "update"}, entry) and row(entry) not in created
+      end)
+      |> Enum.group_by(fn {{_entry, key}, _place} -> key end)
+
+    ids = for {{%{"id" => id}, key}, _place} <- made, into: %{}, do: {key, id}
 
     for {{entry, key}, place} <- made,
-        {update_place, field} <- [setting_update(updates, writes, key, entry["id"])],
+        {update_place, field} <- [setting_update(updates, ids, key, entry["id"])],
         into: %{},
         do:
           {place,
@@ -463,20 +467,16 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # The place of the update the row with the given key and id was made for, with the field it names the row
-  # by, or nil when there is none.
-  defp setting_update(updates, writes, {:made, source, _name, _nth}, id) do
+  # by, or nil when there is none. The updates are given by their keys, and so are the ids of the rows made.
+  defp setting_update(updates, ids, {:made, source, _name, _nth}, id) do
     named =
-      for {^source, %{"data" => %{} = data}, place} <- updates,
+      for {{%{"data" => %{} = data}, _key}, place} <- Map.get(updates, source, []),
           {field, ^id} <- data,
           do: {place, field}
 
-    with [] <- named,
-         {:made, _source, _name, _nth} <- source,
-         {{%{"id" => source_id}, ^source}, _place} <-
-           Enum.find(writes, &match?({{%{"op" => "create"}, ^source}, _place}, &1)) do
-      setting_update(updates, writes, source, source_id)
-    else
-      [found | _others] -> found
+    case {named, ids} do
+      {[found | _others], _ids} -> found
+      {[], %{^source => source_id}} -> setting_update(updates, ids, source, source_id)
       _none -> nil
     end
   end
