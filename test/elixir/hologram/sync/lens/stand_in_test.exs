@@ -616,6 +616,65 @@ defmodule Hologram.Sync.Lens.StandInTest do
       refute never_gives?({:when_nil, {:field, :status}, none})
     end
 
+    test "is true for what needs one once the values before it are nil for every row", %{
+      none: none
+    } do
+      origin = %{entity: MyApp.Trip, line: 1, name: :nickname, type: :string}
+
+      gone = {:name, [:title], :string}
+      state = {:name, [:state], :string}
+      name = {:name, [:name], :string}
+      comma = {:value, ",", :string}
+
+      place = {:related, {:to_one, :place}, MyApp.Place, %{city: {:constant, nil}}}
+      tags = {:related, {:to_many, :tags}, MyApp.Tag, %{name: {:constant, nil}}}
+      nested = {:term, gone, %{title: {:constant, nil}}, origin}
+
+      reads = %{
+        name: {:field, :name},
+        nested: nested,
+        place: place,
+        state: none,
+        tags: tags,
+        title: {:constant, nil}
+      }
+
+      for first <- [
+            gone,
+            {:value, nil, :string},
+            {:name, [:nested], :string},
+            {:name, [:place, :city], :string},
+            {:most_common, {:relationship, [:tags]}, :name, :string, nil},
+            {:concat, [name, gone]},
+            {:at, {:split, gone, comma}, {:value, 0, :integer}},
+            {:coalesce, [gone, gone]}
+          ] do
+        coalesce = {:coalesce, [first, state, name]}
+
+        assert never_gives?({:term, coalesce, reads, origin})
+        assert never_gives?({:term, {:concat, [coalesce, comma]}, reads, origin})
+
+        refute never_gives?({:term, {:coalesce, [first, name, state]}, reads, origin})
+      end
+
+      assert never_gives?({:term, {:coalesce, [{:concat, [gone, state]}, name]}, reads, origin})
+    end
+
+    test "is false for what only a fallback reads", %{none: none} do
+      coalesce = {:coalesce, [{:name, [:title], :string}, {:name, [:state], :string}]}
+      split = {:split, coalesce, {:value, ",", :string}}
+      reads = %{state: none, title: {:field, :title}}
+
+      for term <- [
+            coalesce,
+            {:concat, [coalesce, {:value, "!", :string}]},
+            {:at, split, {:value, 0, :integer}}
+          ] do
+        refute never_gives?({:term, term, reads, %{}})
+        assert never_gives?({:term, term, %{reads | title: none}, %{}})
+      end
+    end
+
     test "is false for what's read of related rows, which a row may have none of", %{none: none} do
       for link <- [{:to_one, :place}, {:to_many, :tags}] do
         reads = %{place: {:related, link, MyApp.Place, %{status: none}}}
@@ -1804,6 +1863,41 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert value(stand_in, %{area: "Lazio,Italy", name: "Rome"}) == {:ok, "Lazio: Rome"}
       assert value(stand_in, %{area: "Lazio,Italy", name: nil}) == {:ok, "Lazio: none"}
       assert value(stand_in, %{area: "Lazio,Italy"}) == :none
+    end
+
+    test "reads a fallback only when the values before it are nil" do
+      place = %{city: "Rome", region: %NotIncluded{}}
+      first = {:name, [:name]}
+      second = {:name, [:place, :city]}
+      third = {:name, [:place, :region, :code]}
+
+      coalesce = {:coalesce, [first, second, third]}
+      stand_in = title(expression(coalesce))
+
+      assert value(stand_in, %{name: "Trip", place: %NotIncluded{}}) == {:ok, "Trip"}
+      assert value(stand_in, %{name: nil, place: %NotIncluded{}}) == :none
+      assert value(stand_in, %{name: nil, place: place}) == {:ok, "Rome"}
+      assert value(stand_in, %{name: nil, place: %{place | city: nil}}) == :none
+      assert value(stand_in, %{place: place}) == :none
+
+      region = %{code: "LAZ"}
+
+      assert value(stand_in, %{name: nil, place: %{city: nil, region: region}}) == {:ok, "LAZ"}
+      assert value(stand_in, %{name: nil, place: %{city: nil, region: nil}}) == {:ok, nil}
+    end
+
+    test "reads a fallback inside another expression only when the values before it are nil" do
+      coalesce = {:coalesce, [{:name, [:name]}, {:name, [:place, :city]}]}
+      concat = title(expression({:concat, [coalesce, {:value, "!"}]}))
+      at = title(expression({:at, {:split, coalesce, {:value, ","}}, {:value, 0}}))
+
+      hidden = %{name: "Rome,Italy", place: %NotIncluded{}}
+
+      assert value(concat, hidden) == {:ok, "Rome,Italy!"}
+      assert value(at, hidden) == {:ok, "Rome"}
+
+      assert value(concat, %{hidden | name: nil}) == :none
+      assert value(at, %{hidden | name: nil}) == :none
     end
 
     test "gives what a fn returns" do

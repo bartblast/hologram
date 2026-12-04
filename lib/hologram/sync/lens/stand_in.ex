@@ -398,11 +398,7 @@ defmodule Hologram.Sync.Lens.StandIn do
     end
   end
 
-  def value({:term, resolved, reads, origin}, row) do
-    with {:ok, values} <- read_values(reads, row) do
-      evaluate(resolved, values, origin)
-    end
-  end
+  def value({:term, resolved, reads, origin}, row), do: evaluate(resolved, reads, row, origin)
 
   # A row read for something else has its relationships, but holds no related rows.
   def value({:one_link, {:related, link, _type, _reads}, several}, row) do
@@ -596,15 +592,15 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp drop_links_to(stand_in, member, entity_type),
     do: map_inner(stand_in, &drop_links_to(&1, member, entity_type))
 
-  defp evaluate(resolved, values, origin) do
-    value = Evaluator.evaluate(resolved, values)
+  defp evaluate(resolved, reads, row, origin) do
+    with {:ok, value} <- term_value(resolved, reads, row) do
+      if fits?(resolved, value, origin.type) do
+        {:ok, value}
+      else
+        warn_once(resolved, origin, "gave a value that isn't of the type the member had")
 
-    if fits?(resolved, value, origin.type) do
-      {:ok, value}
-    else
-      warn_once(resolved, origin, "gave a value that isn't of the type the member had")
-
-      :none
+        :none
+      end
     end
   catch
     kind, reason ->
@@ -728,13 +724,68 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp needed({:when_nil, inner, _other}), do: [inner]
 
-  # What's read of related rows isn't needed, since a row may have none.
-  defp needed({:term, _resolved, reads, _origin}) do
-    for {_key, read} <- reads, not match?({:related, _link, _type, _reads}, read), do: read
+  # What's read of related rows isn't needed, since a row may have none. Nor is what only a fallback
+  # reads.
+  defp needed({:term, resolved, reads, _origin}) do
+    always_read =
+      resolved
+      |> without_fallbacks(reads)
+      |> own_reads(reads)
+
+    for {_key, read} <- always_read,
+        not match?({:related, _link, _type, _reads}, read),
+        do: read
   end
 
   # What stands in for several links isn't needed, since a row may have fewer.
   defp needed(_one_link_leaf_or_constant), do: []
+
+  # Whether the given stand-in gives nil for every row it has a value for, whatever it reads of them.
+  defp only_nil?({:term, resolved, reads, _origin}), do: only_nil_term?(resolved, reads)
+
+  defp only_nil?(stand_in), do: always_nil?(stand_in)
+
+  defp only_nil_path?([name], reads) do
+    reads
+    |> Map.fetch!(name)
+    |> only_nil?()
+  end
+
+  defp only_nil_path?([key | rest], reads) do
+    {:related, _link, _type, related_reads} = Map.fetch!(reads, key)
+
+    only_nil_path?(rest, related_reads)
+  end
+
+  # The same for a term with the given reads. A fn is taken as able to give another value.
+  defp only_nil_term?({:value, value, _type}, _reads), do: is_nil(value)
+
+  defp only_nil_term?({:name, path, _type}, reads), do: only_nil_path?(path, reads)
+
+  defp only_nil_term?({:most_common, set, attribute, _type, _ranks}, reads) do
+    set
+    |> set_keys()
+    |> Enum.concat([attribute])
+    |> only_nil_path?(reads)
+  end
+
+  defp only_nil_term?({:concat, operands}, reads),
+    do: Enum.any?(operands, &only_nil_term?(&1, reads))
+
+  defp only_nil_term?({:at, {:split, text, _separator}, _position}, reads),
+    do: only_nil_term?(text, reads)
+
+  defp only_nil_term?({:coalesce, values}, reads),
+    do: Enum.all?(values, &only_nil_term?(&1, reads))
+
+  defp only_nil_term?(_count_or_function, _reads), do: false
+
+  # The given reads, only with what the given term names.
+  defp own_reads(term, reads) do
+    term
+    |> term_paths()
+    |> Enum.reduce(%{}, fn {keys, field}, taken -> take_read(taken, reads, keys, field) end)
+  end
 
   # Whether the given path can give nil: what it ends in, or a reference on the way.
   defp nilable_path?([name], reads, model, entity_type),
@@ -1052,6 +1103,50 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp set_keys({:relationship, path}), do: path
 
+  # The given term with what each coalesce in it gives for the row in its place. A fallback is read only
+  # when the values before it are nil, so one the row has no value for takes nothing from them.
+  defp settle_coalesces({:coalesce, values}, reads, row) do
+    Enum.reduce_while(values, {:ok, {:value, nil, nil}}, fn value, all_nil ->
+      case term_value(value, reads, row) do
+        {:ok, nil} -> {:cont, all_nil}
+        {:ok, given} -> {:halt, {:ok, {:value, given, nil}}}
+        :none -> {:halt, :none}
+      end
+    end)
+  end
+
+  defp settle_coalesces({:concat, operands}, reads, row) do
+    settled = Enum.map(operands, &settle_coalesces(&1, reads, row))
+
+    if :none in settled,
+      do: :none,
+      else: {:ok, {:concat, Enum.map(settled, fn {:ok, operand} -> operand end)}}
+  end
+
+  defp settle_coalesces({:at, {:split, text, separator}, position}, reads, row) do
+    with {:ok, settled} <- settle_coalesces(text, reads, row) do
+      {:ok, {:at, {:split, settled, separator}, position}}
+    end
+  end
+
+  defp settle_coalesces(term, _reads, _row), do: {:ok, term}
+
+  defp take_read(taken, _reads, [], nil), do: taken
+
+  defp take_read(taken, reads, [], {name, _type}),
+    do: Map.put(taken, name, Map.fetch!(reads, name))
+
+  defp take_read(taken, reads, [key | rest], field) do
+    {:related, link, type, related_reads} = Map.fetch!(reads, key)
+    {:related, ^link, ^type, related_taken} = Map.get(taken, key, {:related, link, type, %{}})
+
+    Map.put(
+      taken,
+      key,
+      {:related, link, type, take_read(related_taken, related_reads, rest, field)}
+    )
+  end
+
   # What the given term reads, each as the keys leading to related rows and the field read of them
   # with its type: nil for rows that are only counted. A fn's fields are told by name alone.
   defp term_paths({:function, _module, _function, args, _type}),
@@ -1083,6 +1178,14 @@ defmodule Hologram.Sync.Lens.StandIn do
     end)
   end
 
+  defp term_value(term, reads, row) do
+    with {:ok, settled} <- settle_coalesces(term, reads, row),
+         own_reads = own_reads(settled, reads),
+         {:ok, values} <- read_values(own_reads, row) do
+      {:ok, Evaluator.evaluate(settled, values)}
+    end
+  end
+
   # The leaf reading the given relationship's reference in the given model, or nil for a to-many,
   # which has none.
   defp to_one_leaf(model, entity_type, name) do
@@ -1105,6 +1208,23 @@ defmodule Hologram.Sync.Lens.StandIn do
 
     :ok
   end
+
+  # The given term with each coalesce in it only up to the first value that isn't nil for every row, as
+  # what comes after it isn't read for each of them.
+  defp without_fallbacks({:coalesce, values}, reads) do
+    {only_nil, others} = Enum.split_while(values, &only_nil_term?(&1, reads))
+    always_read = only_nil ++ Enum.take(others, 1)
+
+    {:coalesce, Enum.map(always_read, &without_fallbacks(&1, reads))}
+  end
+
+  defp without_fallbacks({:concat, operands}, reads),
+    do: {:concat, Enum.map(operands, &without_fallbacks(&1, reads))}
+
+  defp without_fallbacks({:at, {:split, text, separator}, position}, reads),
+    do: {:at, {:split, without_fallbacks(text, reads), separator}, position}
+
+  defp without_fallbacks(term, _reads), do: term
 
   # The given node with nothing read for a link, which has no revision.
   defp without_links({:one_link, _related, _several}), do: :none
