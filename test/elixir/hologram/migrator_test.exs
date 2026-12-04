@@ -16,11 +16,12 @@ defmodule Hologram.MigratorTest do
   alias Hologram.Entity.Model
   alias Hologram.Test.Fixtures.Entity.Module14, as: UserEntity
 
+  @applied_at ~U[2026-08-13 09:15:22.000000Z]
+
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   defp claim_as(managed_by) do
@@ -1029,7 +1030,7 @@ defmodule Hologram.MigratorTest do
       ensure_managed!(@context)
 
       for version <- ["20260813091522", "20260813142237"] do
-        record_applied(migration(version, []), @context.timestamp, "0.5.0", Model.empty())
+        record_applied(migration(version, []), @applied_at, "0.5.0", Model.empty())
       end
 
       assert applied_versions() == MapSet.new(["20260813091522", "20260813142237"])
@@ -1489,11 +1490,11 @@ defmodule Hologram.MigratorTest do
       post_model = Model.fold(Model.empty(), migration.ops)
       data_model_digest = Model.digest(post_model)
 
-      assert record_applied(migration, @context.timestamp, "0.6.0", post_model) == :ok
+      assert record_applied(migration, @applied_at, "0.6.0", post_model) == :ok
 
       assert ModelHistory.fetch_migrations() == [
                %{
-                 applied_at: @context.timestamp,
+                 applied_at: @applied_at,
                  data_model_digest: data_model_digest,
                  hologram_version: "0.6.0",
                  ops: migration.ops,
@@ -1512,7 +1513,7 @@ defmodule Hologram.MigratorTest do
 
       migration = migration("20260813091522", [])
 
-      assert record_applied(migration, @context.timestamp, "0.5.0", Model.empty()) == :ok
+      assert record_applied(migration, @applied_at, "0.5.0", Model.empty()) == :ok
       assert [%{source: nil}] = ModelHistory.fetch_migrations()
     end
   end

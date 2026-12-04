@@ -35,8 +35,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # The one unique index the model derives: the grant fact, with nulls compared as values.

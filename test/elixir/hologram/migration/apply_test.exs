@@ -25,13 +25,8 @@ defmodule Hologram.Migration.ApplyTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
-
-  # The second deploy's own context. Its timestamp is what tells a re-recorded file from an
-  # untouched one: a version keeping the first run's time was not written again.
-  @next_context %{@context | timestamp: ~U[2026-08-14 17:41:09.000000Z]}
 
   defp applied_migration_rows do
     statement = """
@@ -143,6 +138,25 @@ defmodule Hologram.Migration.ApplyTest do
       end)
     end
 
+    test "records each file with the time it was applied at", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        time_before = DateTime.utc_now(:microsecond)
+        assert run(chain, model, @context) == :ok
+        time_after = DateTime.utc_now(:microsecond)
+
+        assert [{"20260813091522", first_at}, {"20260813142237", second_at}] =
+                 applied_migration_rows()
+
+        assert DateTime.compare(time_before, first_at) != :gt
+        assert DateTime.before?(first_at, second_at)
+        assert DateTime.compare(second_at, time_after) != :gt
+      end)
+    end
+
     test "leaves a database that already has the chain exactly as it was", %{
       chain: chain,
       model: model,
@@ -154,9 +168,9 @@ defmodule Hologram.Migration.ApplyTest do
         rows = applied_migration_rows()
 
         # A second deploy of the same release. Nothing is pending, so nothing applies - and
-        # the timestamps prove it rather than the count: a file re-recorded under the second
-        # context would carry its time.
-        assert run(chain, model, @next_context) == :ok
+        # the times prove it rather than the count: a file applied again would carry the time
+        # of the second run.
+        assert run(chain, model, @context) == :ok
         assert applied_migration_rows() == rows
       end)
     end
@@ -175,7 +189,7 @@ defmodule Hologram.Migration.ApplyTest do
 
         delete_model_rows()
 
-        assert run(chain, model, %{@next_context | hologram_version: "0.6.0"}) == :ok
+        assert run(chain, model, %{@context | hologram_version: "0.6.0"}) == :ok
 
         assert ModelHistory.fetch_model(data_model_digest) ==
                  {:ok, %{hologram_version: "0.6.0", model: model}}
@@ -209,7 +223,7 @@ defmodule Hologram.Migration.ApplyTest do
         {:ok, _result} = Connection.query(~s|DROP INDEX "hologram_data"."#{unique_index()}"|)
         delete_model_rows()
 
-        assert run(unique_chain, unique_model, @next_context) == :ok
+        assert run(unique_chain, unique_model, @context) == :ok
 
         assert unique_index()
         assert {:ok, _fetched} = ModelHistory.fetch_model(unique_data_model_digest)
@@ -250,7 +264,7 @@ defmodule Hologram.Migration.ApplyTest do
 
         {:ok, _result} = Connection.query(insert_statement)
 
-        assert run([create, modify], full_model, @next_context) == :ok
+        assert run([create, modify], full_model, @context) == :ok
 
         {:ok, %{rows: rows}} =
           Connection.query(~s|SELECT "ref"::text FROM "hologram_data"."my_app_task"|)

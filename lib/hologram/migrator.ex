@@ -480,10 +480,9 @@ defmodule Hologram.Migrator do
   the drift check come last, and then the given model is recorded (see
   `Hologram.DB.ModelHistory`), also when no file was pending.
 
-  The context carries the guard facts (:otp_app, :env) and what each applied migration's row
-  records (:hologram_version, which the models are recorded under too, and :timestamp), and may
-  carry :system_upgrades, steps in place of
-  Hologram.DB.SchemaReconciler.system_schema_upgrades/0's (see system_schema_version/1), and
+  The context carries the guard facts (:otp_app, :env) and the :hologram_version each applied
+  migration's row and the models are recorded under, and may carry :system_upgrades, steps in place
+  of Hologram.DB.SchemaReconciler.system_schema_upgrades/0's (see system_schema_version/1), and
   :grant_id_page_size, how many grants a re-derivation of their ids reads at a time, both for tests
   only.
   """
@@ -917,7 +916,12 @@ defmodule Hologram.Migrator do
     # The model's row goes in under the locks of the file's DDL, unlike the reconciler's: no node
     # writes under the model of a pending file, since a node records its model before it serves, so
     # no writer holds the row.
-    record_applied(migration, context.timestamp, context.hologram_version, render.post_model)
+    record_applied(
+      migration,
+      DateTime.utc_now(:microsecond),
+      context.hologram_version,
+      render.post_model
+    )
 
     :applied
   end
@@ -1723,8 +1727,7 @@ defmodule Hologram.Migrator do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      timestamp: DateTime.utc_now(:microsecond)
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
     }
   end
 

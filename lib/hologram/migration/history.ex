@@ -433,7 +433,9 @@ defmodule Hologram.Migration.History do
     end) or Model.digest(model) == Map.get(history.recorded, version)
   end
 
-  # Files applied in one run share a time, and run in version order.
+  # Each file has its own time, and the files of one run are applied in version order. Rows recorded
+  # by hand or under a coarse clock can share a time, and count as in order. A clock set back between
+  # two files makes them look out of order, and the digests are compared then (see model_at?/4).
   defp in_order?(other, version, applied) do
     with %DateTime{} = other_at <- Map.get(applied, other),
          %DateTime{} = version_at <- Map.get(applied, version) do

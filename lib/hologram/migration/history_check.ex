@@ -124,7 +124,8 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
-  # The migrations of one run share their time.
+  # Rows recorded by hand or under a coarse clock can share a time, so one with a file at the same
+  # time counts as applied since.
   defp report_missing(row, rows_with_file, newest_version) do
     applied_since? =
       Enum.any?(rows_with_file, &(DateTime.compare(&1.applied_at, row.applied_at) != :lt))
