@@ -136,8 +136,8 @@ defmodule Hologram.Migrator do
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
   renderer refuses is refused with no file applied.
 
-  The managed-object registry is deliberately left alone - it is schema reconciliation's
-  record of what it created, and a migration-managed database has no use for it.
+  The registry of reconciled schema objects is deliberately left alone - it is schema
+  reconciliation's record of what it created, and a migration-managed database has no use for it.
   """
   @spec apply_pending(list(%{atom => any}), %{atom => any}, %{atom => any}) :: %{atom => any}
   def apply_pending(migrations, pre_model, context) do

@@ -335,10 +335,10 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
         []
       )
 
-      for column <- ["name", "parent"] do
+      for column <- ["name", "table_name"] do
         Postgrex.query!(
           scratch,
-          ~s|UPDATE "hologram_system"."schema_object" SET "#{column}" = 'old_links' | <>
+          ~s|UPDATE "hologram_system"."reconciled_schema_object" SET "#{column}" = 'old_links' | <>
             ~s|WHERE "#{column}" = '#{join_table}'|,
           []
         )
