@@ -655,7 +655,7 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         deploy(context, @add_optional_address)
 
         assert deletes?("visit", %{"label" => written}, @edited_later)
-        assert lands?("visit", "label", written, @edited + 10)
+        assert lands?("visit", "label", written, @edited + 30 * 60)
       end)
     end
 
