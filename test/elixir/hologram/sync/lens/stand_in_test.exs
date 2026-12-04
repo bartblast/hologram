@@ -421,13 +421,13 @@ defmodule Hologram.Sync.Lens.StandInTest do
     test "counts a to-many, the related rows' own one and the rows pointing at the row" do
       trips = %{MyApp.Place => entry([], [{:tags, [MyApp.Tag], []}])}
 
-      assert value(count({:relationship, [:tags]}), %{tags: [%{}, %{}]}) == {:ok, 2}
+      assert value(count({:relationship, [:tags]}), %{tags: [%{}, %{}]}) === {:ok, 2}
 
       assert {:relationship, [:place, :tags]}
              |> count(related_model(trips))
-             |> value(%{place: %{tags: [%{}]}}) == {:ok, 1}
+             |> value(%{place: %{tags: [%{}]}}) === {:ok, 1}
 
-      assert value(count({:referencing, MyApp.Item, :trip}), %{{MyApp.Item, :trip} => []}) ==
+      assert value(count({:referencing, MyApp.Item, :trip}), %{{MyApp.Item, :trip} => []}) ===
                {:ok, 0}
     end
 
