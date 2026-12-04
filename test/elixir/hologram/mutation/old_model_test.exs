@@ -5223,6 +5223,27 @@ defmodule Hologram.Mutation.OldModelTest do
     assert %Note{a: "Ada King", b: "Ada King!"} = EntityOperations.get(Note, note.id)
   end
 
+  # It is no write a client sends, so the envelope is refused, as with any other value.
+  test "takes no value for unchanged of an old update marked as one call with the write before it" do
+    stand_split()
+
+    note = create_note(%{a: "Ada", b: "King"})
+
+    joined =
+      note
+      |> old_note_update(%{"first" => "Ada King"})
+      |> Map.put("same_call", true)
+
+    writes = [old_note_update(note, %{"c" => "x"}), joined]
+
+    assert unchanged(writes) == %{}
+
+    assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 1}} =
+             run(envelope(writes), server())
+
+    assert reason =~ "same_call joins only an edge to the write before it"
+  end
+
   test "takes no value for unchanged of a row an old batch created or deleted before" do
     stand_split()
 
