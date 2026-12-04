@@ -10,8 +10,9 @@ defmodule Hologram.DB.ModelHistory do
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
-  alias Hologram.DB.TermCodec
   alias Hologram.Entity.Model
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.Serializer
 
   @doc """
   Returns the migrations recorded as applied, ordered by version, each with its ops, the text of its
@@ -19,8 +20,8 @@ defmodule Hologram.DB.ModelHistory do
   shaped the ops, the time it was applied and the digest of the model it produced.
 
   The ops are in the shape that version gave them, and a later one may shape ops differently. A regex
-  in an op comes back as the tuple `Hologram.DB.TermCodec` keeps one as. No module an op names has to
-  exist.
+  in an op comes back as the tuple it's stored as (see
+  `Hologram.Runtime.Serializer.serialize_for_storage!/1`). No module an op names has to exist.
   """
   @spec fetch_migrations() ::
           list(%{
@@ -45,7 +46,7 @@ defmodule Hologram.DB.ModelHistory do
         applied_at: applied_at,
         hologram_version: hologram_version,
         model_digest: model_digest,
-        ops: TermCodec.decode(json),
+        ops: Deserializer.deserialize_stored(json),
         source: source,
         version: version
       }
@@ -74,7 +75,7 @@ defmodule Hologram.DB.ModelHistory do
         :error
 
       [[json, hologram_version]] ->
-        {:ok, %{hologram_version: hologram_version, model: TermCodec.decode(json)}}
+        {:ok, %{hologram_version: hologram_version, model: Deserializer.deserialize_stored(json)}}
     end
   end
 
@@ -113,7 +114,7 @@ defmodule Hologram.DB.ModelHistory do
     ON CONFLICT ("digest") DO NOTHING
     """
 
-    params = [digest, TermCodec.encode(model), hologram_version]
+    params = [digest, Serializer.serialize_for_storage!(model), hologram_version]
     {:ok, _result} = Connection.query(statement, params)
   end
 

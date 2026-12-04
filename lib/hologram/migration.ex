@@ -357,13 +357,13 @@ defmodule Hologram.Migration do
   field it names, and stands in the way of deleting one - the file deletes the key first.
   """
 
-  alias Hologram.DB.TermCodec
   alias Hologram.Migration.CallCheck
   alias Hologram.Migration.FieldAccess
   alias Hologram.Migration.FieldAccess.Definitions
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Value
   alias Hologram.Query.Expression
+  alias Hologram.Runtime.Serializer
 
   # A migration module's file name is its version - 14 UTC timestamp digits, nothing else.
   @file_name_regex ~r/^\d{14}\.ex$/
@@ -1665,6 +1665,29 @@ defmodule Hologram.Migration do
     Keyword.get(meta, :line, caller.line)
   end
 
+  defp validate_calendar_values!(%module{calendar: Calendar.ISO} = value)
+       when module in [Date, DateTime, NaiveDateTime, Time] do
+    module.to_iso8601(value)
+  end
+
+  defp validate_calendar_values!(map) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> validate_calendar_values!()
+  end
+
+  defp validate_calendar_values!(list) when is_list(list) do
+    Enum.each(list, &validate_calendar_values!/1)
+  end
+
+  defp validate_calendar_values!(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> validate_calendar_values!()
+  end
+
+  defp validate_calendar_values!(_term), do: :ok
+
   defp validate_directory!(abs_file, file) do
     dir = Path.dirname(abs_file)
 
@@ -1831,12 +1854,13 @@ defmodule Hologram.Migration do
   end
 
   # What the database couldn't keep of an op fails the build here, rather than the deploy that
-  # applies it. A struct built by hand with fields its type doesn't take raises what reading them
-  # raises.
+  # applies it. The stored format takes a date or a time built by hand with fields its type doesn't
+  # take, but a column doesn't, so that one is refused too, with what reading its fields raises.
   defp validate_storable!(ops, file) do
     Enum.each(ops, fn op ->
       try do
-        TermCodec.encode(op)
+        Serializer.serialize_for_storage!(op)
+        validate_calendar_values!(op)
       rescue
         error ->
           reraise Hologram.CompileError,

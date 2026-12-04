@@ -93,6 +93,31 @@ defmodule Hologram.MigrationTest do
                "an op holds a value that can't be stored in the database - can't encode #Function"
     end
 
+    test "refuses an op holding an improper list" do
+      body = """
+      modify_entity MyApp.Task do
+        add_attribute :title, :string, default: ["a" | "b"]
+      end
+      """
+
+      error = catch_error(compile_migration("20260813091522", body))
+
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522.ex", line: 5} = error
+
+      assert error.message =~
+               "an op holds a value that can't be stored in the database - can't encode an improper list"
+    end
+
+    test "takes an op holding a string with a NUL" do
+      body = ~S"""
+      modify_entity MyApp.Task do
+        add_attribute :title, :string, default: "a\0b"
+      end
+      """
+
+      assert [%{opts: [default: "a\0b"]}] = ops(body)
+    end
+
     test "refuses an op holding a struct of fields its type doesn't take" do
       body = """
       modify_entity MyApp.Task do
@@ -106,6 +131,27 @@ defmodule Hologram.MigrationTest do
 
       assert %Hologram.CompileError{file: "app/migrations/20260813091522.ex", line: 5} = error
       assert error.message =~ "an op holds a value that can't be stored in the database - "
+    end
+
+    test "refuses a date or a time of fields its type doesn't take, nested in another value" do
+      for default <- [
+            "[a: %{__struct__: Date, calendar: Calendar.ISO, year: nil, month: 1, day: 1}]",
+            "{1, %{__struct__: DateTime, calendar: Calendar.ISO, year: 2026}}",
+            "%{%{__struct__: NaiveDateTime, calendar: Calendar.ISO, year: 2026} => 1}",
+            "%{__struct__: Range, first: %{__struct__: Time, calendar: Calendar.ISO, hour: nil}}"
+          ] do
+        body = """
+        modify_entity MyApp.Task do
+          add_attribute :due_on, :date, default: due_on()
+        end
+
+        defp due_on, do: #{default}
+        """
+
+        assert_raise Hologram.CompileError, ~r/an op holds a value that can't be stored/, fn ->
+          compile_migration("20260813091522", body)
+        end
+      end
     end
 
     test "refuses a backfill naming a function of the module the backfill didn't generate" do

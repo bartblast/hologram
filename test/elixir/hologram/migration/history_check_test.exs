@@ -3,7 +3,8 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
   import Hologram.Migration.HistoryCheck
 
-  alias Hologram.DB.TermCodec
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.Serializer
 
   @hologram_version "0.6.0"
   @path "app/migrations/20260813091522.ex"
@@ -52,8 +53,8 @@ defmodule Hologram.Migration.HistoryCheckTest do
   defp record(migration, hologram_version \\ @hologram_version) do
     ops =
       migration.ops
-      |> TermCodec.encode()
-      |> TermCodec.decode()
+      |> Serializer.serialize_for_storage!()
+      |> Deserializer.deserialize_stored()
 
     %{
       applied_at: ~U[2026-08-13 09:30:00.000000Z],
@@ -73,6 +74,23 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     changed([row], [migration(body)], @hologram_version)
   end
+
+  defp reverse_map_entries(%{"t" => "m", "d" => entries}) do
+    reversed_entries =
+      entries
+      |> Enum.reverse()
+      |> reverse_map_entries()
+
+    %{"t" => "m", "d" => reversed_entries}
+  end
+
+  defp reverse_map_entries(%{"d" => items} = data) do
+    %{data | "d" => reverse_map_entries(items)}
+  end
+
+  defp reverse_map_entries(list) when is_list(list), do: Enum.map(list, &reverse_map_entries/1)
+
+  defp reverse_map_entries(data), do: data
 
   defp source(module, body) do
     """
@@ -193,6 +211,23 @@ defmodule Hologram.Migration.HistoryCheckTest do
       """
 
       assert report(body, "\n" <> body) == []
+    end
+
+    test "reports nothing for a row whose text lists map entries in another order" do
+      migration = migration(@ops_body)
+      json = Serializer.serialize_for_storage!(migration.ops)
+
+      reversed_json =
+        json
+        |> Jason.decode!()
+        |> reverse_map_entries()
+        |> Jason.encode!()
+
+      assert reversed_json != json
+
+      row = %{record(migration) | ops: Deserializer.deserialize_stored(reversed_json)}
+
+      assert changed([row], [migration], @hologram_version) == []
     end
 
     test "reports reordered ops" do

@@ -6,9 +6,11 @@ defmodule Hologram.DB.ModelHistoryTest do
   alias Hologram.DB.Connection
   alias Hologram.Entity.Model
   alias Hologram.Migrator
+  alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module13
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Entity.Module52
   alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
 
   # The suite's own model is recorded when its database is built, so the tests record others.
@@ -95,6 +97,41 @@ defmodule Hologram.DB.ModelHistoryTest do
                for(%{name: :slug, opts: opts} <- read_ops, do: opts[:backfill])
     end
 
+    test "returns every kind of term an op can hold as it was" do
+      ops = [
+        nil,
+        true,
+        :title,
+        9_223_372_036_854_775_807,
+        10 ** 2_000,
+        1,
+        1.0,
+        1.0e20,
+        -0.0,
+        "zażółć",
+        "a\0b",
+        <<255>>,
+        <<5::size(3)>>,
+        {:a, %{"t" => "m", {1, 2} => []}},
+        ~D[2026-08-13],
+        ~T[10:11:12.120],
+        ~U[2026-08-13 10:11:12Z],
+        ~N[2026-08-13 10:11:12],
+        &String.upcase/1,
+        %{__struct__: Hologram.Test.ModelHistoryMissing, b: [1.0], a: {:x, "y"}}
+      ]
+
+      migration = %{version: "20260813091522", ops: ops}
+
+      Migrator.record_applied(migration, DateTime.utc_now(), "0.5.0", Model.empty())
+
+      assert [%{ops: read_ops}] = fetch_migrations()
+
+      # Unlike ===, the external representation tells -0.0 from 0.0 on every OTP release.
+      assert :erlang.term_to_binary(read_ops, [:deterministic, minor_version: 2]) ==
+               :erlang.term_to_binary(ops, [:deterministic, minor_version: 2])
+    end
+
     test "returns an empty list for a database with no recorded migration" do
       assert fetch_migrations() == []
     end
@@ -110,6 +147,28 @@ defmodule Hologram.DB.ModelHistoryTest do
                fetch_model(model_digest)
 
       assert fetched == %{hologram_version: "0.5.0", model: model()}
+      assert Model.digest(read_model) == model_digest
+    end
+
+    test "returns a model with options of every kind, its digest the same" do
+      defmodule InlineModelFixture do
+        use Hologram.Entity
+
+        attribute :code, :string, format: ~r/^[A-Z]+$/i
+        attribute :due_on, :date, default: ~D[2026-08-13]
+        attribute :kind, :enum, values: [:big, :small], default: :big
+        attribute :ratio, :float, default: 1.0e20
+        attribute :starts_at, :datetime, default: ~U[2026-08-13 10:11:12.123456Z]
+      end
+
+      entity_types = [Module1, Module13, Module14, Module2, Module52, InlineModelFixture]
+      model = Model.from_modules(entity_types, [RoleModule1])
+      model_digest = Model.digest(model)
+
+      record_model(model, "0.5.0")
+
+      assert {:ok, %{model: read_model}} = fetch_model(model_digest)
+      assert read_model == model
       assert Model.digest(read_model) == model_digest
     end
 

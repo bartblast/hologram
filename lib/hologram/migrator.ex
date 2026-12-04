@@ -17,7 +17,6 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
   alias Hologram.DB.TableLock
-  alias Hologram.DB.TermCodec
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.HistoryCheck
@@ -27,6 +26,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Reflection
+  alias Hologram.Runtime.Serializer
 
   # The ops the boot applies when the database holds an object under a name the current naming
   # rule no longer derives - see apply_renames/1.
@@ -372,7 +372,7 @@ defmodule Hologram.Migrator do
       migration.version,
       timestamp,
       model_digest,
-      TermCodec.encode(migration.ops),
+      Serializer.serialize_for_storage!(migration.ops),
       Map.get(migration, :source),
       hologram_version
     ]
