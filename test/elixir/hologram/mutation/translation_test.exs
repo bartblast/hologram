@@ -4449,6 +4449,37 @@ defmodule Hologram.Mutation.TranslationTest do
     assert made == %{"street" => "Side"}
   end
 
+  test "leaves a value that can't be read to the default of the field requiring one in the row made for an old update" do
+    grade = fn entity_type, opts ->
+      %{add(:grade, :enum, [{:values, [:low, :high]} | opts]) | entity: entity_type}
+    end
+
+    new_value = %{op: :add_enum_value, entity: Task, attribute: :grade, value: :top, opts: []}
+    writes = [create(%{"grade" => "top"}), update(%{"stage" => "Side"})]
+
+    translate_graded = fn opts ->
+      moved = [
+        grade.(Task, optional: true),
+        grade.(Label, opts),
+        add_place([optional: true], street: {:name, [:stage]}, grade: {:name, [:grade]}),
+        new_value
+      ]
+
+      translate_moved(writes, [delete_moved_stage()], moved)
+    end
+
+    assert {:ok, %{"writes" => [_task, place, _link]}, %{left_out: left_out}} =
+             translate_graded.(default: :low)
+
+    assert %{"op" => "create", "data" => %{"street" => "Side"} = data} = place
+    refute Map.has_key?(data, "grade")
+    assert left_out == %{}
+
+    # Without a default there's nothing to make the row with.
+    assert {:ok, %{"writes" => [_task]}, %{left_out: %{"1" => %{"stage" => "Side"}}}} =
+             translate_graded.([])
+  end
+
   test "moves no old update's value by a create backfill that only made rows for nils" do
     add_place = %{
       op: :add_relationship,

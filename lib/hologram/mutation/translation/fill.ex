@@ -208,6 +208,22 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   @doc """
+  Returns whether the member of the given fill is required in the running model and has a declared
+  default, so a create without it is given that.
+  """
+  @spec defaulted?(t, context) :: boolean
+  def defaulted?(fill, context) do
+    with true <- required?(fill, context),
+         {:ok, {entity_type, name}} <- forward(fill, context) do
+      {_name, _type, opts} = member(context.current, entity_type, fill.kind, name)
+
+      opts[:default] != nil
+    else
+      _optional_or_gone -> false
+    end
+  end
+
+  @doc """
   Returns whether the member of the given fill is required in the running model.
   """
   @spec required?(t, context) :: boolean

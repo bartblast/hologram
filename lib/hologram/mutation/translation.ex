@@ -1566,11 +1566,7 @@ defmodule Hologram.Mutation.Translation do
             |> Map.update!(:walked, &put_shared_reads(&1, write, {made_key, fill}, context))
 
           _unreadable when op == "update" ->
-            %{
-              acc
-              | values: Map.put(acc.values, fill.field, nil),
-                walked: put_filled(acc.walked, made_key, fill.field)
-            }
+            put_unread_value(acc, made_key, fill, context)
 
           failed ->
             %{
@@ -1596,6 +1592,20 @@ defmodule Hologram.Mutation.Translation do
 
       result ->
         result
+    end
+  end
+
+  # A nil would keep the row from being made where its type requires a value, which the declared default
+  # gives when there is one.
+  defp put_unread_value(acc, made_key, fill, context) do
+    if Fill.defaulted?(fill, context) do
+      %{acc | walked: put_unfilled(acc.walked, made_key, fill.field)}
+    else
+      %{
+        acc
+        | values: Map.put(acc.values, fill.field, nil),
+          walked: put_filled(acc.walked, made_key, fill.field)
+      }
     end
   end
 
