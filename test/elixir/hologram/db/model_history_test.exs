@@ -16,10 +16,12 @@ defmodule Hologram.DB.ModelHistoryTest do
 
   defp rows(digest) do
     statement = """
-    SELECT "hologram_version", "recorded_at" FROM "hologram_system"."model" WHERE "digest" = $1
+    SELECT "id", "digest", "recorded_at", "hologram_version"
+    FROM "hologram_system"."data_model"
+    WHERE "digest" = $1
     """
 
-    {:ok, %{rows: rows}} = Connection.query(statement, [digest])
+    {:ok, %{rows: rows}} = Connection.query(statement, [Base.decode16!(digest, case: :lower)])
 
     rows
   end
@@ -185,7 +187,11 @@ defmodule Hologram.DB.ModelHistoryTest do
     end
 
     test "returns :error for a digest no model is recorded under" do
-      assert fetch_model("unknown") == :error
+      assert fetch_model(Model.digest(model())) == :error
+    end
+
+    test "raises for a digest that isn't hex" do
+      assert_raise ArgumentError, fn -> fetch_model("unknown") end
     end
 
     test "returns the suite's own model, which building its database recorded" do
@@ -208,12 +214,17 @@ defmodule Hologram.DB.ModelHistoryTest do
   end
 
   describe "record_model/3" do
-    test "records the model under the given digest, with the time" do
+    test "records the model under the bytes of the given digest, with the app server's time" do
       data_model_digest = Model.digest(model())
+      digest_bytes = Base.decode16!(data_model_digest, case: :lower)
 
+      before_time = DateTime.utc_now(:microsecond)
       assert record_model(data_model_digest, model(), "0.5.0") == :ok
+      after_time = DateTime.utc_now(:microsecond)
 
-      assert [["0.5.0", %DateTime{}]] = rows(data_model_digest)
+      assert [[_id, ^digest_bytes, recorded_at, "0.5.0"]] = rows(data_model_digest)
+      assert DateTime.compare(recorded_at, before_time) in [:eq, :gt]
+      assert DateTime.compare(recorded_at, after_time) in [:eq, :lt]
     end
 
     test "leaves a recorded digest as it is" do

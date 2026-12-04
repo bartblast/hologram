@@ -1270,7 +1270,7 @@ defmodule Hologram.DBTest do
     end
 
     test "records the data model" do
-      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."model"))
+      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."data_model"))
 
       {data_model_digest, model} = Model.identified()
 

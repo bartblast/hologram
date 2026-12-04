@@ -27,8 +27,8 @@ defmodule Hologram.DB.OplogTest do
 
   defp delete_model_row do
     {:ok, %Postgrex.Result{num_rows: 1}} =
-      Connection.query(~s|DELETE FROM "hologram_system"."model" WHERE "digest" = $1|, [
-        Model.digest()
+      Connection.query(~s|DELETE FROM "hologram_system"."data_model" WHERE "digest" = $1|, [
+        ModelHistory.encode_digest(Model.digest())
       ])
   end
 
@@ -956,7 +956,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "appends nothing for no effects" do
-      assert append_encoded([], "abc") == :ok
+      assert append_encoded([], "abcd") == :ok
       assert rows() == []
     end
 
@@ -969,7 +969,7 @@ defmodule Hologram.DB.OplogTest do
         |> Enum.with_index(1)
         |> Enum.map(fn {seq, index} -> %{effect | data: %{"b" => index}, seq: seq} end)
 
-      assert append_encoded(effects, "abc") == :ok
+      assert append_encoded(effects, "abcd") == :ok
       assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
       assert seqs() == Enum.map(effects, & &1.seq)
     end
@@ -984,7 +984,7 @@ defmodule Hologram.DB.OplogTest do
 
       before_seq = next_seq()
 
-      assert append_encoded([effect], "abc") == :ok
+      assert append_encoded([effect], "abcd") == :ok
       assert [%{data: data, old: nil, op: "add_relationship", revisions: nil}] = rows()
       assert data == %{"relationship" => "stops", "target_id" => "abc"}
       assert [seq] = seqs()
@@ -994,14 +994,14 @@ defmodule Hologram.DB.OplogTest do
     test "records the values as given, of a type with no compiled module" do
       effect = encoded_effect(%{op: :update, old: %{"owner_id" => nil}})
 
-      assert append_encoded([effect], "abc") == :ok
+      assert append_encoded([effect], "abcd") == :ok
 
       assert rows() == [
                %{
                  actor_id: nil,
                  authority: "framework",
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
-                 data_model_digest: "abc",
+                 data_model_digest: "abcd",
                  entity_id: @entity_id,
                  mutation_ref: nil,
                  old: %{"owner_id" => nil},
@@ -1151,8 +1151,8 @@ defmodule Hologram.DB.OplogTest do
     test "leaves a recorded model as it is" do
       {:ok, _result} =
         Connection.query(
-          ~s|UPDATE "hologram_system"."model" SET "hologram_version" = '0.0.1' WHERE "digest" = $1|,
-          [Model.digest()]
+          ~s|UPDATE "hologram_system"."data_model" SET "hologram_version" = '0.0.1' WHERE "digest" = $1|,
+          [ModelHistory.encode_digest(Model.digest())]
         )
 
       effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}

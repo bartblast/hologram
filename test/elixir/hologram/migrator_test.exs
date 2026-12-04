@@ -72,9 +72,11 @@ defmodule Hologram.MigratorTest do
   end
 
   defp recorded_models do
-    {:ok, %{rows: rows}} = Connection.query(~s|SELECT "digest" FROM "hologram_system"."model"|)
+    {:ok, %{rows: rows}} =
+      Connection.query(~s|SELECT "digest" FROM "hologram_system"."data_model"|)
 
-    Map.new(rows, fn [digest] ->
+    Map.new(rows, fn [digest_bytes] ->
+      digest = ModelHistory.decode_digest(digest_bytes)
       {:ok, fetched} = ModelHistory.fetch_model(digest)
 
       {digest, fetched}

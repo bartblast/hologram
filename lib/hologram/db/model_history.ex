@@ -2,9 +2,9 @@ defmodule Hologram.DB.ModelHistory do
   @moduledoc false
 
   # The data models the database has had: one row per model, under the digest the rows written by it
-  # carry as their data_model_digest, holding the term that digest was made from. A row is never
-  # updated or deleted, so what a digest stands for stays readable after the code that declared it
-  # is gone.
+  # carry as their data_model_digest, with the term that digest was made from as its definition. A row
+  # is never updated or deleted, so what a digest stands for stays readable after the code that
+  # declared it is gone.
   #
   # And the migrations that took it from one model to the next, as they were when they ran (see
   # `Hologram.Migrator.record_applied/4`).
@@ -93,16 +93,18 @@ defmodule Hologram.DB.ModelHistory do
 
   The term is in the shape that version gave it, and a later one may shape terms differently. No
   module it names has to exist.
+
+  Raises ArgumentError for a digest that isn't lowercase hex.
   """
   @spec fetch_model(String.t()) ::
           {:ok, %{hologram_version: String.t(), model: %{atom => any}}} | :error
   def fetch_model(digest) do
     statement = """
-    SELECT "term"::text, "hologram_version" FROM "#{Mapper.system_schema()}"."model"
+    SELECT "definition"::text, "hologram_version" FROM "#{Mapper.system_schema()}"."data_model"
     WHERE "digest" = $1
     """
 
-    {:ok, %{rows: rows}} = Connection.query(statement, [digest])
+    {:ok, %{rows: rows}} = Connection.query(statement, [encode_digest(digest)])
 
     case rows do
       [] ->
@@ -125,8 +127,8 @@ defmodule Hologram.DB.ModelHistory do
 
   @doc """
   Records the given model under the given digest, which has to be its own, with the Hologram version
-  that shaped its term - in the caller's transaction, if any. A digest already recorded is left as
-  it is, the version of its first record included.
+  that shaped its term and the current time - in the caller's transaction, if any. A digest already
+  recorded is left as it is, the version and the time of its first record included.
 
   Looked up first, so recording a model that is there already writes nothing and waits for no one.
   Two transactions recording a new one at once wait for each other: the second one's insert waits
@@ -143,21 +145,28 @@ defmodule Hologram.DB.ModelHistory do
 
   defp insert_model(digest, model, hologram_version) do
     statement = """
-    INSERT INTO "#{Mapper.system_schema()}"."model" ("digest", "term", "hologram_version")
-    VALUES ($1, $2::text::jsonb, $3)
+    INSERT INTO "#{Mapper.system_schema()}"."data_model"
+      ("digest", "recorded_at", "hologram_version", "definition")
+    VALUES ($1, $2, $3, $4::text::jsonb)
     ON CONFLICT ("digest") DO NOTHING
     """
 
-    params = [digest, TermCodec.encode(model), hologram_version]
+    params = [
+      encode_digest(digest),
+      DateTime.utc_now(:microsecond),
+      hologram_version,
+      TermCodec.encode(model)
+    ]
+
     {:ok, _result} = Connection.query(statement, params)
   end
 
   defp recorded?(digest) do
     statement = """
-    SELECT EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "digest" = $1)
+    SELECT EXISTS (SELECT FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $1)
     """
 
-    {:ok, %{rows: [[recorded?]]}} = Connection.query(statement, [digest])
+    {:ok, %{rows: [[recorded?]]}} = Connection.query(statement, [encode_digest(digest)])
 
     recorded?
   end

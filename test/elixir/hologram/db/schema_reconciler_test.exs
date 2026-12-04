@@ -287,7 +287,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   defp recorded_model_count do
     {:ok, %{rows: [[count]]}} =
-      Connection.query(~s|SELECT count(*) FROM "hologram_system"."model"|)
+      Connection.query(~s|SELECT count(*) FROM "hologram_system"."data_model"|)
 
     count
   end
@@ -502,7 +502,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   end
 
   describe "create_system_tables/0" do
-    test "creates the marker, registry, migration, model, mutation, and oplog tables" do
+    test "creates the marker, registry, migration, data model, mutation, and oplog tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -522,9 +522,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       {:ok, %{rows: rows}} = Connection.query(statement)
 
       assert rows == [
+               ["data_model"],
                ["database"],
                ["migration"],
-               ["model"],
                ["mutation"],
                ["oplog"],
                ["schema_object"],
@@ -741,6 +741,93 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                Connection.query(statement)
     end
 
+    test "gives the data_model table its columns in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+        pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'data_model' AND a.attnum > 0
+      ORDER BY a.attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      id_default = ~s[nextval('hologram_system."data_model_id_$seq"'::regclass)]
+
+      assert rows == [
+               ["id", "integer", true, id_default],
+               ["digest", "bytea", true, nil],
+               ["recorded_at", "timestamp with time zone", true, nil],
+               ["hologram_version", "text", true, nil],
+               ["definition", "jsonb", true, nil]
+             ]
+    end
+
+    test "keys the data_model table by id and keeps its digest unique" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      # Only the key and the unique constraints: PostgreSQL 18 lists NOT NULL ones here too.
+      statement = """
+      SELECT conname, pg_get_constraintdef(oid)
+      FROM pg_catalog.pg_constraint
+      WHERE conrelid = '"hologram_system"."data_model"'::regclass AND contype IN ('p', 'u')
+      ORDER BY conname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["data_model_$pk", "PRIMARY KEY (id)"],
+               ["data_model_digest_$uidx", "UNIQUE (digest)"]
+             ]
+    end
+
+    test "numbers the data models from an integer sequence the id column owns" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT format_type(seqtypid, NULL),
+        pg_get_serial_sequence('"hologram_system"."data_model"', 'id')
+      FROM pg_catalog.pg_sequence
+      WHERE seqrelid = '"hologram_system"."data_model_id_$seq"'::regclass
+      """
+
+      assert {:ok, %{rows: [["integer", ~s(hologram_system."data_model_id_$seq")]]}} =
+               Connection.query(statement)
+    end
+
+    test "says in the database what the digest of a data model is calculated from" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."data_model"'::regclass AND attname = 'digest'
+      """
+
+      {:ok, %{rows: [[comment]]}} = Connection.query(statement)
+
+      assert comment ==
+               "Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it."
+    end
+
     test "gives the oplog the indexes reading it forward and by time need" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
@@ -800,32 +887,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["seq", "bigint", true],
                ["tx", "xid8", true],
                ["type", "text", true]
-             ]
-    end
-
-    test "gives the model table a row per digest, with its term and the version that shaped it" do
-      drop_hologram_schemas()
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
-
-      assert create_system_tables() == :ok
-
-      statement = """
-      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attnum = ANY(i.indkey)
-      FROM pg_catalog.pg_attribute a
-      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary
-      WHERE n.nspname = 'hologram_system' AND c.relname = 'model' AND a.attnum > 0
-      ORDER BY a.attname
-      """
-
-      {:ok, %{rows: rows}} = Connection.query(statement)
-
-      assert rows == [
-               ["digest", "text", true, true],
-               ["hologram_version", "text", true, false],
-               ["recorded_at", "timestamp with time zone", true, false],
-               ["term", "jsonb", true, false]
              ]
     end
 

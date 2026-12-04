@@ -740,11 +740,11 @@ defmodule Hologram.DB.Oplog do
     statement = """
     SELECT
       pg_notify($1, ''),
-      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "digest" = $2)
+      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $2)
     """
 
     {:ok, %Postgrex.Result{rows: [[_notified, recorded?]]}} =
-      Connection.query(statement, [@channel, data_model_digest])
+      Connection.query(statement, [@channel, ModelHistory.encode_digest(data_model_digest)])
 
     recorded?
   end

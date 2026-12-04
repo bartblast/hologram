@@ -41,7 +41,7 @@ defmodule Hologram.Migration.ApplyTest do
   end
 
   defp delete_model_rows do
-    {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."model"|)
+    {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."data_model"|)
   end
 
   defp migration(version, ops) do

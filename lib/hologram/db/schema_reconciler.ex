@@ -988,8 +988,8 @@ defmodule Hologram.DB.SchemaReconciler do
   #
   # The database table is the managed-database marker (single row, written by write_marker/1 at
   # the claim) - the schema_object table is the managed-object registry - the migration table
-  # records the applied migration versions - the model table keeps the term of each data model
-  # under its digest (see `Hologram.DB.ModelHistory`) -
+  # records the applied migration versions - the data_model table keeps the definition of each data
+  # model under its digest (see `Hologram.DB.ModelHistory`) -
   # the oplog table records the effect each write had, written in the writing transaction and read
   # by the dispatcher -
   # the mutation table records each batch of client writes the server ANSWERED, by the
@@ -1014,6 +1014,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # it can have gaps, since a number taken by a transaction that didn't commit isn't used again. What
   # runs next is still decided by version.
   #
+  # The data_model table's id can have gaps too: a rolled back transaction leaves one, and so do two
+  # nodes recording the same new model at once, which each take a number while only one row is kept.
+  #
   # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
   # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
   #
@@ -1032,8 +1035,8 @@ defmodule Hologram.DB.SchemaReconciler do
   # per-row tree descent on a table every entity write appends to. A btree here would put
   # its rightmost page in the path of every write in the system to serve a read nothing does yet.
   #
-  # No foreign key ties a data_model_digest to the model table: checking one locks the model's row,
-  # the same row for every write of the fleet.
+  # No foreign key ties a data_model_digest to the data_model table: checking one locks the model's
+  # row, the same row for every write of the fleet.
   #
   # A unique index on the constant true keeps its table at one row, since every row has the same
   # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
@@ -1093,12 +1096,28 @@ defmodule Hologram.DB.SchemaReconciler do
       OWNED BY "#{system_schema}"."migration"."seq"
       """,
       """
-      CREATE TABLE "#{system_schema}"."model" (
-        "digest" text PRIMARY KEY,
-        "term" jsonb NOT NULL,
+      CREATE SEQUENCE "#{system_schema}"."data_model_id_$seq" AS integer
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."data_model" (
+        "id" integer NOT NULL
+          DEFAULT pg_catalog.nextval('"#{system_schema}"."data_model_id_$seq"'::pg_catalog.regclass),
+        "digest" bytea NOT NULL,
+        "recorded_at" timestamptz NOT NULL,
         "hologram_version" text NOT NULL,
-        "recorded_at" timestamptz NOT NULL DEFAULT now()
+        "definition" jsonb NOT NULL,
+        CONSTRAINT "data_model_$pk" PRIMARY KEY ("id"),
+        CONSTRAINT "data_model_digest_$uidx" UNIQUE ("digest")
       )
+      """,
+      """
+      ALTER SEQUENCE "#{system_schema}"."data_model_id_$seq"
+      OWNED BY "#{system_schema}"."data_model"."id"
+      """,
+      # In the database, for whoever reads the table without this code.
+      """
+      COMMENT ON COLUMN "#{system_schema}"."data_model"."digest" IS
+      'Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it.'
       """,
       """
       CREATE SEQUENCE "#{system_schema}"."oplog_seq_seq"
