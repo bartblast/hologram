@@ -1475,19 +1475,28 @@ defmodule Hologram.Entity.DerivedExpression do
 
   # The definition function calls the stage through its module, which doesn't count as a use of the
   # module's own import of it, so the import is resolved here, or the compiler warns it is unused.
-  # Another import of the name, which query(...) wins over, isn't used, so it's left out.
+  # Another import of the name, which query(...) wins over, isn't used, so it's left out. An import
+  # below the field counts when there is none at the field, since the stage is the same either way.
   defp use_stage_import(stage, meta, arity, state) do
-    query_import? = &match?({Hologram.Query, _functions}, &1)
-
-    env = %{
-      state.env
-      | functions: Enum.filter(state.env.functions, query_import?),
-        macros: Enum.filter(state.env.macros, query_import?)
-    }
-
-    Macro.Env.expand_import(env, meta, stage, arity, allow_locals: false)
+    if not use_stage_import?(state.env, stage, meta, arity),
+      do: use_stage_import?(state.end_env, stage, meta, arity)
 
     :ok
+  end
+
+  # Whether the given env imports the stage from Hologram.Query, the import being counted as used then.
+  defp use_stage_import?(env, stage, meta, arity) do
+    query_import? = &match?({Hologram.Query, _functions}, &1)
+
+    query_env = %{
+      env
+      | functions: Enum.filter(env.functions, query_import?),
+        macros: Enum.filter(env.macros, query_import?)
+    }
+
+    expansion = Macro.Env.expand_import(query_env, meta, stage, arity, allow_locals: false)
+
+    not match?({:error, _reason}, expansion)
   end
 
   # A module attribute is the surrounding code's, so a query takes it pinned wherever it stands, the

@@ -754,6 +754,27 @@ defmodule Hologram.EntityTest do
       assert diagnostics == []
     end
 
+    test "counts an import of the query stages below the derived field calling one as used" do
+      {_result, diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.eval_string("""
+          defmodule Hologram.EntityTest.DerivedStageImportedBelow do
+            use Hologram.Entity
+
+            relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+            derived :mentor_count, :integer, fn mentors -> count(mentors) end
+
+            import Hologram.Query, only: [count: 1]
+
+            allow :read
+          end
+          """)
+        end)
+
+      assert diagnostics == []
+    end
+
     test "names the pin on an argument a derived query compares a field with itself beside" do
       code = """
       defmodule Hologram.EntityTest.InlineEntityFixture175 do
