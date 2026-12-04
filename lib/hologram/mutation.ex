@@ -767,7 +767,7 @@ defmodule Hologram.Mutation do
   # A rewritten batch's confirmation in the batch's own terms. Each write's entries go under the
   # place it had in the batch as sent, merged when one write became several. A dropped value takes
   # the field name and value the write gave it, and one a fill gave that the write didn't send is
-  # answered by what it was made from (see `old_dropped/3`). What no current write could carry is
+  # answered by what it was made from (see `old_dropped/4`). What no current write could carry is
   # dropped too, and so is what wrote nothing or was sent back unchanged, as the browser files as
   # saved whatever isn't. A kept row goes through the lens the batch's model is served by, the way a
   # frame would reach its tab - left out when there is none, or when the rewritten writes to say
@@ -777,12 +777,17 @@ defmodule Hologram.Mutation do
   defp old_answer(answer, nil), do: answer
 
   defp old_answer(%{"status" => "confirmed"} = answer, translation) do
-    positions = translation.info.positions
+    positions = List.to_tuple(translation.info.positions)
+    position = fn {key, _of_write} -> position_key(positions, String.to_integer(key)) end
+    moved = for {key, fields} <- translation.info.moved, field <- fields, do: {key, field}
+    moved_fields = Enum.group_by(moved, position, &elem(&1, 1))
 
     lost =
       answer["dropped"]
-      |> Enum.group_by(fn {key, _values} -> position_key(positions, String.to_integer(key)) end)
-      |> Map.new(fn {position, lost} -> {position, old_dropped(lost, position, translation)} end)
+      |> Enum.group_by(position)
+      |> Map.new(fn {position, lost} ->
+        {position, old_dropped(lost, position, Map.get(moved_fields, position, []), translation)}
+      end)
       |> Map.reject(fn {_position, values} -> values == %{} end)
 
     # Read off the answer, which a replay has from the record. Nothing of a create's is named: the
@@ -819,8 +824,10 @@ defmodule Hologram.Mutation do
   # A value a fill gave is none the sender wrote, and can be of a row they may not read, so it never
   # goes back, and neither does one another row lost, which has a name of its own there. In its place go
   # the values the write sent that it was made from, unless something holding them landed: the field they
-  # were sent under, or another made from them, in this row or another.
-  defp old_dropped(lost, position, %{info: info, raw: raw}) do
+  # were sent under, or another made from them, in this row or another. The moved fields are what the other
+  # rows the write's values moved to hold of it, where the links a reference became are lost or stand
+  # together.
+  defp old_dropped(lost, position, moved_fields, %{info: info, raw: raw}) do
     names = Map.get(info.names, position, %{})
     filled = Map.get(info.filled, position, [])
     {moved, own} = Enum.split_with(lost, fn {key, _values} -> is_map_key(info.moved, key) end)
@@ -841,7 +848,7 @@ defmodule Hologram.Mutation do
     info.holds
     |> Map.get(position, %{})
     |> Enum.split_with(fn {name, _held} -> is_map_key(own_values, name) end)
-    |> lost_holds(lost_moved, moved_fields(position, info))
+    |> lost_holds(lost_moved, moved_fields)
     |> then(&Map.take(sent, &1))
     |> Map.merge(
       for {name, value} <- own_values, name not in filled, into: %{} do
@@ -850,15 +857,6 @@ defmodule Hologram.Mutation do
         {old_name, Map.get(sent, old_name, value)}
       end
     )
-  end
-
-  # What the other rows a write's values moved to hold of it. The links a reference became are lost or
-  # stand together.
-  defp moved_fields(position, %{moved: moved, positions: positions}) do
-    for {key, fields} <- moved,
-        position_key(positions, String.to_integer(key)) == position,
-        field <- fields,
-        do: field
   end
 
   # The fields a write sent that only its lost fields hold.
@@ -1019,6 +1017,12 @@ defmodule Hologram.Mutation do
   defp put_left_out(result, _translation), do: result
 
   # The key an answer names a rewritten write's place in the batch as sent by.
+  defp position_key(positions, index) when is_tuple(positions) do
+    positions
+    |> elem(index)
+    |> Integer.to_string()
+  end
+
   defp position_key(positions, index) do
     positions
     |> Enum.at(index)
