@@ -41,6 +41,8 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     relationship :grants, [RoleGrant], inverse: user
 
+    derived :first_grants, [RoleGrant], fn grants -> take(sort(grants, role), 1) end
+    derived :late_grants, [RoleGrant], fn grants -> filter(grants, role > :editor) end
     derived :offered, :enum, [values: [:editor, :owner]], fn level -> level end
 
     allow :read
@@ -51,12 +53,31 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     attribute :title, :string
 
+    relationship :pinned_tasks, [Task]
     relationship :tasks, [Task], inverse: project
 
     derived :badged_tasks, [Task], fn tasks -> include(tasks, [noted?, open?]) end
+    derived :by_late, [Task], fn tasks -> sort(tasks, late?) end
     derived :done_tasks, [Task], fn tasks -> filter(tasks, status == :done) end
     derived :first_tasks, [Task], fn tasks -> take(sort(tasks, title), 2) end
+    derived :late_count, :integer, fn tasks -> count(filter(tasks, status > :done)) end
+
+    derived :late_pinned_tasks, [Task], fn pinned_tasks ->
+      filter(pinned_tasks, status > :done)
+    end
+
+    derived :late_tasks, [Task], fn tasks -> filter(tasks, status > :done) end
+    derived :next_staged_tasks, [Task], fn tasks -> take(sort(tasks, stage), 1) end
+    derived :next_tasks, [Task], fn tasks -> take(sort(tasks, status), 1) end
+
+    derived :noted_next_count, :integer, fn next_tasks ->
+      count(filter(next_tasks, noted? == true))
+    end
+
     derived :open_count, :integer, fn tasks -> count(filter(tasks, open? == true)) end
+    derived :related_tasks, [Task], fn tasks -> include(tasks, late_siblings) end
+    derived :sorted_tasks, [Task], fn tasks -> sort(tasks, status) end
+    derived :task_count, :integer, fn tasks -> count(tasks) end
 
     allow :read
   end
@@ -86,8 +107,20 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     derived :heading, :string, fn title -> title <> "!" end
     derived :label_count, :integer, fn labels -> count(labels) end
+    derived :late?, :boolean, fn status -> status > :done end
+
+    derived :late_sibling_count, :integer, fn project ->
+      count(filter(project.tasks, status > :done))
+    end
+
+    derived :late_siblings, [Task], fn project -> filter(project.tasks, status > :done) end
     derived :noted?, :boolean, fn notes -> notes != nil end
     derived :open?, :boolean, fn status -> status == :open end
+
+    derived :pace, :enum, [values: [:slow, :fast]], fn status ->
+      if status == :open, do: :slow, else: :fast
+    end
+
     derived :project_title, :string, fn project -> project.title end
     derived :stage, :enum, [values: [:done, :open]], fn status -> status end
 
@@ -120,6 +153,10 @@ defmodule Hologram.Sync.Lens.TermTest do
     attribute: :status,
     values: [:done, :open]
   }
+
+  setup do
+    put_derived_definitions([Label, Member, Project, Task])
+  end
 
   defp lens!(ops) do
     {:ok, lens} = Lens.build(Model.empty(), ops)
@@ -397,6 +434,18 @@ defmodule Hologram.Sync.Lens.TermTest do
       refute refused?(filter(Task, title == "a"), ops)
     end
 
+    test "refuses an attribute an include is sorted by" do
+      ops = [%{op: :add_attribute, entity: Task, name: :notes, type: :string, opts: []}]
+
+      term = %Query{
+        entity: Project,
+        include: %{tasks: %Query{entity: Task, sort: [notes: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!(ops), term) == :error
+      assert to_old(lens!([]), term) == {:ok, term}
+    end
+
     test "refuses a to-one relationship wherever the term reads it" do
       ops = [%{op: :add_relationship, entity: Task, name: :project, type: Project, opts: []}]
 
@@ -526,12 +575,8 @@ defmodule Hologram.Sync.Lens.TermTest do
       refute refused?(query, [%{@reorder_status | entity: Project}])
     end
 
-    test "refuses one inside an include, a quantifier and a path" do
+    test "refuses one inside a quantifier and a path" do
       terms = [
-        %Query{
-          entity: Project,
-          include: %{tasks: %Query{entity: Task, sort: [status: :asc, id: :asc]}}
-        },
         %Query{entity: Project, filter: [{:any, {[:tasks], [{:status, :>, :done}]}}]},
         %Query{entity: Subtask, filter: [{[:task, :status], :>, :done}]}
       ]
@@ -546,6 +591,23 @@ defmodule Hologram.Sync.Lens.TermTest do
       ops = [%{@reorder_status | attribute: :state}, @rename_status]
 
       assert refused?(sort(Task, status), ops)
+    end
+
+    # The tab orders the rows of an include itself.
+    test "names one an include is sorted by, at any level" do
+      tasks_term = %Query{entity: Task, sort: [status: :desc, id: :asc]}
+      old_tasks_term = %{tasks_term | sort: [state: :desc, id: :asc]}
+
+      ops = [%{@reorder_status | attribute: :state}, @rename_status]
+
+      assert to_old(lens!(ops), %Query{entity: Project, include: %{tasks: tasks_term}}) ==
+               {:ok, %Query{entity: Project, include: %{tasks: old_tasks_term}}}
+
+      project_term = %Query{entity: Project, include: %{tasks: tasks_term}}
+      old_project_term = %{project_term | include: %{tasks: old_tasks_term}}
+
+      assert to_old(lens!(ops), %Query{entity: Task, include: %{project: project_term}}) ==
+               {:ok, %Query{entity: Task, include: %{project: old_project_term}}}
     end
 
     test "names a reordered enum a query only tests for equality" do
@@ -576,6 +638,179 @@ defmodule Hologram.Sync.Lens.TermTest do
     end
   end
 
+  describe "to_old/2 - derived fields going by a reordered enum" do
+    @reorder_previous_status %{@reorder_status | attribute: :previous_status}
+
+    test "refuses a query reading a set sorted by the enum and cut" do
+      for query <- [
+            filter(Project, any(next_tasks)),
+            filter(Project, any(task <- next_tasks, task.title == "a")),
+            filter(
+              Project,
+              any(task <- next_tasks, any(label <- task.labels, label.text == "x"))
+            ),
+            filter(Task, none(task <- project.next_tasks, task.title == "a"))
+          ] do
+        assert refused?(query, [@reorder_status])
+        refute refused?(query, [@reorder_previous_status])
+      end
+    end
+
+    test "refuses a query filtered or sorted by a field comparing by the enum's order" do
+      for query <- [
+            filter(Project, late_count > 1),
+            filter(Task, late? == true),
+            filter(Task, title == "a" or project.late_count == 0),
+            sort(Project, late_count),
+            sort(Task, late?)
+          ] do
+        assert refused?(query, [@reorder_status])
+        refute refused?(query, [@reorder_previous_status])
+      end
+    end
+
+    test "refuses a field going by the enum's order through another derived field" do
+      for query <- [
+            filter(Project, noted_next_count > 0),
+            filter(Project, any(next_staged_tasks))
+          ] do
+        assert refused?(query, [@reorder_status])
+        refute refused?(query, [@reorder_previous_status])
+      end
+    end
+
+    test "refuses a query ordered by a derived enum handing on the enum" do
+      for query <- [
+            filter(Project, any(task <- tasks, task.stage > :done)),
+            filter(Subtask, task.stage > :done),
+            filter(Task, previous_status < stage),
+            filter(Task, stage > :done),
+            sort(Task, stage)
+          ] do
+        assert refused?(query, [@reorder_status])
+        refute refused?(query, [%{@reorder_status | entity: Project}])
+      end
+    end
+
+    # The server sends only the tasks the filter matches.
+    test "refuses an included field filtering an inverse by the enum's order, at any level" do
+      for query <- [
+            include(Project, late_count),
+            include(Project, late_tasks),
+            include(Project, related_tasks),
+            include(Task, project.late_tasks)
+          ] do
+        assert refused?(query, [@reorder_status])
+        refute refused?(query, [@reorder_previous_status])
+      end
+    end
+
+    test "refuses an included field's filter joined with what the query reads of the same set" do
+      query =
+        Project
+        |> filter(any(task <- tasks, task.title == "a"))
+        |> include(late_tasks)
+
+      assert refused?(query, [@reorder_status])
+      refute refused?(query, [@reorder_previous_status])
+    end
+
+    test "refuses an include sorted by a field filtering an inverse by the enum's order" do
+      term = %Query{
+        entity: Project,
+        include: %{tasks: %Query{entity: Task, sort: [late_sibling_count: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!([@reorder_status]), term) == :error
+      assert to_old(lens!([@reorder_previous_status]), term) == {:ok, term}
+    end
+
+    test "refuses the enum once a newer value has taken a deleted one's place" do
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity: Task,
+          attribute: :status,
+          value: :open,
+          opts: [old_clients_get: :todo]
+        },
+        %{op: :delete_enum_value, entity: Task, attribute: :status, value: :todo}
+      ]
+
+      assert refused?(filter(Project, any(next_tasks)), ops)
+      assert refused?(include(Project, late_tasks), ops)
+      refute refused?(filter(Project, any(done_tasks)), ops)
+    end
+
+    test "names a field the enum's order has no say in" do
+      for query <- [
+            filter(Project, any(done_tasks)),
+            filter(Project, any(first_tasks)),
+            filter(Project, any(task <- by_late, task.title == "a")),
+            filter(Project, any(sorted_tasks)),
+            filter(Project, open_count > 1),
+            filter(Project, task_count > 1),
+            filter(Task, open? == true),
+            filter(Task, pace > :slow),
+            filter(Task, stage == :open),
+            filter(Task, stage in [:done, nil]),
+            sort(Task, pace)
+          ] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
+    end
+
+    # The tab computes them in its own order, from rows sent whatever the order is.
+    test "names an included field computed from rows the enum's order doesn't pick" do
+      for query <- [
+            include(Project, late_pinned_tasks),
+            include(Project, next_tasks),
+            include(Project, noted_next_count),
+            include(Project, sorted_tasks),
+            include(Project, tasks.late?),
+            include(Task, [late?, stage])
+          ] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
+    end
+
+    test "names an included field whose rows the query has sent whole" do
+      query = include(Project, [late_tasks, tasks])
+
+      assert old!(query, [@reorder_status]) == Stage.normalize(query)
+
+      read_whole = include(filter(Project, all(task <- tasks, task.title == "a")), late_tasks)
+
+      assert old!(read_whole, [@reorder_status]) == Stage.normalize(read_whole)
+
+      # What the rows of the read field include is filtered by the same enum, one level down.
+      read_deeper = include(filter(Project, any(related_tasks)), late_tasks)
+
+      assert old!(read_deeper, [@reorder_status]) == Stage.normalize(read_deeper)
+    end
+
+    test "names a count including a field going by the enum's order" do
+      query = count(include(Project, late_tasks))
+
+      assert old!(query, [@reorder_status]) == Stage.normalize(query)
+    end
+
+    test "names a set whose rows include a field going by the enum's order when only reading it" do
+      query = filter(Project, any(related_tasks))
+
+      assert old!(query, [@reorder_status]) == Stage.normalize(query)
+    end
+
+    test "names an include sorted by a derived enum handing on the enum" do
+      term = %Query{
+        entity: Project,
+        include: %{tasks: %Query{entity: Task, sort: [stage: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!([@reorder_status]), term) == {:ok, term}
+    end
+  end
+
   describe "to_old/2 - enum values old clients get as an older one" do
     @add_done_as_open %{
       op: :add_enum_value,
@@ -584,10 +819,6 @@ defmodule Hologram.Sync.Lens.TermTest do
       value: :done,
       opts: [old_clients_get: :open]
     }
-
-    setup do
-      put_derived_definitions([Project, Task])
-    end
 
     test "refuses the enum compared with any value" do
       for query <- [
@@ -626,6 +857,16 @@ defmodule Hologram.Sync.Lens.TermTest do
     test "refuses a query sorted by the enum" do
       assert refused?(sort(Task, status), [@add_done_as_open])
       assert refused?(sort(Task, position: :asc, status: :desc), [@add_done_as_open])
+    end
+
+    # The tab orders the rows of an include itself, by the values it has.
+    test "names an include sorted by the enum" do
+      term = %Query{
+        entity: Project,
+        include: %{tasks: %Query{entity: Task, sort: [status: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!([@add_done_as_open]), term) == {:ok, term}
     end
 
     test "leaves a derived boolean compared with a value name of an enum it isn't computed from" do
@@ -693,10 +934,6 @@ defmodule Hologram.Sync.Lens.TermTest do
     }
 
     @project_id "02wLIRxqmq3AUo6vl2OW37"
-
-    setup do
-      put_derived_definitions([Label, Project, Task])
-    end
 
     # A lens of a tab whose tasks have the given attributes and a project.
     defp task_lens!(attributes, ops) do
@@ -905,6 +1142,29 @@ defmodule Hologram.Sync.Lens.TermTest do
       end
 
       refute refused?(filter(RoleGrant, role == :maintainer), moved)
+    end
+
+    test "names an include ordered by a role a rename has moved among the others" do
+      term = %Query{
+        entity: Member,
+        include: %{grants: %Query{entity: RoleGrant, sort: [role: :asc, id: :asc]}}
+      }
+
+      assert to_old(lens!(rename_role(:zookeeper, :maintainer)), term) == {:ok, term}
+    end
+
+    test "refuses a derived field taking the first grants by a role a rename has moved" do
+      query = filter(Member, any(grant <- first_grants, grant.entity_type == Module39))
+
+      assert refused?(query, rename_role(:zookeeper, :maintainer))
+      refute refused?(query, rename_role(:keeper, :maintainer))
+    end
+
+    test "refuses an included derived field filtering grants by a role a rename has moved" do
+      query = include(Member, late_grants)
+
+      assert refused?(query, rename_role(:zookeeper, :maintainer))
+      refute refused?(query, rename_role(:keeper, :maintainer))
     end
 
     test "refuses a query ordered by an entity type a rename has moved among the others" do
