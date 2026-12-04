@@ -233,7 +233,7 @@ defmodule Hologram.Mutation.DedupTest do
     send(first.pid, :go)
 
     assert Task.await(first) == {:ok, :ok}
-    assert Task.await(second) == {:ok, rejected(nil, :forged_client)}
+    assert Task.await(second) == {:ok, rejected(nil, :taken_by_another_actor)}
   end
 
   test "another batch under the same number waits for the first arrival and is refused", %{
@@ -253,7 +253,7 @@ defmodule Hologram.Mutation.DedupTest do
     send(first.pid, :go)
 
     assert Task.await(first) == {:ok, :ok}
-    assert Task.await(second) == {:ok, rejected(nil, :number_taken)}
+    assert Task.await(second) == {:ok, rejected(nil, :seq_taken)}
 
     assert route(scratch, fn -> find(batch) end).result == @confirmed
     assert route(scratch, fn -> record_row_count() end) == 1
@@ -328,7 +328,7 @@ defmodule Hologram.Mutation.DedupTest do
     send(landing.pid, :go)
 
     assert Task.await(landing) == {:ok, :ok}
-    assert Task.await(refused) == {:ok, rejected(nil, :number_taken)}
+    assert Task.await(refused) == {:ok, rejected(nil, :seq_taken)}
 
     assert route(scratch, fn -> find(batch) end).result == @confirmed
     assert route(scratch, fn -> record_row_count() end) == 1

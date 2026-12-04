@@ -116,7 +116,7 @@ defmodule Hologram.Mutation.UnstorableTest do
 
     capture_log(fn ->
       assert run(envelope([create_write(id, @refused_title)]), %Server{}) ==
-               rejected(0, :unstorable)
+               rejected(0, :unstorable_value)
     end)
 
     assert EntityOperations.get(Module8, id) == nil
@@ -139,7 +139,7 @@ defmodule Hologram.Mutation.UnstorableTest do
     }
 
     capture_log(fn ->
-      assert run(envelope([write]), %Server{}) == rejected(0, :unstorable)
+      assert run(envelope([write]), %Server{}) == rejected(0, :unstorable_value)
     end)
 
     assert EntityOperations.get(Module8, row.id).title == "kept"
@@ -151,7 +151,7 @@ defmodule Hologram.Mutation.UnstorableTest do
     writes = [create_write(first_id, "fine"), create_write(Entity.generate_id(), @refused_title)]
 
     capture_log(fn ->
-      assert run(envelope(writes), %Server{}) == rejected(1, :unstorable)
+      assert run(envelope(writes), %Server{}) == rejected(1, :unstorable_value)
     end)
 
     assert EntityOperations.get(Module8, first_id) == nil

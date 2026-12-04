@@ -76,8 +76,8 @@ defmodule Hologram.ControllerMutationTest do
     :ok
   end
 
-  # An update Mutation.Module1 grants its author - refused with :not_found while the row it names
-  # is absent, and landing once it exists.
+  # An update Mutation.Module1 grants its author - refused with :entity_not_found while the row
+  # it names is absent, and landing once it exists.
   # Stamped a minute ahead - inside the clock allowance - so the update is newer than a row created
   # within that minute after it is built, and an evaluation of it lands rather than losing the merge.
   defp authored_write(id) do
@@ -400,7 +400,7 @@ defmodule Hologram.ControllerMutationTest do
       assert Jason.decode!(first.resp_body) == %{
                "status" => "rejected",
                "write" => 0,
-               "reason" => Serializer.serialize!(:not_found)
+               "reason" => Serializer.serialize!(:entity_not_found)
              }
 
       assert EntityOperations.get(MutationModule1, id).priority == 5
@@ -468,7 +468,7 @@ defmodule Hologram.ControllerMutationTest do
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "rejected",
                "write" => nil,
-               "reason" => Serializer.serialize!(:stale_build)
+               "reason" => Serializer.serialize!(:unknown_data_model)
              }
     end
 

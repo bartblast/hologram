@@ -285,7 +285,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write =
       update_write(task, %{"stage" => "review"}, based_on: %{"stage" => newer}, stamp: newer - 1)
 
-    assert run(envelope([write]), server()) == rejected(0, :clock)
+    assert run(envelope([write]), server()) == rejected(0, :invalid_stamp)
   end
 
   # Settled 1: what stands goes back through the lens the old tab is served by.
@@ -693,12 +693,12 @@ defmodule Hologram.Mutation.OldModelTest do
 
     raw = envelope([update_write(task, %{"stage" => "review"}), create])
 
-    assert run(raw, server(user.id)) == rejected(1, :deleted_type)
+    assert run(raw, server(user.id)) == rejected(1, :deleted_entity_type)
     assert recorded_writes(raw["replica_id"]) == raw["writes"]
     assert EntityOperations.get(Task, task.id).phase == "draft"
 
     # Answered the same from the record.
-    assert run(raw, server(user.id)) == rejected(1, :deleted_type)
+    assert run(raw, server(user.id)) == rejected(1, :deleted_entity_type)
   end
 
   test "answers an old batch with a bad header as a bad request before refusing a deleted type" do
@@ -1333,7 +1333,7 @@ defmodule Hologram.Mutation.OldModelTest do
       typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => id})
     end
 
-    assert translated([create_topic.(stored.id)]) == {:rejected, 0, :unfillable}
+    assert translated([create_topic.(stored.id)]) == {:rejected, 0, :backfill_failed}
 
     assert {:ok, [created, _channel], _left_out} =
              translated([
@@ -1396,7 +1396,7 @@ defmodule Hologram.Mutation.OldModelTest do
       |> Map.put("deltas", %{"spare" => 1})
     ]
 
-    assert translated(writes) == {:rejected, 0, :unfillable}
+    assert translated(writes) == {:rejected, 0, :backfill_failed}
 
     set = %{
       channel_update(channel, %{"spare" => "set"})
@@ -1515,7 +1515,7 @@ defmodule Hologram.Mutation.OldModelTest do
       }
     ]
 
-    assert translated(writes) == {:rejected, 0, :unfillable}
+    assert translated(writes) == {:rejected, 0, :backfill_failed}
   end
 
   test "counts the rows pointing at a row at rest once an old batch moved them" do
@@ -1730,8 +1730,8 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, [%{"data" => %{"title" => "read@example.com"}}], %{}} =
              translated([write], user.id)
 
-    assert translated([write], other.id) == {:rejected, 0, :unfillable}
-    assert translated([write]) == {:rejected, 0, :unfillable}
+    assert translated([write], other.id) == {:rejected, 0, :backfill_failed}
+    assert translated([write]) == {:rejected, 0, :backfill_failed}
   end
 
   test "lands an old create with nothing of a row its sender forged a reference deleted since to" do
@@ -1963,7 +1963,7 @@ defmodule Hologram.Mutation.OldModelTest do
     user = create_secret_user()
     write = old_note_create(%{"user_id" => user.id})
 
-    assert translated([write], user.id) == {:rejected, 0, :unfillable}
+    assert translated([write], user.id) == {:rejected, 0, :backfill_failed}
   end
 
   test "fills an old create from a server-only field of another row as its sender set it" do
@@ -2288,7 +2288,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     DB.update!(Topic, lead.id, %{summary: "hidden"})
 
-    assert translated([write]) == {:rejected, 0, :unfillable}
+    assert translated([write]) == {:rejected, 0, :backfill_failed}
     assert run(batch, server()) == first
     assert EntityOperations.get(Topic, write["id"]).summary == "stored"
   end
@@ -3736,7 +3736,7 @@ defmodule Hologram.Mutation.OldModelTest do
         data_model_digest: "fedcba9876543210fedcba9876543210"
       )
 
-    assert run(raw, server()) == rejected(nil, :stale_build)
+    assert run(raw, server()) == rejected(nil, :unknown_data_model)
     assert Record.find(replica_id, 1, raw["batch_id"]) == nil
   end
 
@@ -3762,7 +3762,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "stamp" => System.os_time(:microsecond)
     }
 
-    assert run(envelope([create]), server()) == rejected(0, :deleted_type)
+    assert run(envelope([create]), server()) == rejected(0, :deleted_entity_type)
 
     assert run(envelope([create], replica_id: Entity.generate_id()), server()) ==
              {:invalid, "replica_id must be a lowercase UUID"}
@@ -3836,7 +3836,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
 
     assert run(%{batch | "batch_id" => Entity.generate_id()}, server()) ==
-             rejected(nil, :number_taken)
+             rejected(nil, :seq_taken)
   end
 
   test "refuses an old write for its clock at its place in the batch as sent" do
@@ -3844,7 +3844,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ahead = (System.os_time(:millisecond) + 1_000) * 1000
     batch = envelope([update_write(task, %{"stage" => "review"}, stamp: ahead)])
 
-    assert run(batch, server(), clock_allowance_ms: -30_000) == rejected(0, :clock)
+    assert run(batch, server(), clock_allowance_ms: -30_000) == rejected(0, :invalid_stamp)
   end
 
   # The batch's point has `first` as the text a note's and a board's title were split from, and the
@@ -4140,7 +4140,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
 
-    assert run(batch, server(Entity.generate_id())) == rejected(nil, :forged_client)
+    assert run(batch, server(Entity.generate_id())) == rejected(nil, :taken_by_another_actor)
   end
 
   test "refuses an old write the parse refuses once translated, under the write's own place" do
@@ -4317,7 +4317,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_place_move(place: [])
 
-    assert run(envelope([write]), server()) == rejected(0, :unfillable)
+    assert run(envelope([write]), server()) == rejected(0, :backfill_failed)
 
     stand_place_move()
 

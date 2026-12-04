@@ -691,7 +691,7 @@ defmodule Hologram.MutationTest do
         resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
         assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender))
-        assert run(resent, server(resender)) == rejected(nil, :forged_client)
+        assert run(resent, server(resender)) == rejected(nil, :taken_by_another_actor)
 
         assert EntityOperations.get(Module20, row.id).count == 11
       end
@@ -707,7 +707,7 @@ defmodule Hologram.MutationTest do
         second = envelope([public_write(second_id)], replica_id: replica_id)
 
         assert {:ok, %{"status" => "confirmed"} = answer} = run(first, server(sender))
-        assert run(second, server(sender)) == rejected(nil, :number_taken)
+        assert run(second, server(sender)) == rejected(nil, :seq_taken)
 
         assert EntityOperations.get(MutationModule2, second_id) == nil
         assert length(oplog_rows(replica_id)) == 1
@@ -1598,7 +1598,7 @@ defmodule Hologram.MutationTest do
       write =
         update_write(Module2, Entity.generate_id(), %{"c" => "x"})
 
-      assert run(envelope([write]), server()) == rejected(0, :not_found)
+      assert run(envelope([write]), server()) == rejected(0, :entity_not_found)
     end
 
     test "refuses an edge naming a row that is not there" do
@@ -1607,7 +1607,7 @@ defmodule Hologram.MutationTest do
       write =
         edge_write("add_relationship", Module16, Entity.generate_id(), "secrets", target.id)
 
-      assert run(envelope([write]), server()) == rejected(0, :not_found)
+      assert run(envelope([write]), server()) == rejected(0, :entity_not_found)
     end
 
     # A client is never the trusted tier: with nobody signed in the write is evaluated under the
@@ -3436,7 +3436,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} = run(first, server(user.id))
 
       assert run(envelope([write], replica_id: replica_id), server(user.id)) ==
-               rejected(nil, :number_taken)
+               rejected(nil, :seq_taken)
     end
 
     test "refuses another session's pair on a batch holding a date it can't read" do
@@ -3447,7 +3447,7 @@ defmodule Hologram.MutationTest do
       raw = envelope([write], replica_id: replica_id)
 
       assert {:ok, %{"status" => "rejected"}} = run(raw, server(user.id))
-      assert run(raw, server(other.id)) == rejected(nil, :forged_client)
+      assert run(raw, server(other.id)) == rejected(nil, :taken_by_another_actor)
     end
 
     test "refuses an edge to a row the server doesn't have" do
@@ -3546,7 +3546,7 @@ defmodule Hologram.MutationTest do
       write = update_write(MutationModule5, id, %{"title" => "a\0b"})
       raw = envelope([write], replica_id: replica_id)
 
-      assert run(raw, server(user.id)) == rejected(0, :not_found)
+      assert run(raw, server(user.id)) == rejected(0, :entity_not_found)
 
       assert [%{"data" => %{"title" => "a�b"}}] = recorded_writes(replica_id, 1)
     end
@@ -3556,13 +3556,13 @@ defmodule Hologram.MutationTest do
       id = Entity.generate_id()
       raw = envelope([update_write(MutationModule1, id, %{"priority" => 9})])
 
-      assert run(raw, server(user.id)) == rejected(0, :not_found)
+      assert run(raw, server(user.id)) == rejected(0, :entity_not_found)
 
       # The world changed between the two sends - a second evaluation would find the row and land
       # the update - and the answer did not, which is what proves it came from the record.
       create_authored(user, id: id, priority: 5)
 
-      assert run(raw, server(user.id)) == rejected(0, :not_found)
+      assert run(raw, server(user.id)) == rejected(0, :entity_not_found)
       assert EntityOperations.get(MutationModule1, id).priority == 5
     end
 
@@ -3602,7 +3602,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server(7))
 
-      assert run(batch, server(user.id)) == rejected(nil, :forged_client)
+      assert run(batch, server(user.id)) == rejected(nil, :taken_by_another_actor)
       assert run(batch, server()) == {:ok, answer}
     end
 
@@ -3707,7 +3707,7 @@ defmodule Hologram.MutationTest do
       write = public_write(Entity.generate_id(), stamp: a_year_ahead)
 
       assert run(envelope([write], replica_id: replica_id), server(user.id)) ==
-               rejected(0, :clock)
+               rejected(0, :invalid_stamp)
 
       assert record(replica_id, 1) == nil
     end
@@ -3796,7 +3796,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender.id))
 
-      assert run(batch, server(other.id)) == rejected(nil, :forged_client)
+      assert run(batch, server(other.id)) == rejected(nil, :taken_by_another_actor)
 
       # The record still belongs to the session that earned it.
       assert record(batch["replica_id"], 1).actor_id == sender.id
@@ -3812,7 +3812,7 @@ defmodule Hologram.MutationTest do
         claimed = envelope([public_write(id)], replica_id: batch["replica_id"])
 
         assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender))
-        assert run(claimed, server(claimant)) == rejected(nil, :forged_client)
+        assert run(claimed, server(claimant)) == rejected(nil, :taken_by_another_actor)
 
         assert EntityOperations.get(MutationModule2, id) == nil
       end
@@ -3824,7 +3824,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender.id))
 
-      assert run(batch, server()) == rejected(nil, :forged_client)
+      assert run(batch, server()) == rejected(nil, :taken_by_another_actor)
     end
 
     test "refuses an anonymous batch claimed by a signed-in session" do
@@ -3833,7 +3833,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
 
-      assert run(batch, server(user.id)) == rejected(nil, :forged_client)
+      assert run(batch, server(user.id)) == rejected(nil, :taken_by_another_actor)
     end
 
     test "refuses a stamp running ahead of the server's clock and names the write" do
@@ -3842,7 +3842,8 @@ defmodule Hologram.MutationTest do
       replica_id = UUID.uuid4()
       write = public_write(id, stamp: a_year_ahead)
 
-      assert run(envelope([write], replica_id: replica_id), server()) == rejected(0, :clock)
+      assert run(envelope([write], replica_id: replica_id), server()) ==
+               rejected(0, :invalid_stamp)
 
       assert EntityOperations.get(MutationModule2, id) == nil
       assert record(replica_id, 1) == nil
@@ -3865,7 +3866,7 @@ defmodule Hologram.MutationTest do
           edge_write(op, Module16, source.id, "secrets", target.id, stamp: a_year_ahead)
         ]
 
-        assert run(envelope(writes), server()) == rejected(1, :clock)
+        assert run(envelope(writes), server()) == rejected(1, :invalid_stamp)
 
         assert EntityOperations.get(MutationModule2, id) == nil
         assert count_edges(Module16, :secrets, source.id, linked.id) == 1
@@ -3894,7 +3895,7 @@ defmodule Hologram.MutationTest do
           stamp: seen
         )
 
-      assert run(envelope([write]), server(user.id)) == rejected(0, :clock)
+      assert run(envelope([write]), server(user.id)) == rejected(0, :invalid_stamp)
       assert EntityOperations.get(MutationModule1, row.id).priority == 5
     end
 
@@ -3909,7 +3910,7 @@ defmodule Hologram.MutationTest do
           data_model_digest: "fedcba9876543210fedcba9876543210"
         )
 
-      assert run(raw, server()) == rejected(nil, :stale_build)
+      assert run(raw, server()) == rejected(nil, :unknown_data_model)
 
       assert EntityOperations.get(Module2, id) == nil
       assert record(replica_id, 1) == nil

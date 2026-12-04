@@ -164,7 +164,7 @@ defmodule Hologram.Mutation.Translation do
   A target missing a member the running model requires isn't made, and neither is one of a row the batch
   itself deletes: the write lands without the reference, and what would have gone to the target is left
   out, unless the reference is required. A create whose target can't be whole answers
-  `{:rejected, index, :unfillable}` then, and one the batch deletes has its target made.
+  `{:rejected, index, :backfill_failed}` then, and one the batch deletes has its target made.
 
   The row naming the other comes after it. When each names the other, one whose reference is optional
   is created without it, which an update right after the creates sets.
@@ -174,7 +174,7 @@ defmodule Hologram.Mutation.Translation do
   still to be created. Every other write keeps its place. When creates await each other, one whose
   reference is optional is made without it, which a later write of the batch sets, or else an update
   added once both rows are there. When every such reference is required, the batch answers
-  `{:rejected, index, :unfillable}`.
+  `{:rejected, index, :backfill_failed}`.
 
   A create a later write of the batch points at another row makes no target. It's created pointing at
   that row when the row is there by then, and without the reference otherwise. One whose reference is
@@ -195,7 +195,7 @@ defmodule Hologram.Mutation.Translation do
   source, like a field of another row gone since, or whose fill raises, lands without the value,
   except a create of a member that was required when it was added or made required and still is,
   that a write may still set and that no later fill gives a value, which answers
-  `{:rejected, index, :unfillable}`.
+  `{:rejected, index, :backfill_failed}`.
 
   A field a fill was tried for and couldn't give the write, or that holds a value no cast took, is
   one the later fills of the write can't read either, whatever an update's row holds of it at rest,
@@ -217,7 +217,7 @@ defmodule Hologram.Mutation.Translation do
         ) ::
           {:ok, map, info}
           | {:rejected, non_neg_integer,
-             :deleted_role | :deleted_type | :unfillable | %{atom => list}}
+             :backfill_failed | :deleted_entity_type | :deleted_role | %{atom => list}}
   def translate(raw, steps, actor_id, unchanged \\ nil, earlier_steps \\ fn -> [] end) do
     case Map.get(raw, "writes") do
       sent when is_list(sent) ->
@@ -736,7 +736,7 @@ defmodule Hologram.Mutation.Translation do
     |> Map.update!(:renamed, &Map.delete(&1, label))
     |> remove_writes(fn entry ->
       cond do
-        type_label(entry) == label -> :deleted_type
+        type_label(entry) == label -> :deleted_entity_type
         grant_data(entry)["entity_type"] == label -> :deleted_role
         true -> nil
       end
@@ -1109,7 +1109,7 @@ defmodule Hologram.Mutation.Translation do
 
   defp first_unfillable(walked) do
     Enum.find_value(walked.writes, fn {_entry, index} ->
-      if unfillable?(walked, index), do: {arrival(index), :unfillable}
+      if unfillable?(walked, index), do: {arrival(index), :backfill_failed}
     end)
   end
 
@@ -1886,7 +1886,7 @@ defmodule Hologram.Mutation.Translation do
     do: Enum.map(writes, &if(&1 == write, do: replacement, else: &1))
 
   defp refuse_unfillable(walked, key),
-    do: %{walked | refused: first_refused({arrival(key), :unfillable}, walked.refused)}
+    do: %{walked | refused: first_refused({arrival(key), :backfill_failed}, walked.refused)}
 
   # A fill can have a write name a row the batch creates only later. That create moves ahead of the write,
   # with the creates of the rows it names itself, and theirs. Every other write stays in the order it was

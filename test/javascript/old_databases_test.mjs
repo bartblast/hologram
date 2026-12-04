@@ -787,7 +787,7 @@ describe("OldDatabases", () => {
       await holdOpen();
 
       const heard = listen();
-      const answer = refused("not_found");
+      const answer = refused("entity_not_found");
 
       sendStub.resolves(answer);
 
@@ -803,14 +803,14 @@ describe("OldDatabases", () => {
 
       assert.equal(batch.id, "b1");
       assert.equal(batch.dataModelDigest, "a1");
-      assert.deepStrictEqual(batch.reason, Type.atom("not_found"));
+      assert.deepStrictEqual(batch.reason, Type.atom("entity_not_found"));
       assert.equal(batch.state, "rejected");
       assert.equal(batch.write, 0);
 
       sinon.assert.calledOnceWithExactly(
         warnStub,
         "Hologram: a write queued before an update was refused",
-        ":not_found",
+        ":entity_not_found",
       );
     });
 
@@ -823,7 +823,7 @@ describe("OldDatabases", () => {
       sendStub.callsFake(async () => {
         LocalDatabase.actorUserId = "u2";
 
-        return refused("not_found");
+        return refused("entity_not_found");
       });
 
       await OldDatabases.drain();
@@ -847,7 +847,7 @@ describe("OldDatabases", () => {
 
       await seed(OLD_NAME, [record("b2", 2)]);
 
-      sendStub.onFirstCall().resolves(refused("not_found"));
+      sendStub.onFirstCall().resolves(refused("entity_not_found"));
 
       await OldDatabases.drain();
 
@@ -970,7 +970,7 @@ describe("OldDatabases", () => {
     });
 
     it("moves the clock past that of a database it passes over for the page load", async () => {
-      sendStub.resolves(refused("stale_build"));
+      sendStub.resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
 
@@ -1017,7 +1017,7 @@ describe("OldDatabases", () => {
 
       const heard = listen();
 
-      sendStub.onFirstCall().resolves(refused("stale_build"));
+      sendStub.onFirstCall().resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
       await deliveries();
@@ -1033,7 +1033,7 @@ describe("OldDatabases", () => {
     });
 
     it("asks about a model the server can't place once per page load", async () => {
-      sendStub.resolves(refused("stale_build"));
+      sendStub.resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
       await OldDatabases.drain();
@@ -1047,7 +1047,7 @@ describe("OldDatabases", () => {
 
       const heard = listen();
 
-      sendStub.onFirstCall().resolves(refused("number_taken"));
+      sendStub.onFirstCall().resolves(refused("seq_taken"));
 
       await OldDatabases.drain();
       await deliveries();
@@ -1481,7 +1481,7 @@ describe("OldDatabases", () => {
       await holdOpen();
 
       await seed(OLD_NAME, [record("b4", 4)]);
-      answerUnder(OLD_PAIR, refused("number_taken"));
+      answerUnder(OLD_PAIR, refused("seq_taken"));
 
       await OldDatabases.drain();
 
@@ -1565,7 +1565,7 @@ describe("OldDatabases", () => {
       await holdOpen();
 
       await seed(OLD_NAME, [record("b4", 4)], {});
-      sendStub.resolves(refused("not_found"));
+      sendStub.resolves(refused("entity_not_found"));
 
       await OldDatabases.drain();
 
@@ -1579,7 +1579,7 @@ describe("OldDatabases", () => {
 
     [
       ["the server refused", FORBIDDEN],
-      ["whose number is taken", refused("number_taken")],
+      ["whose number is taken", refused("seq_taken")],
     ].forEach(([what, answer]) => {
       it(`drops one ${what}, and takes another after a delay`, async () => {
         await holdOpen();
@@ -1623,7 +1623,7 @@ describe("OldDatabases", () => {
       await seed(OLD_NAME, [record("b4", 4)], {});
       await seed(OTHER_NAME, [record("b9", 1, {stamp: 9_000})], {});
 
-      sendStub.onFirstCall().resolves(refused("stale_build"));
+      sendStub.onFirstCall().resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
 

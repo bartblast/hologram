@@ -689,7 +689,7 @@ export default class Batches {
         // this one was never applied. That's about the pair, not the writes: two loads of one page
         // out of the browser's cache take up the same pair and each count from 1 (see
         // Replica.requestMint).
-        const isNumberTaken = Batches.refusalAtom(answer) === "number_taken";
+        const isSeqTaken = Batches.refusalAtom(answer) === "seq_taken";
         const refusesPair = Batches.refusesPair(answer);
 
         // No verdict about the writes, so the batch stays exactly where it is and the queue stops
@@ -702,7 +702,7 @@ export default class Batches {
         // Three things wake it: the next action's close, the connection coming back, and - since
         // neither of those is coming when the stream stays up while the endpoint fails - a retry
         // on the stream's own backoff, scheduled below.
-        if (answer.status === "failed" || isNumberTaken) {
+        if (answer.status === "failed" || isSeqTaken) {
           // Let go of while it was out, so it waits in the store for its owner. Its failure says
           // nothing about the pair or the server this tab goes on with.
           if (!Batches.pending.includes(batch)) {
@@ -711,8 +711,8 @@ export default class Batches {
             continue;
           }
 
-          if (isNumberTaken) {
-            batch.numberTakenUnder = sentUnder.replicaId;
+          if (isSeqTaken) {
+            batch.seqTakenUnder = sentUnder.replicaId;
           }
 
           // Refused with no store to record a new identity in, a stored batch can't move to one:
@@ -769,7 +769,7 @@ export default class Batches {
             //
             // Also where the taken number was an earlier answer, with no pair to switch to then.
             if (
-              batch.numberTakenUnder === sentUnder.replicaId &&
+              batch.seqTakenUnder === sentUnder.replicaId &&
               Batches.pending.includes(batch)
             ) {
               Batches.#clearLanded();
@@ -792,7 +792,7 @@ export default class Batches {
           if (
             refusesPair &&
             !batch.switchedPair &&
-            (Replica.fresh === null || isNumberTaken)
+            (Replica.fresh === null || isSeqTaken)
           ) {
             Replica.requestFresh();
 
@@ -808,7 +808,7 @@ export default class Batches {
           batch.mark("pending");
 
           console.warn(
-            `Hologram: batch ${batch.seq} was not answered (${isNumberTaken ? "number_taken" : answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
+            `Hologram: batch ${batch.seq} was not answered (${isSeqTaken ? "seq_taken" : answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
           );
 
           // Before the retry is set: one firing during this read would find the sender busy and
@@ -852,7 +852,7 @@ export default class Batches {
         //
         // After a reload the new bundle opens another model's store, and sends what is left in this
         // one from there (see OldDatabases).
-        if (Batches.refusalAtom(answer) === "stale_build") {
+        if (Batches.refusalAtom(answer) === "unknown_data_model") {
           batch.mark("pending");
 
           SyncStream.buildRefused = true;
@@ -869,11 +869,11 @@ export default class Batches {
 
         // A verdict is a verdict, whichever way it went: nothing is waiting on this batch any
         // more, and a later page load has no reason to take it up. Confirmed and refused alike -
-        // including the refusal that judges the STAMPS rather than the writes (`:clock`), which the
-        // server does not record and would evaluate afresh on a resend. Keeping one for that resend
-        // was weighed and refused (D5): the rows are off the screen already, so a batch kept would
-        // come back days later as a write the user watched fail, and a device whose clock is
-        // permanently wrong would resend it on every page load with nothing in v1 able to discard
+        // including the refusal that judges the STAMPS rather than the writes (`:invalid_stamp`),
+        // which the server does not record and would evaluate afresh on a resend. Keeping one for
+        // that resend was weighed and refused (D5): the rows are off the screen already, so a batch
+        // kept would come back days later as a write the user watched fail, and a device whose clock
+        // is permanently wrong would resend it on every page load with nothing in v1 able to discard
         // it.
         //
         // Every tab of the group holds this batch and every one of them has to let it go - the
@@ -1047,8 +1047,7 @@ export default class Batches {
   // server didn't accept the pair (a 403), or has another batch recorded under the number.
   static refusesPair(answer) {
     return (
-      answer.httpStatus === 403 ||
-      Batches.refusalAtom(answer) === "number_taken"
+      answer.httpStatus === 403 || Batches.refusalAtom(answer) === "seq_taken"
     );
   }
 

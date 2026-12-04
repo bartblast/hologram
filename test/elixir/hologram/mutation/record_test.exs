@@ -8,7 +8,7 @@ defmodule Hologram.Mutation.RecordTest do
   alias Hologram.Entity
   alias Hologram.Runtime.Serializer
 
-  @answer %{"reason" => ~s'[4,"anot_found"]', "status" => "rejected", "write" => 0}
+  @answer %{"reason" => ~s'[4,"aentity_not_found"]', "status" => "rejected", "write" => 0}
   @confirmed %{"dropped" => %{}, "kept" => %{}, "status" => "confirmed"}
   @digest "0123456789abcdef0123456789abcdef"
   @other_replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e10"

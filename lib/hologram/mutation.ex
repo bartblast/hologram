@@ -70,15 +70,15 @@ defmodule Hologram.Mutation do
 
   @type rejection ::
           :actor_not_found
-          | :stale_build
-          | :clock
+          | :backfill_failed
+          | :deleted_entity_type
           | :deleted_role
-          | :deleted_type
-          | :forged_client
-          | :not_found
-          | :number_taken
-          | :unfillable
-          | :unstorable
+          | :entity_not_found
+          | :invalid_stamp
+          | :seq_taken
+          | :taken_by_another_actor
+          | :unknown_data_model
+          | :unstorable_value
           | {:untranslatable, String.t()}
           | %Hologram.AccessDeniedError{}
           | map
@@ -499,7 +499,7 @@ defmodule Hologram.Mutation do
     writes
     |> Enum.with_index()
     |> Enum.find_value(:ok, fn {write, index} ->
-      if clock_off?(write, clock_allowance_ms), do: {:rejected, index, :clock}
+      if clock_off?(write, clock_allowance_ms), do: {:rejected, index, :invalid_stamp}
     end)
   end
 
@@ -755,7 +755,7 @@ defmodule Hologram.Mutation do
 
   defp lock_row(write, index) do
     case EntityOperations.get(write.entity_type, write.id, lock: :update) do
-      nil -> Connection.rollback({:rejected, index, :not_found})
+      nil -> Connection.rollback({:rejected, index, :entity_not_found})
       row -> row
     end
   end
@@ -1227,7 +1227,7 @@ defmodule Hologram.Mutation do
         nil
 
       %{actor_id: ^actor_id, matched_by: :pair} ->
-        {:ok, rejection(nil, :number_taken)}
+        {:ok, rejection(nil, :seq_taken)}
 
       %{actor_id: ^actor_id, result: nil} ->
         nil
@@ -1241,7 +1241,7 @@ defmodule Hologram.Mutation do
         {:ok, answer}
 
       _another_actors ->
-        {:ok, rejection(nil, :forged_client)}
+        {:ok, rejection(nil, :taken_by_another_actor)}
     end
   end
 
@@ -1317,14 +1317,14 @@ defmodule Hologram.Mutation do
       "Hologram refused a browser write to #{inspect(write.entity_type)}: the database answered with a data error (SQLSTATE #{code})"
     )
 
-    Connection.rollback({:rejected, index, :unstorable})
+    Connection.rollback({:rejected, index, :unstorable_value})
   end
 
   defp refuse_unstorable(error, _write, _index, stacktrace), do: reraise(error, stacktrace)
 
   # A batch holding a value this server can't read never reaches a transaction, and is kept like any
   # other refused batch, so a signed-in user's write can still be recovered. Its record is asked
-  # first, which answers a repeat from it, refuses another user's pair or batch id as forged and
+  # first, which answers a repeat from it, refuses a pair or batch id taken by another user and
   # refuses a number another batch of this user's has.
   defp refuse_unread(envelope, raw, server_struct, answer) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
@@ -1623,7 +1623,7 @@ defmodule Hologram.Mutation do
         end
 
       _unknown ->
-        {:ok, rejection(nil, :stale_build)}
+        {:ok, rejection(nil, :unknown_data_model)}
     end
   end
 

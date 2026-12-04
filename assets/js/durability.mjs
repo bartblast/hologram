@@ -628,9 +628,9 @@ export default class Durability {
 
   // The same, for a tab that has let go of the store, or just did because this delete failed, and
   // is still sending the batches it holds. Not every verdict is on the server's record: a refusal
-  // of a signed-out visitor's batch isn't, and neither is a `:clock` refusal or a 413. A batch left
-  // in the queue would go out again on the next load and be judged afresh, so a write the person
-  // watched fail could apply.
+  // of a signed-out visitor's batch isn't, and neither is an `:invalid_stamp` refusal or a 413. A
+  // batch left in the queue would go out again on the next load and be judged afresh, so a write the
+  // person watched fail could apply.
   //
   // Over a connection of its own, for this one delete, which usually works on a full disk too. If
   // it doesn't, the next load sends the batch again and that risk stands.

@@ -55,10 +55,6 @@ export default class Batch {
   // know. Not part of `record()`: the database a batch is kept in is named for its model.
   dataModelDigest = null;
 
-  // The id of the replica its number was last found taken under, or null. The marks made under that
-  // one can be another page load's (see Batches.flush).
-  numberTakenUnder = null;
-
   // Whether the server confirmed this batch and its writes moved into the base rows, the ones the
   // answer let this client keep. What tells it apart from one the overlay let go of for another
   // reason, whose writes no longer fold (see LocalDatabase.queryOwnIds). Not part of `record()`: a
@@ -84,6 +80,10 @@ export default class Batch {
   // that writes nothing never spends one.
   seq = null;
 
+  // The id of the replica its number was last found taken under, or null. The marks made under that
+  // one can be another page load's (see Batches.flush).
+  seqTakenUnder = null;
+
   // "open" while its action runs, "pending" once sealed, "sending" while in flight, "rejected"
   // once refused. There is no "confirmed": a confirmed batch is promoted into the base rows and
   // dropped, so nothing is left to hold a state.
@@ -100,7 +100,7 @@ export default class Batch {
   target = null;
 
   // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
-  // batch, which is what a forged client or a 413 gets.
+  // batch, which is what one taken by another actor or a 413 gets.
   write = null;
 
   writes = [];

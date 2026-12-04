@@ -33,7 +33,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
   defp clock_rejection do
     {:ok,
      %{
-       "reason" => Serializer.serialize!(:clock),
+       "reason" => Serializer.serialize!(:invalid_stamp),
        "status" => "rejected",
        "write" => 0
      }}
@@ -99,7 +99,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       end
     end
 
-    test "refuses another user's batch as forged when its stamps are now past the allowance" do
+    test "refuses another user's batch as taken when its stamps are now past the allowance" do
       sender = create_user("clock-sender@example.com")
       other = create_user("clock-other@example.com")
       %{batch: batch} = answered_batch(sender.id)
@@ -107,7 +107,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       assert run(batch, %Server{user_id: other.id}, @behind) ==
                {:ok,
                 %{
-                  "reason" => Serializer.serialize!(:forged_client),
+                  "reason" => Serializer.serialize!(:taken_by_another_actor),
                   "status" => "rejected",
                   "write" => nil
                 }}

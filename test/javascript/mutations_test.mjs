@@ -252,13 +252,13 @@ describe("Mutations", () => {
     // plain JSON value. Reading the term is the queue's, at the one place it is looked at.
     it("answers a rejection as the server spelled it", async () => {
       responding({
-        reason: 'Type.atom("stale_build")',
+        reason: 'Type.atom("unknown_data_model")',
         status: "rejected",
         write: null,
       });
 
       assert.deepStrictEqual(await Mutations.send(batch), {
-        reason: 'Type.atom("stale_build")',
+        reason: 'Type.atom("unknown_data_model")',
         status: "rejected",
         write: null,
       });
@@ -266,7 +266,7 @@ describe("Mutations", () => {
 
     it("names the write a rejection refused", async () => {
       responding({
-        reason: 'Type.atom("not_found")',
+        reason: 'Type.atom("entity_not_found")',
         status: "rejected",
         write: 2,
       });

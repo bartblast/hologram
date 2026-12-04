@@ -722,8 +722,8 @@ describe("Batches", () => {
     // A send can reach the server before the stream says the tab is stopped, since opening the
     // stream is what wakes the queue.
     describe("a batch refused because the bundle is behind the server", () => {
-      const staleBuild = () => ({
-        reason: Serializer.serialize(Type.atom("stale_build")),
+      const unknownDataModel = () => ({
+        reason: Serializer.serialize(Type.atom("unknown_data_model")),
         status: "rejected",
       });
 
@@ -735,7 +735,7 @@ describe("Batches", () => {
 
         sinon.stub(Logger, "debug");
 
-        sendStub.resolves(staleBuild());
+        sendStub.resolves(unknownDataModel());
       });
 
       it("keeps the batch waiting, its rows on the screen and in the store", async () => {
@@ -1168,7 +1168,7 @@ describe("Batches", () => {
         sinon.stub(Logger, "debug");
 
         sendStub.callsFake(async () => ({
-          reason: Serializer.serialize(Type.atom("stale_build")),
+          reason: Serializer.serialize(Type.atom("unknown_data_model")),
           status: "rejected",
         }));
 
@@ -3361,8 +3361,8 @@ describe("Batches", () => {
       const NEXT = {id: "r-next", token: "statement-next"};
       const PAGE = {id: "r-page", token: "statement-page"};
 
-      const numberTaken = () => ({
-        reason: Serializer.serialize(Type.atom("number_taken")),
+      const seqTaken = () => ({
+        reason: Serializer.serialize(Type.atom("seq_taken")),
         status: "rejected",
         write: null,
       });
@@ -3400,7 +3400,7 @@ describe("Batches", () => {
         sendStub.callsFake(async (batch) => {
           sent.push(`${Replica.id}:${batch.seq}`);
 
-          return Replica.id === "r-page" ? numberTaken() : confirmed();
+          return Replica.id === "r-page" ? seqTaken() : confirmed();
         });
 
         // A cached page's pair, taken up and offered alike.
@@ -3520,7 +3520,7 @@ describe("Batches", () => {
         assert.equal(Overlay.durability(TODO, "t1"), "applied");
         sinon.assert.notCalled(forgetting);
         sinon.assert.notCalled(persisting);
-        sinon.assert.calledOnceWithMatch(warning, "(number_taken)");
+        sinon.assert.calledOnceWithMatch(warning, "(seq_taken)");
       });
 
       it("asks for a handshake, and switches to its pair once the backoff ends", async () => {
@@ -3591,7 +3591,7 @@ describe("Batches", () => {
       it("switches once per backoff", async () => {
         Replica.keepFresh(NEXT);
 
-        sendStub.callsFake(async () => numberTaken());
+        sendStub.callsFake(async () => seqTaken());
 
         reconnecting.callsFake(() =>
           Replica.keepFresh({id: "r-third", token: "statement-third"}),
@@ -3641,7 +3641,7 @@ describe("Batches", () => {
         sendStub.callsFake(async () => {
           Batches.releaseForeign("u2");
 
-          return numberTaken();
+          return seqTaken();
         });
 
         await Batches.flush();
@@ -3681,7 +3681,7 @@ describe("Batches", () => {
 
           sendStub.callsFake(async () => {
             if (Replica.id === "r-page") {
-              return numberTaken();
+              return seqTaken();
             }
 
             hasLandedWhileOut = batch.isLanded(0);
@@ -3759,7 +3759,7 @@ describe("Batches", () => {
           Batches.land(1, new Set([`${TODO} t1`]));
 
           sendStub.resetBehavior();
-          sendStub.onFirstCall().resolves(numberTaken());
+          sendStub.onFirstCall().resolves(seqTaken());
           sendStub.onSecondCall().resolves({httpStatus: 403, status: "failed"});
           sendStub.onThirdCall().resolves(confirmed());
 
@@ -4726,7 +4726,7 @@ describe("Batches", () => {
   describe("listRejected()", () => {
     it("lists the batch with the reason and the write the answer gives", () => {
       const batch = new Batch();
-      const reason = Type.atom("not_found");
+      const reason = Type.atom("entity_not_found");
 
       Batches.listRejected(batch, {
         reason: Serializer.serialize(reason),
@@ -4744,17 +4744,17 @@ describe("Batches", () => {
   describe("refusalAtom()", () => {
     it("is the atom a batch is refused with", () => {
       const answer = {
-        reason: Serializer.serialize(Type.atom("stale_build")),
+        reason: Serializer.serialize(Type.atom("unknown_data_model")),
         status: "rejected",
         write: 0,
       };
 
-      assert.equal(Batches.refusalAtom(answer), "stale_build");
+      assert.equal(Batches.refusalAtom(answer), "unknown_data_model");
     });
 
     it("is null where the reason is another term", () => {
       const answer = {
-        reason: Serializer.serialize(Type.bitstring("stale_build")),
+        reason: Serializer.serialize(Type.bitstring("unknown_data_model")),
         status: "rejected",
         write: 0,
       };
@@ -4781,7 +4781,7 @@ describe("Batches", () => {
     });
 
     it("is true where the number is taken", () => {
-      assert.isTrue(Batches.refusesPair(rejected("number_taken")));
+      assert.isTrue(Batches.refusesPair(rejected("seq_taken")));
     });
 
     it("is false for another failure", () => {
@@ -4789,7 +4789,7 @@ describe("Batches", () => {
     });
 
     it("is false for another refusal", () => {
-      assert.isFalse(Batches.refusesPair(rejected("stale_build")));
+      assert.isFalse(Batches.refusesPair(rejected("unknown_data_model")));
     });
 
     it("is false where nothing is refused", () => {

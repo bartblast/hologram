@@ -496,7 +496,8 @@ defmodule Hologram.Mutation.TranslationTest do
           update(%{"stage" => "x"}, type: @old_task_label),
           edge("add_relationship", type: @old_task_label)
         ] do
-      assert translate(batch([delete, write]), steps([op])) == {:rejected, 1, :deleted_type}
+      assert translate(batch([delete, write]), steps([op])) ==
+               {:rejected, 1, :deleted_entity_type}
     end
   end
 
@@ -509,7 +510,7 @@ defmodule Hologram.Mutation.TranslationTest do
       edge("add_relationship", type: @old_task_label, same_call: true)
     ]
 
-    assert translate(batch(writes), steps([op])) == {:rejected, 1, :deleted_type}
+    assert translate(batch(writes), steps([op])) == {:rejected, 1, :deleted_entity_type}
   end
 
   test "drops a revocation of a deleted type's role and refuses a grant of it" do
@@ -1000,7 +1001,7 @@ defmodule Hologram.Mutation.TranslationTest do
     ops = [add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]}))]
 
     assert translate(batch([create(%{"stage" => "many"})]), steps(ops)) ==
-             {:rejected, 0, :unfillable}
+             {:rejected, 0, :backfill_failed}
   end
 
   test "lands an old create whose fill raised when a later one gives it the required field" do
@@ -1033,7 +1034,7 @@ defmodule Hologram.Mutation.TranslationTest do
     failed = modify.(:size, optional: false, backfill: size.opts[:backfill])
     ops = [size, modify.(:size, optional: true), failed]
 
-    assert translate(batch([write]), steps(ops)) == {:rejected, 0, :unfillable}
+    assert translate(batch([write]), steps(ops)) == {:rejected, 0, :backfill_failed}
   end
 
   test "refuses a batch for its first write, whether a fill or a deleted type refuses it" do
@@ -1046,10 +1047,10 @@ defmodule Hologram.Mutation.TranslationTest do
     label = create_label(%{}, "9")
 
     assert translate(batch([task, label]), steps(ops, titled_model())) ==
-             {:rejected, 0, :unfillable}
+             {:rejected, 0, :backfill_failed}
 
     assert translate(batch([label, task]), steps(ops, titled_model())) ==
-             {:rejected, 0, :deleted_type}
+             {:rejected, 0, :deleted_entity_type}
   end
 
   test "fills an old create with the declared default of a required attribute added since" do
@@ -1253,7 +1254,8 @@ defmodule Hologram.Mutation.TranslationTest do
       update_label(%{}, "9", deltas: %{"size" => 1})
     ]
 
-    assert translate(batch(writes), steps(ops, titled_model())) == {:rejected, 0, :unfillable}
+    assert translate(batch(writes), steps(ops, titled_model())) ==
+             {:rejected, 0, :backfill_failed}
 
     set = update_label(%{"size" => 7}, "9")
 
@@ -1386,7 +1388,8 @@ defmodule Hologram.Mutation.TranslationTest do
       delete_entry(@label_type, "9")
     ]
 
-    assert translate(batch(writes), steps(ops, titled_model())) == {:rejected, 1, :unfillable}
+    assert translate(batch(writes), steps(ops, titled_model())) ==
+             {:rejected, 1, :backfill_failed}
   end
 
   test "fills an old create from a row the batch deletes and creates again" do
@@ -1604,7 +1607,7 @@ defmodule Hologram.Mutation.TranslationTest do
     ops = [add(:due, :date, backfill: computed({:function, String, :upcase, [:stage]}))]
 
     assert translate(batch([create(%{"stage" => "soon"})]), steps(ops)) ==
-             {:rejected, 0, :unfillable}
+             {:rejected, 0, :backfill_failed}
   end
 
   test "leaves out the values of an old update whose split raises" do
@@ -1835,7 +1838,7 @@ defmodule Hologram.Mutation.TranslationTest do
     end
 
     assert translate(batch([create(%{"stage" => "many"})]), steps([size.([]), rename])) ==
-             {:rejected, 0, :unfillable}
+             {:rejected, 0, :backfill_failed}
   end
 
   test "fills no old update from a reference widened since, all it carries" do
@@ -2144,7 +2147,7 @@ defmodule Hologram.Mutation.TranslationTest do
       rank = fn opts -> add(:rank, :integer, [{:backfill, computed(term)} | opts]) end
 
       assert translate(batch([write]), steps(Enum.concat(uncast, [rank.([])]))) ==
-               {:rejected, 0, :unfillable}
+               {:rejected, 0, :backfill_failed}
 
       assert {:ok, %{"writes" => [created]}, _info} =
                translate(batch([write]), steps(Enum.concat(uncast, [rank.(optional: true)])))
@@ -2200,7 +2203,7 @@ defmodule Hologram.Mutation.TranslationTest do
           [failed_size() | middle]
         ] do
       assert translate(batch([write]), steps(Enum.concat(failed, [rank([])]))) ==
-               {:rejected, 0, :unfillable}
+               {:rejected, 0, :backfill_failed}
 
       assert {:ok, %{"writes" => [created]}, _info} =
                translate(batch([write]), steps(Enum.concat(failed, [rank(optional: true)])))
@@ -2301,7 +2304,7 @@ defmodule Hologram.Mutation.TranslationTest do
       write = create(%{"board_id" => "9"})
 
       assert translate(batch([write]), steps(ops ++ [reads.(read, []), gone], model)) ==
-               {:rejected, 0, :unfillable}
+               {:rejected, 0, :backfill_failed}
 
       assert {:ok, %{"writes" => [created]}, _info} =
                translate(
@@ -2907,7 +2910,7 @@ defmodule Hologram.Mutation.TranslationTest do
     ]
 
     assert translate(batch(writes), steps([widen(:board), %{op: :delete_entity, entity: Task}])) ==
-             {:rejected, 1, :deleted_type}
+             {:rejected, 1, :deleted_entity_type}
   end
 
   test "keeps the previous target of a to-one an old update sets that isn't widened" do
@@ -3279,7 +3282,7 @@ defmodule Hologram.Mutation.TranslationTest do
       needed = [%{add | opts: Keyword.delete(opts, :optional)} | rest]
 
       assert translate(batch([update(%{"signed_by" => "Bob"}), create]), steps(needed, model)) ==
-               {:rejected, 1, :unfillable}
+               {:rejected, 1, :backfill_failed}
     end
 
     # One a later file fills is whole.
@@ -3381,7 +3384,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert set["id"] == place["id"]
 
     assert translate(writes, steps(move_stage([], given), model.([]))) ==
-             {:rejected, 0, :unfillable}
+             {:rejected, 0, :backfill_failed}
   end
 
   test "leaves the reference of rows naming each other to a later write setting it when the update would beat it" do
@@ -3850,7 +3853,7 @@ defmodule Hologram.Mutation.TranslationTest do
       assert label == create_label(%{"task_id" => "1"}, "7")
     end
 
-    assert translated.([], []) == {:rejected, 0, :unfillable}
+    assert translated.([], []) == {:rejected, 0, :backfill_failed}
   end
 
   test "moves no row for an old create that ends up made without its reference" do
