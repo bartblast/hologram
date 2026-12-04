@@ -66,8 +66,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
   defp assert_recorded_once(session, first_replica_id) do
     assert_script_result(session, "return globalThis.Hologram.writes.rejected();", [])
 
-    assert [%{seq: 1, result: %{"status" => "confirmed"}}] =
-             mutation_record_rows(first_replica_id)
+    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(first_replica_id)
 
     assert mutation_record_rows(replica_id(session)) == []
   end
@@ -222,8 +221,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
 
     assert [%Todo{title: "taken"}] = DB.read(Todo)
 
-    assert [%{seq: 1, result: %{"status" => "rejected"}}] =
-             mutation_record_rows(replica_id(session))
+    assert [%{seq: 1, status: "rejected"}] = mutation_record_rows(replica_id(session))
   end
 
   # A batch the server applied, resent under a new identity because the answer never came and the
@@ -382,7 +380,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> await_pending_writes(0)
     |> assert_script_result("return globalThis.Hologram.writes.pendingCount();", 0)
 
-    assert [%{seq: 1, result: %{"status" => "confirmed"}}] = mutation_record_rows(held)
+    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(held)
   end
 
   # The second batch names the row the first one created, so the order is load-bearing: were the
@@ -405,8 +403,8 @@ defmodule HologramFeatureTests.WriteQueueTest do
     assert [%Todo{title: "beta"}] = await_server_title("beta")
 
     assert [
-             %{seq: 1, result: %{"status" => "confirmed"}},
-             %{seq: 2, result: %{"status" => "confirmed"}}
+             %{seq: 1, status: "confirmed"},
+             %{seq: 2, status: "confirmed"}
            ] = mutation_record_rows(replica_id(session))
   end
 end
