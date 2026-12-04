@@ -10,6 +10,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.Mapper
   alias Hologram.DB.SetLock
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
@@ -133,6 +134,17 @@ defmodule Hologram.DB.EntityOperationsTest do
 
   # The stamp a writer whose clock reads the given moment authors.
   defp stamp_at(datetime), do: DateTime.to_unix(datetime, :microsecond)
+
+  # What the row's $revisions column holds, by column name.
+  defp stored_revisions(entity_type, id) do
+    statement =
+      ~s|SELECT "$revisions" FROM "hologram_data"."#{Mapper.table_name(entity_type)}" WHERE "id" = $1|
+
+    {:ok, %Postgrex.Result{rows: [[revisions]]}} =
+      Connection.query(statement, [Codec.encode(id, :id)])
+
+    revisions
+  end
 
   # The system clock can be coarser than a microsecond (Windows timer granularity reaches
   # ~16ms), making consecutive utc_now readings equal - wait until the clock has visibly
@@ -1710,7 +1722,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       refute "RowShareLock" in relation_lock_modes(Module1)
     end
 
-    test "fills the metadata with the row's revisions" do
+    test "fills the metadata with the row's revisions, created_at for a column not listed" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
@@ -1718,10 +1730,13 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       set_revisions(Module2, created_entity.id, %{"a" => 3, "c" => 2})
 
-      assert get(Module2, created_entity.id).__meta__.revisions == %{a: 3, c: 2}
+      created_revision = stamp_at(created_entity.created_at)
+
+      assert get(Module2, created_entity.id).__meta__.revisions ==
+               %{a: 3, b: created_revision, c: 2}
     end
 
-    test "reads a revisions entry naming no column as nothing" do
+    test "ignores a revisions entry naming no column" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
         |> Module2.new()
@@ -1729,7 +1744,10 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       set_revisions(Module2, created_entity.id, %{"gone" => 1})
 
-      assert get(Module2, created_entity.id).__meta__.revisions == %{}
+      created_revision = stamp_at(created_entity.created_at)
+
+      assert get(Module2, created_entity.id).__meta__.revisions ==
+               %{a: created_revision, b: created_revision, c: created_revision}
     end
   end
 
@@ -2258,6 +2276,37 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = update(Module2, created_entity.id, [a: false], stamp: stamp - 1)
 
       assert get(Module2, created_entity.id).__meta__.revisions.a == stamp + 2
+    end
+
+    test "raises a column not listed to one past created_at for a stamp below it" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      set_revisions(Module2, created_entity.id, %{})
+
+      created_revision = stamp_at(created_entity.created_at)
+
+      :ok = update(Module2, created_entity.id, [a: false], stamp: created_revision - 5)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => created_revision + 1}
+      assert List.last(oplog_effects()).revisions == %{"a" => created_revision + 1}
+    end
+
+    test "stores a stamp above created_at for a column not listed" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      set_revisions(Module2, created_entity.id, %{})
+
+      stamp = stamp_at(created_entity.created_at) + 1_000_000
+
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp)
+
+      assert stored_revisions(Module2, created_entity.id) == %{"a" => stamp}
     end
 
     test "moves an integer attribute by a delta" do

@@ -18,8 +18,8 @@ defmodule Hologram.DB.Merge do
   based on equals what is stored - or when the write's stamp is above that revision. It loses when
   the row holds a revision at or above the stamp, which is an edit newer than this one.
 
-  A column named by neither map reads as revision 0: never set by anyone, so nothing can have moved
-  under the writer.
+  A stored row has a revision for every settable column. A column the writer had no revision for
+  reads as 0, so only the stamp can win it.
   """
   @spec resolve(%{atom => any}, %{atom => pos_integer}, pos_integer, %{atom => pos_integer}) ::
           {%{atom => any}, list(atom)}
@@ -40,7 +40,8 @@ defmodule Hologram.DB.Merge do
 
   A delete takes every column of a row with it, so unlike an update it cannot land on part of one:
   it goes through when each column was either seen unchanged or is older than the write, and is
-  dropped whole otherwise. A row holding no revisions at all has nothing that could have moved.
+  dropped whole otherwise. Only a row of a type with no settable columns has no revisions, and it
+  has nothing that could have moved.
   """
   @spec resolve_delete(%{atom => pos_integer}, pos_integer, %{atom => pos_integer}) ::
           :delete | :drop

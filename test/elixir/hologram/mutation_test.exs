@@ -1192,7 +1192,9 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => nil}}
+      assert answer["dropped"] == %{
+               "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
+             }
 
       # A dropped delete kept the WHOLE row, which is what tells a client the row is still there -
       # its own copy is already gone, and a patch for a row it does not hold is passed over.
@@ -1270,7 +1272,10 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([stale, winning]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => nil}}
+      assert answer["dropped"] == %{
+               "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
+             }
+
       assert answer["kept"] == %{}
 
       assert EntityOperations.get(MutationModule1, row.id) == nil
@@ -2806,7 +2811,7 @@ defmodule Hologram.MutationTest do
       revision = job.__meta__.revisions.label
       newer = revision + 1_000_000
 
-      set_revisions(JobModule4, job.id, %{"label" => newer, "status" => revision})
+      set_revisions(JobModule4, job.id, %{"label" => newer})
 
       write =
         delete_write(JobModule4, job.id,
@@ -2816,11 +2821,35 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"label" => nil, "status" => nil}}
+      assert answer["dropped"] == %{
+               "0" => %{
+                 "actor_id" => nil,
+                 "actor_kind" => nil,
+                 "attempt" => nil,
+                 "ended_at" => nil,
+                 "error" => nil,
+                 "label" => nil,
+                 "node" => nil,
+                 "scheduled_at" => nil,
+                 "started_at" => nil,
+                 "status" => nil
+               }
+             }
+
       assert answer["kept"]["0"]["id"] == job.id
       assert answer["kept"]["0"]["label"] == "a"
       assert answer["kept"]["0"]["status"] == "queued"
-      assert answer["kept"]["0"]["$revisions"] == %{"label" => newer, "status" => revision}
+
+      assert answer["kept"]["0"]["$revisions"] == %{
+               "actor_id" => revision,
+               "actor_kind" => revision,
+               "attempt" => revision,
+               "ended_at" => revision,
+               "label" => newer,
+               "scheduled_at" => revision,
+               "started_at" => revision,
+               "status" => revision
+             }
 
       assert EntityOperations.get(JobModule4, job.id) != nil
     end
