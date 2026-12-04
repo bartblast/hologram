@@ -6207,9 +6207,10 @@ defmodule Hologram.Sync.SessionTest do
 
       start_session!(lens: deleted_types_lens(), synced_types: [])
 
-      assert_receive {:sync_deltas, nil, [%{op: :keep_hashed}, %{op: :keep_hashed}], nil, nil}
-      assert_receive {:sync_synced, {:types, ^deleted_types, _applied_seq}, nil, _final_seq}
-      assert_receive {:sync_synced, :all, _cursor, _final_seq}
+      assert [
+               {:sync_deltas, nil, [%{op: :keep_hashed}, %{op: :keep_hashed}], nil, nil},
+               {:sync_synced, {:types, ^deleted_types, _applied_seq}, nil, _final_seq}
+             ] = fill_frames_with_markers()
     end
 
     test "a client isn't told of the deleted types once the log is another" do
@@ -6852,7 +6853,7 @@ defmodule Hologram.Sync.SessionTest do
       route([update_related(trip, name: "renamed")])
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
-      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _claim, _final_seq}
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
     end
 
     # A lens of a model no longer running, giving a trip's tags a value read from an entity type
@@ -6903,8 +6904,17 @@ defmodule Hologram.Sync.SessionTest do
       add_tag(trip)
 
       lens = gone_lens()
-      session = start_reading_session!([])
+      test_pid = self()
+
+      read_fill = fn type, actor_user_id, replica_id, synced_types ->
+        send(test_pid, :fill_read)
+
+        read_fill_in_sandbox(type, actor_user_id, replica_id, synced_types)
+      end
+
+      session = start_reading_session!([], read_fill: read_fill)
       await_fill()
+      assert_received :fill_read
 
       :sys.replace_state(session, fn state ->
         %{state | lens: lens, synced_types: [RelatedTag, RelatedTrip]}
@@ -6914,6 +6924,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, hand_built_part(whole_types: [RelatedTrip])})
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received :fill_read
     end
 
     test "reads nothing for a returning tab either" do
@@ -6926,11 +6937,20 @@ defmodule Hologram.Sync.SessionTest do
       rename = %{from: RelatedItem, line: 4, op: :rename_entity, to: MyApp.Gone}
       lens = %{reading_lens([item_count_member()], [rename]) | model_hash: "0ld"}
 
-      session = start_reading_session!([], gap: [], lens: lens)
+      test_pid = self()
+
+      read_gap = fn ->
+        send(test_pid, :gap_read)
+
+        {:ok, []}
+      end
+
+      session = start_reading_session!([], lens: lens, read_gap: read_gap)
       ref = Process.monitor(session)
       Gate.leave()
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received :gap_read
     end
   end
 
