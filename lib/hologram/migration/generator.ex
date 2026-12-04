@@ -1109,6 +1109,23 @@ defmodule Hologram.Migration.Generator do
 
   defp old_value_entries(_question), do: []
 
+  # The only deleted type the option isn't for is the user entity type.
+  defp old_value_note(%{kind: :entities, deleted: deleted, old_clients_get: types}) do
+    note = "After a delete without old_clients_get, those tabs ask the user to reload."
+
+    case deleted -- Enum.map(types, &elem(&1, 0)) do
+      [] ->
+        [note]
+
+      [user_entity] ->
+        [
+          note,
+          "After a delete of #{inspect(user_entity)}, the user entity type, they ask for it too, " <>
+            "whatever the other deletes have."
+        ]
+    end
+  end
+
   defp old_value_note(%{old_clients_get: _members}),
     do: ["After a delete without old_clients_get, those tabs ask the user to reload."]
 

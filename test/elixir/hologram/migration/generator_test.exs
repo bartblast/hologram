@@ -3885,6 +3885,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
       refute rendered =~ "delete_entity MyApp.Old, old_clients_get"
       refute rendered =~ "delete_entity MyApp.Account, old_clients_get"
+
+      assert rendered =~
+               "# After a delete of MyApp.Account, the user entity type, they ask for it too, whatever the other deletes have."
     end
 
     test "names the attribute in an enum value question" do
