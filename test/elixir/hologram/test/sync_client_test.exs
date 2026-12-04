@@ -39,16 +39,16 @@ defmodule Hologram.Test.SyncClientTest do
   describe "greeting_params/1" do
     test "claims what is true of this build unless told otherwise" do
       assert greeting_params(page: "MyApp.BoardPage") == [
-               model_digest: Model.digest(),
+               data_model_digest: Model.digest(),
                page: "MyApp.BoardPage",
                protocol_version: Frame.protocol_version()
              ]
     end
 
     test "speaks as a stale client when told to" do
-      params = greeting_params(page: "MyApp.BoardPage", model_digest: "a3f9c2")
+      params = greeting_params(page: "MyApp.BoardPage", data_model_digest: "a3f9c2")
 
-      assert params[:model_digest] == "a3f9c2"
+      assert params[:data_model_digest] == "a3f9c2"
     end
 
     test "speaks another wire format when told to" do

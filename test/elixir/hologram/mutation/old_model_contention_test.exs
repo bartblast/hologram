@@ -87,7 +87,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     on_exit(&Lens.reset_cache/0)
 
     key = {History, :history, Model.digest()}
-    :persistent_term.put(key, {:ok, %{history | model_digest: Model.digest()}})
+    :persistent_term.put(key, {:ok, %{history | data_model_digest: Model.digest()}})
   end
 
   defp on_own_session(scratch_opts, fun) do
@@ -118,7 +118,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     batch = %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
-      "model_digest" => @old_digest,
+      "data_model_digest" => @old_digest,
       "replica_id" => Entity.generate_id(),
       "seq" => 1,
       "writes" => writes

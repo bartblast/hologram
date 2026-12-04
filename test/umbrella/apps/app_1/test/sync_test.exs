@@ -17,7 +17,7 @@ defmodule App1.SyncTest do
     Map.merge(
       %{
         cursor: nil,
-        model_digest: Model.digest(),
+        data_model_digest: Model.digest(),
         page: App3.Page,
         protocol_version: Frame.protocol_version()
       },
@@ -65,7 +65,7 @@ defmodule App1.SyncTest do
     # Ahead of the bundle checks on purpose: with no data layer there is nothing to serve whatever
     # the client's bundle says, and a reload notice would send it away to come back to the same no.
     test "says so rather than sending the client away to reload" do
-      stale_bundle = greeting(%{model_digest: "a3f9c2"})
+      stale_bundle = greeting(%{data_model_digest: "a3f9c2"})
       stale_protocol = greeting(%{protocol_version: 99})
 
       assert Handshake.check(stale_bundle) == :no_sync

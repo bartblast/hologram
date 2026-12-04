@@ -82,7 +82,7 @@ describe("Durability", () => {
   let raw = [];
 
   beforeEach(async () => {
-    globalThis.Hologram.sync = {modelDigest: "model-a", protocolVersion: 7};
+    globalThis.Hologram.sync = {dataModelDigest: "model-a", protocolVersion: 7};
 
     Clock.reset();
     LocalDatabase.reset();
@@ -1446,7 +1446,7 @@ describe("Durability", () => {
         await openAt(2_000);
 
         assert.deepStrictEqual(await Durability.oldDatabases("u1"), [
-          {clock: 5, modelDigest: "a1", name: OLD_NAME},
+          {clock: 5, dataModelDigest: "a1", name: OLD_NAME},
         ]);
       });
 
@@ -1487,12 +1487,12 @@ describe("Durability", () => {
         await openAt(2_000);
 
         assert.deepStrictEqual(await Durability.oldDatabases("u1"), [
-          {clock: 0, modelDigest: "a1", name: OLD_NAME},
+          {clock: 0, dataModelDigest: "a1", name: OLD_NAME},
         ]);
       });
 
       it("leaves out this page's own database", async () => {
-        globalThis.Hologram.sync.modelDigest = "a1";
+        globalThis.Hologram.sync.dataModelDigest = "a1";
 
         await openAt(2_000);
         await writeMeta({openedAt: 1_000}, OLD_NAME);
@@ -3602,8 +3602,8 @@ describe("Durability", () => {
           data: JSON.stringify({
             applied_seq: null,
             cursor: "place-1",
+            data_model_digest: "model-a",
             deltas: {},
-            model_digest: "model-a",
             protocol_version: 7,
           }),
         });
@@ -3616,7 +3616,7 @@ describe("Durability", () => {
         assert.equal(await readMeta("write"), message.writeId);
       } finally {
         SyncStream.served = false;
-        SyncStream.servedModelDigest = null;
+        SyncStream.servedDataModelDigest = null;
         SyncStream.syncCursor = null;
       }
     });
@@ -5643,7 +5643,7 @@ describe("Durability", () => {
     it("finds nothing under another model, and leaves the old model's database alone", async () => {
       await seedPreviousLoad();
 
-      globalThis.Hologram.sync = {modelDigest: "model-b"};
+      globalThis.Hologram.sync = {dataModelDigest: "model-b"};
 
       await Durability.open();
       await Durability.load();

@@ -227,9 +227,9 @@ defmodule HologramFeatureTests.MutationsTest do
     as_user(session_user(), fn -> Job.create!(job_type, values) end)
   end
 
-  # The batch is built and sent IN THE BROWSER, from the identity and the model digest the runtime
-  # already holds - so what this exercises is the endpoint a client will really reach, headers
-  # included, rather than a request assembled in the test process.
+  # The batch is built and sent IN THE BROWSER, from the identity and the data model digest the
+  # runtime already holds - so what this exercises is the endpoint a client will really reach,
+  # headers included, rather than a request assembled in the test process.
   #
   # A number posted again from the same document is the same batch sent again, so it keeps its id.
   defp post_batch(session, seq, writes, identity \\ nil) do
@@ -253,7 +253,7 @@ defmodule HologramFeatureTests.MutationsTest do
       replica_id: #{replica_id_js},
       replica_token: #{replica_token_js},
       seq: #{seq},
-      model_digest: globalThis.Hologram.sync.modelDigest,
+      data_model_digest: globalThis.Hologram.sync.dataModelDigest,
       writes: #{Jason.encode!(writes)}
     };
 
@@ -371,7 +371,7 @@ defmodule HologramFeatureTests.MutationsTest do
     session = log_in(session)
 
     script = """
-    globalThis.Hologram.sync.modelDigest = "not-this-build";
+    globalThis.Hologram.sync.dataModelDigest = "not-this-build";
     """
 
     execute_script(session, script)

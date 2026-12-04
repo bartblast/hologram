@@ -50,7 +50,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Entity.generate_id(),
-      "model_digest" => Model.digest(),
+      "data_model_digest" => Model.digest(),
       "seq" => 1,
       "writes" => [
         %{

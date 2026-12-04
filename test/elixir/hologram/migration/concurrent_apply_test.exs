@@ -19,23 +19,23 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
-  defp applied_migration_rows do
+  defp applied_migration_versions do
     statement = """
-    SELECT "version", "applied_at" FROM "hologram_system"."migration" ORDER BY "version"
+    SELECT "version" FROM "hologram_system"."migration" ORDER BY "version"
     """
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version, applied_at] -> {version, applied_at} end)
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   defp marker_count do
@@ -138,10 +138,7 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
       route(scratch, fn ->
         # One row per version, so no file was applied twice - and one marker, so the
         # virgin database was claimed once even though both nodes found it unclaimed.
-        assert applied_migration_rows() == [
-                 {"20260813091522", @context.timestamp},
-                 {"20260813142237", @context.timestamp}
-               ]
+        assert applied_migration_versions() == ["20260813091522", "20260813142237"]
 
         assert marker_count() == 1
 

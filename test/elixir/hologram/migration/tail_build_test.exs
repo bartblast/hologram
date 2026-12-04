@@ -28,13 +28,13 @@ defmodule Hologram.Migration.TailBuildTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # Derived for the unique attribute the second file declares. Its table is created by the FIRST
@@ -55,7 +55,7 @@ defmodule Hologram.Migration.TailBuildTest do
 
     %{rows: rows} = Postgrex.query!(session, statement, [])
 
-    Enum.map(rows, fn [version] -> version end)
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   # Whether the database has been claimed at all. The system tables do not exist until the

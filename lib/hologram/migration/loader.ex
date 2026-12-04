@@ -6,8 +6,8 @@ defmodule Hologram.Migration.Loader do
   @doc """
   Returns the migrations the given migration modules define, ordered by version.
 
-  Each migration is a map with :version, :path, :ops, :source and :module. Raises naming both
-  files when two modules define the same version - one directory holds every migration of an
+  Each migration is a map with :version, :path, :ops, :source_code and :module. Raises naming
+  both files when two modules define the same version - one directory holds every migration of an
   app, but an umbrella's apps each have their own.
   """
   @spec from_modules!(list(module)) :: list(%{atom => any})

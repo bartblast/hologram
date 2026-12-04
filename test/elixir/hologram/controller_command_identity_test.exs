@@ -130,8 +130,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-        identity_tag: tag_of(@anonymous_session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(@anonymous_session)
       })
 
     assert %{
@@ -157,8 +157,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, session, %{
-        identity_tag: tag_of(session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(session)
       })
 
     assert %{
@@ -177,8 +177,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
         execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-          identity_tag: tag_of(@anonymous_session),
-          model_digest: Model.digest()
+          data_model_digest: Model.digest(),
+          identity_tag: tag_of(@anonymous_session)
         })
       end)
 
@@ -191,8 +191,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-        identity_tag: tag_of(@anonymous_session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(@anonymous_session)
       })
 
     assert %{"userRow" => %{"put_entity" => %{"Hologram.Test.Fixtures.Entity.Module14" => [row]}}} =
@@ -208,8 +208,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_out, %{}, session, %{
-        identity_tag: tag_of(session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(session)
       })
 
     assert reply(conn)["identity"] == %{
@@ -225,8 +225,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_changing_nothing, %{}, session, %{
-        identity_tag: tag_of(session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(session)
       })
 
     reply = reply(conn)
@@ -239,8 +239,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_changing_nothing, %{}, session_of(user.id), %{
-        identity_tag: tag_of(@anonymous_session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(@anonymous_session)
       })
 
     assert %{"identityTag" => identity_tag, "userRow" => _user_row} =
@@ -256,7 +256,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-        model_digest: Model.digest()
+        data_model_digest: Model.digest()
       })
 
     reply = reply(conn)
@@ -270,8 +270,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-        identity_tag: tag_of(@anonymous_session),
-        model_digest: "a3f9c2"
+        data_model_digest: "a3f9c2",
+        identity_tag: tag_of(@anonymous_session)
       })
 
     identity = reply(conn)["identity"]
@@ -301,8 +301,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user_id}, @anonymous_session, %{
-        identity_tag: tag_of(@anonymous_session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(@anonymous_session)
       })
 
     assert reply(conn)["identity"] == %{
@@ -315,8 +315,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
   test "names a user whose id is no entity id by its exact text alone" do
     conn =
       execute_command(:my_command_logging_in, %{user_id: 7}, @anonymous_session, %{
-        identity_tag: tag_of(@anonymous_session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(@anonymous_session)
       })
 
     assert reply(conn)["identity"] == %{
@@ -329,8 +329,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
   test "names a user whose text id is no entity id by its exact text alone" do
     conn =
       execute_command(:my_command_logging_in, %{user_id: "legacy-7"}, @anonymous_session, %{
-        identity_tag: tag_of(@anonymous_session),
-        model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(@anonymous_session)
       })
 
     assert reply(conn)["identity"] == %{
@@ -343,7 +343,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   # With no query cache, the read of a user's row raises.
   test "replies without the user's row when reading it fails" do
     user = create_user("command_identity_9@example.com")
-    model_digest = Model.digest()
+    data_model_digest = Model.digest()
 
     :persistent_term.erase(QueryCacheStub.persistent_term_key())
 
@@ -351,8 +351,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
       capture_log(fn ->
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-            identity_tag: tag_of(@anonymous_session),
-            model_digest: model_digest
+            data_model_digest: data_model_digest,
+            identity_tag: tag_of(@anonymous_session)
           })
 
         send(self(), {:conn, conn})
@@ -373,7 +373,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     on_exit(&Model.release/0)
 
     user = create_user("command_identity_10@example.com")
-    model_digest = Model.digest()
+    data_model_digest = Model.digest()
 
     Model.hold()
 
@@ -381,8 +381,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
       capture_log(fn ->
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-            identity_tag: tag_of(@anonymous_session),
-            model_digest: model_digest
+            data_model_digest: data_model_digest,
+            identity_tag: tag_of(@anonymous_session)
           })
 
         send(self(), {:conn, conn})

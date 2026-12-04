@@ -90,7 +90,7 @@ defmodule Hologram.Sync.LiveTest do
 
   defp log_batch(row, tx, replica_id, seq) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_digest", "authority", "mutation_ref")
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "data_model_digest", "authority", "mutation_ref")
     VALUES ('update', $1, $2, $3::text::xid8, 'h', 'framework', $4)
     RETURNING "seq"
     """
@@ -1115,8 +1115,8 @@ defmodule Hologram.Sync.LiveTest do
     end
 
     # What a tab whose trips have the city of their place is given values read from.
-    defp city_reads(model_digest \\ Model.digest()),
-      do: {model_digest, %{RelatedTrip => [{[:place], RelatedPlace, [:city]}]}}
+    defp city_reads(data_model_digest \\ Model.digest()),
+      do: {data_model_digest, %{RelatedTrip => [{[:place], RelatedPlace, [:city]}]}}
 
     # How many times the batch is worked out, as the number of reads of the synced types tells.
     defp count_cache_reads(effect) do

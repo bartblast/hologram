@@ -455,9 +455,9 @@ defmodule Hologram.Policy do
   types - a lowercase hex string of the truncated SHA-256 of a pinned encoding, so a build and the
   node running it agree across OTP releases.
 
-  It covers what the model digest leaves out on purpose and the rules read: each type's rules as a
-  browser sees them and the operations they name, each operation the server sends its verdict on
-  with the types its rules read, the definitions of the derived fields the rules read, and the
+  It covers what the data model digest leaves out on purpose and the rules read: each type's rules
+  as a browser sees them and the operations they name, each operation the server sends its verdict
+  on with the types its rules read, the definitions of the derived fields the rules read, and the
   inverse relationships their chains walk. A derived field or an inverse no rule reads is left out,
   so changing one moves no digest. Rules are OR'd, so their order within an operation, and the order
   of the types, move nothing either.
@@ -2242,9 +2242,9 @@ defmodule Hologram.Policy do
 
   # What the policy digest covers of the given entity type: its rules, each operation's sorted, the
   # operations its lines name, and what the rules read beyond the row's stored values. A derived
-  # field's declaration and definition and an inverse's declaration are code the model digest never
-  # sees, so a rule reading one changes what it decides when they change - a derived enum's values
-  # order what a comparison with one of them decides as much as its body does.
+  # field's declaration and definition and an inverse's declaration are code the data model digest
+  # never sees, so a rule reading one changes what it decides when they change - a derived enum's
+  # values order what a comparison with one of them decides as much as its body does.
   #
   # Masked, the rules are as a browser sees them (see masked_policy/2), so a change to a hidden
   # compared value moves nothing a client can compute. The term then still covers everything else the

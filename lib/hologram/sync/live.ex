@@ -525,8 +525,8 @@ defmodule Hologram.Sync.Live do
   # stops at its next message (see `Hologram.Sync.Session`), whatever is in it.
   defp related_paths(nil), do: %{}
 
-  defp related_paths({model_digest, paths}),
-    do: if(model_digest == Model.digest(), do: paths, else: %{})
+  defp related_paths({data_model_digest, paths}),
+    do: if(data_model_digest == Model.digest(), do: paths, else: %{})
 
   defp recheck(checked, user_ids) do
     checked

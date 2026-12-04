@@ -112,15 +112,15 @@ defmodule Hologram.Sync.Cursor do
   The model is in it because a migration can change rows at rest with nothing in the log to say so
   - a column made required takes a value in every row that held none - and a tab built against an
   older model keeps across the deploy the rows it was filled with. A client of the current model
-  never names a place from another: its store is one per model digest.
+  never names a place from another: its store is one per data model digest.
   """
   @spec types_digest(list(module), list(module), boolean, String.t()) :: String.t()
-  def types_digest(entity_types, lazy_types, permission_checking?, model_digest) do
+  def types_digest(entity_types, lazy_types, permission_checking?, data_model_digest) do
     lazy = if lazy_types == [], do: "", else: ";lazy:" <> labels(lazy_types)
     checks = if permission_checking?, do: ";checks", else: ""
 
     CryptographicUtils.short_digest(
-      labels(entity_types) <> lazy <> checks <> ";" <> model_digest,
+      labels(entity_types) <> lazy <> checks <> ";" <> data_model_digest,
       16
     )
   end

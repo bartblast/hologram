@@ -67,6 +67,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
   end
 
+  # The given SQL values as a row of the registry: kind, table name and name.
+  defp insert_registry_row(values) do
+    Connection.query("""
+    INSERT INTO "hologram_system"."reconciled_schema_object" ("kind", "table_name", "name")
+    VALUES (#{values})
+    """)
+  end
+
   defp insert_module2_row(b_value, c_value) do
     statement = """
     INSERT INTO "hologram_data"."test_fixtures_entity_module2"
@@ -134,15 +142,15 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     if registered? do
       statement = """
-      UPDATE "hologram_system"."schema_object" SET "name" = $3
-      WHERE "kind" = 'index' AND "parent" = $1 AND "name" = $2
+      UPDATE "hologram_system"."reconciled_schema_object" SET "name" = $3
+      WHERE "kind" = 'index' AND "table_name" = $1 AND "name" = $2
       """
 
       {:ok, _result} = Connection.query(statement, [table, from, to])
     else
       statement = """
-      DELETE FROM "hologram_system"."schema_object"
-      WHERE "kind" = 'index' AND "parent" = $1 AND "name" = $2
+      DELETE FROM "hologram_system"."reconciled_schema_object"
+      WHERE "kind" = 'index' AND "table_name" = $1 AND "name" = $2
       """
 
       {:ok, _result} = Connection.query(statement, [table, from])
@@ -163,19 +171,19 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     if registered? do
       {:ok, _result} =
         Connection.query(
-          ~s(UPDATE "hologram_system"."schema_object" SET "name" = $1 WHERE "kind" = 'table' AND "name" = $2),
+          ~s(UPDATE "hologram_system"."reconciled_schema_object" SET "name" = $1 WHERE "kind" = 'table' AND "name" = $2),
           [to, @module3_join_table]
         )
 
       {:ok, _result} =
         Connection.query(
-          ~s(UPDATE "hologram_system"."schema_object" SET "parent" = $1 WHERE "parent" = $2),
+          ~s(UPDATE "hologram_system"."reconciled_schema_object" SET "table_name" = $1 WHERE "table_name" = $2),
           [to, @module3_join_table]
         )
     else
       {:ok, _result} =
         Connection.query(
-          ~s(DELETE FROM "hologram_system"."schema_object" WHERE "name" = $1 OR "parent" = $1),
+          ~s(DELETE FROM "hologram_system"."reconciled_schema_object" WHERE "name" = $1 OR "table_name" = $1),
           [@module3_join_table]
         )
     end
@@ -231,7 +239,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     {:ok, _result} =
       Connection.query(
-        ~s(UPDATE "hologram_system"."schema_object" SET "name" = $2 WHERE "kind" = 'enum_type' AND "name" = $1),
+        ~s(UPDATE "hologram_system"."reconciled_schema_object" SET "name" = $2 WHERE "kind" = 'enum' AND "name" = $1),
         [from, to]
       )
   end
@@ -287,7 +295,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   defp recorded_model_count do
     {:ok, %{rows: [[count]]}} =
-      Connection.query(~s|SELECT count(*) FROM "hologram_system"."model"|)
+      Connection.query(~s|SELECT count(*) FROM "hologram_system"."data_model"|)
 
     count
   end
@@ -502,7 +510,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   end
 
   describe "create_system_tables/0" do
-    test "creates the marker, registry, migration, model, mutation, and oplog tables" do
+    test "creates the marker, registry, migration, data model, mutation, and oplog tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -522,12 +530,12 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       {:ok, %{rows: rows}} = Connection.query(statement)
 
       assert rows == [
+               ["data_model"],
                ["database"],
                ["migration"],
-               ["model"],
                ["mutation"],
                ["oplog"],
-               ["schema_object"],
+               ["reconciled_schema_object"],
                ["sync_token_renewed_on_write_loss"]
              ]
     end
@@ -670,6 +678,318 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert read_marker() == marker
     end
 
+    test "gives the migration table its columns in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+        pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'migration' AND a.attnum > 0
+      ORDER BY a.attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      seq_default = ~s[nextval('hologram_system."migration_seq_$seq"'::regclass)]
+
+      assert rows == [
+               ["version", "bigint", true, nil],
+               ["seq", "integer", true, seq_default],
+               ["applied_at", "timestamp with time zone", true, nil],
+               ["hologram_version", "text", true, nil],
+               ["source_code", "text", false, nil],
+               ["ops", "jsonb", true, nil],
+               ["data_model_digest", "bytea", true, nil]
+             ]
+    end
+
+    test "keys the migration table by version and keeps its seq unique" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      # Only the key and the unique constraints: PostgreSQL 18 lists NOT NULL ones here too.
+      statement = """
+      SELECT conname, pg_get_constraintdef(oid)
+      FROM pg_catalog.pg_constraint
+      WHERE conrelid = '"hologram_system"."migration"'::regclass AND contype IN ('p', 'u')
+      ORDER BY conname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["migration_$pk", "PRIMARY KEY (version)"],
+               ["migration_seq_$uidx", "UNIQUE (seq)"]
+             ]
+    end
+
+    test "numbers the migrations from an integer sequence the seq column owns" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT format_type(seqtypid, NULL),
+        pg_get_serial_sequence('"hologram_system"."migration"', 'seq')
+      FROM pg_catalog.pg_sequence
+      WHERE seqrelid = '"hologram_system"."migration_seq_$seq"'::regclass
+      """
+
+      assert {:ok, %{rows: [["integer", ~s(hologram_system."migration_seq_$seq")]]}} =
+               Connection.query(statement)
+    end
+
+    test "gives the data_model table its columns in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+        pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'data_model' AND a.attnum > 0
+      ORDER BY a.attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      id_default = ~s[nextval('hologram_system."data_model_id_$seq"'::regclass)]
+
+      assert rows == [
+               ["id", "integer", true, id_default],
+               ["digest", "bytea", true, nil],
+               ["recorded_at", "timestamp with time zone", true, nil],
+               ["hologram_version", "text", true, nil],
+               ["definition", "jsonb", true, nil]
+             ]
+    end
+
+    test "keys the data_model table by id and keeps its digest unique" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      # Only the key and the unique constraints: PostgreSQL 18 lists NOT NULL ones here too.
+      statement = """
+      SELECT conname, pg_get_constraintdef(oid)
+      FROM pg_catalog.pg_constraint
+      WHERE conrelid = '"hologram_system"."data_model"'::regclass AND contype IN ('p', 'u')
+      ORDER BY conname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["data_model_$pk", "PRIMARY KEY (id)"],
+               ["data_model_digest_$uidx", "UNIQUE (digest)"]
+             ]
+    end
+
+    test "numbers the data models from an integer sequence the id column owns" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT format_type(seqtypid, NULL),
+        pg_get_serial_sequence('"hologram_system"."data_model"', 'id')
+      FROM pg_catalog.pg_sequence
+      WHERE seqrelid = '"hologram_system"."data_model_id_$seq"'::regclass
+      """
+
+      assert {:ok, %{rows: [["integer", ~s(hologram_system."data_model_id_$seq")]]}} =
+               Connection.query(statement)
+    end
+
+    test "says in the database what the digest of a data model is calculated from" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."data_model"'::regclass AND attname = 'digest'
+      """
+
+      {:ok, %{rows: [[comment]]}} = Connection.query(statement)
+
+      assert comment ==
+               "Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it."
+    end
+
+    test "gives the reconciled_schema_object table its columns in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+        pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'reconciled_schema_object'
+        AND a.attnum > 0
+      ORDER BY a.attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["kind", ~s(hologram_system."reconciled_schema_object_kind_$enum"), true, nil],
+               ["table_name", "text", false, nil],
+               ["name", "text", true, nil]
+             ]
+    end
+
+    test "gives the kind of a reconciled schema object its values in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT e.enumlabel
+      FROM pg_catalog.pg_enum e
+      JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'hologram_system' AND t.typname = 'reconciled_schema_object_kind_$enum'
+      ORDER BY e.enumsortorder
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [["column"], ["constraint"], ["enum"], ["index"], ["table"]]
+    end
+
+    test "keeps reconciled schema objects unique and checks their table names" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      # Only the unique and the check constraints: PostgreSQL 18 lists NOT NULL ones here too.
+      statement = """
+      SELECT conname, contype::text, pg_get_constraintdef(oid)
+      FROM pg_catalog.pg_constraint
+      WHERE conrelid = '"hologram_system"."reconciled_schema_object"'::regclass
+        AND contype IN ('p', 'u', 'c')
+      ORDER BY conname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert [
+               [
+                 "reconciled_schema_object_kind_table_name_name_$uidx",
+                 "u",
+                 "UNIQUE NULLS NOT DISTINCT (kind, table_name, name)"
+               ],
+               ["reconciled_schema_object_table_name_$check", "c", _definition]
+             ] = rows
+    end
+
+    test "says in the database what the table name of a reconciled schema object is" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."reconciled_schema_object"'::regclass
+        AND attname = 'table_name'
+      """
+
+      {:ok, %{rows: [[comment]]}} = Connection.query(statement)
+
+      assert comment ==
+               "The table a column, a constraint or an index is on. Empty for a table and for an enum."
+    end
+
+    test "refuses a reconciled schema object of an unknown kind" do
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               insert_registry_row("'enum_type', NULL, 'task_status_$enum'")
+
+      assert postgres.code == :invalid_text_representation
+    end
+
+    test "refuses a column, a constraint and an index without a table name" do
+      for kind <- ["column", "constraint", "index"] do
+        assert {:error, %Postgrex.Error{postgres: postgres}} =
+                 insert_registry_row("'#{kind}', NULL, 'done'")
+
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "reconciled_schema_object_table_name_$check"
+      end
+    end
+
+    test "refuses a table and an enum with a table name" do
+      for kind <- ["table", "enum"] do
+        assert {:error, %Postgrex.Error{postgres: postgres}} =
+                 insert_registry_row("'#{kind}', 'task', 'task'")
+
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "reconciled_schema_object_table_name_$check"
+      end
+    end
+
+    # PostgreSQL refuses both on a logged table without a primary key or a replica identity.
+    #
+    # Only a superuser can create a publication for all tables.
+    @tag :requires_superuser
+    test "lets the marker and the registry be updated and deleted from under a publication for all tables" do
+      drop_hologram_schemas()
+
+      # Before the claim: PostgreSQL remembers what it publishes of a table once the table is written
+      # to, and a later publication doesn't reset that for a table made in the same transaction.
+      #
+      # Creating one warns when the server's wal_level is below logical.
+      {:ok, _result} = Connection.query("SET LOCAL client_min_messages = error")
+      {:ok, _result} = Connection.query("CREATE PUBLICATION everything FOR ALL TABLES")
+
+      assert ensure_managed!(@context) == :claimed
+
+      {:ok, _result} = insert_registry_row("'table', NULL, 'task'")
+      {:ok, _result} = insert_registry_row("'column', 'task', 'done'")
+
+      for statement <- [
+            ~s(UPDATE "hologram_system"."database" SET "env" = 'dev'),
+            ~s(DELETE FROM "hologram_system"."database")
+          ] do
+        assert {:ok, %{num_rows: 1}} = Connection.query(statement)
+      end
+
+      for statement <- [
+            ~s(UPDATE "hologram_system"."reconciled_schema_object" SET "name" = "name" || '2'),
+            ~s(DELETE FROM "hologram_system"."reconciled_schema_object")
+          ] do
+        assert {:ok, %{num_rows: 2}} = Connection.query(statement)
+      end
+    end
+
     test "gives the oplog the indexes reading it forward and by time need" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
@@ -719,9 +1039,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["actor_id", "uuid", false],
                ["authority", "text", true],
                ["data", "jsonb", false],
+               ["data_model_digest", "text", true],
                ["entity_id", "uuid", true],
                ["inserted_at", "timestamp with time zone", true],
-               ["model_digest", "text", true],
                ["mutation_ref", "jsonb", false],
                ["old", "jsonb", false],
                ["op", "text", true],
@@ -729,32 +1049,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["seq", "bigint", true],
                ["tx", "xid8", true],
                ["type", "text", true]
-             ]
-    end
-
-    test "gives the model table a row per digest, with its term and the version that shaped it" do
-      drop_hologram_schemas()
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
-
-      assert create_system_tables() == :ok
-
-      statement = """
-      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attnum = ANY(i.indkey)
-      FROM pg_catalog.pg_attribute a
-      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary
-      WHERE n.nspname = 'hologram_system' AND c.relname = 'model' AND a.attnum > 0
-      ORDER BY a.attname
-      """
-
-      {:ok, %{rows: rows}} = Connection.query(statement)
-
-      assert rows == [
-               ["digest", "text", true, true],
-               ["hologram_version", "text", true, false],
-               ["recorded_at", "timestamp with time zone", true, false],
-               ["term", "jsonb", true, false]
              ]
     end
 
@@ -781,8 +1075,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["actor_id", "uuid", false],
                ["answered_at", "timestamp with time zone", true],
                ["batch_id", "uuid", true],
+               ["data_model_digest", "text", true],
                ["envelope", "jsonb", false],
-               ["model_digest", "text", true],
                ["replica_id", "text", true],
                ["result", "jsonb", false],
                ["seq", "bigint", true]
@@ -826,7 +1120,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert create_system_tables() == :ok
 
       insert = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_digest", "authority")
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data_model_digest", "authority")
       VALUES ('create', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
              ('delete', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
       """
@@ -1120,7 +1414,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert result.status == :claimed
       assert Introspection.schema() == expected_schema(context)
-      assert {:table, "", "test_fixtures_entity_module1"} in registry()
+      assert {:table, nil, "test_fixtures_entity_module1"} in registry()
       assert read_marker().managed_by == "reconciliation"
     end
 
@@ -1224,14 +1518,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     test "records the model the context carries, with the context's Hologram version" do
       model = Model.from_modules([Module1])
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       [Module1]
       |> reconcile_context()
       |> Map.put(:model, model)
       |> reconcile()
 
-      assert ModelHistory.fetch_model(model_digest) ==
+      assert ModelHistory.fetch_model(data_model_digest) ==
                {:ok, %{hologram_version: "0.5.0", model: model}}
 
       assert recorded_model_count() == 1
@@ -1242,7 +1536,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       reconcile(context)
 
       model = Model.from_modules([Module1])
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       result =
         context
@@ -1250,7 +1544,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         |> reconcile()
 
       assert result.ops == []
-      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(model_digest)
+      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(data_model_digest)
     end
 
     test "records nothing more on a run with the model recorded already" do
@@ -1378,7 +1672,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       rename_index_by_hand(table, new_name, old_name, true)
 
       insert_statement = """
-      INSERT INTO "hologram_system"."schema_object" ("kind", "parent", "name")
+      INSERT INTO "hologram_system"."reconciled_schema_object" ("kind", "table_name", "name")
       VALUES ('index', $1, $2), ('index', 'elsewhere', $3)
       """
 
@@ -1387,7 +1681,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       reconcile(context)
 
       index_rows =
-        Enum.filter(registry(), fn {kind, _parent, name} ->
+        Enum.filter(registry(), fn {kind, _table_name, name} ->
           kind == :index and name in [old_name, new_name]
         end)
 
@@ -1552,8 +1846,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       reconcile(context)
 
       assert Introspection.schema() == expected_schema(context)
-      refute {:table, "", "test_fixtures_entity_module4"} in registry()
-      refute {:enum_type, "", "test_fixtures_entity_module4_c_$enum"} in registry()
+      refute {:table, nil, "test_fixtures_entity_module4"} in registry()
+      refute {:enum, nil, "test_fixtures_entity_module4_c_$enum"} in registry()
     end
 
     test "converges a data-dependent type change when the rows allow it" do
@@ -1802,9 +2096,12 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       registry = registry()
 
-      assert {:table, "", @module3_join_table} in registry
+      assert {:table, nil, @module3_join_table} in registry
       assert {:column, @module3_join_table, "source_id"} in registry
-      refute Enum.any?(registry, fn {_kind, parent, name} -> old_name in [parent, name] end)
+
+      refute Enum.any?(registry, fn {_kind, table_name, name} ->
+               old_name in [table_name, name]
+             end)
     end
 
     test "renames a join table with its constraints, registry included" do
@@ -1850,7 +2147,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       registry_rows =
         registry()
-        |> Enum.filter(fn {_kind, parent, name} -> new_name in [parent, name] end)
+        |> Enum.filter(fn {_kind, table_name, name} -> new_name in [table_name, name] end)
         |> Enum.sort()
 
       assert registry_rows == [
@@ -1861,7 +2158,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                {:constraint, new_name, "#{new_name}_target_id_$fk"},
                {:index, new_name,
                 "test_fixtures_entity_module3_a_$join_target_id_source_id_$idx"},
-               {:table, "", new_name}
+               {:table, nil, new_name}
              ]
     end
 
@@ -1873,8 +2170,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       rename_join_table_by_hand(old_name, true)
 
       insert_statement = """
-      INSERT INTO "hologram_system"."schema_object" ("kind", "parent", "name")
-      VALUES ('table', '', $1), ('column', $1, 'source_id')
+      INSERT INTO "hologram_system"."reconciled_schema_object" ("kind", "table_name", "name")
+      VALUES ('table', NULL, $1), ('column', $1, 'source_id')
       """
 
       {:ok, _result} = Connection.query(insert_statement, [@module3_join_table])
@@ -1882,8 +2179,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       ExUnit.CaptureLog.capture_log(fn -> reconcile(context) end)
 
       registry_rows =
-        Enum.filter(registry(), fn {_kind, parent, name} ->
-          @module3_join_table in [parent, name] or old_name in [parent, name]
+        Enum.filter(registry(), fn {_kind, table_name, name} ->
+          @module3_join_table in [table_name, name] or old_name in [table_name, name]
         end)
 
       assert Enum.sort(registry_rows) == [
@@ -1893,7 +2190,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                {:constraint, @module3_join_table, "#{@module3_join_table}_source_id_$fk"},
                {:constraint, @module3_join_table, "#{@module3_join_table}_target_id_$fk"},
                {:index, @module3_join_table, "#{@module3_join_table}_target_id_source_id_$idx"},
-               {:table, "", @module3_join_table}
+               {:table, nil, @module3_join_table}
              ]
     end
 
@@ -2469,8 +2766,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [["y"]]
 
-      assert {:enum_type, "", enum_type} in registry()
-      refute {:enum_type, "", old_name} in registry()
+      assert {:enum, nil, enum_type} in registry()
+      refute {:enum, nil, old_name} in registry()
     end
 
     test "refuses a renamed enum type losing a value rows still hold" do
@@ -2496,7 +2793,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       old_name = "test_fixtures_entity_module4_old_$enum"
 
       assert Map.has_key?(Introspection.schema().enum_types, old_name)
-      assert {:enum_type, "", old_name} in registry()
+      assert {:enum, nil, old_name} in registry()
     end
 
     test "renames an enum type under an old name and adds a value to it" do
@@ -2558,7 +2855,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, _result} =
         Connection.query(
-          ~s(DELETE FROM "hologram_system"."schema_object" WHERE "kind" = 'enum_type' AND "name" = $1),
+          ~s(DELETE FROM "hologram_system"."reconciled_schema_object" WHERE "kind" = 'enum' AND "name" = $1),
           [enum_type]
         )
 
@@ -2830,7 +3127,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   describe "registry/0" do
     test "returns an empty set when nothing is registered" do
-      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."schema_object"))
+      {:ok, _result} =
+        Connection.query(~s(DELETE FROM "hologram_system"."reconciled_schema_object"))
 
       assert registry() == MapSet.new()
     end
@@ -2863,7 +3161,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   describe "update_registry/1" do
     setup do
-      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."schema_object"))
+      {:ok, _result} =
+        Connection.query(~s(DELETE FROM "hologram_system"."reconciled_schema_object"))
+
       :ok
     end
 
@@ -2882,7 +3182,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert registry() ==
                MapSet.new([
-                 {:table, "", "task"},
+                 {:table, nil, "task"},
                  {:column, "task", "id"},
                  {:column, "task", "name"},
                  {:constraint, "task", "task_$pk"}
@@ -2921,11 +3221,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                  {:column, "task", "done"},
                  {:constraint, "task", "task_project_id_$fk"},
                  {:index, "task", "task_project_id_$idx"},
-                 {:enum_type, "", "task_status_$enum"}
+                 {:enum, nil, "task_status_$enum"}
                ])
     end
 
-    test "deregisters a dropped table together with everything parented to it" do
+    test "deregisters a dropped table together with everything on it" do
       create_op = %{
         op: :create_table,
         table: "task",
@@ -2938,7 +3238,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       update_registry([create_op, other_op])
       update_registry([%{op: :drop_table, table: "task"}])
 
-      assert registry() == MapSet.new([{:enum_type, "", "task_status_$enum"}])
+      assert registry() == MapSet.new([{:enum, nil, "task_status_$enum"}])
     end
 
     test "deregisters dropped columns, foreign keys, indexes, and enum types" do
@@ -3002,6 +3302,35 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert registry() == MapSet.new([{:constraint, "task", "task_project_id_$fk"}])
     end
 
+    test "renames a registered constraint whatever stale row stood under its new name" do
+      {:ok, _result} = insert_registry_row("'constraint', 'task', 'task_project_id_fkey'")
+      {:ok, _result} = insert_registry_row("'constraint', 'task', 'task_project_id_$fk'")
+
+      update_registry([
+        %{
+          op: :rename_constraint,
+          table: "task",
+          from: "task_project_id_fkey",
+          to: "task_project_id_$fk"
+        }
+      ])
+
+      assert registry() == MapSet.new([{:constraint, "task", "task_project_id_$fk"}])
+    end
+
+    test "leaves a renamed constraint it doesn't know unregistered" do
+      update_registry([
+        %{
+          op: :rename_constraint,
+          table: "task",
+          from: "task_project_id_fkey",
+          to: "task_project_id_$fk"
+        }
+      ])
+
+      assert registry() == MapSet.new()
+    end
+
     test "re-registering an existing object is a no-op" do
       op = %{
         op: :add_column,
@@ -3014,6 +3343,66 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       update_registry([op])
 
       assert registry() == MapSet.new([{:column, "task", "done"}])
+    end
+
+    test "registers a table and an enum once when they're registered twice" do
+      ops = [
+        %{
+          op: :create_table,
+          table: "task",
+          columns: %{"id" => %{type: "uuid", collation: nil, null: false}},
+          primary_key: %{columns: ["id"], constraint: "task_$pk"}
+        },
+        %{op: :create_enum_type, enum_type: "task_status_$enum", values: ["todo"]}
+      ]
+
+      update_registry(ops)
+      update_registry(ops)
+
+      # Read from the table, since registry/0 returns a set.
+      statement = """
+      SELECT "kind"::text, "table_name", "name"
+      FROM "hologram_system"."reconciled_schema_object"
+      WHERE "table_name" IS NULL
+      ORDER BY "kind"
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [["enum", nil, "task_status_$enum"], ["table", nil, "task"]]
+    end
+
+    test "deregisters a dropped enum alone" do
+      update_registry([
+        %{op: :create_enum_type, enum_type: "task_priority_$enum", values: ["low"]},
+        %{op: :create_enum_type, enum_type: "task_status_$enum", values: ["todo"]}
+      ])
+
+      update_registry([%{op: :drop_enum_type, enum_type: "task_status_$enum"}])
+
+      assert registry() == MapSet.new([{:enum, nil, "task_priority_$enum"}])
+    end
+
+    test "renames a table with everything on it and leaves the enums alone" do
+      update_registry([
+        %{
+          op: :create_table,
+          table: "task",
+          columns: %{"id" => %{type: "uuid", collation: nil, null: false}},
+          primary_key: %{columns: ["id"], constraint: "task_$pk"}
+        },
+        %{op: :create_enum_type, enum_type: "task_status_$enum", values: ["todo"]}
+      ])
+
+      update_registry([%{op: :rename_table, from: "task", to: "todo"}])
+
+      assert registry() ==
+               MapSet.new([
+                 {:table, nil, "todo"},
+                 {:column, "todo", "id"},
+                 {:constraint, "todo", "task_$pk"},
+                 {:enum, nil, "task_status_$enum"}
+               ])
     end
 
     test "leaves the registry untouched for identity-preserving ops" do

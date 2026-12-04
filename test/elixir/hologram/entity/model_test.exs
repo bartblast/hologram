@@ -320,12 +320,12 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "digest/1" do
     test "returns a lowercase hex string of the truncated SHA-256" do
-      model_digest =
+      data_model_digest =
         %{attributes: [{:title, :string, []}]}
         |> task_model()
         |> digest()
 
-      assert model_digest == "8cbee4910b4ae457982c9aaf7a5641e6"
+      assert data_model_digest == "8cbee4910b4ae457982c9aaf7a5641e6"
     end
 
     # Erlang stores a map with more than 32 keys in another way, and promises the same bytes for it

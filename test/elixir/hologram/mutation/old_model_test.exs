@@ -124,7 +124,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     # Folding to the running model, as a consistent release's files do.
-    history = %{History.build(recorded, migrations) | model_digest: Model.digest()}
+    history = %{History.build(recorded, migrations) | data_model_digest: Model.digest()}
 
     :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
   end
@@ -166,7 +166,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
-      "model_digest" => Keyword.get(opts, :model_digest, @old_digest),
+      "data_model_digest" => Keyword.get(opts, :data_model_digest, @old_digest),
       "seq" => 1,
       "writes" => writes
     }
@@ -3733,7 +3733,7 @@ defmodule Hologram.Mutation.OldModelTest do
     raw =
       envelope([update_write(task, %{"phase" => "x"})],
         replica_id: replica_id,
-        model_digest: "other"
+        data_model_digest: "other"
       )
 
     assert run(raw, server()) == rejected(nil, :stale_build)
@@ -4003,7 +4003,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     current = %{
       batch
-      | "model_digest" => Model.digest(),
+      | "data_model_digest" => Model.digest(),
         "writes" => [
           %{write | "data" => %{"phase" => "review"}, "based_on" => %{"phase" => seen}}
         ]
@@ -4037,14 +4037,14 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     # Answered by a node running the model the batch was built against: the grant is held already.
-    batch = envelope([write], model_digest: Model.digest())
+    batch = envelope([write], data_model_digest: Model.digest())
 
     assert {:ok, %{"kept" => %{"0" => %{"id" => ^id}}}} = run(batch, server(member.id))
 
     Auth.revoke_role(user, :member, resource)
 
     assert {:ok, %{"kept" => %{"0" => %{"$withheld" => true}}}} =
-             run(%{batch | "model_digest" => @old_digest}, server(member.id))
+             run(%{batch | "data_model_digest" => @old_digest}, server(member.id))
   end
 
   test "answers a grant made again since for a resent old revocation its own model recorded" do
@@ -4072,7 +4072,7 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     # Answered by a node running the model the batch was built against.
-    batch = envelope([write], model_digest: Model.digest())
+    batch = envelope([write], data_model_digest: Model.digest())
 
     assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
     assert kept == %{}
@@ -4083,7 +4083,7 @@ defmodule Hologram.Mutation.OldModelTest do
     # The resend as the old tab spells it: under the labels its model had and the id they derive.
     resend = %{
       batch
-      | "model_digest" => @old_digest,
+      | "data_model_digest" => @old_digest,
         "writes" => [old_grant("delete", user.id, resource, :associate)]
     }
 
@@ -4539,7 +4539,7 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     # Answered by a node running the model the batch was built against.
-    batch = envelope(writes.(revocation, "place_id"), model_digest: Model.digest())
+    batch = envelope(writes.(revocation, "place_id"), data_model_digest: Model.digest())
 
     assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
     assert kept == %{}
@@ -4551,7 +4551,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     resend = %{
       batch
-      | "model_digest" => @old_digest,
+      | "data_model_digest" => @old_digest,
         "writes" => writes.(old_revocation, "spot_id")
     }
 
@@ -4586,7 +4586,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # Answered by a node running the model the batch was built against.
     writes = [update_write(task, %{"phase" => "review"}), revocation]
-    native = envelope(writes, model_digest: Model.digest())
+    native = envelope(writes, data_model_digest: Model.digest())
 
     assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(native, server(member.id))
     assert kept == %{}
@@ -4595,7 +4595,7 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_widen()
 
     update = update_write(task, %{"stage" => "review", "tags_id" => label.id})
-    resend = %{native | "model_digest" => @old_digest, "writes" => [update, revocation]}
+    resend = %{native | "data_model_digest" => @old_digest, "writes" => [update, revocation]}
 
     assert {:ok, %{"kept" => %{"1" => %{"id" => ^id}} = resent}} = run(resend, server(member.id))
     assert map_size(resent) == 1
@@ -6582,7 +6582,7 @@ defmodule Hologram.Mutation.OldModelTest do
       visit_update(visit, %{"stop_id" => id}, stamp: later + 1)
     ]
 
-    assert run(envelope(writes, model_digest: Model.digest()), server()) == confirmed(%{})
+    assert run(envelope(writes, data_model_digest: Model.digest()), server()) == confirmed(%{})
 
     stop = stored_stop(%{id: id})
 
@@ -6633,7 +6633,7 @@ defmodule Hologram.Mutation.OldModelTest do
     statement = """
     UPDATE "hologram_system"."mutation"
     SET "result" = jsonb_set(
-      jsonb_set("result", '{$translation,model_digest}', '"earlier"'),
+      jsonb_set("result", '{$translation,data_model_digest}', '"earlier"'),
       '{kept}',
       coalesce($2::jsonb, "result"->'kept')
     )

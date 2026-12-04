@@ -16,18 +16,65 @@ defmodule Hologram.DB.ModelHistoryTest do
 
   defp rows(digest) do
     statement = """
-    SELECT "hologram_version", "recorded_at" FROM "hologram_system"."model" WHERE "digest" = $1
+    SELECT "id", "digest", "recorded_at", "hologram_version"
+    FROM "hologram_system"."data_model"
+    WHERE "digest" = $1
     """
 
-    {:ok, %{rows: rows}} = Connection.query(statement, [digest])
+    {:ok, %{rows: rows}} = Connection.query(statement, [Base.decode16!(digest, case: :lower)])
 
     rows
+  end
+
+  describe "decode_digest/1" do
+    test "returns the bytes as lowercase hex" do
+      assert decode_digest(<<0, 10, 171, 255>>) == "000aabff"
+    end
+
+    test "gives back an encoded digest" do
+      digest = Model.digest(model())
+
+      assert digest
+             |> encode_digest()
+             |> decode_digest() == digest
+    end
+  end
+
+  describe "decode_version/1" do
+    test "returns the digits of the number" do
+      assert decode_version(20_260_813_091_522) == "20260813091522"
+    end
+
+    test "puts the leading zeros back" do
+      assert decode_version(1) == "00000000000001"
+    end
+  end
+
+  describe "encode_digest/1" do
+    test "returns the bytes the hex text stands for" do
+      assert encode_digest("000aabff") == <<0, 10, 171, 255>>
+    end
+
+    test "raises for text that isn't lowercase hex" do
+      assert_raise ArgumentError, fn -> encode_digest("h1") end
+      assert_raise ArgumentError, fn -> encode_digest("AB") end
+    end
+  end
+
+  describe "encode_version/1" do
+    test "returns the number the digits make" do
+      assert encode_version("20260813091522") == 20_260_813_091_522
+    end
+
+    test "drops the leading zeros" do
+      assert encode_version("00000000000001") == 1
+    end
   end
 
   describe "fetch_migrations/0" do
     test "returns the recorded migrations ordered by version" do
       ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
-      later = %{version: "20260813142237", ops: [], source: "later"}
+      later = %{version: "20260813142237", ops: [], source_code: "later"}
       earlier = %{version: "20260813091522", ops: ops}
 
       Migrator.record_applied(later, ~U[2026-08-13 14:30:00.000000Z], "0.6.0", model())
@@ -36,18 +83,18 @@ defmodule Hologram.DB.ModelHistoryTest do
       assert fetch_migrations() == [
                %{
                  applied_at: ~U[2026-08-13 09:30:00.000000Z],
+                 data_model_digest: Model.digest(Model.empty()),
                  hologram_version: "0.5.0",
-                 model_digest: Model.digest(Model.empty()),
                  ops: ops,
-                 source: nil,
+                 source_code: nil,
                  version: "20260813091522"
                },
                %{
                  applied_at: ~U[2026-08-13 14:30:00.000000Z],
+                 data_model_digest: Model.digest(model()),
                  hologram_version: "0.6.0",
-                 model_digest: Model.digest(model()),
                  ops: [],
-                 source: "later",
+                 source_code: "later",
                  version: "20260813142237"
                }
              ]
@@ -95,6 +142,14 @@ defmodule Hologram.DB.ModelHistoryTest do
                for(%{name: :slug, opts: opts} <- read_ops, do: opts[:backfill])
     end
 
+    test "returns a version with its leading zeros" do
+      migration = %{version: "00000000000001", ops: []}
+
+      Migrator.record_applied(migration, DateTime.utc_now(), "0.5.0", Model.empty())
+
+      assert [%{version: "00000000000001"}] = fetch_migrations()
+    end
+
     test "returns an empty list for a database with no recorded migration" do
       assert fetch_migrations() == []
     end
@@ -104,13 +159,13 @@ defmodule Hologram.DB.ModelHistoryTest do
     test "returns the recorded model with the Hologram version that shaped it" do
       record_model(model(), "0.5.0")
 
-      model_digest = Model.digest(model())
+      data_model_digest = Model.digest(model())
 
       assert {:ok, %{hologram_version: "0.5.0", model: read_model} = fetched} =
-               fetch_model(model_digest)
+               fetch_model(data_model_digest)
 
       assert fetched == %{hologram_version: "0.5.0", model: model()}
-      assert Model.digest(read_model) == model_digest
+      assert Model.digest(read_model) == data_model_digest
     end
 
     test "returns a model naming modules that don't exist" do
@@ -132,7 +187,11 @@ defmodule Hologram.DB.ModelHistoryTest do
     end
 
     test "returns :error for a digest no model is recorded under" do
-      assert fetch_model("unknown") == :error
+      assert fetch_model(Model.digest(model())) == :error
+    end
+
+    test "raises for a digest that isn't hex" do
+      assert_raise ArgumentError, fn -> fetch_model("unknown") end
     end
 
     test "returns the suite's own model, which building its database recorded" do
@@ -155,38 +214,43 @@ defmodule Hologram.DB.ModelHistoryTest do
   end
 
   describe "record_model/3" do
-    test "records the model under the given digest, with the time" do
-      model_digest = Model.digest(model())
+    test "records the model under the bytes of the given digest, with the app server's time" do
+      data_model_digest = Model.digest(model())
+      digest_bytes = Base.decode16!(data_model_digest, case: :lower)
 
-      assert record_model(model_digest, model(), "0.5.0") == :ok
+      before_time = DateTime.utc_now(:microsecond)
+      assert record_model(data_model_digest, model(), "0.5.0") == :ok
+      after_time = DateTime.utc_now(:microsecond)
 
-      assert [["0.5.0", %DateTime{}]] = rows(model_digest)
+      assert [[_id, ^digest_bytes, recorded_at, "0.5.0"]] = rows(data_model_digest)
+      assert DateTime.compare(recorded_at, before_time) in [:eq, :gt]
+      assert DateTime.compare(recorded_at, after_time) in [:eq, :lt]
     end
 
     test "leaves a recorded digest as it is" do
-      model_digest = Model.digest(model())
+      data_model_digest = Model.digest(model())
 
-      record_model(model_digest, model(), "0.5.0")
-      recorded = rows(model_digest)
+      record_model(data_model_digest, model(), "0.5.0")
+      recorded = rows(data_model_digest)
 
-      assert record_model(model_digest, model(), "0.6.0") == :ok
+      assert record_model(data_model_digest, model(), "0.6.0") == :ok
 
-      assert rows(model_digest) == recorded
-      assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(model_digest)
+      assert rows(data_model_digest) == recorded
+      assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(data_model_digest)
     end
 
     test "rolls back with the caller's transaction" do
-      model_digest = Model.digest(model())
+      data_model_digest = Model.digest(model())
 
       assert {:error, :undo} =
                Connection.transaction(fn ->
-                 record_model(model_digest, model(), "0.5.0")
-                 assert {:ok, _fetched} = fetch_model(model_digest)
+                 record_model(data_model_digest, model(), "0.5.0")
+                 assert {:ok, _fetched} = fetch_model(data_model_digest)
 
                  Connection.rollback(:undo)
                end)
 
-      assert fetch_model(model_digest) == :error
+      assert fetch_model(data_model_digest) == :error
     end
   end
 end

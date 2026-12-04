@@ -10,6 +10,7 @@ defmodule HologramClusterTests.MigrationHelpers do
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Migration.Loader
   alias Hologram.Migrator
@@ -36,7 +37,9 @@ defmodule HologramClusterTests.MigrationHelpers do
       {:ok, %{rows: rows}} = Connection.query(statement)
 
       rows
-      |> Enum.map(fn [version, applied_at] -> {version, applied_at} end)
+      |> Enum.map(fn [version, applied_at] ->
+        {ModelHistory.decode_version(version), applied_at}
+      end)
       |> Enum.sort()
     end)
   end
@@ -103,7 +106,7 @@ defmodule HologramClusterTests.MigrationHelpers do
 
   @doc """
   Returns the context of a migrator run by a production instance of this app: the guard
-  facts, plus the Hologram version and the timestamp the migration rows record.
+  facts, plus the Hologram version the migration rows record.
 
   The otp_app and env must be what a peer running as `:prod` derives for itself, or
   the marker this writes would refuse the peer that finds it.
@@ -113,8 +116,7 @@ defmodule HologramClusterTests.MigrationHelpers do
     %{
       otp_app: "hologram_cluster_tests",
       env: "prod",
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      timestamp: DateTime.utc_now(:microsecond)
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
     }
   end
 
@@ -139,16 +141,18 @@ defmodule HologramClusterTests.MigrationHelpers do
   end
 
   @doc """
-  Returns the model digest the migration table records for the given version.
+  Returns the data model digest the migration table records for the given version.
   """
   @spec recorded_digest(String.t()) :: String.t()
   def recorded_digest(version) do
-    statement = ~s(SELECT "model_digest" FROM "hologram_system"."migration" WHERE "version" = $1)
+    statement =
+      ~s(SELECT "data_model_digest" FROM "hologram_system"."migration" WHERE "version" = $1)
 
     with_migrations_db(fn ->
-      {:ok, %{rows: [[model_digest]]}} = Connection.query(statement, [version])
+      {:ok, %{rows: [[data_model_digest]]}} =
+        Connection.query(statement, [ModelHistory.encode_version(version)])
 
-      model_digest
+      ModelHistory.decode_digest(data_model_digest)
     end)
   end
 
