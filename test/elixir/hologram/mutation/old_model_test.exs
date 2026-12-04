@@ -694,7 +694,7 @@ defmodule Hologram.Mutation.OldModelTest do
     raw = envelope([update_write(task, %{"stage" => "review"}), create])
 
     assert run(raw, server(user.id)) == rejected(1, :deleted_type)
-    assert record_envelope(raw["replica_id"]) == raw
+    assert recorded_writes(raw["replica_id"]) == raw["writes"]
     assert EntityOperations.get(Task, task.id).phase == "draft"
 
     # Answered the same from the record.
@@ -4162,7 +4162,7 @@ defmodule Hologram.Mutation.OldModelTest do
              rejected(1, {:untranslatable, ~s(write 1: "phase" is not a valid string)})
 
     # Kept as it arrived, in the names it spelled.
-    assert record_envelope(raw["replica_id"]) == raw
+    assert recorded_writes(raw["replica_id"]) == raw["writes"]
 
     # A history that no longer places the batch's model, so only the record can answer the same.
     Lens.reset_cache()
@@ -6659,23 +6659,24 @@ defmodule Hologram.Mutation.OldModelTest do
 
   defp record_under_earlier_model(replica_id, kept \\ nil) do
     statement = """
-    UPDATE "hologram_system"."mutation"
-    SET "result" = jsonb_set(
-      jsonb_set("result", '{$translation,data_model_digest}', '"earlier"'),
-      '{kept}',
-      coalesce($2::jsonb, "result"->'kept')
-    )
+    UPDATE "hologram_system"."write_batch"
+    SET
+      "translation" = jsonb_set("translation", '{data_model_digest}', '"earlier"'),
+      "replacement_values" = coalesce($2::jsonb, "replacement_values")
     WHERE "replica_id" = $1
     """
 
-    {:ok, %Postgrex.Result{num_rows: 1}} = Connection.query(statement, [replica_id, kept])
+    {:ok, %Postgrex.Result{num_rows: 1}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid), kept])
   end
 
-  defp record_envelope(replica_id) do
-    statement = ~s(SELECT "envelope" FROM "hologram_system"."mutation" WHERE "replica_id" = $1)
+  defp recorded_writes(replica_id) do
+    statement =
+      ~s(SELECT "rejected_writes" FROM "hologram_system"."write_batch" WHERE "replica_id" = $1)
 
-    {:ok, %Postgrex.Result{rows: [[envelope]]}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: [[writes]]}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-    envelope
+    writes
   end
 end

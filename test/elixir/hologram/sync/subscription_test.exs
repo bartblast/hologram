@@ -149,7 +149,14 @@ defmodule Hologram.Sync.SubscriptionTest do
 
   defp confirmed(replica_id, seq) do
     Connection.transaction(fn ->
-      Record.claim!(replica_id, seq, Entity.generate_id(), nil, "h")
+      Record.claim!(
+        replica_id,
+        seq,
+        Entity.generate_id(),
+        nil,
+        "0123456789abcdef0123456789abcdef"
+      )
+
       Record.complete!(replica_id, seq, %{"dropped" => %{}, "status" => "confirmed"})
     end)
   end

@@ -8,6 +8,7 @@ defmodule Hologram.Mutation.UnstorableTest do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
+  alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Mapper
@@ -173,11 +174,11 @@ defmodule Hologram.Mutation.UnstorableTest do
 
     {:ok, %Postgrex.Result{rows: [[kept]]}} =
       Connection.query(
-        ~s|SELECT "envelope" FROM "hologram_system"."mutation" WHERE "replica_id" = $1|,
-        [replica_id]
+        ~s|SELECT "rejected_writes" FROM "hologram_system"."write_batch" WHERE "replica_id" = $1|,
+        [Codec.encode(replica_id, :uuid)]
       )
 
-    assert kept == raw
+    assert kept == raw["writes"]
   end
 
   test "logs the entity type and the code, and nothing of the value" do

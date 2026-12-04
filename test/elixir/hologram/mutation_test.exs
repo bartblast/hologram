@@ -302,17 +302,18 @@ defmodule Hologram.MutationTest do
   # What is recorded under the pair, whichever batch it is - the id is one no batch has.
   defp record(replica_id, seq), do: Record.find(replica_id, seq, Entity.generate_id())
 
-  # The batch the record kept for a refusal, or nil when it kept none.
-  defp record_envelope(replica_id, seq) do
+  # The writes the record kept for a refusal, or nil when it kept none.
+  defp recorded_writes(replica_id, seq) do
     statement = """
-    SELECT "envelope" FROM "hologram_system"."mutation"
+    SELECT "rejected_writes" FROM "hologram_system"."write_batch"
     WHERE "replica_id" = $1 AND "seq" = $2
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id, seq])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid), seq])
 
     case rows do
-      [[envelope]] -> envelope
+      [[writes]] -> writes
       [] -> nil
     end
   end
@@ -2264,10 +2265,10 @@ defmodule Hologram.MutationTest do
 
       {:ok, %Postgrex.Result{num_rows: 1}} =
         Connection.query(
-          ~s|UPDATE "#{Mapper.system_schema()}"."mutation" | <>
-            ~s|SET "result" = jsonb_set("result", '{kept,0}', $3) | <>
+          ~s|UPDATE "#{Mapper.system_schema()}"."write_batch" | <>
+            ~s|SET "replacement_values" = jsonb_set("replacement_values", '{0}', $3) | <>
             ~s|WHERE "replica_id" = $1 AND "seq" = $2|,
-          [batch["replica_id"], batch["seq"], entry]
+          [Codec.encode(batch["replica_id"], :uuid), batch["seq"], entry]
         )
 
       assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(holder.id))
@@ -3245,7 +3246,31 @@ defmodule Hologram.MutationTest do
       user_id = user.id
 
       assert %{actor_id: ^user_id, result: ^answer} = record(replica_id, 1)
-      assert record_envelope(replica_id, 1) == raw
+      assert recorded_writes(replica_id, 1) == raw["writes"]
+    end
+
+    test "keeps a refused batch without its replica token" do
+      user = create_user("refused-token@example.com")
+      replica_id = UUID.uuid4()
+      write = create_write(MutationModule1, Entity.generate_id(), %{"public" => false})
+
+      raw =
+        [write]
+        |> envelope(replica_id: replica_id)
+        |> Map.put("replica_token", "secret-token")
+
+      assert {:ok, %{"status" => "rejected"}} = run(raw, server(user.id))
+
+      statement = """
+      SELECT to_jsonb("write_batch")::text FROM "hologram_system"."write_batch"
+      WHERE "replica_id" = $1
+      """
+
+      {:ok, %Postgrex.Result{rows: [[row]]}} =
+        Connection.query(statement, [Codec.encode(replica_id, :uuid)])
+
+      assert row =~ write["id"]
+      refute row =~ "secret-token"
     end
 
     test "refuses a create holding a NUL, for a signed-in user and a visitor" do
@@ -3373,7 +3398,7 @@ defmodule Hologram.MutationTest do
       user_id = user.id
 
       assert %{actor_id: ^user_id, result: ^answer} = record(replica_id, 1)
-      assert record_envelope(replica_id, 1) == raw
+      assert recorded_writes(replica_id, 1) == raw["writes"]
     end
 
     test "keeps nothing of a visitor's batch holding a date it can't read" do
@@ -3523,7 +3548,7 @@ defmodule Hologram.MutationTest do
 
       assert run(raw, server(user.id)) == rejected(0, :not_found)
 
-      assert [%{"data" => %{"title" => "a�b"}}] = record_envelope(replica_id, 1)["writes"]
+      assert [%{"data" => %{"title" => "a�b"}}] = recorded_writes(replica_id, 1)
     end
 
     test "answers a refused batch sent again from its record without evaluating it again" do
@@ -3736,13 +3761,13 @@ defmodule Hologram.MutationTest do
                %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
     end
 
-    test "keeps no envelope of a batch that landed" do
+    test "keeps no writes of a batch that landed" do
       replica_id = UUID.uuid4()
       raw = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
       assert {:ok, %{"status" => "confirmed"}} = run(raw, server())
 
-      assert record_envelope(replica_id, 1) == nil
+      assert recorded_writes(replica_id, 1) == nil
 
       assert record(replica_id, 1).result ==
                %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}

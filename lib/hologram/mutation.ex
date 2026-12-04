@@ -15,8 +15,8 @@ defmodule Hologram.Mutation do
   # marked as the same call, and they are applied through ONE executor call, as the server verb
   # applies them: every field the call changes is judged against the row the call started from. A
   # refusal at any step rolls the whole batch back and names the write it refused, a call's by the
-  # write it starts at - and a refusal the EVALUATOR made is then kept, the batch as it arrived
-  # beside its answer, for the user who sent it. So is a batch holding a date or datetime this
+  # write it starts at - and a refusal the EVALUATOR made is then kept, the batch's writes as they
+  # arrived beside its answer, for the user who sent it. So is a batch holding a date or datetime this
   # server can't read, which is refused before any transaction. A batch refused because its number is
   # another batch's isn't kept: the record under that number is the other batch's.
   #
@@ -252,7 +252,12 @@ defmodule Hologram.Mutation do
         |> put_unmoved(references, last_serial)
         |> put_left_out(translation)
 
-      Record.complete!(envelope.replica_id, envelope.seq, recorded_result(result, translation))
+      Record.complete!(
+        envelope.replica_id,
+        envelope.seq,
+        result,
+        recorded_translation(translation)
+      )
 
       result
     end)
@@ -710,7 +715,7 @@ defmodule Hologram.Mutation do
   end
 
   # A refusal took the batch back - its writes, its effects and its claim on the record - so what
-  # is kept of it is written after the rollback, on its own statement: the batch as it arrived and
+  # is kept of it is written after the rollback, on its own statement: its writes as they arrived and
   # the answer it got, so that a change a browser made and then lost is somewhere, with the reason.
   #
   # A refusal the EVALUATOR made reaches here, and so does a value this server couldn't read, and a
@@ -731,7 +736,7 @@ defmodule Hologram.Mutation do
   # on and sees only an arrival that has already finished.
   #
   # The batch is named by its identity - an envelope, or what an unparsed batch says of itself - and
-  # the batch kept is the one that arrived, before any rewriting into the current model's names.
+  # the writes kept are the ones that arrived, before any rewriting into the current model's names.
   defp keep_refused(batch, raw, actor_id, answer) do
     if actor_id do
       Record.refuse!(
@@ -740,7 +745,7 @@ defmodule Hologram.Mutation do
         batch.batch_id,
         actor_id,
         batch.data_model_digest,
-        raw,
+        raw["writes"],
         answer
       )
     end
@@ -757,7 +762,7 @@ defmodule Hologram.Mutation do
 
   # What the write tried to set and did not, spelled as the client sent it. This is the only place
   # a losing value survives: it never reached the row, so it is in no log, and a batch that was
-  # CONFIRMED keeps no envelope. A dropped delete carries no values, so its columns answer nothing.
+  # CONFIRMED keeps no writes. A dropped delete carries no values, so its columns answer nothing.
   defp lost_values(_write, []), do: %{}
 
   defp lost_values(write, names) do
@@ -1003,7 +1008,8 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # A batch rewritten from an older model is parsed as rewritten, and kept as it arrived.
+  # A batch rewritten from an older model is parsed as rewritten, and its writes are kept as they
+  # arrived.
   defp parse_and_apply(raw, server_struct, translation, clock_allowance_ms) do
     arrived = if translation, do: translation.raw, else: raw
 
@@ -1022,7 +1028,7 @@ defmodule Hologram.Mutation do
   end
 
   # What a rewritten batch carried that no current write can goes with its answer, so nothing it
-  # carried is lost. A refusal needs none: the batch it refused is kept as it arrived.
+  # carried is lost. A refusal needs none: the writes it refused are kept as they arrived.
   defp put_left_out(result, %{info: %{left_out: left_out}}) when left_out != %{} do
     Map.put(result, "left_out", left_out)
   end
@@ -1228,7 +1234,7 @@ defmodule Hologram.Mutation do
 
       %{actor_id: ^actor_id} = record ->
         answer =
-          record.result
+          record
           |> replayed_answer(batch, raw, actor_id)
           |> put_other_replica(record, batch)
 
@@ -1239,11 +1245,11 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp replayed_answer(result, batch, raw, actor_id) do
-    if Map.has_key?(result, "$translation") or raw["data_model_digest"] != Model.digest() do
-      replay(result, raw, actor_id)
+  defp replayed_answer(record, batch, raw, actor_id) do
+    if record.translation || raw["data_model_digest"] != Model.digest() do
+      replay(record, raw, actor_id)
     else
-      current_answer(result, Map.get(batch, :writes, []), actor_id)
+      current_answer(record.result, Map.get(batch, :writes, []), actor_id)
     end
   end
 
@@ -1251,21 +1257,19 @@ defmodule Hologram.Mutation do
   # rewritten under, since it is recorded as the rewritten writes answered: a replay rereads a
   # grant by the writes the resend rewrites to before the answer goes back in the batch's own
   # terms.
-  defp recorded_result(result, nil), do: result
+  defp recorded_translation(nil), do: nil
 
-  defp recorded_result(%{"status" => "confirmed"} = result, translation) do
-    stored = %{
+  defp recorded_translation(%{info: info}) do
+    %{
       "data_model_digest" => Model.digest(),
-      "filled" => translation.info.filled,
-      "holds" => translation.info.holds,
-      "moved" => translation.info.moved,
-      "names" => translation.info.names,
-      "positions" => translation.info.positions,
-      "unchanged" => translation.info.unchanged,
-      "unwritten" => translation.info.unwritten
+      "filled" => info.filled,
+      "holds" => info.holds,
+      "moved" => info.moved,
+      "names" => info.names,
+      "positions" => info.positions,
+      "unchanged" => info.unchanged,
+      "unwritten" => info.unwritten
     }
-
-    Map.put(result, "$translation", stored)
   end
 
   # What a refusal of a rewritten write answers: the write's place in the batch as sent - for a call
@@ -1350,37 +1354,33 @@ defmodule Hologram.Mutation do
   # to. That holds only while the model is the one the answer was recorded under: after a deploy
   # since, the recorded rows are spelled in names the lens no longer starts from, and the resend
   # may rewrite to other writes, so the answer is given as recorded, its rows left out.
-  defp replay(result, raw, actor_id) do
-    case Map.pop(result, "$translation") do
-      {nil, answer} ->
-        native_answer(answer, raw, actor_id)
+  defp replay(%{result: answer, translation: nil}, raw, actor_id) do
+    native_answer(answer, raw, actor_id)
+  end
 
-      {%{"positions" => positions} = recorded, answer} ->
-        info = %{
-          filled: recorded["filled"],
-          holds: recorded["holds"],
-          leads: %{},
-          left_out: %{},
-          made: %{},
-          made_for: %{},
-          # An answer recorded before this one and the last two were kept has none.
-          moved: Map.get(recorded, "moved", %{}),
-          names: recorded["names"],
-          positions: positions,
-          unchanged: Map.get(recorded, "unchanged", %{}),
-          unwritten: Map.get(recorded, "unwritten", %{})
-        }
+  defp replay(%{result: answer, translation: recorded}, raw, actor_id) do
+    info = %{
+      filled: recorded["filled"],
+      holds: recorded["holds"],
+      leads: %{},
+      left_out: %{},
+      made: %{},
+      made_for: %{},
+      moved: recorded["moved"],
+      names: recorded["names"],
+      positions: recorded["positions"],
+      unchanged: recorded["unchanged"],
+      unwritten: recorded["unwritten"]
+    }
 
-        case recorded["data_model_digest"] == Model.digest() &&
-               retranslate(raw, info, actor_id) do
-          {translated, writes} ->
-            answer
-            |> current_answer(writes, actor_id)
-            |> old_answer(new_translation(raw, info, translated))
+    case recorded["data_model_digest"] == Model.digest() && retranslate(raw, info, actor_id) do
+      {translated, writes} ->
+        answer
+        |> current_answer(writes, actor_id)
+        |> old_answer(new_translation(raw, info, translated))
 
-          _not_rewritten ->
-            old_answer(answer, new_translation(raw, info, nil))
-        end
+      _not_rewritten ->
+        old_answer(answer, new_translation(raw, info, nil))
     end
   end
 
@@ -1425,7 +1425,7 @@ defmodule Hologram.Mutation do
   # writes the resend rewrites to, which say what the revocation is called now, and goes back through
   # the batch's lens, under the place the revocation came from, like any rewritten batch's row.
   # Nothing unchanged was taken from a batch its own model answered.
-  defp native_answer(%{"status" => "confirmed", "kept" => _kept} = answer, raw, actor_id) do
+  defp native_answer(%{"status" => "confirmed"} = answer, raw, actor_id) do
     rejudged = current_answer(answer, [], actor_id)
 
     case retranslate_taking(raw, %{}, actor_id) do
@@ -1630,8 +1630,8 @@ defmodule Hologram.Mutation do
   defp earlier_steps(%{"data_model_digest" => data_model_digest}),
     do: fn -> History.steps_before(data_model_digest) end
 
-  # A write of something deleted since is refused before its writes are parsed, and kept as it
-  # arrived like any refusal. A batch whose own fields are wrong was wrong as it arrived, and is
+  # A write of something deleted since is refused before its writes are parsed, and they're kept as
+  # they arrived like any refusal's. A batch whose own fields are wrong was wrong as it arrived, and is
   # answered as the parse answers it.
   defp refuse_untranslated(raw, server_struct, answer) do
     header =

@@ -998,13 +998,13 @@ defmodule Hologram.DB.SchemaReconciler do
   # definition of each data model under its digest (see `Hologram.DB.ModelHistory`) -
   # the oplog table records the effect each write had, written in the writing transaction and read
   # by the dispatcher -
-  # the mutation table records each batch of client writes the server ANSWERED, by the
-  # client that sent it and that client's sequence number, and by the batch's own id. Either key
+  # the write_batch table records each batch of client writes the server ANSWERED, by the
+  # replica that sent it and that replica's sequence number, and by the batch's own id. Either key
   # stops a second record, and the id is what answers a batch arriving twice, under whichever
-  # client identity. The table also keeps a refused batch as it arrived, since its rows reached no
-  # log.
+  # replica. The table also keeps a refused batch's writes as they arrived, since its rows reached
+  # no log.
   #
-  # The envelope column is filled for a refused batch only. A batch that LANDED has its rows
+  # The rejected_writes column is filled for a refused batch only. A batch that LANDED has its rows
   # in the oplog under mutation_ref, keyed by the same pair, so keeping them here would keep
   # every write twice - a refused batch's rows are nowhere else, which is what this column is
   # for. A refused batch's claim rolls back with its transaction, and its row is written
@@ -1209,17 +1209,92 @@ defmodule Hologram.DB.SchemaReconciler do
       AS SELECT gen_random_uuid() AS "value"
       """,
       """
-      CREATE TABLE "#{system_schema}"."mutation" (
-        "replica_id" text NOT NULL,
-        "seq" bigint NOT NULL,
-        "batch_id" uuid NOT NULL UNIQUE,
+      CREATE TYPE "#{system_schema}"."write_batch_status_$enum" AS ENUM ('confirmed', 'rejected')
+      """,
+      # A batch that isn't rejected has no rejection columns. A rejected one has a reason and none of
+      # a confirmed one's columns, and its write index and its writes can be empty.
+      """
+      CREATE TABLE "#{system_schema}"."write_batch" (
+        "id" uuid NOT NULL,
+        "processed_at" timestamptz NOT NULL,
         "actor_id" uuid,
-        "data_model_digest" text NOT NULL,
-        "result" jsonb,
-        "envelope" jsonb,
-        "answered_at" timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY ("replica_id", "seq")
+        "replica_id" uuid NOT NULL,
+        "seq" bigint NOT NULL,
+        "data_model_digest" bytea NOT NULL,
+        "status" "#{system_schema}"."write_batch_status_$enum",
+        "translation" jsonb,
+        "untranslated_values" jsonb,
+        "overridden_values" jsonb,
+        "replacement_values" jsonb,
+        "rejection_write_index" integer,
+        "rejection_reason" text,
+        "rejected_writes" jsonb,
+        CONSTRAINT "write_batch_$pk" PRIMARY KEY ("id"),
+        CONSTRAINT "write_batch_replica_id_seq_$uidx" UNIQUE ("replica_id", "seq"),
+        CONSTRAINT "write_batch_status_$check" CHECK (
+          CASE WHEN "status" = 'rejected'
+            THEN "rejection_reason" IS NOT NULL
+              AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values") = 0
+            ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
+          END
+        )
       )
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."id" IS
+      'The batch''s ID, the same when another replica sends the batch again.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."processed_at" IS
+      'When the server processed the batch, by the app server''s clock.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."actor_id" IS
+      'The user who sent the batch. Empty for a visitor, and for a user whose ID isn''t an entity ID.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."replica_id" IS
+      'The replica that sent the batch, which is one browser''s copy of the data.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."seq" IS
+      'The batch''s number among its replica''s batches, which is the order the replica sends them in.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."data_model_digest" IS
+      'The data model the batch was made under, which can be older than the server''s.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."status" IS
+      'confirmed or rejected. Empty only inside the transaction that applies the batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."translation" IS
+      'How a batch from an older data model was rewritten for the current one.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."untranslated_values" IS
+      'Values of a batch from an older data model that weren''t saved, because the current data model has no place for them.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."overridden_values" IS
+      'Values that weren''t saved because the database kept what it had. For a delete that lost to a newer edit, the entity''s fields, with empty values unless it''s a role grant.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."replacement_values" IS
+      'What the browser puts in place of its own values.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejection_write_index" IS
+      'The position of the write the batch was rejected for. Empty when the reason is about the whole batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejection_reason" IS
+      'Why the batch was rejected.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejected_writes" IS
+      'The writes of a rejected batch as they arrived, without the rest of the message.'
       """,
       """
       CREATE TYPE "#{system_schema}"."reconciled_schema_object_kind_$enum"

@@ -715,7 +715,14 @@ defmodule Hologram.Sync.SessionTest do
       moved = create("moved while away")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -2928,7 +2935,14 @@ defmodule Hologram.Sync.SessionTest do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -2944,7 +2958,14 @@ defmodule Hologram.Sync.SessionTest do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -2962,7 +2983,14 @@ defmodule Hologram.Sync.SessionTest do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
