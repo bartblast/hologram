@@ -824,9 +824,16 @@ defmodule Hologram.Sync.RecheckTest do
 
     test "answers no verdicts when asked for none", context do
       {board, _empty} = boards(context)
+      board_id = board.id
 
-      rechecked = run(%{Module15 => [board.id]}, context.users, verdicts: false)
+      rows_to_check = %{Module15 => [board.id]}
+      rechecked = run(rows_to_check, context.users, verdicts: false)
       row_verdicts = verdicts_of(rechecked[Module15], board)
+
+      assert %{^board_id => {row, readers, _verdicts}} = rechecked[Module15]
+
+      assert %{^board_id => {^row, ^readers, _verdicts}} =
+               run(rows_to_check, context.users)[Module15]
 
       for user_id <- context.users do
         assert verdicts(row_verdicts, user_id) == %{}
