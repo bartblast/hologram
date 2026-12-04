@@ -1061,6 +1061,10 @@ defmodule Hologram.Mutation.Translation do
 
   defp lead_call(entry), do: entry
 
+  # An update with a marker, true or malformed, is no write a client sends, so it's left for the parse to
+  # refuse.
+  defp call_marker?(entry), do: entry["same_call"] != nil
+
   defp same_call?(%{"same_call" => true}), do: true
 
   defp same_call?(_entry), do: false
@@ -1379,7 +1383,7 @@ defmodule Hologram.Mutation.Translation do
          sources,
          context
        ) do
-    not same_call?(entry) and Enum.any?(sources, &(data[&1] != nil)) and
+    not call_marker?(entry) and Enum.any?(sources, &(data[&1] != nil)) and
       Moved.unset?(write, created.reference, context)
   end
 
@@ -2658,10 +2662,10 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # A value a fill gave is one to move when it holds something the write sent, and no other row may tell of
-  # a hidden one. An update marked same_call is no write a client sends.
+  # a hidden one.
   defp movable?({%{"op" => "update", "data" => %{} = data} = entry, key}, walked, field)
        when is_map_key(data, field) do
-    not same_call?(entry) and field not in Map.get(walked.hidden, key, MapSet.new()) and
+    not call_marker?(entry) and field not in Map.get(walked.hidden, key, MapSet.new()) and
       walked
       |> holds_of(key, type_label(entry), field)
       |> Enum.any?()
@@ -3063,9 +3067,9 @@ defmodule Hologram.Mutation.Translation do
     }
   end
 
-  # An update marked same_call is no write a client sends, and isn't dropped for its edges.
+  # An update isn't dropped for its edges when the parse has its marker to refuse.
   defp put_widened(walked, entry, index) do
-    if same_call?(entry),
+    if call_marker?(entry),
       do: walked,
       else: %{walked | widened: MapSet.put(walked.widened, index)}
   end

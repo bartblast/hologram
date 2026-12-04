@@ -3100,6 +3100,16 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([update(%{"stage" => "a"}), marked]), steps([widen(:board)]))
   end
 
+  test "leaves a malformed call marker on an old update, its reference linked, for the parse to refuse" do
+    marked =
+      %{"board_id" => "7"}
+      |> update()
+      |> Map.put("same_call", false)
+
+    assert {:ok, %{"writes" => [%{"op" => "update", "same_call" => false}, _link]}, _info} =
+             translate(batch([marked]), steps([widen(:board)]))
+  end
+
   # The old model with the attributes a place has, whose rows the moves below make from the tasks'.
   defp place_model(ops \\ []) do
     attributes =
@@ -3175,21 +3185,29 @@ defmodule Hologram.Mutation.TranslationTest do
     steps = steps(move_stage(), place_model())
     writes = [create(%{"stage" => "Main"}), create(%{"stage" => "Main"}, id: "2")]
 
-    made_ids = fn batch_id ->
+    # The place each task points at, every one a row made right before it.
+    places = fn batch_id ->
       {:ok, %{"writes" => writes}, _info} =
         writes
         |> batch()
         |> Map.put("batch_id", batch_id)
         |> translate(steps)
 
-      for %{"type" => @label_type, "id" => id} <- writes, do: id
+      assert [
+               %{"type" => @label_type, "id" => first},
+               %{"id" => "1", "data" => %{"place_id" => first}},
+               %{"type" => @label_type, "id" => second},
+               %{"id" => "2", "data" => %{"place_id" => second}}
+             ] = writes
+
+      [first, second]
     end
 
     [batch_id, other_id] = [Entity.generate_id(), Entity.generate_id()]
-    ids = made_ids.(batch_id)
+    made = places.(batch_id)
 
-    assert made_ids.(batch_id) == ids
-    assert length(Enum.uniq(ids ++ made_ids.(other_id))) == 4
+    assert places.(batch_id) == made
+    assert length(Enum.uniq(made ++ places.(other_id))) == 4
   end
 
   test "makes no row of an old create for an optional to-one when every value it's given is nil" do
@@ -4318,6 +4336,23 @@ defmodule Hologram.Mutation.TranslationTest do
              translate_moved([place, task, update(%{"stage" => "Side"})], ops)
 
     assert info.positions == [0, 1, 2]
+  end
+
+  test "moves no value of an old update with a call marker, for the parse to refuse" do
+    [place, task] = placed_task(Entity.generate_id())
+
+    for marker <- [true, false] do
+      write =
+        %{"signed_by" => "Ada", "stage" => "Side"}
+        |> update()
+        |> Map.put("same_call", marker)
+
+      assert {:ok, %{"writes" => [^place, ^task, marked]}, %{moved: moved}} =
+               translate_moved([place, task, write], [delete_moved_stage()])
+
+      assert %{"op" => "update", "same_call" => ^marker} = marked
+      assert moved == %{}
+    end
   end
 
   test "tells of no reference at rest for the row made for a task the batch makes itself" do
