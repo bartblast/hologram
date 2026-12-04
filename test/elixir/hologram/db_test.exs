@@ -10,6 +10,7 @@ defmodule Hologram.DBTest do
   alias Hologram.AccessDeniedError
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
+  alias Hologram.DatabaseError
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.IndexPlan
@@ -23,7 +24,6 @@ defmodule Hologram.DBTest do
   alias Hologram.MisuseError
   alias Hologram.Query
   alias Hologram.Reflection
-  alias Hologram.SQLError
   alias Hologram.Test.ClosingTCP
   alias Hologram.Test.CountingListener
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -1387,7 +1387,7 @@ defmodule Hologram.DBTest do
     end
 
     test "refuses a delete" do
-      assert {:error, %SQLError{code: :read_only_sql_transaction}} =
+      assert {:error, %DatabaseError{code: :read_only_sql_transaction}} =
                sql(~s|DELETE FROM "hologram_data"."test_fixtures_entity_module1"|)
     end
 
@@ -1413,7 +1413,7 @@ defmodule Hologram.DBTest do
           "DELETE in a read-only transaction). Use DB.create/1, DB.update/3 or DB.delete/2 to " <>
           "write, so that the change reaches the sync and the clients."
 
-      assert_error SQLError, expected_msg, fn ->
+      assert_error DatabaseError, expected_msg, fn ->
         sql!(~s|DELETE FROM "hologram_data"."test_fixtures_entity_module1"|)
       end
     end

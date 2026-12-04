@@ -8,6 +8,7 @@ defmodule Hologram.DB do
 
   alias Hologram.Auth.Context
   alias Hologram.Component.Derived.QueryCheck
+  alias Hologram.DatabaseError
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -27,7 +28,6 @@ defmodule Hologram.DB do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Reflection
-  alias Hologram.SQLError
   alias Hologram.Sync.Rebuild
   alias Hologram.Test.DatabaseBootstrap.Connection, as: ProbeConnection
   alias Hologram.WriteError
@@ -443,12 +443,13 @@ defmodule Hologram.DB do
 
   The statement runs in a read-only transaction, so a write of any kind - an insert, update,
   delete or truncate, DDL, a row lock, `nextval()`, a writing CTE, a function that writes - is
-  refused by PostgreSQL and answered as {:error, %Hologram.SQLError{code:
+  refused by PostgreSQL and answered as {:error, %Hologram.DatabaseError{code:
   :read_only_sql_transaction}} with a message saying so. A write that skipped the data layer would
   never reach the sync, and clients would drift from the server with nothing failing. Any other
   failure - a syntax error, a missing table, a type mismatch in the SQL, a timeout - is
-  {:error, %Hologram.SQLError{}} carrying the server's condition name as its code and the server's
-  message.
+  {:error, %Hologram.DatabaseError{}} carrying the server's condition name as its code and
+  PostgreSQL's whole text as its message, with the detail and the statement when they're known. A
+  lost connection, or none free in time, is answered the same way with the code nil.
 
   A uuid column or uuid array comes back in the 36-character lowercase 8-4-4-4-12 form, since
   PostgreSQL can't tell an entity id from another system's UUID - Hologram.Entity.uuid_to_id/1
@@ -477,11 +478,11 @@ defmodule Hologram.DB do
   else a read-only transaction allows it to do, such as changing a setting with `set_config` or
   calling `pg_notify`, so keep it to the lock. The wait for the lock counts against `timeout:` and
   against the time the enclosing transaction has left. Past `timeout:` the read is answered as
-  {:error, %Hologram.SQLError{code: :query_canceled}}. Past the transaction's bound the driver
-  closes the connection, the call raises DBConnection.ConnectionError and the transaction is lost.
-  So take the lock first in the transaction, with a `timeout:` shorter than the time the transaction
-  has left, or use `pg_try_advisory_xact_lock`, which never waits. Use a single-number key: the data
-  layer locks rows with two-number keys.
+  {:error, %Hologram.DatabaseError{code: :query_canceled}}. Past the transaction's bound the driver
+  closes the connection, the read is answered as {:error, %Hologram.DatabaseError{code: nil}} and
+  the transaction is lost. So take the lock first in the transaction, with a `timeout:` shorter than
+  the time the transaction has left, or use `pg_try_advisory_xact_lock`, which never waits. Use a
+  single-number key: the data layer locks rows with two-number keys.
 
   Runs only on the server: a page whose client code reaches it fails the build. Call it from a
   command, a job, a seed or a script, and hand an action what the client needs. A row is not an
@@ -493,12 +494,13 @@ defmodule Hologram.DB do
   The one option is `timeout:`, the milliseconds the statement may run as a positive integer up
   to 2_147_483_647, the largest PostgreSQL accepts, or `:infinity` - fifteen seconds by default.
   PostgreSQL enforces it: past it the statement is cancelled and answered as
-  {:error, %Hologram.SQLError{code: :query_canceled}}, and the connection and any enclosing
-  transaction carry on. Inside an enclosing transaction its own bound applies as well, and passing
-  it closes the connection (see transaction/2). The read is not run again when PostgreSQL resolves
-  a deadlock: it takes no row locks, and a deadlock over an advisory lock it waits for is answered
-  as {:error, %Hologram.SQLError{code: :deadlock_detected}}, for whoever opened the enclosing
-  transaction to retry.
+  {:error, %Hologram.DatabaseError{code: :query_canceled}}, and the connection and any enclosing
+  transaction carry on. Inside an enclosing transaction its own bound applies as well. Passing it
+  closes the connection, so the read is answered as {:error, %Hologram.DatabaseError{code: nil}} and
+  the enclosing transaction is lost (see transaction/2). The read is not run again when PostgreSQL
+  resolves a deadlock: it takes no row locks, and a deadlock over an advisory lock it waits for is
+  answered as {:error, %Hologram.DatabaseError{code: :deadlock_detected}}, for whoever opened the
+  enclosing transaction to retry.
 
   Raises Hologram.MisuseError for a statement that takes a session-level advisory lock or prepares a
   named statement, either of which would outlive the read on a pooled connection, for one that
@@ -509,7 +511,7 @@ defmodule Hologram.DB do
   placeholder's type, and for any statement while a template or a derived function is being
   evaluated. None of these runs the statement.
   """
-  @spec sql(String.t(), list, keyword) :: {:ok, sql_result} | {:error, SQLError.t()}
+  @spec sql(String.t(), list, keyword) :: {:ok, sql_result} | {:error, DatabaseError.t()}
   def sql(statement, params \\ [], opts \\ []) do
     assert_not_rendering!()
 
@@ -518,8 +520,8 @@ defmodule Hologram.DB do
 
   @doc """
   Runs one SQL statement on the server, read-only, the same way the non-raising variant does,
-  returning the result map directly and raising the Hologram.SQLError where that variant returns
-  {:error, error}.
+  returning the result map directly and raising the Hologram.DatabaseError where that variant
+  returns {:error, error}.
   """
   @spec sql!(String.t(), list, keyword) :: sql_result
   def sql!(statement, params \\ [], opts \\ []) do
