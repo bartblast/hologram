@@ -7779,7 +7779,11 @@ defmodule Hologram.Sync.SessionTest do
 
     test "reads a set sorted in the tab's order again after a write" do
       orders = for title <- ["a", "b", "c"], do: create_order(title, :draft)
-      last = List.last(orders)
+
+      # Ids made in one millisecond are in no order, and the row has to be last for the write to move it.
+      last = Enum.max_by(orders, & &1.id)
+      others = List.delete(orders, last)
+
       session = start_reordered_session!()
       key = old_key(entity: LazyOrder, sort: [status: :asc, id: :asc])
 
@@ -7790,7 +7794,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route_status(last, :sent)
       assert {^key, ids, _deltas} = await_ready()
-      assert ids == ids_by_status(List.replace_at(orders, 2, %{last | status: :sent}))
+      assert ids == ids_by_status([%{last | status: :sent} | others])
       assert hd(ids) == last.id
     end
 
