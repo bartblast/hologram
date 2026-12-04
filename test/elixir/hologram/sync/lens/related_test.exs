@@ -150,7 +150,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       set_revisions(Module1, trip.id, %{"place_id" => 1})
       set_revisions(Module2, place.id, %{"city" => 2, "open" => 3})
 
-      assert given_one(lens([{:city, :string, @city}]), trip) ==
+      assert given_one(lens([{:city, :string, @city}]), trip) ===
                {:ok, %{city: "Rome"}, %{city: 2}}
     end
 
@@ -163,7 +163,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       set_revisions(Module2, place.id, %{"region_id" => 3})
       set_revisions(Module4, region.id, %{"name" => 2})
 
-      assert given_one(lens([{:region, :string, @region}]), trip) ==
+      assert given_one(lens([{:region, :string, @region}]), trip) ===
                {:ok, %{region: "Lazio"}, %{region: 3}}
     end
 
@@ -178,8 +178,8 @@ defmodule Hologram.Sync.Lens.RelatedTest do
 
       lens = lens([{:region, :string, @region}])
 
-      assert given_one(lens, trip) == {:ok, %{region: nil}, %{region: 3}}
-      assert given_one(lens, bare_trip) == {:ok, %{region: nil}, %{region: 4}}
+      assert given_one(lens, trip) === {:ok, %{region: nil}, %{region: 3}}
+      assert given_one(lens, bare_trip) === {:ok, %{region: nil}, %{region: 4}}
     end
 
     test "counts a to-many and finds the most common value of the rows pointing at the row" do
@@ -333,8 +333,8 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       for option <- [[], [old_clients_get: nil]] do
         lens = widened_lens([optional: true], option)
 
-        assert given_one(lens, trip) == {:ok, %{tag: tag.id}, %{}}
-        assert given_one(lens, bare_trip) == {:ok, %{tag: nil}, %{}}
+        assert given_one(lens, trip) === {:ok, %{tag: tag.id}, %{}}
+        assert given_one(lens, bare_trip) === {:ok, %{tag: nil}, %{}}
       end
     end
 
@@ -343,7 +343,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       {bare_trip, []} = create_tagged([])
       lens = widened_lens([])
 
-      assert given_one(lens, trip) == {:ok, %{tag: tag.id}, %{}}
+      assert given_one(lens, trip) === {:ok, %{tag: tag.id}, %{}}
       assert given_one(lens, bare_trip) == :none
     end
 
@@ -353,7 +353,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
 
       assert given_one(widened_lens(optional: true), trip) == :none
 
-      assert given_one(widened_lens([], old_clients_get: tag.id), trip) ==
+      assert given_one(widened_lens([], old_clients_get: tag.id), trip) ===
                {:ok, %{tag: tag.id}, %{}}
     end
 
@@ -362,8 +362,8 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       {hidden_trip, _tags} = create_tagged([false])
       lens = widened_lens(optional: true)
 
-      assert given_one(lens, trip) == {:ok, %{tag: tag.id}, %{}}
-      assert given_one(lens, hidden_trip) == {:ok, %{tag: nil}, %{}}
+      assert given_one(lens, trip) === {:ok, %{tag: tag.id}, %{}}
+      assert given_one(lens, hidden_trip) === {:ok, %{tag: nil}, %{}}
     end
 
     test "has none for a row the user may not read and for one that's gone" do
@@ -462,7 +462,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
 
       lens = current(lens([{:city, :string, @city}]))
 
-      assert servable(lens, [bare_trip, place, trip], nil) == [
+      assert servable(lens, [bare_trip, place, trip], nil) === [
                {bare_trip, {%{city: nil}, %{city: 4}}},
                {place, {%{}, %{}}},
                {trip, {%{city: "Rome"}, %{city: 2}}}

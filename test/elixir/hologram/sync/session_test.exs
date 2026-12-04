@@ -6493,8 +6493,8 @@ defmodule Hologram.Sync.SessionTest do
       await_live(session)
 
       assert [
-               {nil, [%{data: %{city: "Bern"}, id: first_id}], nil},
-               {cursor, [%{data: %{city: "Bern"}, id: last_id}], ^seq}
+               {nil, [%{data: %{city: "Bern"}, id: first_id, op: :patch_entity}], nil},
+               {cursor, [%{data: %{city: "Bern"}, id: last_id, op: :patch_entity}], ^seq}
              ] = received_frames()
 
       assert cursor == cursor_at(seq)
@@ -7496,7 +7496,12 @@ defmodule Hologram.Sync.SessionTest do
 
       assert {^key, ids, deltas} = await_ready()
       assert ids == [first.id, third.id]
-      assert Enum.sort(for(%{data: %{amount: amount}} <- deltas, do: amount)) == [1, 2]
+
+      handed_over = Map.new(deltas, &{{&1.op, &1.id}, &1.data[:amount]})
+
+      assert length(deltas) == 2
+      assert handed_over === %{{:put_entity, first.id} => 1, {:put_entity, third.id} => 2}
+
       assert held_orders(session) == Enum.sort(ids)
     end
 
@@ -7569,11 +7574,14 @@ defmodule Hologram.Sync.SessionTest do
       route_status(order, :draft)
       assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
       assert held_orders(session) == []
-      flush_messages()
+      assert [%{id: ^id, op: :unsync_entity}] = flush_deltas()
 
       route_status(order, :paid)
-      assert {^key, [^id], _deltas} = await_ready()
+      assert {^key, [^id], handed_over} = await_ready()
       assert held_orders(session) == [id]
+
+      assert [%{data: %{name: "1", state: "paid"}, id: ^id, op: :put_entity}] =
+               handed_over ++ flush_deltas()
     end
 
     test "refuses a query whose read past hidden rows goes over a limit" do

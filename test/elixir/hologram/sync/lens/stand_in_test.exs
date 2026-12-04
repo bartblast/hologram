@@ -973,29 +973,29 @@ defmodule Hologram.Sync.Lens.StandInTest do
       place = row(%{city: 2, name: 9}, %{city: "Rome", name: "Centre"})
       trip = row(%{count: 9, name: 1}, %{name: "Trip", place: place})
 
-      assert revision(stand_in, trip) == 2
-      assert revision(stand_in, put_in(trip.__meta__.revisions.name, 3)) == 3
+      assert revision(stand_in, trip) === 2
+      assert revision(stand_in, put_in(trip.__meta__.revisions.name, 3)) === 3
     end
 
     test "counts the references a related row is found by" do
       stand_in = title(path([:place, :region, :name]))
       place = row(%{region_id: 3}, %{region: row(%{name: 1}, %{name: "Lazio"})})
 
-      assert revision(stand_in, row(%{place_id: 4}, %{place: place})) == 4
-      assert revision(stand_in, row(%{place_id: 2}, %{place: place})) == 3
-      assert revision(stand_in, row(%{place_id: 2}, %{place: nil})) == 2
+      assert revision(stand_in, row(%{place_id: 4}, %{place: place})) === 4
+      assert revision(stand_in, row(%{place_id: 2}, %{place: place})) === 3
+      assert revision(stand_in, row(%{place_id: 2}, %{place: nil})) === 2
     end
 
     test "counts the references of the rows pointing at the row, and what is read of them" do
       item = row(%{status: 2, trip_id: 5}, %{status: :bag})
       other_item = row(%{status: 6, trip_id: 1}, %{status: :box})
 
-      assert revision(most_common_status(), row(%{}, %{{MyApp.Item, :trip} => [item]})) == 5
+      assert revision(most_common_status(), row(%{}, %{{MyApp.Item, :trip} => [item]})) === 5
 
       assert revision(
                most_common_status(),
                row(%{}, %{{MyApp.Item, :trip} => [item, other_item]})
-             ) == 6
+             ) === 6
     end
 
     test "counts only the row's own fields when it was read without its related rows" do
@@ -1004,16 +1004,16 @@ defmodule Hologram.Sync.Lens.StandInTest do
       trip = row(%{name: 1, place_id: 2}, %{name: "Trip", place: place})
 
       assert value(stand_in, trip) == {:ok, "Trip"}
-      assert revision(stand_in, trip) == 2
+      assert revision(stand_in, trip) === 2
     end
 
     test "is nil when nothing read has one" do
-      assert revision({:constant, "none"}, row(%{title: 1}, %{})) == nil
-      assert revision({:field, :title}, row(%{}, %{title: "Trip"})) == nil
-      assert revision(count({:relationship, [:tags]}), row(%{}, %{tags: []})) == nil
+      assert revision({:constant, "none"}, row(%{title: 1}, %{})) === nil
+      assert revision({:field, :title}, row(%{}, %{title: "Trip"})) === nil
+      assert revision(count({:relationship, [:tags]}), row(%{}, %{tags: []})) === nil
 
       tag = row(%{name: 1}, %{name: "Sea"})
-      assert revision(count({:relationship, [:tags]}), row(%{}, %{tags: [tag]})) == nil
+      assert revision(count({:relationship, [:tags]}), row(%{}, %{tags: [tag]})) === nil
     end
 
     test "is nil for a to-one turned into a to-many, whatever it gives" do
@@ -1024,8 +1024,8 @@ defmodule Hologram.Sync.Lens.StandInTest do
         owners = Enum.take(users, count)
         trip = row(%{creator_id: 4}, %{creator_id: @user_id, owner: owners})
 
-        assert revision(stand_in, trip) == nil
-        assert revision({:when_nil, stand_in, {:field, :creator_id}}, trip) == 4
+        assert revision(stand_in, trip) === nil
+        assert revision({:when_nil, stand_in, {:field, :creator_id}}, trip) === 4
       end
     end
   end
