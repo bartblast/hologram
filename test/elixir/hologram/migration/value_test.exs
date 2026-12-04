@@ -94,9 +94,9 @@ defmodule Hologram.Migration.ValueTest do
 
     test "returns :error for an op that doesn't say" do
       for op <- [
-            %{op: :delete_attribute, entity: MyApp.Trip, name: :a, line: 3},
+            %{op: :delete_attribute, entity_type: MyApp.Trip, name: :a, line: 3},
             %{op: :update_attribute, changes: [backfill: "filled"], line: 3},
-            %{op: :create_entity_type, entity: MyApp.Trip, line: 3}
+            %{op: :create_entity_type, entity_type: MyApp.Trip, line: 3}
           ] do
         assert Value.fetch_old_clients_get(op) == :error
       end
@@ -106,7 +106,7 @@ defmodule Hologram.Migration.ValueTest do
   describe "fill/2" do
     setup do
       pre_model = %{
-        entities: %{
+        entity_types: %{
           MyApp.Address => %{
             attributes: [
               {:street, :string, []},
@@ -125,7 +125,7 @@ defmodule Hologram.Migration.ValueTest do
           }
         },
         roles: %{},
-        user_entity: nil
+        user_entity_type: nil
       }
 
       [pre_model: pre_model]
@@ -136,7 +136,7 @@ defmodule Hologram.Migration.ValueTest do
 
       %{
         op: :add_relationship,
-        entity: MyApp.User,
+        entity_type: MyApp.User,
         name: :home,
         type: MyApp.Address,
         opts: Keyword.put(opts, :backfill, %Value{term: {:create, pairs}}),
@@ -145,7 +145,7 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     test "returns nil for an op carrying no backfill", %{pre_model: pre_model} do
-      op = %{op: :delete_attribute, entity: MyApp.User, name: :street, line: 3}
+      op = %{op: :delete_attribute, entity_type: MyApp.User, name: :street, line: 3}
 
       assert Value.fill(op, pre_model) == nil
     end
@@ -153,7 +153,7 @@ defmodule Hologram.Migration.ValueTest do
     test "returns the entry fills/2 has for any other backfill", %{pre_model: pre_model} do
       op = %{
         op: :add_attribute,
-        entity: MyApp.User,
+        entity_type: MyApp.User,
         name: :copy,
         type: :string,
         opts: [optional: true, backfill: %Value{term: {:name, [:street]}}],
@@ -224,7 +224,7 @@ defmodule Hologram.Migration.ValueTest do
     test "skips no row for a to-one turning required", %{pre_model: pre_model} do
       op = %{
         op: :update_relationship,
-        entity: MyApp.User,
+        entity_type: MyApp.User,
         name: :address,
         changes: [
           optional: false,
@@ -251,7 +251,7 @@ defmodule Hologram.Migration.ValueTest do
     test "stores a default as a value of its type", %{pre_model: pre_model} do
       pre_model =
         update_in(
-          pre_model.entities[MyApp.Address].attributes,
+          pre_model.entity_types[MyApp.Address].attributes,
           &[{:height, :float, [default: 1, optional: true]} | &1]
         )
 
@@ -266,7 +266,7 @@ defmodule Hologram.Migration.ValueTest do
     test "refuses a default its type doesn't hold at the op", %{pre_model: pre_model} do
       pre_model =
         update_in(
-          pre_model.entities[MyApp.Address].attributes,
+          pre_model.entity_types[MyApp.Address].attributes,
           &[{:state, :enum, [values: [:draft], default: :live]} | &1]
         )
 
@@ -285,7 +285,7 @@ defmodule Hologram.Migration.ValueTest do
     setup do
       pre_model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Trip => %{
               attributes: [{:destination, :string, []}, {:notes, :string, [optional: true]}],
               relationships: [{:owner, MyApp.User, [optional: true]}],
@@ -295,7 +295,7 @@ defmodule Hologram.Migration.ValueTest do
             MyApp.User => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       [pre_model: pre_model]
@@ -305,16 +305,16 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :tier,
           type: :string,
           opts: [backfill: "standard"],
           line: 3
         },
-        %{op: :delete_attribute, entity: MyApp.Trip, name: :notes, line: 4},
+        %{op: :delete_attribute, entity_type: MyApp.Trip, name: :notes, line: 4},
         %{
           op: :add_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :city,
           type: :string,
           opts: [backfill: %Value{term: {:name, [:destination]}}],
@@ -344,10 +344,16 @@ defmodule Hologram.Migration.ValueTest do
 
     test "resolves against the model right before the op", %{pre_model: pre_model} do
       ops = [
-        %{op: :rename_attribute, entity: MyApp.Trip, from: :destination, to: :place, line: 3},
+        %{
+          op: :rename_attribute,
+          entity_type: MyApp.Trip,
+          from: :destination,
+          to: :place,
+          line: 3
+        },
         %{
           op: :add_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :city,
           type: :string,
           opts: [backfill: %Value{term: {:name, [:place]}}],
@@ -363,7 +369,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :city,
           type: :string,
           opts: [backfill: %Value{term: {:name, [:later]}}],
@@ -371,7 +377,7 @@ defmodule Hologram.Migration.ValueTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :later,
           type: :string,
           opts: [optional: true],
@@ -388,7 +394,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :notes,
           changes: [optional: false, backfill: %Value{term: {:name, [:destination]}}],
           line: 3
@@ -402,7 +408,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :add_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :creator,
           type: MyApp.User,
           opts: [optional: true, backfill: %Value{term: {:name, [:owner_id]}}],
@@ -410,7 +416,7 @@ defmodule Hologram.Migration.ValueTest do
         },
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: "018f0000-0000-7000-8000-000000000000"],
           line: 4
@@ -437,7 +443,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :add_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :creator,
           type: MyApp.User,
           opts: %{optional: true, backfill: %Value{term: {:name, [:owner_id]}}},
@@ -452,7 +458,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :add_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :users,
           type: [MyApp.User],
           opts: [backfill: %Value{term: {:name, [:owner_id]}}],
@@ -470,12 +476,12 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :create_entity_type,
-          entity: MyApp.Place,
+          entity_type: MyApp.Place,
           line: 3
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Place,
+          entity_type: MyApp.Place,
           name: :label,
           type: :string,
           opts: [],
@@ -483,7 +489,7 @@ defmodule Hologram.Migration.ValueTest do
         },
         %{
           op: :add_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :place,
           type: MyApp.Place,
           opts: [backfill: %Value{term: {:create, [label: {:name, [:destination]}]}}],
@@ -491,14 +497,14 @@ defmodule Hologram.Migration.ValueTest do
         },
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: %Value{term: {:create, [name: {:value, "x"}]}}],
           line: 6
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :tier,
           type: :string,
           opts: [backfill: "standard"],
@@ -511,11 +517,11 @@ defmodule Hologram.Migration.ValueTest do
 
     test "folds across a delete and the cleanup it needs", %{pre_model: pre_model} do
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.User, line: 3},
-        %{op: :delete_relationship, entity: MyApp.Trip, name: :owner, line: 4},
+        %{op: :delete_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :delete_relationship, entity_type: MyApp.Trip, name: :owner, line: 4},
         %{
           op: :add_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :city,
           type: :string,
           opts: [backfill: "none"],
@@ -531,7 +537,7 @@ defmodule Hologram.Migration.ValueTest do
     test "returns nothing for an op that only says what old clients get" do
       pre_model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Trip => %{
               attributes: [{:notes, :string, []}, {:title, :string, []}],
               relationships: [],
@@ -540,7 +546,7 @@ defmodule Hologram.Migration.ValueTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       value = %Value{term: {:name, [:title]}}
@@ -548,14 +554,14 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :notes,
           changes: [optional: true, old_clients_get: value],
           line: 3
         },
         %{
           op: :delete_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :notes,
           opts: [old_clients_get: value],
           line: 4
@@ -660,7 +666,7 @@ defmodule Hologram.Migration.ValueTest do
     test "delegates to the resolver" do
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Trip => %{
               attributes: [{:title, :string, []}],
               relationships: [],
@@ -669,7 +675,7 @@ defmodule Hologram.Migration.ValueTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       target = %{kind: :attribute, line: 3, name: :value, opts: [], type: :string}
@@ -687,7 +693,7 @@ defmodule Hologram.Migration.ValueTest do
 
       %{
         op: :add_attribute,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :value,
         type: :string,
         opts: [backfill: value],
@@ -1014,7 +1020,7 @@ defmodule Hologram.Migration.ValueTest do
       ops = [
         %{op: :delete_attribute, opts: [old_clients_get: %Value{term: {:name, [:a]}}], line: 3},
         %{op: :update_attribute, changes: [old_clients_get: nil], line: 4},
-        %{op: :delete_entity_type, entity: MyApp.Trip, opts: [old_clients_get: []], line: 5}
+        %{op: :delete_entity_type, entity_type: MyApp.Trip, opts: [old_clients_get: []], line: 5}
       ]
 
       assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
@@ -1053,11 +1059,11 @@ defmodule Hologram.Migration.ValueTest do
 
     test "follows a type the file creates through a rename" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Trip, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 3},
         %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 4},
         %{
           op: :delete_attribute,
-          entity: MyApp.Journey,
+          entity_type: MyApp.Journey,
           name: :a,
           opts: [old_clients_get: nil],
           line: 5
@@ -1072,10 +1078,10 @@ defmodule Hologram.Migration.ValueTest do
     test "passes a type renamed to make room for one the file creates" do
       ops = [
         %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 3},
-        %{op: :create_entity_type, entity: MyApp.Trip, line: 4},
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 4},
         %{
           op: :delete_attribute,
-          entity: MyApp.Journey,
+          entity_type: MyApp.Journey,
           name: :a,
           opts: [old_clients_get: nil],
           line: 5

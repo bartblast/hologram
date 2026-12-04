@@ -26,9 +26,27 @@ defmodule Hologram.DB.ModelHistoryTest do
     rows
   end
 
+  # The entries of a map as it's stored, by the name each atom key is stored under.
+  defp stored_entries(%{"t" => "m", "d" => entries}) do
+    Map.new(entries, fn ["a" <> name, value] -> {name, value} end)
+  end
+
+  defp stored_keys(stored_map) do
+    stored_map
+    |> stored_entries()
+    |> Map.keys()
+  end
+
+  defp stored_term(statement, params) do
+    {:ok, %{rows: [[json]]}} = Connection.query(statement, params)
+    [_format_version, term] = Jason.decode!(json)
+
+    term
+  end
+
   describe "fetch_migrations/0" do
     test "returns the recorded migrations ordered by version" do
-      ops = [%{op: :create_entity_type, entity: MyApp.Task, line: 4}]
+      ops = [%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}]
       later = %{version: "20260813142237", ops: [], source: "later"}
       earlier = %{version: "20260813091522", ops: ops}
 
@@ -175,7 +193,7 @@ defmodule Hologram.DB.ModelHistoryTest do
     test "returns a model naming modules that don't exist" do
       missing_model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Hologram.Test.ModelHistoryMissing => %{
               attributes: [{:title, :string, [format: {:regex, "@", [:caseless]}]}],
               relationships: [],
@@ -246,6 +264,94 @@ defmodule Hologram.DB.ModelHistoryTest do
                end)
 
       assert fetch_model(model_digest) == :error
+    end
+  end
+
+  # What's recorded is read by every later version, so a key renamed in the code alone would leave
+  # the rows already there unreadable.
+  describe "key names in the database" do
+    test "a recorded model and a recorded migration keep theirs" do
+      module =
+        compile_migration("20260813091522", """
+        create_entity_type MyApp.Task
+        create_role MyApp.Admin
+        delete_role_grants()
+        rename_entity_type MyApp.Old, MyApp.New
+        resolve! :user_entity_type, from: MyApp.User, to: MyApp.Account
+        set_user_entity_type MyApp.Account
+        update_role MyApp.Admin, extends: [MyApp.Member]
+
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string
+          add_enum_value :status, :done
+          add_unique [:title]
+          rename_attribute :name, :label
+          rename_enum_value :status, :open, :new
+          reorder_enum_values :status, [:new, :done]
+          update_attribute :label, optional: true
+        end
+        """)
+
+      Migrator.record_applied(
+        module.__hologram_migration__(),
+        DateTime.utc_now(),
+        "0.5.0",
+        model()
+      )
+
+      stored_model =
+        stored_term(
+          ~s'SELECT "term"::text FROM "hologram_system"."model" WHERE "digest" = $1',
+          [Model.digest(model())]
+        )
+
+      assert stored_keys(stored_model) == [
+               "entity_types",
+               "role_grant",
+               "roles",
+               "system_attributes",
+               "user_entity_type"
+             ]
+
+      %{"entity_types" => %{"t" => "m", "d" => entity_types}, "role_grant" => role_grant} =
+        stored_entries(stored_model)
+
+      assert length(entity_types) == 3
+
+      for [_entity_type, entry] <- entity_types do
+        assert stored_keys(entry) == ["attributes", "relationships", "roles", "uniques"]
+      end
+
+      assert stored_keys(role_grant) == ["attributes", "identity", "relationships"]
+
+      %{"t" => "l", "d" => stored_ops} =
+        stored_term(
+          ~s'SELECT "ops"::text FROM "hologram_system"."migration" WHERE "version" = $1',
+          ["20260813091522"]
+        )
+
+      ops_keys =
+        Enum.map(stored_ops, fn op ->
+          %{"op" => "a" <> name} = stored_entries(op)
+          {name, stored_keys(op) -- ["line", "op"]}
+        end)
+
+      assert ops_keys == [
+               {"create_entity_type", ["entity_type"]},
+               {"create_role", ["opts", "role"]},
+               {"delete_role_grants", []},
+               {"rename_entity_type", ["from", "to"]},
+               {"resolve!", ["kind", "payload"]},
+               {"set_user_entity_type", ["entity_type"]},
+               {"update_role", ["changes", "role"]},
+               {"add_attribute", ["entity_type", "name", "opts", "type"]},
+               {"add_enum_value", ["attribute", "entity_type", "opts", "value"]},
+               {"add_unique", ["entity_type", "fields"]},
+               {"rename_attribute", ["entity_type", "from", "to"]},
+               {"rename_enum_value", ["attribute", "entity_type", "from", "to"]},
+               {"reorder_enum_values", ["attribute", "entity_type", "values"]},
+               {"update_attribute", ["changes", "entity_type", "name"]}
+             ]
     end
   end
 end

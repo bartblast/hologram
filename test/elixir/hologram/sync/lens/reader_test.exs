@@ -73,7 +73,9 @@ defmodule Hologram.Sync.Lens.ReaderTest do
   end
 
   defp lens!(given_by_type) do
-    ops = for {type, _given} <- given_by_type, do: %{op: :add_role, entity: type, name: :viewer}
+    ops =
+      for {type, _given} <- given_by_type, do: %{op: :add_role, entity_type: type, name: :viewer}
+
     {:ok, lens} = Lens.build(Model.empty(), ops)
 
     types =
@@ -356,7 +358,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
     defp city_lens do
       types = [Trip, Place, Tag, Region, Item, PlaceMember, User]
       current = Model.from_modules(types)
-      member = %{entity: Trip, line: 3, name: :city}
+      member = %{entity_type: Trip, line: 3, name: :city}
       add = Map.merge(member, %{op: :add_attribute, opts: [], type: :string})
       opts = [old_clients_get: %Value{term: {:name, [:place, :city]}}]
 

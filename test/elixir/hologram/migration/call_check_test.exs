@@ -237,7 +237,7 @@ defmodule Hologram.Migration.CallCheckTest do
       create_entity_type MyApp.Task
       """
 
-      assert [%{op: :create_entity_type, entity: MyApp.Task}] =
+      assert [%{op: :create_entity_type, entity_type: MyApp.Task}] =
                compile_migration("20260813091522", body).__hologram_migration__().ops
     end
 
@@ -248,7 +248,7 @@ defmodule Hologram.Migration.CallCheckTest do
       create_entity_type Task
       """
 
-      assert [%{op: :create_entity_type, entity: MyApp.Task}] =
+      assert [%{op: :create_entity_type, entity_type: MyApp.Task}] =
                compile_migration("20260813091522", body).__hologram_migration__().ops
     end
 

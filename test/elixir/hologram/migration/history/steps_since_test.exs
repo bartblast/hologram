@@ -15,11 +15,11 @@ defmodule Hologram.Migration.History.StepsSinceTest do
   end
 
   @create [
-    %{op: :create_entity_type, entity: Module39},
-    %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
+    %{op: :create_entity_type, entity_type: Module39},
+    %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
   ]
 
-  @rename %{op: :rename_attribute, entity: Module39, from: :points, to: :score}
+  @rename %{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}
 
   test "returns the steps after a recorded point and keeps the point for the running model" do
     migrations = [
@@ -42,14 +42,14 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
   test "keeps apart two digests sharing their latest point" do
     create = [
-      %{op: :create_entity_type, entity: Module39},
-      %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []},
-      %{op: :add_attribute, entity: Module39, name: :total, type: :integer, opts: []}
+      %{op: :create_entity_type, entity_type: Module39},
+      %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []},
+      %{op: :add_attribute, entity_type: Module39, name: :total, type: :integer, opts: []}
     ]
 
     swap =
       for {from, to} <- [points: :middle, total: :points, middle: :total],
-          do: %{op: :rename_attribute, entity: Module39, from: from, to: to}
+          do: %{op: :rename_attribute, entity_type: Module39, from: from, to: to}
 
     migrations = [
       %{ops: create, version: "20260101000000"},

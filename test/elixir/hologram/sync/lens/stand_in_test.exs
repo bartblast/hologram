@@ -44,10 +44,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
     entry = %{attributes: attributes, relationships: relationships, roles: [], uniques: []}
     user = %{attributes: [], relationships: [], roles: [], uniques: []}
 
-    %{Model.empty() | entities: %{MyApp.Trip => entry, MyApp.User => user}}
+    %{Model.empty() | entity_types: %{MyApp.Trip => entry, MyApp.User => user}}
   end
 
-  defp op(kind, fields), do: Enum.into(fields, %{op: kind, entity: MyApp.Trip, line: 3})
+  defp op(kind, fields), do: Enum.into(fields, %{op: kind, entity_type: MyApp.Trip, line: 3})
 
   defp add_value(value, opts \\ []),
     do: op(:add_enum_value, attribute: :status, value: value, opts: opts)
@@ -142,12 +142,12 @@ defmodule Hologram.Sync.Lens.StandInTest do
       MyApp.User => entry([{:name, :string, []}])
     }
 
-    %{Model.empty() | entities: Map.merge(entities, changes)}
+    %{Model.empty() | entity_types: Map.merge(entities, changes)}
   end
 
   defp path(path), do: expression({:name, path})
 
-  defp on(entity_type, kind, fields), do: op(kind, [{:entity, entity_type} | fields])
+  defp on(entity_type, kind, fields), do: op(kind, [{:entity_type, entity_type} | fields])
 
   defp without_title(model), do: Model.fold_op(model, delete(:title))
 
@@ -618,7 +618,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
         relationships: [{:area, MyApp.Place, optional: true}, {:owner, MyApp.User, []}]
       }
 
-      model = put_in(model([], relationships).entities[MyApp.Place], place)
+      model = put_in(model([], relationships).entity_types[MyApp.Place], place)
 
       never_gives?(stand_in, model, MyApp.Trip)
     end
@@ -1621,10 +1621,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
         op(:add_relationship, name: :place, type: MyApp.Region, opts: []),
         op(:delete_relationship, name: :place),
         %{op: :rename_entity_type, from: MyApp.Place, to: MyApp.Spot},
-        %{op: :create_entity_type, entity: MyApp.Place},
+        %{op: :create_entity_type, entity_type: MyApp.Place},
         on(MyApp.Place, :add_attribute, name: :city, type: :string, opts: []),
         on(MyApp.Place, :delete_attribute, name: :city),
-        %{op: :delete_entity_type, entity: MyApp.Place, opts: [old_clients_get: []]}
+        %{op: :delete_entity_type, entity_type: MyApp.Place, opts: [old_clients_get: []]}
       ]
 
       stand_in = title_after!(path([:place, :city]), ops)
@@ -1725,9 +1725,9 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "is unservable for a deleted related type" do
-      region = %{op: :delete_entity_type, entity: MyApp.Region, opts: [old_clients_get: []]}
-      tag = %{op: :delete_entity_type, entity: MyApp.Tag, opts: [old_clients_get: []]}
-      item = %{op: :delete_entity_type, entity: MyApp.Item, opts: [old_clients_get: []]}
+      region = %{op: :delete_entity_type, entity_type: MyApp.Region, opts: [old_clients_get: []]}
+      tag = %{op: :delete_entity_type, entity_type: MyApp.Tag, opts: [old_clients_get: []]}
+      item = %{op: :delete_entity_type, entity_type: MyApp.Item, opts: [old_clients_get: []]}
 
       assert title_after(path([:place, :region, :name]), [region]) == :unservable
       assert after_ops(count({:relationship, [:tags]}), [tag], related_model()) == :unservable
@@ -1737,7 +1737,12 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "leaves a stand-in alone when its own type is deleted" do
-      delete_trip = %{op: :delete_entity_type, entity: MyApp.Trip, opts: [old_clients_get: []]}
+      delete_trip = %{
+        op: :delete_entity_type,
+        entity_type: MyApp.Trip,
+        opts: [old_clients_get: []]
+      }
+
       stand_in = title(path([:parent, :name]))
 
       assert after_ops(stand_in, [delete_trip], related_model()) == {:ok, stand_in}

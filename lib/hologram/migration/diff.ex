@@ -33,10 +33,10 @@ defmodule Hologram.Migration.Diff do
   withholds nothing either: the op is among the plan's ops, and the answer goes in its place. Its
   :old_clients_get lists what the option can be there: {:path, names} and
   {:most_common, target, link, name}, reading the place a suggested backfill moves the values to,
-  :value, one the author writes, nil, and []. An :attributes, :relationships or :entities question
-  carries :old_clients_get too, the same list by deleted member or type, without those that can't
-  take the option. A plan that changes, adds or removes the user entity type has neither, since
-  those tabs reload then whatever the option says.
+  :value, one the author writes, nil, and []. An :attributes, :relationships or :entity_types
+  question carries :old_clients_get too, the same list by deleted member or type, without those
+  that can't take the option. A plan that changes, adds or removes the user entity type has
+  neither, since those tabs reload then whatever the option says.
   """
   @spec diff(%{atom => any}, %{atom => any}) :: %{atom => any}
   def diff(replayed, current) do
@@ -69,12 +69,15 @@ defmodule Hologram.Migration.Diff do
   change.
   """
   @spec user_entity_type_changes?(%{atom => any}, %{atom => any}) :: boolean
-  def user_entity_type_changes?(%{user_entity: user_entity}, %{user_entity: user_entity}),
+  def user_entity_type_changes?(%{user_entity_type: type}, %{user_entity_type: type}),
     do: false
 
-  def user_entity_type_changes?(%{user_entity: from} = replayed, %{user_entity: to} = current) do
-    from == nil or to == nil or is_map_key(current.entities, from) or
-      is_map_key(replayed.entities, to)
+  def user_entity_type_changes?(
+        %{user_entity_type: from} = replayed,
+        %{user_entity_type: to} = current
+      ) do
+    from == nil or to == nil or is_map_key(current.entity_types, from) or
+      is_map_key(replayed.entity_types, to)
   end
 
   # The column a fill's op adds, or nil for a tightening, whose column is already there.
@@ -99,14 +102,14 @@ defmodule Hologram.Migration.Diff do
   # is left out, since the framework sets it.
   defp arriving_links(entity_type, target, replayed, current) do
     old_links =
-      case replayed.entities[target] do
+      case replayed.entity_types[target] do
         nil -> []
         old_entry -> Enum.map(old_entry.relationships, &{elem(&1, 0), elem(&1, 1)})
       end
 
     framework_names = framework_names(target)
 
-    for {name, ^entity_type, _opts} <- current.entities[target].relationships,
+    for {name, ^entity_type, _opts} <- current.entity_types[target].relationships,
         name not in framework_names,
         {name, entity_type} not in old_links,
         do: name
@@ -119,7 +122,7 @@ defmodule Hologram.Migration.Diff do
   defp back_links(entity_type, target, replayed, current) do
     arriving = arriving_links(entity_type, target, replayed, current)
 
-    for {name, ^entity_type, opts} <- current.entities[target].relationships,
+    for {name, ^entity_type, opts} <- current.entity_types[target].relationships,
         name in arriving or opts[:optional] != true,
         do: name
   end
@@ -137,23 +140,23 @@ defmodule Hologram.Migration.Diff do
   defp creation_ops(entity_type, entry) do
     attribute_ops =
       Enum.map(entry.attributes, fn {name, type, opts} ->
-        %{op: :add_attribute, entity: entity_type, name: name, type: type, opts: opts}
+        %{op: :add_attribute, entity_type: entity_type, name: name, type: type, opts: opts}
       end)
 
     relationship_ops =
       Enum.map(entry.relationships, fn {name, type, opts} ->
-        %{op: :add_relationship, entity: entity_type, name: name, type: type, opts: opts}
+        %{op: :add_relationship, entity_type: entity_type, name: name, type: type, opts: opts}
       end)
 
     role_ops =
       Enum.map(entry.roles, fn {name, opts} ->
-        %{op: :add_role, entity: entity_type, name: name, opts: opts}
+        %{op: :add_role, entity_type: entity_type, name: name, opts: opts}
       end)
 
     member_ops = attribute_ops ++ relationship_ops ++ role_ops
 
     [
-      %{op: :create_entity_type, entity: entity_type}
+      %{op: :create_entity_type, entity_type: entity_type}
       | member_ops ++ key_ops(:add_unique, entity_type, entry.uniques)
     ]
   end
@@ -166,7 +169,7 @@ defmodule Hologram.Migration.Diff do
         values != [],
         do: %{
           kind: :delete,
-          entity: op.entity,
+          entity_type: op.entity_type,
           op: op,
           old_clients_get: values,
           withheld_ops: []
@@ -184,7 +187,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :update_attribute, entity: entity_type, name: name, changes: changes}]
+          [%{op: :update_attribute, entity_type: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -197,10 +200,10 @@ defmodule Hologram.Migration.Diff do
 
     add_ops =
       for {name, type, opts} <- new_members, name in added do
-        %{op: :add_attribute, entity: entity_type, name: name, type: type, opts: opts}
+        %{op: :add_attribute, entity_type: entity_type, name: name, type: type, opts: opts}
       end
 
-    delete_ops = Enum.map(deleted, &%{op: :delete_attribute, entity: entity_type, name: &1})
+    delete_ops = Enum.map(deleted, &%{op: :delete_attribute, entity_type: entity_type, name: &1})
 
     old_by_name = Map.new(old_members, fn {name, type, opts} -> {name, {type, opts}} end)
     update_ops = Enum.flat_map(new_members, &attribute_update_op(entity_type, old_by_name, &1))
@@ -213,7 +216,7 @@ defmodule Hologram.Migration.Diff do
 
       %{
         kind: :attributes,
-        entity: entity_type,
+        entity_type: entity_type,
         deleted: deleted,
         added: added,
         hints: member_rename_hints(entity_type, deleted_members, added_members),
@@ -230,15 +233,15 @@ defmodule Hologram.Migration.Diff do
   end
 
   defp diff_entities(replayed, current) do
-    deleted = Enum.sort(Map.keys(replayed.entities) -- Map.keys(current.entities))
-    created = Enum.sort(Map.keys(current.entities) -- Map.keys(replayed.entities))
+    deleted = Enum.sort(Map.keys(replayed.entity_types) -- Map.keys(current.entity_types))
+    created = Enum.sort(Map.keys(current.entity_types) -- Map.keys(replayed.entity_types))
 
-    create_ops = Enum.flat_map(created, &creation_ops(&1, current.entities[&1]))
-    delete_ops = Enum.map(deleted, &%{op: :delete_entity_type, entity: &1})
+    create_ops = Enum.flat_map(created, &creation_ops(&1, current.entity_types[&1]))
+    delete_ops = Enum.map(deleted, &%{op: :delete_entity_type, entity_type: &1})
 
     if deleted != [] and created != [] do
       question = %{
-        kind: :entities,
+        kind: :entity_types,
         deleted: deleted,
         added: created,
         hints: entity_rename_hints(deleted, created, replayed, current),
@@ -314,8 +317,8 @@ defmodule Hologram.Migration.Diff do
   defp create_role_opts(%{extends: extends}), do: [extends: extends]
 
   defp diff_entity_members(entity_type, replayed, current) do
-    old_entry = replayed.entities[entity_type]
-    new_entry = current.entities[entity_type]
+    old_entry = replayed.entity_types[entity_type]
+    new_entry = current.entity_types[entity_type]
 
     plans = [
       diff_attributes(entity_type, old_entry.attributes, new_entry.attributes),
@@ -339,10 +342,10 @@ defmodule Hologram.Migration.Diff do
 
     add_ops =
       for {name, opts} <- new_members, name in added do
-        %{op: :add_role, entity: entity_type, name: name, opts: opts}
+        %{op: :add_role, entity_type: entity_type, name: name, opts: opts}
       end
 
-    delete_ops = Enum.map(deleted, &%{op: :delete_role, entity: entity_type, name: &1})
+    delete_ops = Enum.map(deleted, &%{op: :delete_role, entity_type: entity_type, name: &1})
 
     old_by_name = Map.new(old_members)
     update_ops = Enum.flat_map(new_members, &entity_role_update_op(entity_type, old_by_name, &1))
@@ -350,7 +353,7 @@ defmodule Hologram.Migration.Diff do
     question_fun = fn withheld_ops ->
       %{
         kind: :roles,
-        entity: entity_type,
+        entity_type: entity_type,
         deleted: deleted,
         added: added,
         hints: pair_hint(deleted, added),
@@ -402,9 +405,9 @@ defmodule Hologram.Migration.Diff do
 
   defp diff_members(replayed, current) do
     surviving =
-      replayed.entities
+      replayed.entity_types
       |> Map.keys()
-      |> Enum.filter(&Map.has_key?(current.entities, &1))
+      |> Enum.filter(&Map.has_key?(current.entity_types, &1))
       |> Enum.sort()
 
     Enum.reduce(surviving, {[], []}, fn entity_type, {acc_ops, acc_questions} ->
@@ -422,10 +425,11 @@ defmodule Hologram.Migration.Diff do
 
     add_ops =
       for {name, type, opts} <- new_members, name in added do
-        %{op: :add_relationship, entity: entity_type, name: name, type: type, opts: opts}
+        %{op: :add_relationship, entity_type: entity_type, name: name, type: type, opts: opts}
       end
 
-    delete_ops = Enum.map(deleted, &%{op: :delete_relationship, entity: entity_type, name: &1})
+    delete_ops =
+      Enum.map(deleted, &%{op: :delete_relationship, entity_type: entity_type, name: &1})
 
     old_by_name = Map.new(old_members, fn {name, type, opts} -> {name, {type, opts}} end)
     update_ops = Enum.flat_map(new_members, &relationship_update_op(entity_type, old_by_name, &1))
@@ -436,7 +440,7 @@ defmodule Hologram.Migration.Diff do
 
       %{
         kind: :relationships,
-        entity: entity_type,
+        entity_type: entity_type,
         deleted: deleted,
         added: added,
         hints: member_rename_hints(entity_type, deleted_members, added_members),
@@ -454,9 +458,9 @@ defmodule Hologram.Migration.Diff do
   defp entity_rename_hints(deleted, created, replayed, current) do
     for old <- deleted,
         new <- created,
-        names = attribute_names(replayed.entities[old]),
+        names = attribute_names(replayed.entity_types[old]),
         names != [],
-        names == attribute_names(current.entities[new]) do
+        names == attribute_names(current.entity_types[new]) do
       {:rename, old, new}
     end
   end
@@ -470,7 +474,7 @@ defmodule Hologram.Migration.Diff do
 
     delete_ops =
       Enum.map(deleted, fn value ->
-        %{op: :delete_enum_value, entity: entity_type, attribute: attribute, value: value}
+        %{op: :delete_enum_value, entity_type: entity_type, attribute: attribute, value: value}
       end)
 
     {add_ops, placed} = enum_add_ops(entity_type, attribute, surviving, new_values)
@@ -482,7 +486,7 @@ defmodule Hologram.Migration.Diff do
         [
           %{
             op: :reorder_enum_values,
-            entity: entity_type,
+            entity_type: entity_type,
             attribute: attribute,
             values: new_values
           }
@@ -501,7 +505,7 @@ defmodule Hologram.Migration.Diff do
 
         op = %{
           op: :add_enum_value,
-          entity: entity_type,
+          entity_type: entity_type,
           attribute: attribute,
           value: value,
           opts: opts
@@ -556,7 +560,7 @@ defmodule Hologram.Migration.Diff do
     if deleted != [] and added != [] do
       question = %{
         kind: :enum_values,
-        entity: entity_type,
+        entity_type: entity_type,
         attribute: attribute,
         deleted: deleted,
         added: added,
@@ -581,7 +585,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :update_role, entity: entity_type, name: name, changes: changes}]
+          [%{op: :update_role, entity_type: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -594,7 +598,7 @@ defmodule Hologram.Migration.Diff do
   # point back at them through the to-ones the target gains. The framework fields of a job take no
   # values, since the framework sets them.
   defp extract_moves(op, entity_type, target, deleted_members, replayed, current) do
-    with %{attributes: target_members} <- current.entities[target],
+    with %{attributes: target_members} <- current.entity_types[target],
          [_name | _names] = names <-
            deleted_members
            |> shared_names(target_members)
@@ -603,7 +607,12 @@ defmodule Hologram.Migration.Diff do
       pairs = Enum.map(names, &{&1, &1}) ++ Enum.map(links, &{&1, :id})
 
       notes =
-        create_notes(pairs, deleted_members, replayed.entities[target], current.entities[target])
+        create_notes(
+          pairs,
+          deleted_members,
+          replayed.entity_types[target],
+          current.entity_types[target]
+        )
 
       nil_notes = create_nil_notes(op, pairs, notes, deleted_members, target_members)
 
@@ -644,7 +653,7 @@ defmodule Hologram.Migration.Diff do
   defp fill_question(entity_type, ops) do
     %{
       kind: :fill,
-      entity: entity_type,
+      entity_type: entity_type,
       attributes: Enum.map(ops, & &1.name),
       members: Enum.map(ops, &fill_member/1),
       withheld_ops: ops,
@@ -668,7 +677,7 @@ defmodule Hologram.Migration.Diff do
   defp frees_column?(_op), do: false
 
   defp key_ops(kind, entity_type, keys) do
-    Enum.map(keys, &%{op: kind, entity: entity_type, fields: &1})
+    Enum.map(keys, &%{op: kind, entity_type: entity_type, fields: &1})
   end
 
   # A deleted and an added member of the same type look like a rename - only when each
@@ -693,12 +702,12 @@ defmodule Hologram.Migration.Diff do
   # had is held by its own rows too, and so is a required one it gains, once those are filled. The
   # same goes for what the target or the to-one can have been called before.
   defp made_only?(link, target, replayed, current) do
-    case replayed.entities[target] do
+    case replayed.entity_types[target] do
       nil ->
-        Map.keys(replayed.entities) -- Map.keys(current.entities) == []
+        Map.keys(replayed.entity_types) -- Map.keys(current.entity_types) == []
 
       old_entry ->
-        {_name, _type, opts} = List.keyfind!(current.entities[target].relationships, link, 0)
+        {_name, _type, opts} = List.keyfind!(current.entity_types[target].relationships, link, 0)
 
         not List.keymember?(old_entry.relationships, link, 0) and opts[:optional] == true and
           not maybe_renamed?(link, target, replayed, current)
@@ -708,14 +717,14 @@ defmodule Hologram.Migration.Diff do
   # Whether an added to-one can be a deleted one of the entity type under a new name, also when their
   # target can be renamed itself.
   defp maybe_renamed?(link, entity_type, replayed, current) do
-    new_members = current.entities[entity_type].relationships
+    new_members = current.entity_types[entity_type].relationships
     {_name, target, _opts} = List.keyfind!(new_members, link, 0)
 
-    Enum.any?(replayed.entities[entity_type].relationships, fn {name, old_target, _opts} ->
+    Enum.any?(replayed.entity_types[entity_type].relationships, fn {name, old_target, _opts} ->
       not List.keymember?(new_members, name, 0) and
         (old_target == target or
-           (is_atom(old_target) and not is_map_key(current.entities, old_target) and
-              not is_map_key(replayed.entities, target)))
+           (is_atom(old_target) and not is_map_key(current.entity_types, old_target) and
+              not is_map_key(replayed.entity_types, target)))
     end)
   end
 
@@ -724,13 +733,13 @@ defmodule Hologram.Migration.Diff do
   # required moves only the values of the rows with no link, so the others would read a row that
   # holds another value.
   defp moved_values(op, old_member, questions, replayed, current) do
-    for %{entity: entity_type, moves: moves} = question <- questions,
-        entity_type == op.entity,
+    for %{entity_type: entity_type, moves: moves} = question <- questions,
+        entity_type == op.entity_type,
         op not in Map.get(question, :freeing_ops, []),
         %{op: %{op: :add_relationship}, value: {:create, pairs}} = move <- moves,
         {op.name, op.name} in pairs,
         target_member =
-          List.keyfind!(current.entities[move.target].attributes, op.name, 0),
+          List.keyfind!(current.entity_types[move.target].attributes, op.name, 0),
         sent?(target_member) and same_type?(target_member, old_member),
         value = moved_value(op, move, target_member, replayed, current),
         value != nil,
@@ -742,11 +751,11 @@ defmodule Hologram.Migration.Diff do
   # freeing its column. One that can be renamed leads to rows holding values of their own.
   defp moved_value(op, %{later_ops: []} = move, {name, _type, _opts}, replayed, current) do
     link = move.op.name
-    old_names = attribute_names(replayed.entities[op.entity])
+    old_names = attribute_names(replayed.entity_types[op.entity_type])
 
     if readable?(link) and link not in old_names and
          Atom.to_string(op.name) != Mapper.reference_column_name(link) and
-         not maybe_renamed?(link, op.entity, replayed, current),
+         not maybe_renamed?(link, op.entity_type, replayed, current),
        do: {:path, [link, name]}
   end
 
@@ -765,13 +774,18 @@ defmodule Hologram.Migration.Diff do
 
   # What old_clients_get can be on the delete, or [] when it isn't for it. Old tabs reload when the
   # user entity type goes, whatever the option says.
-  defp old_values(%{op: :delete_entity_type, entity: entity_type}, _questions, replayed, _current) do
-    if entity_type == replayed.user_entity, do: [], else: [[]]
+  defp old_values(
+         %{op: :delete_entity_type, entity_type: entity_type},
+         _questions,
+         replayed,
+         _current
+       ) do
+    if entity_type == replayed.user_entity_type, do: [], else: [[]]
   end
 
-  defp old_values(%{op: kind, entity: entity_type} = op, questions, replayed, current)
+  defp old_values(%{op: kind, entity_type: entity_type} = op, questions, replayed, current)
        when kind in [:delete_attribute, :delete_relationship] do
-    entry = replayed.entities[entity_type]
+    entry = replayed.entity_types[entity_type]
     members = if kind == :delete_attribute, do: entry.attributes, else: entry.relationships
     {name, type, opts} = member = List.keyfind!(members, op.name, 0)
 
@@ -822,7 +836,7 @@ defmodule Hologram.Migration.Diff do
 
   defp merge_moves(%{op: :add_attribute, name: name} = op, links, new_names, replayed) do
     for {link, target, link_opts} <- links,
-        %{attributes: target_members} <- [replayed.entities[target]],
+        %{attributes: target_members} <- [replayed.entity_types[target]],
         shared_names(target_members, [{name, op.type, op.opts}]) != [] do
       {_name, _type, target_opts} = List.keyfind!(target_members, name, 0)
 
@@ -851,7 +865,7 @@ defmodule Hologram.Migration.Diff do
   defp move_question(entity_type, target, moves) do
     %{
       kind: :move,
-      entity: entity_type,
+      entity_type: entity_type,
       target: target,
       attributes: hd(moves).attributes,
       moves: moves,
@@ -885,8 +899,8 @@ defmodule Hologram.Migration.Diff do
   # the type is the same move with the link the other way around, and its rows are made through a
   # to-one that lives for the file alone.
   defp put_extracts({ops, questions}, entity_type, replayed, current) do
-    old_entry = replayed.entities[entity_type]
-    new_entry = current.entities[entity_type]
+    old_entry = replayed.entity_types[entity_type]
+    new_entry = current.entity_types[entity_type]
     new_names = attribute_names(new_entry)
     deleted_members = Enum.reject(old_entry.attributes, &(elem(&1, 0) in new_names))
     framework_names = framework_names(entity_type)
@@ -922,7 +936,7 @@ defmodule Hologram.Migration.Diff do
       |> Enum.map(fn {target, moves} -> move_question(entity_type, target, moves) end)
 
     # With nothing deleted there's nothing to move, whatever the targets gain.
-    entries = if deleted_members == [], do: [], else: Enum.sort(current.entities)
+    entries = if deleted_members == [], do: [], else: Enum.sort(current.entity_types)
 
     reverse_questions =
       for {target, _entry} <- entries,
@@ -932,7 +946,7 @@ defmodule Hologram.Migration.Diff do
           [move] <- [
             extract_moves(op, entity_type, target, deleted_members, replayed, current)
           ] do
-        delete_op = %{op: :delete_relationship, entity: entity_type, name: op.name}
+        delete_op = %{op: :delete_relationship, entity_type: entity_type, name: op.name}
 
         move_question(entity_type, target, [%{move | later_ops: [delete_op]}])
       end
@@ -944,11 +958,11 @@ defmodule Hologram.Migration.Diff do
   # looks merged back from the target. It's asked about as a fill even when it needs no value, since
   # the values go with the to-one unless a backfill reads them through it.
   defp put_merges({ops, questions}, entity_type, replayed, current) do
-    new_entry = current.entities[entity_type]
+    new_entry = current.entity_types[entity_type]
     kept_names = member_names(new_entry.relationships)
 
     links =
-      for {name, type, _opts} = link <- replayed.entities[entity_type].relationships,
+      for {name, type, _opts} = link <- replayed.entity_types[entity_type].relationships,
           not is_list(type) and name not in kept_names and readable?(name),
           do: link
 
@@ -970,12 +984,12 @@ defmodule Hologram.Migration.Diff do
   end
 
   defp put_old_values(%{kind: kind} = question, questions, replayed, current)
-       when kind in [:attributes, :entities, :relationships] do
+       when kind in [:attributes, :entity_types, :relationships] do
     values =
       for op <- question.withheld_ops,
           values = old_values(op, questions, replayed, current),
           values != [],
-          do: {Map.get(op, :name, op.entity), values}
+          do: {Map.get(op, :name, op.entity_type), values}
 
     if values == [], do: question, else: Map.put(question, :old_clients_get, values)
   end
@@ -1082,7 +1096,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :update_relationship, entity: entity_type, name: name, changes: changes}]
+          [%{op: :update_relationship, entity_type: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -1147,7 +1161,7 @@ defmodule Hologram.Migration.Diff do
 
     %{
       op: :add_relationship,
-      entity: entity_type,
+      entity_type: entity_type,
       name: name,
       type: target,
       opts: [optional: true]
@@ -1197,32 +1211,32 @@ defmodule Hologram.Migration.Diff do
   # generator never writes itself. Whether the type was deleted is therefore not asked.
   #
   # A rename is the one departure moving no row, and it never reaches here anyway - renames
-  # arrive as answers to questions. When the entity's disappearance is itself an entities
-  # question, the user entity type question rides alongside it, and answering the entities one
+  # arrive as answers to questions. When the type's disappearance is itself an :entity_types
+  # question, the user entity type question rides alongside it, and answering the :entity_types one
   # with rename_entity_type retargets the user entity type while folding - which is why a
   # set_user_entity_type op naming what the model already holds must fold as a no-op rather than
   # an error.
   defp user_entity_type_plan(replayed, current) do
     cond do
-      replayed.user_entity == current.user_entity ->
+      replayed.user_entity_type == current.user_entity_type ->
         {[], []}
 
-      replayed.user_entity == nil ->
-        {[%{op: :set_user_entity_type, entity: current.user_entity}], []}
+      replayed.user_entity_type == nil ->
+        {[%{op: :set_user_entity_type, entity_type: current.user_entity_type}], []}
 
       true ->
-        {[], [user_entity_type_question(replayed.user_entity, current.user_entity)]}
+        {[], [user_entity_type_question(replayed.user_entity_type, current.user_entity_type)]}
     end
   end
 
   defp user_entity_type_question(from, to) do
     %{
-      kind: :user_entity,
+      kind: :user_entity_type,
       from: from,
       to: to,
       withheld_ops: [
         %{op: :delete_role_grants},
-        %{op: :set_user_entity_type, entity: to}
+        %{op: :set_user_entity_type, entity_type: to}
       ]
     }
   end

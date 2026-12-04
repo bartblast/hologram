@@ -31,7 +31,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     create =
       migration("20260813091522", [
         create_entity_type(MyApp.Account),
-        %{op: :set_user_entity_type, entity: MyApp.Account, line: 2},
+        %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 2},
         create_entity_type(MyApp.Depot),
         create_entity_type(MyApp.Region),
         add_attribute(MyApp.Region, :name, :string, optional: true),
@@ -49,7 +49,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
         add_attribute(MyApp.Trip, :title, :string, optional: true),
         add_to_one(MyApp.Trip, :owner, MyApp.User, optional: true),
         add_to_one(MyApp.Trip, :team, MyApp.Team, optional: true),
-        %{op: :add_role, entity: MyApp.Trip, name: :editor, opts: [], line: 5}
+        %{op: :add_role, entity_type: MyApp.Trip, name: :editor, opts: [], line: 5}
       ])
 
     first_model = Model.fold(Model.empty(), create.ops)
@@ -60,14 +60,14 @@ defmodule Hologram.Migration.BackfillContentionTest do
   end
 
   defp add_attribute(entity, name, type, opts) do
-    %{op: :add_attribute, entity: entity, name: name, type: type, opts: opts, line: 3}
+    %{op: :add_attribute, entity_type: entity, name: name, type: type, opts: opts, line: 3}
   end
 
   defp add_to_one(entity, name, target, opts) do
-    %{op: :add_relationship, entity: entity, name: name, type: target, opts: opts, line: 4}
+    %{op: :add_relationship, entity_type: entity, name: name, type: target, opts: opts, line: 4}
   end
 
-  defp create_entity_type(entity), do: %{op: :create_entity_type, entity: entity, line: 2}
+  defp create_entity_type(entity), do: %{op: :create_entity_type, entity_type: entity, line: 2}
 
   defp insert_row(scratch, table, values) do
     columns = Enum.map(values, fn {name, _value} -> ~s("#{name}", ) end)
@@ -168,7 +168,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     defp tighten_title(changes) do
       %{
         op: :update_attribute,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :title,
         changes: [{:optional, false} | changes],
         line: 3
@@ -257,7 +257,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     end
 
     defp delete_attribute(entity, name) do
-      %{op: :delete_attribute, entity: entity, name: name, line: 5}
+      %{op: :delete_attribute, entity_type: entity, name: name, line: 5}
     end
 
     defp fill(entity, name, type, term) do
@@ -290,7 +290,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     defp tighten_owner do
       %{
         op: :update_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :owner,
         changes: [
           optional: false,
@@ -349,7 +349,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     test "counts the rows before their reference goes", %{scratch: scratch} = context do
       ops = [
         fill_trip_count(),
-        %{op: :delete_relationship, entity: MyApp.Trip, name: :team, line: 5}
+        %{op: :delete_relationship, entity_type: MyApp.Trip, name: :team, line: 5}
       ]
 
       assert run_beside(context, ops, [@leave_team]) == :ok
@@ -427,7 +427,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
         add_attribute(MyApp.Trip, :serial, :integer, optional: true, unique: true),
         %{
           op: :update_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :serial,
           changes: [optional: false],
           line: 4
@@ -446,7 +446,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :cost,
           changes: [type: :integer],
           line: 3
@@ -466,7 +466,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
       ops = [
         %{
           op: :delete_enum_value,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           attribute: :state,
           value: :closed,
           line: 3
@@ -514,7 +514,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     end
 
     defp rename_role do
-      %{op: :rename_role, entity: MyApp.Trip, from: :editor, to: :writer, line: 4}
+      %{op: :rename_role, entity_type: MyApp.Trip, from: :editor, to: :writer, line: 4}
     end
   end
 
@@ -762,24 +762,24 @@ defmodule Hologram.Migration.BackfillContentionTest do
         tighten_owner(),
         %{
           op: :update_attribute,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :cost,
           changes: [type: :integer],
           line: 7
         },
         %{
           op: :delete_enum_value,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           attribute: :state,
           value: :closed,
           line: 8
         },
         rename_role(),
         add_attribute(MyApp.Trip, :grade, :string, default: "low"),
-        %{op: :rename_attribute, entity: MyApp.Trip, from: :kind, to: :category, line: 9},
+        %{op: :rename_attribute, entity_type: MyApp.Trip, from: :kind, to: :category, line: 9},
         add_to_one(MyApp.Stop, :depot, MyApp.Depot, optional: true),
         delete_attribute(MyApp.Stop, :note),
-        %{op: :delete_relationship, entity: MyApp.Trip, name: :team, line: 10},
+        %{op: :delete_relationship, entity_type: MyApp.Trip, name: :team, line: 10},
         create_entity_type(MyApp.Address),
         add_attribute(MyApp.Address, :label, :string, optional: true),
         add_to_one(MyApp.Trip, :address, MyApp.Address,

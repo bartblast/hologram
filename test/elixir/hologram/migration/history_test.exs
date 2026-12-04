@@ -7,17 +7,17 @@ defmodule Hologram.Migration.HistoryTest do
   alias Hologram.Test.Fixtures.Entity.Module39
 
   @create [
-    %{op: :create_entity_type, entity: Module39},
-    %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
+    %{op: :create_entity_type, entity_type: Module39},
+    %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
   ]
 
-  @to_score %{op: :rename_attribute, entity: Module39, from: :points, to: :score}
+  @to_score %{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}
 
-  @to_points %{op: :rename_attribute, entity: Module39, from: :score, to: :points}
+  @to_points %{op: :rename_attribute, entity_type: Module39, from: :score, to: :points}
 
   @add_note %{
     op: :add_attribute,
-    entity: Module39,
+    entity_type: Module39,
     name: :note,
     type: :string,
     opts: [optional: true]
@@ -84,7 +84,7 @@ defmodule Hologram.Migration.HistoryTest do
     test "returns with each op the model its chunk of the file leaves" do
       file = [
         @add_note,
-        %{op: :update_attribute, entity: Module39, name: :note, changes: [default: "none"]},
+        %{op: :update_attribute, entity_type: Module39, name: :note, changes: [default: "none"]},
         @to_score
       ]
 
@@ -118,14 +118,14 @@ defmodule Hologram.Migration.HistoryTest do
 
     test "answers a digest as unknown when a name stood for another member at an earlier point" do
       create = [
-        %{op: :create_entity_type, entity: Module39},
-        %{op: :add_attribute, entity: Module39, name: :left, type: :integer, opts: []},
-        %{op: :add_attribute, entity: Module39, name: :right, type: :integer, opts: []}
+        %{op: :create_entity_type, entity_type: Module39},
+        %{op: :add_attribute, entity_type: Module39, name: :left, type: :integer, opts: []},
+        %{op: :add_attribute, entity_type: Module39, name: :right, type: :integer, opts: []}
       ]
 
       swap =
         for {from, to} <- [left: :middle, right: :left, middle: :right],
-            do: %{op: :rename_attribute, entity: Module39, from: from, to: to}
+            do: %{op: :rename_attribute, entity_type: Module39, from: from, to: to}
 
       migrations = [
         %{ops: create, version: "20260101000000"},
@@ -144,16 +144,16 @@ defmodule Hologram.Migration.HistoryTest do
 
     test "reads a digest recorded at several points from the latest when a name changes after it" do
       rename_back = [
-        %{op: :rename_attribute, entity: Module39, from: :points, to: :score},
-        %{op: :rename_attribute, entity: Module39, from: :score, to: :points}
+        %{op: :rename_attribute, entity_type: Module39, from: :points, to: :score},
+        %{op: :rename_attribute, entity_type: Module39, from: :score, to: :points}
       ]
 
       create = [
-        %{op: :create_entity_type, entity: Module39},
-        %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
+        %{op: :create_entity_type, entity_type: Module39},
+        %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
       ]
 
-      rename = %{op: :rename_attribute, entity: Module39, from: :points, to: :total}
+      rename = %{op: :rename_attribute, entity_type: Module39, from: :points, to: :total}
 
       migrations = [
         %{ops: create, version: "20260101000000"},

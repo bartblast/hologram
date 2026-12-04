@@ -225,11 +225,11 @@ defmodule Hologram.Migration.GrantStoreTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.User, line: 3},
-        %{op: :create_entity_type, entity: MyApp.Task, line: 4},
-        %{op: :add_role, entity: MyApp.Task, name: :editor, opts: [], line: 5},
-        %{op: :add_role, entity: MyApp.Task, name: :viewer, opts: [], line: 6},
-        %{op: :set_user_entity_type, entity: MyApp.User, line: 7}
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+        %{op: :add_role, entity_type: MyApp.Task, name: :editor, opts: [], line: 5},
+        %{op: :add_role, entity_type: MyApp.Task, name: :viewer, opts: [], line: 6},
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 7}
       ])
 
     first_model = Model.fold(Model.empty(), create.ops)
@@ -319,7 +319,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # the entity rename above makes, reached through the store's other enum.
       renamed =
         migration("20260813142237", [
-          %{op: :rename_role, entity: MyApp.Task, from: :viewer, to: :admin, line: 3}
+          %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :admin, line: 3}
         ])
 
       full_model = Model.fold(first_model, renamed.ops)
@@ -345,8 +345,8 @@ defmodule Hologram.Migration.GrantStoreTest do
       # the grants whose entity_type is MyApp.Task.
       renamed =
         migration("20260813142237", [
-          %{op: :add_role, entity: MyApp.User, name: :editor, opts: [], line: 3},
-          %{op: :rename_role, entity: MyApp.Task, from: :editor, to: :reviewer, line: 4}
+          %{op: :add_role, entity_type: MyApp.User, name: :editor, opts: [], line: 3},
+          %{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :reviewer, line: 4}
         ])
 
       full_model = Model.fold(first_model, renamed.ops)
@@ -409,9 +409,9 @@ defmodule Hologram.Migration.GrantStoreTest do
     } do
       swapped =
         migration("20260813142237", [
-          %{op: :rename_role, entity: MyApp.Task, from: :editor, to: :swap, line: 3},
-          %{op: :rename_role, entity: MyApp.Task, from: :viewer, to: :editor, line: 4},
-          %{op: :rename_role, entity: MyApp.Task, from: :swap, to: :viewer, line: 5}
+          %{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :swap, line: 3},
+          %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :editor, line: 4},
+          %{op: :rename_role, entity_type: MyApp.Task, from: :swap, to: :viewer, line: 5}
         ])
 
       full_model = Model.fold(first_model, swapped.ops)
@@ -441,7 +441,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       # no row, so the re-derivation is the first write to meet the repeat.
       renamed =
         migration("20260813142237", [
-          %{op: :rename_role, entity: MyApp.Task, from: :viewer, to: :zebra, line: 3}
+          %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :zebra, line: 3}
         ])
 
       full_model = Model.fold(first_model, renamed.ops)
@@ -478,7 +478,7 @@ defmodule Hologram.Migration.GrantStoreTest do
     } do
       renamed =
         migration("20260813142237", [
-          %{op: :rename_role, entity: MyApp.Task, from: :viewer, to: :admin, line: 3}
+          %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :admin, line: 3}
         ])
 
       full_model = Model.fold(first_model, renamed.ops)
@@ -505,8 +505,8 @@ defmodule Hologram.Migration.GrantStoreTest do
       moved =
         migration("20260813142237", [
           %{op: :delete_role_grants, line: 3},
-          %{op: :create_entity_type, entity: MyApp.Account, line: 4},
-          %{op: :set_user_entity_type, entity: MyApp.Account, line: 5}
+          %{op: :create_entity_type, entity_type: MyApp.Account, line: 4},
+          %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 5}
         ])
 
       full_model = Model.fold(first_model, moved.ops)
@@ -530,7 +530,7 @@ defmodule Hologram.Migration.GrantStoreTest do
       removed =
         migration("20260813142237", [
           %{op: :delete_role_grants, line: 3},
-          %{op: :set_user_entity_type, entity: nil, line: 4}
+          %{op: :set_user_entity_type, entity_type: nil, line: 4}
         ])
 
       full_model = Model.fold(first_model, removed.ops)
@@ -553,8 +553,8 @@ defmodule Hologram.Migration.GrantStoreTest do
       # never inferred, because a reviewer reading the file would not see it.
       unsaid =
         migration("20260813142237", [
-          %{op: :create_entity_type, entity: MyApp.Account, line: 3},
-          %{op: :set_user_entity_type, entity: MyApp.Account, line: 4}
+          %{op: :create_entity_type, entity_type: MyApp.Account, line: 3},
+          %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 4}
         ])
 
       expected_msg =

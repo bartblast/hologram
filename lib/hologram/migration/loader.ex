@@ -225,7 +225,7 @@ defmodule Hologram.Migration.Loader do
     changes = Map.get(op, :changes, [])
     changed_relationship_type = Keyword.get(changes, :type)
 
-    Map.get(op, :entity) == module or
+    Map.get(op, :entity_type) == module or
       Map.get(op, :from) == module or
       relationship_target?(Map.get(op, :type), module) or
       relationship_target?(changed_relationship_type, module)

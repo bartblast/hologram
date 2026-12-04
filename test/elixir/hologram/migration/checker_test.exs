@@ -26,7 +26,7 @@ defmodule Hologram.Migration.CheckerTest do
         {entity_type, entry}
       end)
 
-    %{Model.empty() | entities: entries}
+    %{Model.empty() | entity_types: entries}
   end
 
   describe "check!/2" do

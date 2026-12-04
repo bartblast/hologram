@@ -4,7 +4,7 @@ defmodule Hologram.Migration.DraftBuildTest do
 
   alias Hologram.Migration.Loader
 
-  @draft_body "resolve! :entities, deleted: [MyApp.Gone], added: [MyApp.Came]"
+  @draft_body "resolve! :entity_types, deleted: [MyApp.Gone], added: [MyApp.Came]"
 
   setup do
     env = Mix.env()
@@ -33,7 +33,7 @@ defmodule Hologram.Migration.DraftBuildTest do
     expected_msg =
       normalize_newlines("""
       the migration draft is not resolved yet, and a prod build refuses it:
-        app/migrations/20260813091522.ex:4 - :entities
+        app/migrations/20260813091522.ex:4 - :entity_types
       Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
       """)
 
@@ -97,7 +97,7 @@ defmodule Hologram.Migration.DraftBuildTest do
     expected_msg =
       normalize_newlines("""
       the migration draft is not resolved yet, and a prod build refuses it:
-        app/migrations/20260813091522.ex:4 - :entities
+        app/migrations/20260813091522.ex:4 - :entity_types
       Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
       """)
 

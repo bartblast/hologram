@@ -273,7 +273,7 @@ defmodule Hologram.Auth.RoleGrant do
   # reflection functions call it on fixed_shape/0 and the mapper on the shape a model term carries,
   # so the two cannot disagree on what a placeholder stands for. A placeholder this build doesn't
   # know raises rather than deriving a store the shape doesn't describe.
-  def fill_shape(shape, entity_type_values, role_values, user_entity) do
+  def fill_shape(shape, entity_type_values, role_values, user_entity_type) do
     values = %{entity_types: entity_type_values, roles: role_values}
 
     attributes =
@@ -283,7 +283,7 @@ defmodule Hologram.Auth.RoleGrant do
 
     relationships =
       Enum.map(shape.relationships, fn {name, target, opts} ->
-        {name, fill_target(target, user_entity), opts}
+        {name, fill_target(target, user_entity_type), opts}
       end)
 
     %{
@@ -303,9 +303,9 @@ defmodule Hologram.Auth.RoleGrant do
   # model digest covers it and a stored term derives the store as it stood under its digest. The
   # parts the rest of the term supplies are placeholders naming their source - :entity_types (the
   # model's entity type modules), :roles (entity role names and global role modules) and
-  # :user_entity (the designated user entity type) - none of which can be a module name. Members
-  # are sorted by name and opts by key, like the rest of the term. :identity is the store's key,
-  # by field name in index order - what identity_columns/0 spells as columns.
+  # :user_entity_type (the designated user entity type) - none of which can be a module name.
+  # Members are sorted by name and opts by key, like the rest of the term. :identity is the store's
+  # key, by field name in index order - what identity_columns/0 spells as columns.
   def fixed_shape do
     %{
       attributes: [
@@ -314,7 +314,10 @@ defmodule Hologram.Auth.RoleGrant do
         {:role, :enum, [values: :roles]}
       ],
       identity: [:user, :entity_type, :entity_id, :role],
-      relationships: [{:granted_by, :user_entity, [optional: true]}, {:user, :user_entity, []}]
+      relationships: [
+        {:granted_by, :user_entity_type, [optional: true]},
+        {:user, :user_entity_type, []}
+      ]
     }
   end
 
@@ -386,9 +389,9 @@ defmodule Hologram.Auth.RoleGrant do
     }
   end
 
-  defp fill_target(:user_entity, user_entity), do: user_entity
+  defp fill_target(:user_entity_type, user_entity_type), do: user_entity_type
 
-  defp fill_target(placeholder, _user_entity) do
+  defp fill_target(placeholder, _user_entity_type) do
     raise ArgumentError, "unknown relationship target placeholder #{inspect(placeholder)}"
   end
 

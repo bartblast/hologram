@@ -78,7 +78,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     migration(version, [
       %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :copy,
         type: :string,
         opts: [optional: true, backfill: %Value{term: {:name, [:slug]}}],
@@ -90,10 +90,10 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   # A row of a new type for each task, holding its slug.
   defp copy_of_tasks_ops do
     [
-      %{op: :create_entity_type, entity: MyApp.Label, line: 3},
+      %{op: :create_entity_type, entity_type: MyApp.Label, line: 3},
       %{
         op: :add_attribute,
-        entity: MyApp.Label,
+        entity_type: MyApp.Label,
         name: :name,
         type: :string,
         opts: [optional: true],
@@ -127,7 +127,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   defp extract(source, name, target, pairs) do
     %{
       op: :add_relationship,
-      entity: source,
+      entity_type: source,
       name: name,
       type: target,
       opts: [optional: true, backfill: %Value{term: {:create, pairs}}],
@@ -228,10 +228,10 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
   defp labels_of_amounts(version) do
     migration(version, [
-      %{op: :create_entity_type, entity: MyApp.Label, line: 3},
+      %{op: :create_entity_type, entity_type: MyApp.Label, line: 3},
       %{
         op: :add_attribute,
-        entity: MyApp.Label,
+        entity_type: MyApp.Label,
         name: :name,
         type: :string,
         opts: [optional: true],
@@ -284,10 +284,10 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.User, line: 3},
-        %{op: :create_entity_type, entity: MyApp.Task, line: 4},
-        %{op: :add_role, entity: MyApp.Task, name: :editor, opts: [], line: 5},
-        %{op: :set_user_entity_type, entity: MyApp.User, line: 6}
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+        %{op: :add_role, entity_type: MyApp.Task, name: :editor, opts: [], line: 5},
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 6}
       ])
 
     model = Model.fold(Model.empty(), create.ops)
@@ -533,7 +533,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091523", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true, unique: true],
@@ -577,7 +577,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091523", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -589,7 +589,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
@@ -672,7 +672,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       ops: [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           changes: [unique: false],
           line: 3
@@ -686,7 +686,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       ops: [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :amount,
           changes: [type: :integer],
           line: 3
@@ -704,14 +704,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       ops: [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           changes: [unique: false],
           line: 3
         },
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :amount,
           changes: [unique: true],
           line: 4
@@ -726,7 +726,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091523", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true, unique: true],
@@ -794,7 +794,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     } do
       rename =
         migration("20260813091524", [
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}
         ])
 
       post_model = Model.fold(model, rename.ops)
@@ -819,7 +819,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: false],
             line: 3
@@ -848,7 +848,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: false],
             line: 3
@@ -881,7 +881,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: false],
             line: 3
@@ -907,7 +907,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
            "whose key repeats",
          %{chain: chain, model: model, scratch: scratch} do
       delete =
-        migration("20260813091524", [%{op: :delete_entity_type, entity: MyApp.Task, line: 3}])
+        migration("20260813091524", [%{op: :delete_entity_type, entity_type: MyApp.Task, line: 3}])
 
       post_model = Model.fold(model, delete.ops)
 
@@ -928,7 +928,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       rename =
         migration("20260813091524", [
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}
         ])
 
       renamed_chain = Enum.concat(chain, [rename])
@@ -977,7 +977,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [type: :integer],
             line: 3
@@ -998,7 +998,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :delete_enum_value,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attribute: :status,
             value: :done,
             line: 3
@@ -1019,7 +1019,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [type: :integer],
             line: 3
@@ -1056,7 +1056,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [optional: false, default: "none"],
             line: 3
@@ -1073,7 +1073,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [default: 5],
@@ -1096,7 +1096,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [default: 5],
@@ -1106,7 +1106,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           # index would refuse.
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [optional: false, default: "filled"],
             line: 4
@@ -1140,7 +1140,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [type: :integer],
             line: 3
@@ -1173,7 +1173,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [type: :integer],
             line: 3
@@ -1206,7 +1206,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [optional: false, default: "none"],
             line: 3
@@ -1284,7 +1284,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :delete_enum_value,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attribute: :status,
             value: :done,
             line: 3
@@ -1293,7 +1293,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091526", [
           %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3}
         ]),
-        migration("20260813091527", [%{op: :delete_entity_type, entity: MyApp.Job, line: 3}])
+        migration("20260813091527", [%{op: :delete_entity_type, entity_type: MyApp.Job, line: 3}])
       ]
 
       post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
@@ -1319,15 +1319,15 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [type: :integer],
             line: 3
           },
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 4},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4},
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :handle,
             changes: [unique: false],
             line: 5
@@ -1355,7 +1355,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [optional: false, default: "none"],
             line: 3
@@ -1374,7 +1374,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [default: 5],
@@ -1396,14 +1396,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091526", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: false],
             line: 3
           },
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [unique: true],
             line: 4
@@ -1468,14 +1468,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091527", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: false],
             line: 3
           },
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [unique: true],
             line: 4
@@ -1510,7 +1510,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091526", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :label,
             type: :string,
             opts: [backfill: "none"],
@@ -1522,14 +1522,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091527", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: false],
             line: 3
           },
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [unique: true],
             line: 4
@@ -1742,10 +1742,10 @@ defmodule Hologram.Migration.IndexRecoveryTest do
          %{chain: chain, model: model, scratch: scratch} do
       labels =
         migration("20260813091524", [
-          %{op: :create_entity_type, entity: MyApp.Label, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Label, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Label,
+            entity_type: MyApp.Label,
             name: :name,
             type: :string,
             opts: [optional: true],
@@ -1758,7 +1758,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :label,
             changes: [
               optional: false,
@@ -1903,7 +1903,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
       rename =
         migration("20260813091526", [
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}
         ])
 
       pending = [@update_amount_type, rename]
@@ -1935,14 +1935,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [type: :integer],
             line: 3
           },
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [type: :integer],
             line: 4
@@ -1953,7 +1953,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091527", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
@@ -1987,7 +1987,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [type: :integer],
             line: 3
@@ -1998,7 +1998,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091526", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
@@ -2031,7 +2031,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091524", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [type: :integer],
             line: 3
@@ -2063,15 +2063,15 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091525", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [type: :integer],
             line: 3
           },
-          %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :total, line: 4},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :amount, to: :total, line: 4},
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :total,
             changes: [optional: false],
             line: 5
@@ -2110,7 +2110,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         migration("20260813091526", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [optional: false],
             line: 3
@@ -2159,7 +2159,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       migration("20260813091524", [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :amount,
           type: :string,
           opts: [optional: true],
@@ -2167,7 +2167,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :status,
           type: :enum,
           opts: [values: [:done, :todo], optional: true],
@@ -2190,7 +2190,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       migration("20260813091525", [
         %{
           op: :add_attribute,
-          entity: MyApp.User,
+          entity_type: MyApp.User,
           name: :nick,
           type: :string,
           opts: [optional: true],

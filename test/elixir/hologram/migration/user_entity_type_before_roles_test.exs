@@ -33,13 +33,13 @@ defmodule Hologram.Migration.UserEntityTypeBeforeRolesTest do
   }
 
   @user_entity_type_ops [
-    %{op: :create_entity_type, entity: MyApp.Task, line: 3},
-    %{op: :create_entity_type, entity: MyApp.User, line: 4},
-    %{op: :set_user_entity_type, entity: MyApp.User, line: 5}
+    %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+    %{op: :create_entity_type, entity_type: MyApp.User, line: 4},
+    %{op: :set_user_entity_type, entity_type: MyApp.User, line: 5}
   ]
 
   @first_role_ops [
-    %{op: :add_role, entity: MyApp.Task, name: :member, opts: [], line: 3}
+    %{op: :add_role, entity_type: MyApp.Task, name: :member, opts: [], line: 3}
   ]
 
   @user_id "00000000-0000-0000-0000-0000000000a1"

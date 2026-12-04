@@ -1156,11 +1156,11 @@ defmodule Hologram.Migrator do
   # reads as itself rather than as the type it points at, which is covered on its own.
   defp differing_changes(replayed, current) do
     entity_names =
-      replayed.entities
+      replayed.entity_types
       |> Map.keys()
-      |> Enum.concat(Map.keys(current.entities))
+      |> Enum.concat(Map.keys(current.entity_types))
       |> Enum.uniq()
-      |> Enum.filter(&(replayed.entities[&1] != current.entities[&1]))
+      |> Enum.filter(&(replayed.entity_types[&1] != current.entity_types[&1]))
 
     role_names =
       replayed.roles
@@ -1170,7 +1170,7 @@ defmodule Hologram.Migrator do
       |> Enum.filter(&(replayed.roles[&1] != current.roles[&1]))
 
     user_entity_type =
-      if replayed.user_entity == current.user_entity,
+      if replayed.user_entity_type == current.user_entity_type,
         do: [],
         else: ["the user entity type"]
 

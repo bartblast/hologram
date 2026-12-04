@@ -30,7 +30,7 @@ defmodule Hologram.Migration.DiffTest do
         {entity_type, entry}
       end)
 
-    %{Model.empty() | entities: entries, roles: roles, user_entity: nil}
+    %{Model.empty() | entity_types: entries, roles: roles, user_entity_type: nil}
   end
 
   # What old tabs can get for the city a trip loses, which looks moved to an address.
@@ -53,7 +53,7 @@ defmodule Hologram.Migration.DiffTest do
       MyApp.Member => %{}
     }
     |> model()
-    |> Map.put(:user_entity, user_entity)
+    |> Map.put(:user_entity_type, user_entity)
   end
 
   defp with_city(relationships),
@@ -78,23 +78,29 @@ defmodule Hologram.Migration.DiffTest do
 
       assert diff(Model.empty(), current) == %{
                ops: [
-                 %{op: :create_entity_type, entity: MyApp.Task},
+                 %{op: :create_entity_type, entity_type: MyApp.Task},
                  %{
                    op: :add_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :priority,
                    type: :integer,
                    opts: [optional: true]
                  },
-                 %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: []},
+                 %{
+                   op: :add_attribute,
+                   entity_type: MyApp.Task,
+                   name: :title,
+                   type: :string,
+                   opts: []
+                 },
                  %{
                    op: :add_relationship,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :author,
                    type: MyApp.User,
                    opts: []
                  },
-                 %{op: :add_role, entity: MyApp.Task, name: :editor, opts: []}
+                 %{op: :add_role, entity_type: MyApp.Task, name: :editor, opts: []}
                ],
                questions: []
              }
@@ -121,7 +127,12 @@ defmodule Hologram.Migration.DiffTest do
                :add_unique
              ]
 
-      assert List.last(ops) == %{op: :add_unique, entity: MyApp.Task, fields: [:owner, :slug]}
+      assert List.last(ops) == %{
+               op: :add_unique,
+               entity_type: MyApp.Task,
+               fields: [:owner, :slug]
+             }
+
       assert Model.fold(Model.empty(), ops) == current
     end
 
@@ -129,12 +140,12 @@ defmodule Hologram.Migration.DiffTest do
       replayed = model(%{MyApp.Archive => %{}})
 
       assert diff(replayed, Model.empty()) == %{
-               ops: [%{op: :delete_entity_type, entity: MyApp.Archive}],
+               ops: [%{op: :delete_entity_type, entity_type: MyApp.Archive}],
                questions: [
                  %{
                    kind: :delete,
-                   entity: MyApp.Archive,
-                   op: %{op: :delete_entity_type, entity: MyApp.Archive},
+                   entity_type: MyApp.Archive,
+                   op: %{op: :delete_entity_type, entity_type: MyApp.Archive},
                    old_clients_get: [[]],
                    withheld_ops: []
                  }
@@ -144,10 +155,10 @@ defmodule Hologram.Migration.DiffTest do
 
     test "emits the op when an existing entity type becomes the user entity type" do
       replayed = model(%{MyApp.Account => %{}})
-      current = Map.put(replayed, :user_entity, MyApp.Account)
+      current = Map.put(replayed, :user_entity_type, MyApp.Account)
 
       assert diff(replayed, current) == %{
-               ops: [%{op: :set_user_entity_type, entity: MyApp.Account}],
+               ops: [%{op: :set_user_entity_type, entity_type: MyApp.Account}],
                questions: []
              }
     end
@@ -156,11 +167,11 @@ defmodule Hologram.Migration.DiffTest do
       current =
         %{MyApp.Account => %{attributes: [{:email, :string, []}]}}
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       ops = diff(Model.empty(), current).ops
 
-      assert List.last(ops) == %{op: :set_user_entity_type, entity: MyApp.Account}
+      assert List.last(ops) == %{op: :set_user_entity_type, entity_type: MyApp.Account}
     end
 
     test "adds a job's actor beside an arriving user entity type" do
@@ -171,12 +182,12 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :add_relationship,
-                   entity: MyApp.Job,
+                   entity_type: MyApp.Job,
                    name: :actor,
                    type: MyApp.Account,
                    opts: [optional: true]
                  },
-                 %{op: :set_user_entity_type, entity: MyApp.Account}
+                 %{op: :set_user_entity_type, entity_type: MyApp.Account}
                ],
                questions: []
              }
@@ -188,13 +199,13 @@ defmodule Hologram.Migration.DiffTest do
       replayed =
         %{JobModule1 => %{relationships: [actor]}, MyApp.Account => %{}}
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       current = model(%{JobModule1 => %{}, MyApp.Account => %{}})
 
       assert %{
-               ops: [%{op: :delete_relationship, entity: JobModule1, name: :actor}],
-               questions: [%{kind: :user_entity, from: MyApp.Account, to: nil}]
+               ops: [%{op: :delete_relationship, entity_type: JobModule1, name: :actor}],
+               questions: [%{kind: :user_entity_type, from: MyApp.Account, to: nil}]
              } = diff(replayed, current)
     end
 
@@ -206,12 +217,12 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_relationship,
-                   entity: MyApp.Job,
+                   entity_type: MyApp.Job,
                    name: :actor,
                    changes: [type: MyApp.Member]
                  }
                ],
-               questions: [%{kind: :user_entity, from: MyApp.Account, to: MyApp.Member}]
+               questions: [%{kind: :user_entity_type, from: MyApp.Account, to: MyApp.Member}]
              } = diff(replayed, current)
     end
 
@@ -228,25 +239,25 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.User => %{}
         }
         |> model()
-        |> Map.put(:user_entity, MyApp.User)
+        |> Map.put(:user_entity_type, MyApp.User)
 
       assert diff(replayed, current) == %{ops: [], questions: []}
     end
 
     test "withholds a removed user entity type into a question" do
       current = model(%{MyApp.Account => %{}})
-      replayed = Map.put(current, :user_entity, MyApp.Account)
+      replayed = Map.put(current, :user_entity_type, MyApp.Account)
 
       assert diff(replayed, current) == %{
                ops: [],
                questions: [
                  %{
-                   kind: :user_entity,
+                   kind: :user_entity_type,
                    from: MyApp.Account,
                    to: nil,
                    withheld_ops: [
                      %{op: :delete_role_grants},
-                     %{op: :set_user_entity_type, entity: nil}
+                     %{op: :set_user_entity_type, entity_type: nil}
                    ]
                  }
                ]
@@ -255,8 +266,8 @@ defmodule Hologram.Migration.DiffTest do
 
     test "withholds a changed user entity type into a question" do
       built = model(%{MyApp.Account => %{}, MyApp.Member => %{}})
-      replayed = Map.put(built, :user_entity, MyApp.Account)
-      current = Map.put(built, :user_entity, MyApp.Member)
+      replayed = Map.put(built, :user_entity_type, MyApp.Account)
+      current = Map.put(built, :user_entity_type, MyApp.Member)
 
       # Resolving it means writing the line that empties the grant store - the generator
       # never writes grant destruction on its own.
@@ -264,12 +275,12 @@ defmodule Hologram.Migration.DiffTest do
                ops: [],
                questions: [
                  %{
-                   kind: :user_entity,
+                   kind: :user_entity_type,
                    from: MyApp.Account,
                    to: MyApp.Member,
                    withheld_ops: [
                      %{op: :delete_role_grants},
-                     %{op: :set_user_entity_type, entity: MyApp.Member}
+                     %{op: :set_user_entity_type, entity_type: MyApp.Member}
                    ]
                  }
                ]
@@ -280,18 +291,18 @@ defmodule Hologram.Migration.DiffTest do
       replayed =
         %{MyApp.Account => %{}}
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       assert diff(replayed, Model.empty()) == %{
-               ops: [%{op: :delete_entity_type, entity: MyApp.Account}],
+               ops: [%{op: :delete_entity_type, entity_type: MyApp.Account}],
                questions: [
                  %{
-                   kind: :user_entity,
+                   kind: :user_entity_type,
                    from: MyApp.Account,
                    to: nil,
                    withheld_ops: [
                      %{op: :delete_role_grants},
-                     %{op: :set_user_entity_type, entity: nil}
+                     %{op: :set_user_entity_type, entity_type: nil}
                    ]
                  }
                ]
@@ -302,25 +313,25 @@ defmodule Hologram.Migration.DiffTest do
       replayed =
         %{MyApp.Account => %{}, MyApp.Member => %{}}
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       current =
         %{MyApp.Member => %{}}
         |> model()
-        |> Map.put(:user_entity, MyApp.Member)
+        |> Map.put(:user_entity_type, MyApp.Member)
 
       # The grants describe rows the deletion takes away, so the arriving user entity
       # type is no more emittable on its own than a change between surviving types.
       assert diff(replayed, current) == %{
-               ops: [%{op: :delete_entity_type, entity: MyApp.Account}],
+               ops: [%{op: :delete_entity_type, entity_type: MyApp.Account}],
                questions: [
                  %{
-                   kind: :user_entity,
+                   kind: :user_entity_type,
                    from: MyApp.Account,
                    to: MyApp.Member,
                    withheld_ops: [
                      %{op: :delete_role_grants},
-                     %{op: :set_user_entity_type, entity: MyApp.Member}
+                     %{op: :set_user_entity_type, entity_type: MyApp.Member}
                    ]
                  }
                ]
@@ -340,22 +351,22 @@ defmodule Hologram.Migration.DiffTest do
                ops: [],
                questions: [
                  %{
-                   kind: :entities,
+                   kind: :entity_types,
                    deleted: [MyApp.Draft],
                    added: [MyApp.Marker, MyApp.Sketch],
                    hints: [{:rename, MyApp.Draft, MyApp.Sketch}],
                    old_clients_get: [{MyApp.Draft, [[]]}],
                    withheld_ops: [
-                     %{op: :create_entity_type, entity: MyApp.Marker},
-                     %{op: :create_entity_type, entity: MyApp.Sketch},
+                     %{op: :create_entity_type, entity_type: MyApp.Marker},
+                     %{op: :create_entity_type, entity_type: MyApp.Sketch},
                      %{
                        op: :add_attribute,
-                       entity: MyApp.Sketch,
+                       entity_type: MyApp.Sketch,
                        name: :body,
                        type: :string,
                        opts: []
                      },
-                     %{op: :delete_entity_type, entity: MyApp.Draft}
+                     %{op: :delete_entity_type, entity_type: MyApp.Draft}
                    ]
                  }
                ]
@@ -383,19 +394,19 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :add_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :priority,
                    type: :integer,
                    opts: [optional: true]
                  },
-                 %{op: :delete_relationship, entity: MyApp.Task, name: :legacy_project},
-                 %{op: :add_role, entity: MyApp.Task, name: :editor, opts: []}
+                 %{op: :delete_relationship, entity_type: MyApp.Task, name: :legacy_project},
+                 %{op: :add_role, entity_type: MyApp.Task, name: :editor, opts: []}
                ],
                questions: [
                  %{
                    kind: :delete,
-                   entity: MyApp.Task,
-                   op: %{op: :delete_relationship, entity: MyApp.Task, name: :legacy_project},
+                   entity_type: MyApp.Task,
+                   op: %{op: :delete_relationship, entity_type: MyApp.Task, name: :legacy_project},
                    old_clients_get: [:value],
                    withheld_ops: []
                  }
@@ -412,13 +423,13 @@ defmodule Hologram.Migration.DiffTest do
                questions: [
                  %{
                    kind: :fill,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attributes: [:title],
                    members: [{:add_attribute, :title, :string, []}],
                    withheld_ops: [
                      %{
                        op: :add_attribute,
-                       entity: MyApp.Task,
+                       entity_type: MyApp.Task,
                        name: :title,
                        type: :string,
                        opts: []
@@ -476,19 +487,19 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :estimate,
                    changes: [default: nil, max: 10, type: :float]
                  },
                  %{
                    op: :update_relationship,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :tags,
                    changes: [optional: true, type: [MyApp.Label]]
                  },
                  %{
                    op: :update_role,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :owner,
                    changes: [extends: [:editor], granted_to: nil]
                  }
@@ -503,7 +514,12 @@ defmodule Hologram.Migration.DiffTest do
 
       assert diff(replayed, current) == %{
                ops: [
-                 %{op: :update_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id]}
+                 %{
+                   op: :update_attribute,
+                   entity_type: MyApp.Task,
+                   name: :ref,
+                   changes: [type: :id]
+                 }
                ],
                questions: []
              }
@@ -519,7 +535,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :status,
                    changes: [type: :enum, values: [:todo, :done]]
                  }
@@ -543,13 +559,13 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :status,
                    changes: [optional: true]
                  },
                  %{
                    op: :add_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :archived,
                    opts: [after: :done]
@@ -565,14 +581,20 @@ defmodule Hologram.Migration.DiffTest do
       current =
         model(%{MyApp.Task => %{relationships: [{:owner, MyApp.User, []}]}, MyApp.User => %{}})
 
-      op = %{op: :add_relationship, entity: MyApp.Task, name: :owner, type: MyApp.User, opts: []}
+      op = %{
+        op: :add_relationship,
+        entity_type: MyApp.Task,
+        name: :owner,
+        type: MyApp.User,
+        opts: []
+      }
 
       assert diff(replayed, current) == %{
                ops: [],
                questions: [
                  %{
                    kind: :fill,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attributes: [:owner],
                    members: [{:add_relationship, :owner, MyApp.User, []}],
                    withheld_ops: [op],
@@ -601,7 +623,7 @@ defmodule Hologram.Migration.DiffTest do
 
       link = %{
         op: :add_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :address,
         type: MyApp.Address,
         opts: [optional: true]
@@ -612,7 +634,7 @@ defmodule Hologram.Migration.DiffTest do
       assert questions == [
                %{
                  kind: :move,
-                 entity: MyApp.Trip,
+                 entity_type: MyApp.Trip,
                  target: MyApp.Address,
                  attributes: [:city, :street],
                  moves: [
@@ -632,8 +654,8 @@ defmodule Hologram.Migration.DiffTest do
 
       # Deleting the resolve! line alone drops the values.
       assert link in ops
-      assert %{op: :delete_attribute, entity: MyApp.Trip, name: :city} in ops
-      assert %{op: :delete_attribute, entity: MyApp.Trip, name: :street} in ops
+      assert %{op: :delete_attribute, entity_type: MyApp.Trip, name: :city} in ops
+      assert %{op: :delete_attribute, entity_type: MyApp.Trip, name: :street} in ops
     end
 
     test "asks the same with a target the history already holds, of the matching attributes alone" do
@@ -781,14 +803,14 @@ defmodule Hologram.Migration.DiffTest do
 
       assert %{ops: ops, questions: [question]} = diff_without_deletes(replayed, current)
 
-      assert %{kind: :move, entity: MyApp.Trip, target: MyApp.Address, attributes: [:street]} =
+      assert %{kind: :move, entity_type: MyApp.Trip, target: MyApp.Address, attributes: [:street]} =
                question
 
       assert question.moves == [
                %{
                  op: %{
                    op: :add_relationship,
-                   entity: MyApp.Trip,
+                   entity_type: MyApp.Trip,
                    name: :tmp_address_3,
                    type: MyApp.Address,
                    opts: [optional: true]
@@ -797,13 +819,13 @@ defmodule Hologram.Migration.DiffTest do
                  target: MyApp.Address,
                  attributes: [:street],
                  later_ops: [
-                   %{op: :delete_relationship, entity: MyApp.Trip, name: :tmp_address_3}
+                   %{op: :delete_relationship, entity_type: MyApp.Trip, name: :tmp_address_3}
                  ],
                  notes: []
                }
              ]
 
-      refute Enum.any?(ops, &(&1.entity == MyApp.Trip and &1.op == :add_relationship))
+      refute Enum.any?(ops, &(&1.entity_type == MyApp.Trip and &1.op == :add_relationship))
     end
 
     test "gives a temporary to-one no name whose column, cut to fit, an attribute has" do
@@ -851,12 +873,12 @@ defmodule Hologram.Migration.DiffTest do
       assert %{ops: ops, questions: [%{kind: :move, moves: [move]}]} =
                diff_without_deletes(replayed, current)
 
-      assert %{op: %{op: :add_relationship, entity: MyApp.Trip, name: :tmp_address}} = move
+      assert %{op: %{op: :add_relationship, entity_type: MyApp.Trip, name: :tmp_address}} = move
       assert move.value == {:create, [street: :street, trip: :id]}
 
       assert %{
                op: :update_relationship,
-               entity: MyApp.Address,
+               entity_type: MyApp.Address,
                name: :trip,
                changes: [type: MyApp.Trip]
              } in ops
@@ -898,7 +920,7 @@ defmodule Hologram.Migration.DiffTest do
       current = model(%{MyApp.Address => address, MyApp.Trip => %{relationships: [link]}})
 
       assert %{
-               ops: [%{op: :delete_attribute, entity: MyApp.Trip, name: :street}],
+               ops: [%{op: :delete_attribute, entity_type: MyApp.Trip, name: :street}],
                questions: []
              } = diff_without_deletes(replayed, current)
     end
@@ -915,7 +937,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Account => %{attributes: [email]}
         }
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       assert %{questions: []} = diff_without_deletes(replayed, current)
     end
@@ -935,7 +957,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Account => %{}
         }
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       assert %{questions: []} = diff_without_deletes(replayed, current)
     end
@@ -962,7 +984,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Account => %{}
         }
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       assert %{questions: [%{kind: :move, moves: [move]}]} =
                diff_without_deletes(replayed, current)
@@ -1286,7 +1308,7 @@ defmodule Hologram.Migration.DiffTest do
                diff_without_deletes(replayed, current)
 
       assert freeing_ops == [
-               %{op: :delete_attribute, entity: MyApp.Trip, name: :address_id}
+               %{op: :delete_attribute, entity_type: MyApp.Trip, name: :address_id}
              ]
     end
 
@@ -1409,7 +1431,10 @@ defmodule Hologram.Migration.DiffTest do
 
       assert %{ops: ops, questions: questions} = diff(replayed, current)
 
-      assert Enum.map(questions, &{&1.kind, &1.entity, &1.op.op, &1.op.name, &1.old_clients_get}) ==
+      assert Enum.map(
+               questions,
+               &{&1.kind, &1.entity_type, &1.op.op, &1.op.name, &1.old_clients_get}
+             ) ==
                [
                  {:delete, MyApp.Task, :delete_attribute, :note, [:value, nil]},
                  {:delete, MyApp.Task, :delete_attribute, :title, [:value]},
@@ -1419,7 +1444,7 @@ defmodule Hologram.Migration.DiffTest do
                ]
 
       assert Enum.map(questions, & &1.op) ==
-               ops -- [%{op: :delete_attribute, entity: MyApp.Task, name: :secret}]
+               ops -- [%{op: :delete_attribute, entity_type: MyApp.Task, name: :secret}]
     end
 
     test "asks about a deleted entity type once, not about its members" do
@@ -1436,16 +1461,16 @@ defmodule Hologram.Migration.DiffTest do
 
       assert %{questions: [question]} = diff(replayed, current)
 
-      assert %{op: %{op: :delete_entity_type, entity: MyApp.Comment}, old_clients_get: [[]]} =
+      assert %{op: %{op: :delete_entity_type, entity_type: MyApp.Comment}, old_clients_get: [[]]} =
                question
     end
 
     test "asks nothing about deleting the user entity type, which old tabs reload for" do
-      replayed = %{model(%{MyApp.Account => %{}}) | user_entity: MyApp.Account}
+      replayed = %{model(%{MyApp.Account => %{}}) | user_entity_type: MyApp.Account}
 
       assert %{
-               ops: [%{op: :delete_entity_type, entity: MyApp.Account}],
-               questions: [%{kind: :user_entity}]
+               ops: [%{op: :delete_entity_type, entity_type: MyApp.Account}],
+               questions: [%{kind: :user_entity_type}]
              } = diff(replayed, Model.empty())
     end
 
@@ -1456,9 +1481,9 @@ defmodule Hologram.Migration.DiffTest do
         replayed = model(%{MyApp.Account => %{}, MyApp.Task => task, MyApp.User => %{}})
         current = model(Map.merge(%{MyApp.Task => %{}, MyApp.User => %{}}, created))
 
-        plan = diff(%{replayed | user_entity: from}, %{current | user_entity: to})
+        plan = diff(%{replayed | user_entity_type: from}, %{current | user_entity_type: to})
 
-        assert %{op: :delete_attribute, entity: MyApp.Task, name: :note} in plan.ops
+        assert %{op: :delete_attribute, entity_type: MyApp.Task, name: :note} in plan.ops
 
         Enum.any?(plan.questions, &(&1.kind == :delete or is_map_key(&1, :old_clients_get)))
       end
@@ -1481,10 +1506,10 @@ defmodule Hologram.Migration.DiffTest do
       replayed = model(%{MyApp.Account => %{}, MyApp.Draft => %{}})
       current = model(%{MyApp.Member => %{}})
 
-      assert %{questions: [%{kind: :entities} = question, %{kind: :user_entity}]} =
+      assert %{questions: [%{kind: :entity_types} = question, %{kind: :user_entity_type}]} =
                diff(
-                 %{replayed | user_entity: MyApp.Account},
-                 %{current | user_entity: MyApp.Member}
+                 %{replayed | user_entity_type: MyApp.Account},
+                 %{current | user_entity_type: MyApp.Member}
                )
 
       assert question.old_clients_get == [{MyApp.Draft, [[]]}]
@@ -1862,33 +1887,33 @@ defmodule Hologram.Migration.DiffTest do
 
       to_many = %{
         op: :update_relationship,
-        entity: MyApp.Item,
+        entity_type: MyApp.Item,
         name: :place,
         changes: [type: [MyApp.Place]]
       }
 
-      delete_attribute = %{op: :delete_attribute, entity: MyApp.Note, name: :place_id}
-      delete_to_one = %{op: :delete_relationship, entity: MyApp.Task, name: :place}
+      delete_attribute = %{op: :delete_attribute, entity_type: MyApp.Note, name: :place_id}
+      delete_to_one = %{op: :delete_relationship, entity_type: MyApp.Task, name: :place}
 
       assert to_many in ops
       assert delete_attribute in ops
       assert delete_to_one in ops
-      assert %{op: :delete_relationship, entity: MyApp.Task, name: :tags} in ops
+      assert %{op: :delete_relationship, entity_type: MyApp.Task, name: :tags} in ops
 
       # A to-many holds no column, so deleting one frees none.
       assert [
-               %{entity: MyApp.Item, freeing_ops: [^to_many]},
-               %{entity: MyApp.Note, freeing_ops: [^delete_attribute]},
+               %{entity_type: MyApp.Item, freeing_ops: [^to_many]},
+               %{entity_type: MyApp.Note, freeing_ops: [^delete_attribute]},
                %{
-                 entity: MyApp.Task,
+                 entity_type: MyApp.Task,
                  attributes: [:place_id, :tags_id],
                  freeing_ops: [^delete_to_one]
                },
-               %{entity: MyApp.Task, attributes: [:owner], freeing_ops: [^delete_to_one]}
+               %{entity_type: MyApp.Task, attributes: [:owner], freeing_ops: [^delete_to_one]}
              ] =
                Enum.sort_by(
                  questions,
-                 &{inspect(&1.entity), &1.attributes != [:place_id, :tags_id]}
+                 &{inspect(&1.entity_type), &1.attributes != [:place_id, :tags_id]}
                )
     end
 
@@ -1896,14 +1921,19 @@ defmodule Hologram.Migration.DiffTest do
       replayed = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      op = %{op: :update_attribute, entity: MyApp.Task, name: :title, changes: [optional: false]}
+      op = %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :title,
+        changes: [optional: false]
+      }
 
       assert diff(replayed, current) == %{
                ops: [],
                questions: [
                  %{
                    kind: :fill,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attributes: [:title],
                    members: [{:update_attribute, :title, [optional: false]}],
                    withheld_ops: [op],
@@ -2016,7 +2046,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :ratio,
                    changes: [default: 1.0, type: :float]
                  }
@@ -2033,7 +2063,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :ratio,
                    changes: [default: 1, type: :integer]
                  }
@@ -2052,7 +2082,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :status,
                    changes: [type: :string]
                  }
@@ -2069,7 +2099,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :slug,
                    changes: [unique: true]
                  }
@@ -2088,7 +2118,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :slug,
                    changes: [unique: false]
                  }
@@ -2105,7 +2135,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_relationship,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :owner,
                    changes: [unique: true]
                  }
@@ -2122,7 +2152,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_relationship,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :owner,
                    changes: [unique: false]
                  }
@@ -2156,17 +2186,17 @@ defmodule Hologram.Migration.DiffTest do
       assert %{ops: ops, questions: []} = diff_without_deletes(replayed, current)
 
       assert ops == [
-               %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug]},
-               %{op: :delete_unique, entity: MyApp.Task, fields: [:owner, :slug]},
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]},
                %{
                  op: :add_attribute,
-                 entity: MyApp.Task,
+                 entity_type: MyApp.Task,
                  name: :code,
                  type: :string,
                  opts: [optional: true]
                },
-               %{op: :delete_relationship, entity: MyApp.Task, name: :owner},
-               %{op: :add_unique, entity: MyApp.Task, fields: [:code, :slug]}
+               %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner},
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :slug]}
              ]
     end
 
@@ -2201,8 +2231,8 @@ defmodule Hologram.Migration.DiffTest do
 
       assert diff(replayed, current) == %{
                ops: [
-                 %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug]},
-                 %{op: :add_unique, entity: MyApp.Task, fields: [:slug, :kind]}
+                 %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+                 %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind]}
                ],
                questions: []
              }
@@ -2230,16 +2260,16 @@ defmodule Hologram.Migration.DiffTest do
       assert question.kind == :attributes
 
       assert question.withheld_ops == [
-               %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :name]},
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :name]},
                %{
                  op: :add_attribute,
-                 entity: MyApp.Task,
+                 entity_type: MyApp.Task,
                  name: :title,
                  type: :string,
                  opts: [optional: true]
                },
-               %{op: :delete_attribute, entity: MyApp.Task, name: :name},
-               %{op: :add_unique, entity: MyApp.Task, fields: [:kind, :title]}
+               %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title]}
              ]
 
       assert Model.fold(replayed, question.withheld_ops) == current
@@ -2267,7 +2297,7 @@ defmodule Hologram.Migration.DiffTest do
       assert %{ops: [], questions: [%{kind: :relationships}]} = diff(replayed, current)
 
       answer = [
-        %{op: :rename_relationship, entity: MyApp.Task, from: :owner, to: :author, line: 3}
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :owner, to: :author, line: 3}
       ]
 
       assert diff(Model.fold(replayed, answer), current) == %{ops: [], questions: []}
@@ -2293,8 +2323,8 @@ defmodule Hologram.Migration.DiffTest do
       assert %{ops: ops, questions: [question]} = diff(replayed, current)
 
       assert ops == [
-               %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug]},
-               %{op: :add_unique, entity: MyApp.Task, fields: [:slug, :title]}
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title]}
              ]
 
       assert Enum.map(question.withheld_ops, & &1.op) == [:add_attribute, :delete_attribute]
@@ -2321,8 +2351,14 @@ defmodule Hologram.Migration.DiffTest do
       Enum.each([{to_one, attribute}, {attribute, to_one}], fn {replayed, current} ->
         assert %{ops: ops, questions: []} = diff_without_deletes(replayed, current)
 
-        assert hd(ops) == %{op: :delete_unique, entity: MyApp.Task, fields: [:owner, :slug]}
-        assert List.last(ops) == %{op: :add_unique, entity: MyApp.Task, fields: [:owner, :slug]}
+        assert hd(ops) == %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]}
+
+        assert List.last(ops) == %{
+                 op: :add_unique,
+                 entity_type: MyApp.Task,
+                 fields: [:owner, :slug]
+               }
+
         assert Model.fold(replayed, ops) == current
       end)
     end
@@ -2348,8 +2384,8 @@ defmodule Hologram.Migration.DiffTest do
 
       assert %{ops: [], questions: [attributes, relationships]} = diff(replayed, current)
 
-      delete_op = %{op: :delete_unique, entity: MyApp.Task, fields: [:owner, :name]}
-      add_op = %{op: :add_unique, entity: MyApp.Task, fields: [:author, :title]}
+      delete_op = %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :name]}
+      add_op = %{op: :add_unique, entity_type: MyApp.Task, fields: [:author, :title]}
 
       assert attributes.kind == :attributes
       assert hd(attributes.withheld_ops) == delete_op
@@ -2361,12 +2397,12 @@ defmodule Hologram.Migration.DiffTest do
                delete_op,
                %{
                  op: :add_relationship,
-                 entity: MyApp.Task,
+                 entity_type: MyApp.Task,
                  name: :author,
                  type: MyApp.User,
                  opts: []
                },
-               %{op: :delete_relationship, entity: MyApp.Task, name: :owner},
+               %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner},
                add_op
              ]
     end
@@ -2385,7 +2421,7 @@ defmodule Hologram.Migration.DiffTest do
       assert %{ops: ops, questions: [%{kind: :fill, withheld_ops: [%{op: :add_attribute}]}]} =
                diff(replayed, current)
 
-      assert ops == [%{op: :add_unique, entity: MyApp.Task, fields: [:kind, :slug]}]
+      assert ops == [%{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug]}]
     end
 
     # The deleted role and the deleted enum value carry the names of the key's fields, so a
@@ -2418,8 +2454,8 @@ defmodule Hologram.Migration.DiffTest do
       assert %{ops: ops, questions: [first, second]} = diff(replayed, current)
 
       assert ops == [
-               %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug]},
-               %{op: :add_unique, entity: MyApp.Task, fields: [:slug, :kind]}
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind]}
              ]
 
       assert Enum.sort([first.kind, second.kind]) == [:enum_values, :roles]
@@ -2439,9 +2475,9 @@ defmodule Hologram.Migration.DiffTest do
           }
         })
 
-      assert %{ops: [], questions: [%{kind: :entities} = question]} = diff(replayed, current)
+      assert %{ops: [], questions: [%{kind: :entity_types} = question]} = diff(replayed, current)
 
-      assert %{op: :add_unique, entity: MyApp.Sketch, fields: [:kind, :slug]} in question.withheld_ops
+      assert %{op: :add_unique, entity_type: MyApp.Sketch, fields: [:kind, :slug]} in question.withheld_ops
     end
 
     test "withholds member additions and deletions into a question" do
@@ -2467,7 +2503,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :estimate,
                    changes: [type: :float]
                  }
@@ -2475,7 +2511,7 @@ defmodule Hologram.Migration.DiffTest do
                questions: [
                  %{
                    kind: :attributes,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    deleted: [:name, :notes],
                    added: [:title],
                    hints: [],
@@ -2483,13 +2519,13 @@ defmodule Hologram.Migration.DiffTest do
                    withheld_ops: [
                      %{
                        op: :add_attribute,
-                       entity: MyApp.Task,
+                       entity_type: MyApp.Task,
                        name: :title,
                        type: :string,
                        opts: []
                      },
-                     %{op: :delete_attribute, entity: MyApp.Task, name: :name},
-                     %{op: :delete_attribute, entity: MyApp.Task, name: :notes}
+                     %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
+                     %{op: :delete_attribute, entity_type: MyApp.Task, name: :notes}
                    ]
                  }
                ]
@@ -2526,7 +2562,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Account => %{}
         }
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       assert %{questions: [question]} = diff(replayed, current)
 
@@ -2542,7 +2578,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Account => %{}
         }
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       current =
         model(%{
@@ -2583,7 +2619,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Account => %{}
         }
         |> model()
-        |> Map.put(:user_entity, MyApp.Account)
+        |> Map.put(:user_entity_type, MyApp.Account)
 
       assert %{questions: [question]} = diff(replayed, current)
 
@@ -2612,21 +2648,21 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :add_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :draft,
                    opts: [before: :todo]
                  },
                  %{
                    op: :add_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :doing,
                    opts: [after: :todo]
                  },
                  %{
                    op: :add_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :archived,
                    opts: [after: :done]
@@ -2649,7 +2685,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :delete_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :doing
                  }
@@ -2673,7 +2709,7 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :reorder_enum_values,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    values: [:done, :todo, :doing]
                  }
@@ -2695,14 +2731,14 @@ defmodule Hologram.Migration.DiffTest do
                ops: [
                  %{
                    op: :add_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :doing,
                    opts: [after: :done]
                  },
                  %{
                    op: :reorder_enum_values,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    values: [:done, :doing, :todo]
                  }
@@ -2727,7 +2763,7 @@ defmodule Hologram.Migration.DiffTest do
                questions: [
                  %{
                    kind: :enum_values,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    deleted: [:done],
                    added: [:completed],
@@ -2735,13 +2771,13 @@ defmodule Hologram.Migration.DiffTest do
                    withheld_ops: [
                      %{
                        op: :delete_enum_value,
-                       entity: MyApp.Task,
+                       entity_type: MyApp.Task,
                        attribute: :status,
                        value: :done
                      },
                      %{
                        op: :add_enum_value,
-                       entity: MyApp.Task,
+                       entity_type: MyApp.Task,
                        attribute: :status,
                        value: :completed,
                        opts: [after: :todo]

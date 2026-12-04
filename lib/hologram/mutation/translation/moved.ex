@@ -236,7 +236,7 @@ defmodule Hologram.Mutation.Translation.Moved do
 
   defp made_by_setting?({id, revision}, {type, name}, context) do
     {_name, target, _opts} =
-      List.keyfind!(context.model.entities[type].relationships, name, 0)
+      List.keyfind!(context.model.entity_types[type].relationships, name, 0)
 
     case stored(id, target, context) do
       {:ok, row, _current_type} ->
@@ -343,8 +343,8 @@ defmodule Hologram.Mutation.Translation.Moved do
            |> Value.fill_target(member, op)
            |> Map.put(:option, :old_clients_get),
          %{term: {:name, [_hop, _next | _rest] = path, _type}} <-
-           Value.resolve!(value, post_model, op.entity, target) do
-      {{op.entity, member_kind, name}, path}
+           Value.resolve!(value, post_model, op.entity_type, target) do
+      {{op.entity_type, member_kind, name}, path}
     else
       _no_path -> nil
     end
@@ -380,7 +380,7 @@ defmodule Hologram.Mutation.Translation.Moved do
 
   # Their order says nothing about what the attribute can hold.
   defp enum_values(model, {entity_type, :attribute, name}) do
-    {_name, _type, opts} = List.keyfind!(model.entities[entity_type].attributes, name, 0)
+    {_name, _type, opts} = List.keyfind!(model.entity_types[entity_type].attributes, name, 0)
 
     if opts[:values], do: Enum.sort(opts[:values])
   end
@@ -407,23 +407,26 @@ defmodule Hologram.Mutation.Translation.Moved do
 
   defp name_before(
          {type, :attribute, name},
-         %{op: :rename_attribute, entity: type, to: name} = op
+         %{op: :rename_attribute, entity_type: type, to: name} = op
        ),
        do: {type, :attribute, op.from}
 
   defp name_before(
          {type, :relationship, name},
-         %{op: :rename_relationship, entity: type, to: name} = op
+         %{op: :rename_relationship, entity_type: type, to: name} = op
        ),
        do: {type, :relationship, op.from}
 
   defp name_before(member, _op), do: member
 
-  defp updates?(%{op: :update_attribute, entity: type, name: name}, {type, :attribute, name}),
-    do: true
+  defp updates?(
+         %{op: :update_attribute, entity_type: type, name: name},
+         {type, :attribute, name}
+       ),
+       do: true
 
   defp updates?(
-         %{op: :update_relationship, entity: type, name: name},
+         %{op: :update_relationship, entity_type: type, name: name},
          {type, :relationship, name}
        ),
        do: true
@@ -434,19 +437,19 @@ defmodule Hologram.Mutation.Translation.Moved do
   @spec follow(member, History.step()) :: member | nil
   defp follow(
          {type, _kind, _name},
-         {%{op: :delete_entity_type, entity: type}, _pre, _post, _chunk}
+         {%{op: :delete_entity_type, entity_type: type}, _pre, _post, _chunk}
        ),
        do: nil
 
   defp follow(
          {type, :attribute, name},
-         {%{op: :delete_attribute, entity: type, name: name}, _pre, _post, _chunk}
+         {%{op: :delete_attribute, entity_type: type, name: name}, _pre, _post, _chunk}
        ),
        do: nil
 
   defp follow(
          {type, :relationship, name},
-         {%{op: :delete_relationship, entity: type, name: name}, _pre, _post, _chunk}
+         {%{op: :delete_relationship, entity_type: type, name: name}, _pre, _post, _chunk}
        ),
        do: nil
 
@@ -458,13 +461,13 @@ defmodule Hologram.Mutation.Translation.Moved do
 
   defp follow(
          {type, :attribute, name},
-         {%{op: :rename_attribute, entity: type, from: name} = op, _pre, _post, _chunk}
+         {%{op: :rename_attribute, entity_type: type, from: name} = op, _pre, _post, _chunk}
        ),
        do: {type, :attribute, op.to}
 
   defp follow(
          {type, :relationship, name},
-         {%{op: :rename_relationship, entity: type, from: name} = op, _pre, _post, _chunk}
+         {%{op: :rename_relationship, entity_type: type, from: name} = op, _pre, _post, _chunk}
        ),
        do: {type, :relationship, op.to}
 
@@ -504,7 +507,7 @@ defmodule Hologram.Mutation.Translation.Moved do
             copy <-
               copies_of(
                 copies,
-                {{op.entity, read}, {op.entity, reference.member}, fill},
+                {{op.entity_type, read}, {op.entity_type, reference.member}, fill},
                 pre_model
               ),
             do: put_create(copy, place, read)
@@ -540,7 +543,7 @@ defmodule Hologram.Mutation.Translation.Moved do
   defp shadowed?({_type, :attribute, _name}, _model), do: false
 
   defp shadowed?({type, :relationship, _name} = member, model) do
-    Enum.any?(model.entities[type].attributes, fn {name, _type, _opts} ->
+    Enum.any?(model.entity_types[type].attributes, fn {name, _type, _opts} ->
       Atom.to_string(name) == field(member)
     end)
   end
@@ -558,15 +561,15 @@ defmodule Hologram.Mutation.Translation.Moved do
   end
 
   defp filled_member(%{op: kind} = op) when kind in [:add_attribute, :update_attribute],
-    do: {op.entity, :attribute, op.name}
+    do: {op.entity_type, :attribute, op.name}
 
-  defp filled_member(op), do: {op.entity, :relationship, op.name}
+  defp filled_member(op), do: {op.entity_type, :relationship, op.name}
 
   # The type the model gives the member, or nil when it has none of the name.
   defp type(model, {entity_type, kind, name}) do
     list_key = if kind == :attribute, do: :attributes, else: :relationships
 
-    with {:ok, %{^list_key => members}} <- Map.fetch(model.entities, entity_type),
+    with {:ok, %{^list_key => members}} <- Map.fetch(model.entity_types, entity_type),
          {_name, type, _opts} <- List.keyfind(members, name, 0) do
       type
     else
@@ -587,9 +590,9 @@ defmodule Hologram.Mutation.Translation.Moved do
     %{reference: reference} = created = Fill.created(step)
 
     with {entity_type, _kind, name} <-
-           follow_all({op.entity, :relationship, reference.member}, since),
+           follow_all({op.entity_type, :relationship, reference.member}, since),
          {target, _target_kind, _id} <- follow_type(created.target, since) do
-      columns = Enum.flat_map(created.columns, &later_column(&1, op.entity, since))
+      columns = Enum.flat_map(created.columns, &later_column(&1, op.entity_type, since))
 
       [
         %{
@@ -600,7 +603,7 @@ defmodule Hologram.Mutation.Translation.Moved do
               target: target
           },
           entity: entity_type,
-          sources: Enum.flat_map(sources, &later_field(&1, op.entity, since))
+          sources: Enum.flat_map(sources, &later_field(&1, op.entity_type, since))
         }
       ]
     else
@@ -630,7 +633,7 @@ defmodule Hologram.Mutation.Translation.Moved do
   defp later_field(field, _entity_type, []), do: [field]
 
   defp later_member(field, entity_type, model, steps) do
-    entry = model.entities[entity_type]
+    entry = model.entity_types[entity_type]
     attributes = for {name, _type, _opts} <- entry.attributes, do: {entity_type, :attribute, name}
 
     references =
@@ -761,21 +764,21 @@ defmodule Hologram.Mutation.Translation.Moved do
   defp later_value(
          value,
          {type, :attribute, name},
-         %{op: :rename_enum_value, entity: type, attribute: name, from: value} = op
+         %{op: :rename_enum_value, entity_type: type, attribute: name, from: value} = op
        ),
        do: op.to
 
   defp later_value(
          value,
          {type, :attribute, name},
-         %{op: :delete_enum_value, entity: type, attribute: name, value: value}
+         %{op: :delete_enum_value, entity_type: type, attribute: name, value: value}
        ),
        do: {:deleted, value}
 
   defp later_value(
          {:deleted, value},
          {type, :attribute, name},
-         %{op: :add_enum_value, entity: type, attribute: name, value: value}
+         %{op: :add_enum_value, entity_type: type, attribute: name, value: value}
        ),
        do: value
 

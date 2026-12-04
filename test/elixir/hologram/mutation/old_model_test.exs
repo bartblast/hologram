@@ -79,42 +79,48 @@ defmodule Hologram.Mutation.OldModelTest do
     migrations = [
       %{
         ops: [
-          %{op: :create_entity_type, entity: Label},
-          %{op: :create_entity_type, entity: Task},
-          %{op: :add_attribute, entity: Task, name: :stage, type: :string, opts: []},
-          %{op: :add_attribute, entity: Task, name: :signed_by, type: :string, opts: []},
-          %{op: :add_attribute, entity: Task, name: :tally, type: :integer, opts: []},
-          %{op: :add_relationship, entity: Task, name: :tags, type: [Label], opts: []},
-          %{op: :create_entity_type, entity: @old_shared},
-          %{op: :add_attribute, entity: @old_shared, name: :public, type: :boolean, opts: []},
-          %{op: :add_role, entity: @old_shared, name: :associate, opts: []},
-          %{op: :create_entity_type, entity: @old_note},
+          %{op: :create_entity_type, entity_type: Label},
+          %{op: :create_entity_type, entity_type: Task},
+          %{op: :add_attribute, entity_type: Task, name: :stage, type: :string, opts: []},
+          %{op: :add_attribute, entity_type: Task, name: :signed_by, type: :string, opts: []},
+          %{op: :add_attribute, entity_type: Task, name: :tally, type: :integer, opts: []},
+          %{op: :add_relationship, entity_type: Task, name: :tags, type: [Label], opts: []},
+          %{op: :create_entity_type, entity_type: @old_shared},
           %{
             op: :add_attribute,
-            entity: @old_note,
+            entity_type: @old_shared,
+            name: :public,
+            type: :boolean,
+            opts: []
+          },
+          %{op: :add_role, entity_type: @old_shared, name: :associate, opts: []},
+          %{op: :create_entity_type, entity_type: @old_note},
+          %{
+            op: :add_attribute,
+            entity_type: @old_note,
             name: :kind,
             type: :enum,
             opts: [values: [:ex, :y]]
           },
-          %{op: :create_entity_type, entity: @old_job},
-          %{op: :create_entity_type, entity: Tag},
-          %{op: :create_entity_type, entity: @old_ticket},
-          %{op: :add_attribute, entity: @old_ticket, name: :status, type: :string, opts: []},
-          %{op: :add_relationship, entity: @old_ticket, name: :tags, type: [Tag], opts: []}
+          %{op: :create_entity_type, entity_type: @old_job},
+          %{op: :create_entity_type, entity_type: Tag},
+          %{op: :create_entity_type, entity_type: @old_ticket},
+          %{op: :add_attribute, entity_type: @old_ticket, name: :status, type: :string, opts: []},
+          %{op: :add_relationship, entity_type: @old_ticket, name: :tags, type: [Tag], opts: []}
           | added
         ],
         version: @old_version
       },
       %{
         ops: [
-          %{op: :rename_attribute, entity: Task, from: :stage, to: :phase},
-          %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer},
-          %{op: :rename_attribute, entity: Task, from: :tally, to: :count},
-          %{op: :rename_relationship, entity: Task, from: :tags, to: :labels},
+          %{op: :rename_attribute, entity_type: Task, from: :stage, to: :phase},
+          %{op: :rename_attribute, entity_type: Task, from: :signed_by, to: :signer},
+          %{op: :rename_attribute, entity_type: Task, from: :tally, to: :count},
+          %{op: :rename_relationship, entity_type: Task, from: :tags, to: :labels},
           %{op: :rename_entity_type, from: @old_shared, to: Shared},
-          %{op: :rename_role, entity: Shared, from: :associate, to: :member},
+          %{op: :rename_role, entity_type: Shared, from: :associate, to: :member},
           %{op: :rename_entity_type, from: @old_note, to: Note},
-          %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :ex, to: :x},
+          %{op: :rename_enum_value, entity_type: Note, attribute: :kind, from: :ex, to: :x},
           %{op: :rename_entity_type, from: @old_job, to: Job},
           %{op: :rename_entity_type, from: @old_ticket, to: Ticket}
           | deleted
@@ -137,14 +143,14 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :add_attribute, entity: Task, name: :memo, type: :string, opts: []},
-         %{op: :add_attribute, entity: @old_ticket, name: :memo, type: :string, opts: []},
-         %{op: :create_entity_type, entity: @old_gone}
+         %{op: :add_attribute, entity_type: Task, name: :memo, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: @old_ticket, name: :memo, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: @old_gone}
        ],
        [
-         %{op: :delete_attribute, entity: Task, name: :memo},
-         %{op: :delete_attribute, entity: Ticket, name: :memo},
-         %{op: :delete_entity_type, entity: @old_gone}
+         %{op: :delete_attribute, entity_type: Task, name: :memo},
+         %{op: :delete_attribute, entity_type: Ticket, name: :memo},
+         %{op: :delete_entity_type, entity_type: @old_gone}
        ]}
     )
   end
@@ -353,11 +359,17 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: @old_export},
-         %{op: :add_attribute, entity: @old_export, name: :ended_at, type: :datetime, opts: []},
+         %{op: :create_entity_type, entity_type: @old_export},
          %{
            op: :add_attribute,
-           entity: @old_export,
+           entity_type: @old_export,
+           name: :ended_at,
+           type: :datetime,
+           opts: []
+         },
+         %{
+           op: :add_attribute,
+           entity_type: @old_export,
            name: :status,
            type: :enum,
            opts: [values: statuses]
@@ -547,8 +559,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
-      {[%{op: :add_attribute, entity: @old_note, name: :memo, type: :string, opts: []}],
-       [%{op: :delete_attribute, entity: Note, name: :memo}]}
+      {[%{op: :add_attribute, entity_type: @old_note, name: :memo, type: :string, opts: []}],
+       [%{op: :delete_attribute, entity_type: Note, name: :memo}]}
     )
 
     write = old_note_create(%{"kind" => "ex", "memo" => "private words", "title" => "old"})
@@ -571,12 +583,12 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :add_attribute, entity: Task, name: :score, type: :integer, opts: []},
-         %{op: :add_relationship, entity: Task, name: :watchers, type: [Label], opts: []}
+         %{op: :add_attribute, entity_type: Task, name: :score, type: :integer, opts: []},
+         %{op: :add_relationship, entity_type: Task, name: :watchers, type: [Label], opts: []}
        ],
        [
-         %{op: :delete_attribute, entity: Task, name: :score},
-         %{op: :delete_relationship, entity: Task, name: :watchers}
+         %{op: :delete_attribute, entity_type: Task, name: :score},
+         %{op: :delete_relationship, entity_type: Task, name: :watchers}
        ]}
     )
 
@@ -647,8 +659,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
-      {[%{op: :add_relationship, entity: Task, name: :watchers, type: [Label], opts: []}],
-       [%{op: :delete_relationship, entity: Task, name: :watchers}]}
+      {[%{op: :add_relationship, entity_type: Task, name: :watchers, type: [Label], opts: []}],
+       [%{op: :delete_relationship, entity_type: Task, name: :watchers}]}
     )
 
     task = create_task()
@@ -835,17 +847,17 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :update_attribute, entity: Task, name: :tally, changes: [type: :string]},
+         %{op: :update_attribute, entity_type: Task, name: :tally, changes: [type: :string]},
          %{
            op: :update_attribute,
-           entity: @old_ticket,
+           entity_type: @old_ticket,
            name: :status,
            changes: [type: :enum, values: [:open, :shut]]
          }
        ],
        [
-         %{op: :update_attribute, entity: Task, name: :count, changes: [type: :integer]},
-         %{op: :update_attribute, entity: Ticket, name: :status, changes: [type: :string]}
+         %{op: :update_attribute, entity_type: Task, name: :count, changes: [type: :integer]},
+         %{op: :update_attribute, entity_type: Ticket, name: :status, changes: [type: :string]}
        ]}
     )
   end
@@ -899,19 +911,19 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Channel},
-         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
-         %{op: :create_entity_type, entity: Topic},
+         %{op: :create_entity_type, entity_type: Channel},
+         %{op: :add_attribute, entity_type: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Topic},
          %{
            op: :add_attribute,
-           entity: Topic,
+           entity_type: Topic,
            name: :code,
            type: :string,
            opts: [optional: true, unique: true]
          },
          %{
            op: :add_relationship,
-           entity: Topic,
+           entity_type: Topic,
            name: :channel,
            type: Channel,
            opts: [optional: true, unique: true]
@@ -920,7 +932,7 @@ defmodule Hologram.Mutation.OldModelTest do
        [
          %{
            op: :add_attribute,
-           entity: Topic,
+           entity_type: Topic,
            line: 1,
            name: :summary,
            type: :string,
@@ -954,13 +966,19 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
-         %{op: :add_attribute, entity: @old_note, name: :c, type: :string, opts: [optional: true]}
+         %{op: :add_attribute, entity_type: @old_note, name: :first, type: :string, opts: []},
+         %{
+           op: :add_attribute,
+           entity_type: @old_note,
+           name: :c,
+           type: :string,
+           opts: [optional: true]
+         }
        ],
        [
          %{
            op: :add_attribute,
-           entity: Note,
+           entity_type: Note,
            line: 1,
            name: :title,
            type: :string,
@@ -969,7 +987,7 @@ defmodule Hologram.Mutation.OldModelTest do
              backfill: %Value{term: {:concat, [name: [:first], value: " ", name: [:c]]}}
            ]
          },
-         %{op: :delete_attribute, entity: Note, name: :first}
+         %{op: :delete_attribute, entity_type: Note, name: :first}
        ]}
     )
 
@@ -1002,11 +1020,11 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
-      {[%{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []}],
+      {[%{op: :add_attribute, entity_type: @old_note, name: :first, type: :string, opts: []}],
        [
          %{
            op: :add_attribute,
-           entity: Note,
+           entity_type: Note,
            line: 1,
            name: :title,
            type: :string,
@@ -1015,7 +1033,7 @@ defmodule Hologram.Mutation.OldModelTest do
              backfill: %Value{term: {:function, __MODULE__, :dated, [:first, :created_at]}}
            ]
          },
-         %{op: :delete_attribute, entity: Note, name: :first}
+         %{op: :delete_attribute, entity_type: Note, name: :first}
        ]}
     )
 
@@ -1044,12 +1062,12 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Channel},
-         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
-         %{op: :create_entity_type, entity: Topic},
+         %{op: :create_entity_type, entity_type: Channel},
+         %{op: :add_attribute, entity_type: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Topic},
          %{
            op: :add_relationship,
-           entity: Topic,
+           entity_type: Topic,
            name: :channel,
            type: Channel,
            opts: [optional: true, unique: true]
@@ -1058,14 +1076,14 @@ defmodule Hologram.Mutation.OldModelTest do
        [
          %{
            op: :add_attribute,
-           entity: Topic,
+           entity_type: Topic,
            name: :code,
            type: :string,
            opts: [optional: true, unique: true]
          },
          %{
            op: :add_attribute,
-           entity: Topic,
+           entity_type: Topic,
            line: 1,
            name: :summary,
            type: :string,
@@ -1093,15 +1111,15 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Channel},
-         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
-         %{op: :create_entity_type, entity: Topic},
-         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
-         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
-         %{op: :add_attribute, entity: @old_note, name: :c, type: :integer, opts: []},
+         %{op: :create_entity_type, entity_type: Channel},
+         %{op: :add_attribute, entity_type: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Topic},
+         %{op: :add_attribute, entity_type: Topic, name: :summary, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: @old_note, name: :first, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: @old_note, name: :c, type: :integer, opts: []},
          %{
            op: :add_relationship,
-           entity: @old_note,
+           entity_type: @old_note,
            name: :channel,
            type: Channel,
            opts: [optional: true]
@@ -1112,7 +1130,7 @@ defmodule Hologram.Mutation.OldModelTest do
          [
            %{
              op: :add_attribute,
-             entity: Note,
+             entity_type: Note,
              line: 1,
              name: :title,
              type: :string,
@@ -1121,8 +1139,8 @@ defmodule Hologram.Mutation.OldModelTest do
          ],
          ops[:after],
          [
-           %{op: :delete_relationship, entity: Note, name: :channel},
-           %{op: :delete_attribute, entity: Note, name: :first}
+           %{op: :delete_relationship, entity_type: Note, name: :channel},
+           %{op: :delete_attribute, entity_type: Note, name: :first}
          ]
        ])}
     )
@@ -1213,7 +1231,7 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_title_fill({:name, [:channel, :name]},
       before: [],
       after: [
-        %{op: :update_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+        %{op: :update_relationship, entity_type: Note, name: :channel, changes: [type: Topic]}
       ]
     )
 
@@ -1226,7 +1244,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "fills an old create from the type its reference points at after a retarget before the fill" do
     stand_title_fill({:name, [:channel, :summary]},
       before: [
-        %{op: :update_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+        %{op: :update_relationship, entity_type: Note, name: :channel, changes: [type: Topic]}
       ],
       after: []
     )
@@ -1251,20 +1269,20 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Channel},
-         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
-         %{op: :add_attribute, entity: Channel, name: :spare, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Channel},
+         %{op: :add_attribute, entity_type: Channel, name: :name, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: Channel, name: :spare, type: :string, opts: []},
          %{
            op: :add_attribute,
-           entity: Channel,
+           entity_type: Channel,
            name: :total,
            type: :integer,
            opts: [optional: true]
          },
-         %{op: :create_entity_type, entity: Topic},
+         %{op: :create_entity_type, entity_type: Topic},
          %{
            op: :add_relationship,
-           entity: Topic,
+           entity_type: Topic,
            name: :channel,
            type: Channel,
            opts: [optional: true]
@@ -1273,7 +1291,7 @@ defmodule Hologram.Mutation.OldModelTest do
        [
          %{
            op: :add_attribute,
-           entity: Topic,
+           entity_type: Topic,
            line: 1,
            name: :summary,
            type: :string,
@@ -1281,7 +1299,7 @@ defmodule Hologram.Mutation.OldModelTest do
          },
          %{
            op: :update_attribute,
-           entity: Channel,
+           entity_type: Channel,
            line: 1,
            name: :total,
            changes: [
@@ -1289,7 +1307,7 @@ defmodule Hologram.Mutation.OldModelTest do
              backfill: %Value{term: {:count, {:referencing, Topic, :channel}}}
            ]
          },
-         %{op: :delete_attribute, entity: Channel, name: :spare}
+         %{op: :delete_attribute, entity_type: Channel, name: :spare}
        ]}
     )
   end
@@ -1413,19 +1431,19 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Channel},
-         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
-         %{op: :create_entity_type, entity: Topic},
+         %{op: :create_entity_type, entity_type: Channel},
+         %{op: :add_attribute, entity_type: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Topic},
          %{
            op: :add_relationship,
-           entity: Topic,
+           entity_type: Topic,
            name: :channel,
            type: Channel,
            opts: [optional: true]
          },
          %{
            op: :add_relationship,
-           entity: @old_note,
+           entity_type: @old_note,
            name: :topic,
            type: Topic,
            opts: [optional: true]
@@ -1434,13 +1452,13 @@ defmodule Hologram.Mutation.OldModelTest do
        [
          %{
            op: :add_attribute,
-           entity: Note,
+           entity_type: Note,
            line: 1,
            name: :title,
            type: :string,
            opts: [optional: true, backfill: %Value{term: {:name, [:topic, :channel, :name]}}]
          },
-         %{op: :delete_relationship, entity: Note, name: :topic}
+         %{op: :delete_relationship, entity_type: Note, name: :topic}
        ]}
     )
 
@@ -1555,11 +1573,19 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
-      {[%{op: :add_attribute, entity: Task, name: :size, type: :integer, opts: [optional: true]}],
+      {[
+         %{
+           op: :add_attribute,
+           entity_type: Task,
+           name: :size,
+           type: :integer,
+           opts: [optional: true]
+         }
+       ],
        [
          %{
            op: :update_attribute,
-           entity: Task,
+           entity_type: Task,
            line: 1,
            name: :size,
            changes: [
@@ -1612,7 +1638,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "lands an old create filled from a row its batch creates" do
     stand_title_fill({:name, [:channel, :summary]},
       before: [
-        %{op: :update_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+        %{op: :update_relationship, entity_type: Note, name: :channel, changes: [type: Topic]}
       ],
       after: []
     )
@@ -1634,14 +1660,20 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     to_one = fn name, type ->
-      %{op: :add_relationship, entity: @old_note, name: name, type: type, opts: [optional: true]}
+      %{
+        op: :add_relationship,
+        entity_type: @old_note,
+        name: name,
+        type: type,
+        opts: [optional: true]
+      }
     end
 
     filled =
       for {name, type, term, opts} <- fills do
         %{
           op: :add_attribute,
-          entity: Note,
+          entity_type: Note,
           line: 1,
           name: name,
           type: type,
@@ -1651,46 +1683,46 @@ defmodule Hologram.Mutation.OldModelTest do
 
     deleted =
       for name <- [:user, :room, :topics] do
-        %{op: :delete_relationship, entity: Note, name: name}
+        %{op: :delete_relationship, entity_type: Note, name: name}
       end
 
     hidden = [
-      %{op: :rename_attribute, entity: Module14, from: :secret, to: :password_hash},
+      %{op: :rename_attribute, entity_type: Module14, from: :secret, to: :password_hash},
       %{
         op: :update_attribute,
-        entity: Module14,
+        entity_type: Module14,
         name: :password_hash,
         changes: [server_only: true]
       },
-      %{op: :update_attribute, entity: Topic, name: :code, changes: [server_only: true]}
+      %{op: :update_attribute, entity_type: Topic, name: :code, changes: [server_only: true]}
     ]
 
     optional = fn type, name ->
-      %{op: :add_attribute, entity: type, name: name, type: :string, opts: [optional: true]}
+      %{op: :add_attribute, entity_type: type, name: name, type: :string, opts: [optional: true]}
     end
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Module14},
-         %{op: :add_attribute, entity: Module14, name: :email, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Module14},
+         %{op: :add_attribute, entity_type: Module14, name: :email, type: :string, opts: []},
          optional.(Module14, :secret),
          optional.(Module14, :copy),
          optional.(Module14, :label),
-         %{op: :create_entity_type, entity: Room},
+         %{op: :create_entity_type, entity_type: Room},
          %{
            op: :add_relationship,
-           entity: Room,
+           entity_type: Room,
            name: :owner,
            type: Module14,
            opts: [optional: true]
          },
-         %{op: :create_entity_type, entity: Topic},
-         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Topic},
+         %{op: :add_attribute, entity_type: Topic, name: :summary, type: :string, opts: []},
          to_one.(:user, Module14),
          to_one.(:room, Room),
          optional.(Topic, :code),
-         %{op: :add_relationship, entity: @old_note, name: :topics, type: [Topic], opts: []}
+         %{op: :add_relationship, entity_type: @old_note, name: :topics, type: [Topic], opts: []}
        ], Enum.concat([ops, filled, deleted, hidden])}
     )
   end
@@ -1850,7 +1882,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "judges a row at rest an old batch changes as it stands there, and one it creates not at all" do
     stand_title_fill({:name, [:channel, :summary]},
       before: [
-        %{op: :update_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+        %{op: :update_relationship, entity_type: Note, name: :channel, changes: [type: Topic]}
       ],
       after: []
     )
@@ -1884,14 +1916,20 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Topic},
-         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
-         %{op: :add_attribute, entity: Topic, name: :code, type: :string, opts: [optional: true]}
+         %{op: :create_entity_type, entity_type: Topic},
+         %{op: :add_attribute, entity_type: Topic, name: :summary, type: :string, opts: []},
+         %{
+           op: :add_attribute,
+           entity_type: Topic,
+           name: :code,
+           type: :string,
+           opts: [optional: true]
+         }
        ],
        [
          %{
            op: :update_attribute,
-           entity: Topic,
+           entity_type: Topic,
            line: 1,
            name: :code,
            changes: [optional: false, backfill: %Value{term: {:name, [:summary]}}]
@@ -2001,15 +2039,15 @@ defmodule Hologram.Mutation.OldModelTest do
     ops = [
       %{
         op: :update_attribute,
-        entity: Module14,
+        entity_type: Module14,
         line: 1,
         name: :copy,
         changes: [optional: false, backfill: %Value{term: {:name, [:secret]}}]
       },
-      %{op: :rename_attribute, entity: Module14, from: :copy, to: :copied},
+      %{op: :rename_attribute, entity_type: Module14, from: :copy, to: :copied},
       %{
         op: :update_attribute,
-        entity: Module14,
+        entity_type: Module14,
         line: 1,
         name: :label,
         changes: [optional: false, backfill: %Value{term: {:name, [:copied]}}]
@@ -2073,7 +2111,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "fills an old create alike whether the server-only field an amount names holds a value or nil" do
     copy = %{
       op: :update_attribute,
-      entity: Module14,
+      entity_type: Module14,
       line: 1,
       name: :copy,
       changes: [optional: false, backfill: %Value{term: {:name, [:secret]}}]
@@ -2105,7 +2143,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "fills an old create from no server-only field a fill gave another row of the batch" do
     pin = %{
       op: :add_attribute,
-      entity: Module14,
+      entity_type: Module14,
       line: 1,
       name: :pin,
       type: :string,
@@ -2114,7 +2152,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     mark = %{
       op: :add_attribute,
-      entity: Module14,
+      entity_type: Module14,
       line: 1,
       name: :mark,
       type: :string,
@@ -2149,21 +2187,33 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Topic},
-         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
-         %{op: :add_attribute, entity: Topic, name: :code, type: :string, opts: [optional: true]},
-         %{op: :add_relationship, entity: Topic, name: :lead, type: Topic, opts: [optional: true]}
+         %{op: :create_entity_type, entity_type: Topic},
+         %{op: :add_attribute, entity_type: Topic, name: :summary, type: :string, opts: []},
+         %{
+           op: :add_attribute,
+           entity_type: Topic,
+           name: :code,
+           type: :string,
+           opts: [optional: true]
+         },
+         %{
+           op: :add_relationship,
+           entity_type: Topic,
+           name: :lead,
+           type: Topic,
+           opts: [optional: true]
+         }
        ],
        [
          %{
            op: :add_attribute,
-           entity: Topic,
+           entity_type: Topic,
            line: 1,
            name: :copy,
            type: :string,
            opts: [optional: true, backfill: %Value{term: {:name, [:lead, :summary]}}]
          },
-         %{op: :delete_relationship, entity: Topic, name: :lead}
+         %{op: :delete_relationship, entity_type: Topic, name: :lead}
        ]}
     )
   end
@@ -2252,26 +2302,38 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Topic},
-         %{op: :add_attribute, entity: Topic, name: :code, type: :string, opts: [optional: true]},
+         %{op: :create_entity_type, entity_type: Topic},
          %{
            op: :add_attribute,
-           entity: Topic,
+           entity_type: Topic,
+           name: :code,
+           type: :string,
+           opts: [optional: true]
+         },
+         %{
+           op: :add_attribute,
+           entity_type: Topic,
            name: :summary,
            type: :string,
            opts: [optional: true]
          },
-         %{op: :add_relationship, entity: Topic, name: :lead, type: Topic, opts: [optional: true]}
+         %{
+           op: :add_relationship,
+           entity_type: Topic,
+           name: :lead,
+           type: Topic,
+           opts: [optional: true]
+         }
        ],
        [
          %{
            op: :update_attribute,
-           entity: Topic,
+           entity_type: Topic,
            line: 1,
            name: :summary,
            changes: [optional: false, backfill: %Value{term: {:name, [:lead, :summary]}}]
          },
-         %{op: :delete_relationship, entity: Topic, name: :lead}
+         %{op: :delete_relationship, entity_type: Topic, name: :lead}
        ]}
     )
 
@@ -2301,13 +2363,13 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Module1},
-         %{op: :create_entity_type, entity: Channel},
-         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
-         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Module1},
+         %{op: :create_entity_type, entity_type: Channel},
+         %{op: :add_attribute, entity_type: Channel, name: :name, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: @old_note, name: :first, type: :string, opts: []},
          %{
            op: :add_relationship,
-           entity: @old_note,
+           entity_type: @old_note,
            name: :owner,
            type: Channel,
            opts: [optional: true]
@@ -2316,14 +2378,14 @@ defmodule Hologram.Mutation.OldModelTest do
        [
          %{
            op: :add_attribute,
-           entity: Note,
+           entity_type: Note,
            line: 1,
            name: :title,
            type: :string,
            opts: [optional: true, backfill: %Value{term: term}]
          },
-         %{op: :update_relationship, entity: Note, name: :owner, changes: [type: type]},
-         %{op: :delete_attribute, entity: Note, name: :first}
+         %{op: :update_relationship, entity_type: Note, name: :owner, changes: [type: type]},
+         %{op: :delete_attribute, entity_type: Note, name: :first}
        ]}
     )
   end
@@ -2357,7 +2419,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "casts a stored value back to the type it had when an old update's fill read it" do
     stand_title_fill({:function, __MODULE__, :counted, [:first, :c]},
       before: [],
-      after: [%{op: :update_attribute, entity: Note, name: :c, changes: [type: :string]}]
+      after: [%{op: :update_attribute, entity_type: Note, name: :c, changes: [type: :string]}]
     )
 
     note = create_note(%{c: "7"})
@@ -2386,7 +2448,7 @@ defmodule Hologram.Mutation.OldModelTest do
     note = create_note(%{owner_id: owner.id})
 
     to_one = fn type, name, opts ->
-      %{op: :add_relationship, entity: type, line: 1, name: name, type: Channel, opts: opts}
+      %{op: :add_relationship, entity_type: type, line: 1, name: name, type: Channel, opts: opts}
     end
 
     backfill = %Value{term: {:coalesce, [name: [:primary_id], name: [:owner_id]]}}
@@ -2397,15 +2459,15 @@ defmodule Hologram.Mutation.OldModelTest do
       stand_history(
         %{@old_version => @old_digest, @current_version => Model.digest()},
         {[
-           %{op: :create_entity_type, entity: Module1},
-           %{op: :create_entity_type, entity: Channel},
+           %{op: :create_entity_type, entity_type: Module1},
+           %{op: :create_entity_type, entity_type: Channel},
            to_one.(@old_note, :owner, optional: true),
            to_one.(@old_note, :primary, optional: true)
          ],
          [
            to_one.(Note, :chan, optional: true, backfill: backfill),
-           %{op: :update_relationship, entity: Note, name: :owner, changes: [type: type]},
-           %{op: :delete_relationship, entity: Note, name: :primary}
+           %{op: :update_relationship, entity_type: Note, name: :owner, changes: [type: type]},
+           %{op: :delete_relationship, entity_type: Note, name: :primary}
          ]}
       )
 
@@ -2426,20 +2488,20 @@ defmodule Hologram.Mutation.OldModelTest do
   # The ops around a fill reading the attribute `crew_id`, next to a to-many `crew` the given op
   # changes after it.
   defp beside_to_many(op) do
-    rename = fn from, to -> %{op: :rename_attribute, entity: Note, from: from, to: to} end
+    rename = fn from, to -> %{op: :rename_attribute, entity_type: Note, from: from, to: to} end
 
     [
       before: [
         rename.(:c, :crew_id),
-        %{op: :add_relationship, entity: Note, name: :crew, type: [Channel], opts: []}
+        %{op: :add_relationship, entity_type: Note, name: :crew, type: [Channel], opts: []}
       ],
       after: [op, rename.(:crew_id, :c)]
     ]
   end
 
   @to_many_changes [
-    %{op: :delete_relationship, entity: Note, name: :crew},
-    %{op: :rename_relationship, entity: Note, from: :crew, to: :staff}
+    %{op: :delete_relationship, entity_type: Note, name: :crew},
+    %{op: :rename_relationship, entity_type: Note, from: :crew, to: :staff}
   ]
 
   test "fills an old update from a stored attribute called as the reference of a to-many changed since" do
@@ -2476,17 +2538,17 @@ defmodule Hologram.Mutation.OldModelTest do
       stand_history(
         %{@old_version => @old_digest, @current_version => Model.digest()},
         {[
-           %{op: :create_entity_type, entity: Channel},
-           %{op: :create_entity_type, entity: Tour},
-           %{op: :add_attribute, entity: @old_note, name: :c, type: :string, opts: []},
-           %{op: :add_relationship, entity: Tour, name: :note, type: @old_note, opts: []}
+           %{op: :create_entity_type, entity_type: Channel},
+           %{op: :create_entity_type, entity_type: Tour},
+           %{op: :add_attribute, entity_type: @old_note, name: :c, type: :string, opts: []},
+           %{op: :add_relationship, entity_type: Tour, name: :note, type: @old_note, opts: []}
          ],
          Enum.concat([
            before_ops,
            [
              %{
                op: :add_attribute,
-               entity: Tour,
+               entity_type: Tour,
                line: 1,
                name: :code,
                type: :string,
@@ -2495,8 +2557,8 @@ defmodule Hologram.Mutation.OldModelTest do
            ],
            after_ops,
            [
-             %{op: :rename_attribute, entity: Tour, from: :code, to: :relationship},
-             %{op: :delete_relationship, entity: Tour, name: :note}
+             %{op: :rename_attribute, entity_type: Tour, from: :code, to: :relationship},
+             %{op: :delete_relationship, entity_type: Tour, name: :note}
            ]
          ])}
       )
@@ -2517,20 +2579,20 @@ defmodule Hologram.Mutation.OldModelTest do
 
       stand_title_fill({:name, [:first]},
         before: [
-          %{op: :rename_attribute, entity: Note, from: :c, to: :d},
-          %{op: :update_attribute, entity: Note, name: :d, changes: [type: :string]},
-          %{op: :rename_attribute, entity: Note, from: :d, to: :c},
-          %{op: :update_attribute, entity: Note, name: :c, changes: [type: :integer]},
+          %{op: :rename_attribute, entity_type: Note, from: :c, to: :d},
+          %{op: :update_attribute, entity_type: Note, name: :d, changes: [type: :string]},
+          %{op: :rename_attribute, entity_type: Note, from: :d, to: :c},
+          %{op: :update_attribute, entity_type: Note, name: :c, changes: [type: :integer]},
           %{
             op: :add_attribute,
-            entity: Note,
+            entity_type: Note,
             line: 1,
             name: :e,
             type: type,
             opts: [optional: true, backfill: %Value{term: term}]
           }
         ],
-        after: [%{op: :delete_attribute, entity: Note, name: :c}]
+        after: [%{op: :delete_attribute, entity_type: Note, name: :c}]
       )
 
       note = create_note(%{c: "7", e: "old"})
@@ -2547,7 +2609,7 @@ defmodule Hologram.Mutation.OldModelTest do
     failing = fn name, term ->
       %{
         op: :add_attribute,
-        entity: Note,
+        entity_type: Note,
         line: 1,
         name: name,
         type: :string,
@@ -2561,12 +2623,12 @@ defmodule Hologram.Mutation.OldModelTest do
     chain = [
       failing.(:mid, {:function, String, :to_existing_atom, [:first]}),
       failing.(:a, {:name, [:mid]}),
-      %{op: :delete_attribute, entity: Note, name: :mid}
+      %{op: :delete_attribute, entity_type: Note, name: :mid}
     ]
 
     renamed = [
       %{failed | name: :b},
-      %{op: :rename_attribute, entity: Note, from: :b, to: :a}
+      %{op: :rename_attribute, entity_type: Note, from: :b, to: :a}
     ]
 
     for ops <- [[failed], chain, renamed] do
@@ -2607,23 +2669,23 @@ defmodule Hologram.Mutation.OldModelTest do
 
   test "fills an old update from a stored enum value as the model there spelled it" do
     rename = fn attribute, from, to ->
-      %{op: :rename_enum_value, entity: Note, attribute: attribute, from: from, to: to}
+      %{op: :rename_enum_value, entity_type: Note, attribute: attribute, from: from, to: to}
     end
 
     rename_attribute = fn from, to ->
-      %{op: :rename_attribute, entity: Note, from: from, to: to}
+      %{op: :rename_attribute, entity_type: Note, from: from, to: to}
     end
 
     stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
       before: [
         rename.(:kind, :x, :aa),
-        %{op: :delete_enum_value, entity: Note, attribute: :kind, value: :y}
+        %{op: :delete_enum_value, entity_type: Note, attribute: :kind, value: :y}
       ],
       after: [
         rename.(:kind, :aa, :bb),
         rename_attribute.(:kind, :sort),
         rename.(:sort, :bb, :x),
-        %{op: :add_enum_value, entity: Note, attribute: :sort, value: :y, opts: []},
+        %{op: :add_enum_value, entity_type: Note, attribute: :sort, value: :y, opts: []},
         rename_attribute.(:sort, :kind)
       ]
     )
@@ -2644,10 +2706,10 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
       before: [],
       after: [
-        %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :x, to: :z},
-        %{op: :delete_enum_value, entity: Note, attribute: :kind, value: :y},
-        %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :z, to: :y},
-        %{op: :add_enum_value, entity: Note, attribute: :kind, value: :x, opts: []}
+        %{op: :rename_enum_value, entity_type: Note, attribute: :kind, from: :x, to: :z},
+        %{op: :delete_enum_value, entity_type: Note, attribute: :kind, value: :y},
+        %{op: :rename_enum_value, entity_type: Note, attribute: :kind, from: :z, to: :y},
+        %{op: :add_enum_value, entity_type: Note, attribute: :kind, value: :x, opts: []}
       ]
     )
 
@@ -2664,10 +2726,10 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
       before: [],
       after: [
-        %{op: :delete_enum_value, entity: Note, attribute: :kind, value: :y},
-        %{op: :rename_attribute, entity: Note, from: :kind, to: :sort},
-        %{op: :rename_attribute, entity: Note, from: :sort, to: :kind},
-        %{op: :add_enum_value, entity: Note, attribute: :kind, value: :y, opts: []}
+        %{op: :delete_enum_value, entity_type: Note, attribute: :kind, value: :y},
+        %{op: :rename_attribute, entity_type: Note, from: :kind, to: :sort},
+        %{op: :rename_attribute, entity_type: Note, from: :sort, to: :kind},
+        %{op: :add_enum_value, entity_type: Note, attribute: :kind, value: :y, opts: []}
       ]
     )
 
@@ -2682,10 +2744,10 @@ defmodule Hologram.Mutation.OldModelTest do
 
   test "fills an old update from a stored enum value whose label one chunk deletes and keeps" do
     delete_label = fn attribute ->
-      %{op: :delete_enum_value, entity: Note, attribute: attribute, value: :y}
+      %{op: :delete_enum_value, entity_type: Note, attribute: attribute, value: :y}
     end
 
-    add_label = &%{op: :add_enum_value, entity: Note, attribute: :kind, value: &1, opts: []}
+    add_label = &%{op: :add_enum_value, entity_type: Note, attribute: :kind, value: &1, opts: []}
 
     stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
       before: [],
@@ -2698,7 +2760,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert updated["data"] == %{"title" => "Ada :y"}
 
     # One turned to text in the chunk deleting it, and one the chunk adds before.
-    to_text = %{op: :update_attribute, entity: Note, name: :a, changes: [type: :string]}
+    to_text = %{op: :update_attribute, entity_type: Note, name: :a, changes: [type: :string]}
 
     for label_ops <- [
           [delete_label.(:a)],
@@ -2709,7 +2771,7 @@ defmodule Hologram.Mutation.OldModelTest do
         before: [
           %{
             op: :add_attribute,
-            entity: Note,
+            entity_type: Note,
             line: 1,
             name: :a,
             type: :enum,
@@ -2730,10 +2792,10 @@ defmodule Hologram.Mutation.OldModelTest do
 
   test "fills an old update from a stored enum value by the label its enum has around a chunk" do
     update_op = fn attribute, changes ->
-      %{op: :update_attribute, entity: Note, name: attribute, changes: changes}
+      %{op: :update_attribute, entity_type: Note, name: attribute, changes: changes}
     end
 
-    delete_label = %{op: :delete_enum_value, entity: Note, attribute: :a, value: :y}
+    delete_label = %{op: :delete_enum_value, entity_type: Note, attribute: :a, value: :y}
 
     # A type the chunk only names again, and one it turns to text and back, take the label away.
     for changes <- [
@@ -2749,7 +2811,7 @@ defmodule Hologram.Mutation.OldModelTest do
         before: [
           %{
             op: :add_attribute,
-            entity: Note,
+            entity_type: Note,
             line: 1,
             name: :a,
             type: :enum,
@@ -2758,8 +2820,8 @@ defmodule Hologram.Mutation.OldModelTest do
         ],
         after:
           Enum.concat(changes, [
-            %{op: :rename_attribute, entity: Note, from: :a, to: :b},
-            %{op: :rename_attribute, entity: Note, from: :b, to: :a},
+            %{op: :rename_attribute, entity_type: Note, from: :a, to: :b},
+            %{op: :rename_attribute, entity_type: Note, from: :b, to: :a},
             update_op.(:a, type: :string)
           ])
       )
@@ -2776,7 +2838,7 @@ defmodule Hologram.Mutation.OldModelTest do
       after: [
         update_op.(:kind, type: :string),
         update_op.(:kind, type: :enum, values: [:x]),
-        %{op: :add_enum_value, entity: Note, attribute: :kind, value: :y, opts: []}
+        %{op: :add_enum_value, entity_type: Note, attribute: :kind, value: :y, opts: []}
       ]
     )
 
@@ -2787,15 +2849,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # One that stood through text.
     rename_label = fn from, to ->
-      %{op: :rename_enum_value, entity: Note, attribute: :kind, from: from, to: to}
+      %{op: :rename_enum_value, entity_type: Note, attribute: :kind, from: from, to: to}
     end
 
     stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
       before: [rename_label.(:y, :w)],
       after: [
         update_op.(:kind, type: :string),
-        %{op: :rename_attribute, entity: Note, from: :kind, to: :sort},
-        %{op: :rename_attribute, entity: Note, from: :sort, to: :kind},
+        %{op: :rename_attribute, entity_type: Note, from: :kind, to: :sort},
+        %{op: :rename_attribute, entity_type: Note, from: :sort, to: :kind},
         update_op.(:kind, type: :enum, values: [:x, :w]),
         rename_label.(:w, :y)
       ]
@@ -2810,7 +2872,7 @@ defmodule Hologram.Mutation.OldModelTest do
       before: [
         %{
           op: :add_attribute,
-          entity: Note,
+          entity_type: Note,
           line: 1,
           name: :a,
           type: :enum,
@@ -2818,8 +2880,8 @@ defmodule Hologram.Mutation.OldModelTest do
         }
       ],
       after: [
-        %{op: :rename_enum_value, entity: Note, attribute: :a, from: :ex, to: :x},
-        %{op: :update_attribute, entity: Note, name: :a, changes: [type: :string]}
+        %{op: :rename_enum_value, entity_type: Note, attribute: :a, from: :ex, to: :x},
+        %{op: :update_attribute, entity_type: Note, name: :a, changes: [type: :string]}
       ]
     )
 
@@ -2836,7 +2898,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     kind = fn name, opts ->
-      %{op: :add_attribute, entity: Note, line: 1, name: name, type: :enum, opts: opts}
+      %{op: :add_attribute, entity_type: Note, line: 1, name: name, type: :enum, opts: opts}
     end
 
     backfill = %Value{term: {:coalesce, [name: [:parent, :kind], value: :y]}}
@@ -2846,17 +2908,17 @@ defmodule Hologram.Mutation.OldModelTest do
       {[
          %{
            op: :add_relationship,
-           entity: @old_note,
+           entity_type: @old_note,
            name: :parent,
            type: @old_note,
            opts: [optional: true]
          }
        ],
        [
-         %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :x, to: :aa},
+         %{op: :rename_enum_value, entity_type: Note, attribute: :kind, from: :x, to: :aa},
          kind.(:copy, values: [:aa, :y], optional: true, backfill: backfill),
-         %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :aa, to: :x},
-         %{op: :delete_relationship, entity: Note, name: :parent}
+         %{op: :rename_enum_value, entity_type: Note, attribute: :kind, from: :aa, to: :x},
+         %{op: :delete_relationship, entity_type: Note, name: :parent}
        ]}
     )
 
@@ -2875,30 +2937,30 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     to_one = fn name ->
-      %{op: :add_relationship, entity: Note, name: name, type: Note, opts: [optional: true]}
+      %{op: :add_relationship, entity_type: Note, name: name, type: Note, opts: [optional: true]}
     end
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :add_attribute, entity: @old_note, name: :a, type: :integer, opts: []},
-         %{op: :add_attribute, entity: @old_note, name: :c, type: :integer, opts: []},
-         %{to_one.(:parent) | entity: @old_note, type: @old_note},
-         %{to_one.(:second) | entity: @old_note, type: @old_note}
+         %{op: :add_attribute, entity_type: @old_note, name: :a, type: :integer, opts: []},
+         %{op: :add_attribute, entity_type: @old_note, name: :c, type: :integer, opts: []},
+         %{to_one.(:parent) | entity_type: @old_note, type: @old_note},
+         %{to_one.(:second) | entity_type: @old_note, type: @old_note}
        ],
        [
          %{
            op: :add_attribute,
-           entity: Note,
+           entity_type: Note,
            line: 1,
            name: :total,
            type: :integer,
            opts: [optional: true, backfill: %Value{term: term}]
          },
-         %{op: :update_attribute, entity: Note, name: :a, changes: [type: :string]},
-         %{op: :update_attribute, entity: Note, name: :c, changes: [type: :string]},
-         %{op: :delete_relationship, entity: Note, name: :parent},
-         %{op: :delete_relationship, entity: Note, name: :second}
+         %{op: :update_attribute, entity_type: Note, name: :a, changes: [type: :string]},
+         %{op: :update_attribute, entity_type: Note, name: :c, changes: [type: :string]},
+         %{op: :delete_relationship, entity_type: Note, name: :parent},
+         %{op: :delete_relationship, entity_type: Note, name: :second}
        ]}
     )
 
@@ -2935,7 +2997,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     copy = %{
       op: :add_attribute,
-      entity: Task,
+      entity_type: Task,
       line: 1,
       name: :copy,
       type: :boolean,
@@ -2945,13 +3007,13 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :update_relationship, entity: Task, name: :tags, changes: [type: Label]},
-         %{op: :add_attribute, entity: Label, name: :blocked, type: :boolean, opts: []}
+         %{op: :update_relationship, entity_type: Task, name: :tags, changes: [type: Label]},
+         %{op: :add_attribute, entity_type: Label, name: :blocked, type: :boolean, opts: []}
        ],
        [
          copy,
-         %{op: :update_relationship, entity: Task, name: :labels, changes: [type: [Label]]},
-         %{op: :delete_attribute, entity: Task, name: :copy}
+         %{op: :update_relationship, entity_type: Task, name: :labels, changes: [type: [Label]]},
+         %{op: :delete_attribute, entity_type: Task, name: :copy}
        ]}
     )
 
@@ -2977,19 +3039,19 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :update_relationship, entity: Task, name: :tags, changes: [type: Label]},
-         %{op: :add_attribute, entity: Label, name: :blocked, type: :boolean, opts: []}
+         %{op: :update_relationship, entity_type: Task, name: :tags, changes: [type: Label]},
+         %{op: :add_attribute, entity_type: Label, name: :blocked, type: :boolean, opts: []}
        ],
        [
          %{
            op: :add_attribute,
-           entity: Task,
+           entity_type: Task,
            line: 1,
            name: :copy,
            type: :boolean,
            opts: [optional: true, backfill: %Value{term: {:name, [:labels, :blocked]}}]
          },
-         %{op: :update_relationship, entity: Task, name: :labels, changes: [type: [Label]]}
+         %{op: :update_relationship, entity_type: Task, name: :labels, changes: [type: [Label]]}
        ]}
     )
 
@@ -3020,16 +3082,16 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     rename = fn from, to ->
-      %{op: :rename_relationship, entity: Task, from: from, to: to}
+      %{op: :rename_relationship, entity_type: Task, from: from, to: to}
     end
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
-      {[%{op: :update_relationship, entity: Task, name: :tags, changes: [type: Label]}],
+      {[%{op: :update_relationship, entity_type: Task, name: :tags, changes: [type: Label]}],
        [
          %{
            op: :add_attribute,
-           entity: Task,
+           entity_type: Task,
            line: 1,
            name: :note,
            type: :string,
@@ -3038,7 +3100,7 @@ defmodule Hologram.Mutation.OldModelTest do
              backfill: %Value{term: {:function, Kernel, :inspect, [:labels_id]}}
            ]
          },
-         %{op: :update_relationship, entity: Task, name: :labels, changes: [type: [Label]]},
+         %{op: :update_relationship, entity_type: Task, name: :labels, changes: [type: [Label]]},
          rename.(:labels, :marks),
          rename.(:marks, :labels)
        ]}
@@ -3063,13 +3125,13 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Module21},
-         %{op: :add_attribute, entity: Module21, name: :label, type: :string, opts: []}
+         %{op: :create_entity_type, entity_type: Module21},
+         %{op: :add_attribute, entity_type: Module21, name: :label, type: :string, opts: []}
        ],
        [
          %{
            op: :add_attribute,
-           entity: Module21,
+           entity_type: Module21,
            line: 1,
            name: :balance,
            type: :integer,
@@ -3100,13 +3162,18 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Module21},
-         %{op: :add_attribute, entity: Module21, name: :label, type: :string, opts: []},
-         %{op: :add_attribute, entity: Module21, name: :total, type: :integer, opts: []}
+         %{op: :create_entity_type, entity_type: Module21},
+         %{op: :add_attribute, entity_type: Module21, name: :label, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: Module21, name: :total, type: :integer, opts: []}
        ],
        [
-         %{op: :rename_attribute, entity: Module21, from: :total, to: :balance},
-         %{op: :update_attribute, entity: Module21, name: :balance, changes: [server_only: true]}
+         %{op: :rename_attribute, entity_type: Module21, from: :total, to: :balance},
+         %{
+           op: :update_attribute,
+           entity_type: Module21,
+           name: :balance,
+           changes: [server_only: true]
+         }
        ]}
     )
   end
@@ -3190,8 +3257,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
-      {[%{op: :update_relationship, entity: Task, name: :tags, changes: [type: Label]}],
-       [%{op: :update_relationship, entity: Task, name: :labels, changes: [type: [Label]]}]}
+      {[%{op: :update_relationship, entity_type: Task, name: :tags, changes: [type: Label]}],
+       [%{op: :update_relationship, entity_type: Task, name: :labels, changes: [type: [Label]]}]}
     )
   end
 
@@ -3517,11 +3584,12 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Place},
-         %{op: :create_entity_type, entity: Tour},
-         %{op: :add_attribute, entity: Tour, name: :relationship, type: :string, opts: []},
-         %{op: :add_relationship, entity: Tour, name: :places, type: Place, opts: []}
-       ], [%{op: :update_relationship, entity: Tour, name: :places, changes: [type: [Place]]}]}
+         %{op: :create_entity_type, entity_type: Place},
+         %{op: :create_entity_type, entity_type: Tour},
+         %{op: :add_attribute, entity_type: Tour, name: :relationship, type: :string, opts: []},
+         %{op: :add_relationship, entity_type: Tour, name: :places, type: Place, opts: []}
+       ],
+       [%{op: :update_relationship, entity_type: Tour, name: :places, changes: [type: [Place]]}]}
     )
 
     tour = DB.create!(Tour.new())
@@ -3604,10 +3672,10 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Room},
-         %{op: :add_relationship, entity: Room, name: :owner, type: Module14, opts: []},
-         %{op: :add_relationship, entity: Room, name: :tags, type: Tag, opts: []}
-       ], [%{op: :update_relationship, entity: Room, name: :tags, changes: [type: [Tag]]}]}
+         %{op: :create_entity_type, entity_type: Room},
+         %{op: :add_relationship, entity_type: Room, name: :owner, type: Module14, opts: []},
+         %{op: :add_relationship, entity_type: Room, name: :tags, type: Tag, opts: []}
+       ], [%{op: :update_relationship, entity_type: Room, name: :tags, changes: [type: [Tag]]}]}
     )
 
     owner = create_user("owner@example.com")
@@ -3832,7 +3900,7 @@ defmodule Hologram.Mutation.OldModelTest do
       for {name, term} <- fills do
         %{
           op: :add_attribute,
-          entity: entity_type,
+          entity_type: entity_type,
           line: 1,
           name: name,
           type: :string,
@@ -3843,15 +3911,15 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Board},
-         %{op: :add_attribute, entity: Board, name: :first, type: :string, opts: []},
-         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
-         %{op: :add_attribute, entity: @old_note, name: :b, type: :string, opts: []}
+         %{op: :create_entity_type, entity_type: Board},
+         %{op: :add_attribute, entity_type: Board, name: :first, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: @old_note, name: :first, type: :string, opts: []},
+         %{op: :add_attribute, entity_type: @old_note, name: :b, type: :string, opts: []}
        ],
        Enum.concat([
-         [%{op: :rename_attribute, entity: entity_type, from: :first, to: :lead}],
+         [%{op: :rename_attribute, entity_type: entity_type, from: :first, to: :lead}],
          filled,
-         [%{op: :delete_attribute, entity: entity_type, name: :lead}]
+         [%{op: :delete_attribute, entity_type: entity_type, name: :lead}]
        ])}
     )
   end
@@ -4167,21 +4235,27 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     to_one = fn entity, name, type ->
-      %{op: :add_relationship, entity: entity, name: name, opts: [optional: true], type: type}
+      %{
+        op: :add_relationship,
+        entity_type: entity,
+        name: name,
+        opts: [optional: true],
+        type: type
+      }
     end
 
     text = fn entity, name, opts ->
-      %{op: :add_attribute, entity: entity, name: name, opts: opts, type: :string}
+      %{op: :add_attribute, entity_type: entity, name: name, opts: opts, type: :string}
     end
 
     delete = fn kind, name, path ->
-      Map.merge(%{op: kind, entity: Trip, line: 2, name: name}, old_value.(path))
+      Map.merge(%{op: kind, entity_type: Trip, line: 2, name: name}, old_value.(path))
     end
 
     added = [
-      %{op: :create_entity_type, entity: Module14},
+      %{op: :create_entity_type, entity_type: Module14},
       text.(Module14, :email, []),
-      %{op: :create_entity_type, entity: Trip},
+      %{op: :create_entity_type, entity_type: Trip},
       text.(Trip, :street, optional: true),
       text.(Trip, :city, optional: true),
       text.(Trip, :title, optional: true),
@@ -4189,14 +4263,14 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     moved = [
-      %{op: :create_entity_type, entity: Place},
+      %{op: :create_entity_type, entity_type: Place},
       text.(Place, :street, []),
       text.(Place, :city, optional: true),
       to_one.(Place, :author, Module14),
       to_one.(Place, :trip, Trip),
       %{
         op: :add_relationship,
-        entity: Trip,
+        entity_type: Trip,
         line: 1,
         name: :place,
         opts: [
@@ -4308,7 +4382,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
   test "makes the place naming an old create once the trip's own to-one is deleted" do
     stand_place_move(
-      after: [%{op: :delete_relationship, entity: Trip, name: :place}],
+      after: [%{op: :delete_relationship, entity_type: Trip, name: :place}],
       given: [trip_id: {:name, [:id]}],
       place: [],
       served: false
@@ -4358,18 +4432,24 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     to_one = fn entity, name, type ->
-      %{op: :add_relationship, entity: entity, name: name, opts: [optional: true], type: type}
+      %{
+        op: :add_relationship,
+        entity_type: entity,
+        name: name,
+        opts: [optional: true],
+        type: type
+      }
     end
 
     text = fn entity, name, opts ->
-      %{op: :add_attribute, entity: entity, name: name, opts: opts, type: :string}
+      %{op: :add_attribute, entity_type: entity, name: name, opts: opts, type: :string}
     end
 
     added = [
-      %{op: :create_entity_type, entity: Module14},
+      %{op: :create_entity_type, entity_type: Module14},
       text.(Module14, :email, []),
-      %{op: :create_entity_type, entity: Place},
-      %{op: :create_entity_type, entity: Trip},
+      %{op: :create_entity_type, entity_type: Place},
+      %{op: :create_entity_type, entity_type: Trip},
       text.(Place, :street, []),
       text.(Place, :city, optional: true),
       to_one.(Place, :author, Module14),
@@ -4390,7 +4470,7 @@ defmodule Hologram.Mutation.OldModelTest do
   defp add_trip_place(term) do
     %{
       op: :add_relationship,
-      entity: Trip,
+      entity_type: Trip,
       line: 1,
       name: :place,
       opts: [backfill: %Value{term: term}, optional: true],
@@ -4399,7 +4479,7 @@ defmodule Hologram.Mutation.OldModelTest do
   end
 
   defp delete_trip_relationship(name),
-    do: %{op: :delete_relationship, entity: Trip, name: name}
+    do: %{op: :delete_relationship, entity_type: Trip, name: name}
 
   defp stand_spot_move do
     delete =
@@ -4442,7 +4522,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "makes a trip before the place made for an old create names it" do
     stand_trip_change([
       add_trip_place({:create, [street: {:name, [:street]}, trip: {:name, [:lead]}]}),
-      %{op: :delete_attribute, entity: Trip, name: :street},
+      %{op: :delete_attribute, entity_type: Trip, name: :street},
       delete_trip_relationship(:lead)
     ])
 
@@ -4608,16 +4688,22 @@ defmodule Hologram.Mutation.OldModelTest do
   # The ops moving a trip's `street` to a required `place`, and those after them.
   defp require_trip_place(after_ops) do
     place_change = fn changes ->
-      %{op: :update_relationship, changes: changes, entity: Trip, line: 1, name: :place}
+      %{op: :update_relationship, changes: changes, entity_type: Trip, line: 1, name: :place}
     end
 
     create = %Value{term: {:create, [street: {:name, [:street]}]}}
 
     Enum.concat(
       [
-        %{op: :add_relationship, entity: Trip, name: :place, opts: [optional: true], type: Place},
+        %{
+          op: :add_relationship,
+          entity_type: Trip,
+          name: :place,
+          opts: [optional: true],
+          type: Place
+        },
         place_change.(backfill: create, optional: false),
-        %{op: :delete_attribute, entity: Trip, name: :street}
+        %{op: :delete_attribute, entity_type: Trip, name: :street}
       ],
       Enum.map(after_ops, place_change)
     )
@@ -4650,7 +4736,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_trip_change([
       add_trip_place({:create, given}),
-      %{op: :delete_attribute, entity: Trip, name: :street}
+      %{op: :delete_attribute, entity_type: Trip, name: :street}
     ])
   end
 
@@ -4705,7 +4791,7 @@ defmodule Hologram.Mutation.OldModelTest do
   # The batch's point has a task whose `status` is :approved or :rejected, and the file after it adds
   # :pending, which old tabs get as :rejected.
   defp add_old_status(values) do
-    %{op: :add_attribute, entity: Task, name: :status, type: :enum, opts: [values: values]}
+    %{op: :add_attribute, entity_type: Task, name: :status, type: :enum, opts: [values: values]}
   end
 
   defp stand_mapped_status(later_ops \\ []) do
@@ -4717,7 +4803,7 @@ defmodule Hologram.Mutation.OldModelTest do
        [
          %{
            op: :add_enum_value,
-           entity: Task,
+           entity_type: Task,
            attribute: :status,
            opts: [old_clients_get: :rejected],
            value: :pending
@@ -4735,7 +4821,7 @@ defmodule Hologram.Mutation.OldModelTest do
       for name <- fields do
         %{
           op: :add_attribute,
-          entity: @old_note,
+          entity_type: @old_note,
           name: name,
           opts: [optional: true],
           type: :string
@@ -4751,7 +4837,7 @@ defmodule Hologram.Mutation.OldModelTest do
   defp add_note_text(name, term) do
     %{
       op: :add_attribute,
-      entity: Note,
+      entity_type: Note,
       line: 1,
       name: name,
       opts: [optional: true, backfill: %Value{term: term}],
@@ -4762,7 +4848,7 @@ defmodule Hologram.Mutation.OldModelTest do
   defp delete_note_text(name, term) do
     %{
       op: :delete_attribute,
-      entity: Note,
+      entity_type: Note,
       line: 2,
       name: name,
       opts: [old_clients_get: %Value{term: term}]
@@ -4820,7 +4906,7 @@ defmodule Hologram.Mutation.OldModelTest do
   # A write of the deleted value would refuse the batch.
   test "keeps an enum value an old update sends back as the deleted one it stood in for" do
     stand_mapped_status([
-      %{op: :delete_enum_value, entity: Task, attribute: :status, value: :rejected}
+      %{op: :delete_enum_value, entity_type: Task, attribute: :status, value: :rejected}
     ])
 
     task = create_task(%{phase: "draft", status: :pending})
@@ -4834,7 +4920,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "keeps an enum value an old update sends back under a name taken again since" do
     Lens.reset_cache()
 
-    change = &Map.merge(%{op: &1, entity: Task, attribute: :status}, &2)
+    change = &Map.merge(%{op: &1, entity_type: Task, attribute: :status}, &2)
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
@@ -4877,7 +4963,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     memo = %{
       op: :add_attribute,
-      entity: Task,
+      entity_type: Task,
       name: :memo,
       type: :string,
       opts: [optional: true]
@@ -4885,7 +4971,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     delete = %{
       op: :delete_attribute,
-      entity: Task,
+      entity_type: Task,
       line: 1,
       name: :memo,
       opts: [old_clients_get: %Value{term: {:name, [:note]}}]
@@ -4963,7 +5049,7 @@ defmodule Hologram.Mutation.OldModelTest do
       delete_note_text(:last, {:name, [:b]}),
       add_note_text(:title, {:concat, [name: [:first], value: " ", name: [:a]]}),
       delete_note_text(:first, {:name, [:c]}),
-      %{op: :delete_attribute, entity: Note, name: :a}
+      %{op: :delete_attribute, entity_type: Note, name: :a}
     ])
 
     note = create_note(%{title: "Ann King", b: "King", c: "Ann"})
@@ -4985,7 +5071,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "fills from no nil an old update sends back that a fill it can't make was to replace" do
     fill_last = %{
       op: :update_attribute,
-      entity: Note,
+      entity_type: Note,
       line: 1,
       name: :last,
       changes: [optional: false, backfill: %Value{term: {:name, [:extra]}}]
@@ -5020,12 +5106,12 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     text = fn name, opts ->
-      %{op: :add_attribute, entity: Module14, name: name, type: :string, opts: opts}
+      %{op: :add_attribute, entity_type: Module14, name: name, type: :string, opts: opts}
     end
 
     add_email = %{
       op: :add_attribute,
-      entity: Module14,
+      entity_type: Module14,
       line: 1,
       name: :email,
       opts: [backfill: %Value{term: {:coalesce, [name: [:login], name: [:password_hash]]}}],
@@ -5034,7 +5120,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     delete_login = %{
       op: :delete_attribute,
-      entity: Module14,
+      entity_type: Module14,
       line: 1,
       name: :login,
       opts: [old_clients_get: %Value{term: {:name, [:email]}}]
@@ -5043,12 +5129,12 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Module14},
+         %{op: :create_entity_type, entity_type: Module14},
          text.(:login, optional: true),
          text.(:password_hash, optional: true, server_only: true),
          %{
            op: :add_relationship,
-           entity: @old_note,
+           entity_type: @old_note,
            name: :user,
            type: Module14,
            opts: [optional: true]
@@ -5060,7 +5146,7 @@ defmodule Hologram.Mutation.OldModelTest do
          add_note_text(:title, {:name, [:user, :email]}),
          %{
            op: :delete_relationship,
-           entity: Note,
+           entity_type: Note,
            name: :user,
            opts: [old_clients_get: nil]
          }
@@ -5084,17 +5170,17 @@ defmodule Hologram.Mutation.OldModelTest do
   test "fills from a value sent back as it was renamed, relabeled and cast since, if the casts take it" do
     Lens.reset_cache()
 
-    change = &Map.merge(%{op: &1, entity: Note}, Map.new(&2))
+    change = &Map.merge(%{op: &1, entity_type: Note}, Map.new(&2))
     retype = &change.(:update_attribute, name: &1, changes: [type: &2])
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :add_attribute, entity: @old_note, name: :first, opts: [], type: :string},
-         %{op: :add_attribute, entity: @old_note, name: :size, opts: [], type: :string},
+         %{op: :add_attribute, entity_type: @old_note, name: :first, opts: [], type: :string},
+         %{op: :add_attribute, entity_type: @old_note, name: :size, opts: [], type: :string},
          %{
            op: :add_attribute,
-           entity: @old_note,
+           entity_type: @old_note,
            name: :state,
            opts: [values: [:open, :shut]],
            type: :enum
@@ -5143,11 +5229,11 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
-      {[%{op: :update_attribute, entity: Task, name: :tally, changes: [type: :string]}],
+      {[%{op: :update_attribute, entity_type: Task, name: :tally, changes: [type: :string]}],
        [
          %{
            op: :update_attribute,
-           entity: Task,
+           entity_type: Task,
            line: 1,
            name: :count,
            changes: [{:type, :integer} | opts]
@@ -5230,13 +5316,13 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     add = fn entity_type, name, type ->
-      %{op: :add_attribute, entity: entity_type, name: name, opts: [], type: type}
+      %{op: :add_attribute, entity_type: entity_type, name: name, opts: [], type: type}
     end
 
     delete = fn entity_type, name, term ->
       %{
         op: :delete_attribute,
-        entity: entity_type,
+        entity_type: entity_type,
         line: 1,
         name: name,
         opts: [old_clients_get: %Value{term: term}]
@@ -5246,14 +5332,14 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_history(
       %{@old_version => @old_digest, @current_version => Model.digest()},
       {[
-         %{op: :create_entity_type, entity: Channel},
+         %{op: :create_entity_type, entity_type: Channel},
          add.(Channel, :size, :integer),
-         %{op: :create_entity_type, entity: Topic},
+         %{op: :create_entity_type, entity_type: Topic},
          add.(Topic, :summary, :string),
          add.(Topic, :old, :string),
          %{
            op: :add_relationship,
-           entity: Topic,
+           entity_type: Topic,
            name: :channel,
            type: Channel,
            opts: [optional: true]
@@ -5442,13 +5528,13 @@ defmodule Hologram.Mutation.OldModelTest do
     Lens.reset_cache()
 
     base = [
-      %{op: :create_entity_type, entity: Module14},
+      %{op: :create_entity_type, entity_type: Module14},
       visit_member(Module14, :email, :string, []),
-      %{op: :create_entity_type, entity: Stop},
+      %{op: :create_entity_type, entity_type: Stop},
       visit_member(Stop, :label, :string, optional: true),
       visit_member(Stop, :open, :boolean, default: true),
       visit_member(Stop, :area, Stop, optional: true),
-      %{op: :create_entity_type, entity: Visit},
+      %{op: :create_entity_type, entity_type: Visit},
       visit_member(Visit, :city, :string, optional: true),
       visit_member(Visit, :open, :boolean, default: true),
       visit_member(Visit, :title, :string, optional: true),
@@ -5464,7 +5550,7 @@ defmodule Hologram.Mutation.OldModelTest do
   defp visit_member(entity_type, name, type, opts) do
     op = if type in [:boolean, :string], do: :add_attribute, else: :add_relationship
 
-    %{op: op, entity: entity_type, line: 1, name: name, opts: opts, type: type}
+    %{op: op, entity_type: entity_type, line: 1, name: name, opts: opts, type: type}
   end
 
   defp add_stop_fields do
@@ -5483,7 +5569,7 @@ defmodule Hologram.Mutation.OldModelTest do
   defp visit_delete(kind, entity_type, name, path) do
     %{
       op: kind,
-      entity: entity_type,
+      entity_type: entity_type,
       line: 2,
       name: name,
       opts: [old_clients_get: %Value{term: {:name, path}}]
@@ -5570,8 +5656,8 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     town = visit_member(Stop, :town, :string, optional: true)
-    to_area = %{op: :rename_relationship, entity: Stop, from: :place, to: :area}
-    no_area = %{op: :delete_relationship, entity: Stop, name: :area}
+    to_area = %{op: :rename_relationship, entity_type: Stop, from: :place, to: :area}
+    no_area = %{op: :delete_relationship, entity_type: Stop, name: :area}
     [add_city, _add_keeper] = add_stop_fields()
 
     moves = [no_area, add_city, town, add_stop(town: {:name, [:city]})]
@@ -5649,23 +5735,23 @@ defmodule Hologram.Mutation.OldModelTest do
     old_stop = Hologram.Test.Fixtures.Mutation.OldStop
 
     added = [
-      %{op: :create_entity_type, entity: old_stop},
+      %{op: :create_entity_type, entity_type: old_stop},
       visit_member(old_stop, :town, :string, optional: true),
       visit_member(old_stop, :open, :boolean, default: true),
       visit_member(Visit, :halt, old_stop,
         backfill: %Value{term: {:create, [town: {:name, [:city]}]}},
         optional: true
       ),
-      %{op: :rename_attribute, entity: Visit, from: :city, to: :place}
+      %{op: :rename_attribute, entity_type: Visit, from: :city, to: :place}
     ]
 
     ops = [
-      %{op: :delete_entity_type, entity: Stop},
+      %{op: :delete_entity_type, entity_type: Stop},
       %{op: :rename_entity_type, from: old_stop, to: Stop},
-      %{op: :rename_attribute, entity: Stop, from: :town, to: :name},
-      %{op: :rename_relationship, entity: Visit, from: :halt, to: :stop},
+      %{op: :rename_attribute, entity_type: Stop, from: :town, to: :name},
+      %{op: :rename_relationship, entity_type: Visit, from: :halt, to: :stop},
       visit_delete(:delete_attribute, Visit, :place, [:stop, :name]),
-      %{op: :rename_attribute, entity: Stop, from: :name, to: :city}
+      %{op: :rename_attribute, entity_type: Stop, from: :name, to: :city}
     ]
 
     stand_visits(added, ops)
@@ -5698,7 +5784,7 @@ defmodule Hologram.Mutation.OldModelTest do
           {add_stop_fields() ++
              [
                add_stop(),
-               %{op: :delete_relationship, entity: Visit, name: :stop},
+               %{op: :delete_relationship, entity_type: Visit, name: :stop},
                visit_member(Visit, :stop, Stop, optional: true)
              ], [delete_keeper], %{"keeper_id" => user.id}}
         ] do
@@ -5782,7 +5868,7 @@ defmodule Hologram.Mutation.OldModelTest do
       )
 
     stand_visits([], [
-      %{op: :delete_relationship, entity: Stop, name: :area},
+      %{op: :delete_relationship, entity_type: Stop, name: :area},
       add_city,
       add_stop(city: {:name, [:city]}),
       add_area,
@@ -5936,7 +6022,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "saves the rest of an old update moving its to-one to nil when the row to make can't be whole" do
     [delete_city, _delete_keeper] = delete_visit_fields()
 
-    needed = %{op: :update_attribute, entity: Stop, name: :label, changes: [optional: false]}
+    needed = %{op: :update_attribute, entity_type: Stop, name: :label, changes: [optional: false]}
 
     stand_visits(add_stop_with_fields(), [delete_city, needed])
 
@@ -6059,7 +6145,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ops =
       add_stop_fields() ++
         [
-          %{op: :rename_attribute, entity: Visit, from: :stop_id, to: :code},
+          %{op: :rename_attribute, entity_type: Visit, from: :stop_id, to: :code},
           add_stop(city: {:name, [:code]}),
           visit_delete(:delete_attribute, Visit, :code, [:stop, :city])
         ]
@@ -6084,7 +6170,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     ops = [
       visit_delete(:delete_relationship, Visit, :helper, [:stop, :helpers]),
-      %{op: :update_relationship, entity: Stop, name: :helpers, changes: [type: [Module14]]},
+      %{op: :update_relationship, entity_type: Stop, name: :helpers, changes: [type: [Module14]]},
       delete_city
     ]
 
@@ -6120,10 +6206,10 @@ defmodule Hologram.Mutation.OldModelTest do
     text = &visit_member(&1, &2, :string, optional: true)
 
     added = [
-      %{op: :create_entity_type, entity: Trip},
+      %{op: :create_entity_type, entity_type: Trip},
       text.(Trip, :street),
       text.(Trip, :title),
-      %{op: :create_entity_type, entity: Place},
+      %{op: :create_entity_type, entity_type: Place},
       text.(Place, :street),
       visit_member(Place, :trip, Trip, optional: true),
       visit_member(Trip, :place, Place,
@@ -6268,7 +6354,7 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_visits(
       [],
       Enum.concat([
-        [%{op: :delete_relationship, entity: Stop, name: :area}],
+        [%{op: :delete_relationship, entity_type: Stop, name: :area}],
         add_stop_fields(),
         [
           visit_member(Stop, :town, :string, optional: true),
@@ -6313,7 +6399,7 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_visits(
       [],
       Enum.concat([
-        [%{op: :delete_relationship, entity: Stop, name: :area}],
+        [%{op: :delete_relationship, entity_type: Stop, name: :area}],
         add_stop_fields(),
         [
           visit_member(Stop, :town, :string, optional: true),

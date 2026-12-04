@@ -26,7 +26,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
   @model %{
     Model.empty()
-    | entities: %{
+    | entity_types: %{
         MyApp.Stop => %{
           attributes: [
             {:code, :integer, []},
@@ -73,7 +73,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
         }
       },
       roles: %{},
-      user_entity: nil
+      user_entity_type: nil
   }
 
   defp attribute_target(type, opts \\ []) do
@@ -269,7 +269,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "refuses reading through a to-one sharing its name with an attribute" do
       model =
         update_in(
-          @model.entities[MyApp.Trip].attributes,
+          @model.entity_types[MyApp.Trip].attributes,
           &[{:owner, :string, [optional: true]} | &1]
         )
 
@@ -289,7 +289,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "refuses reading through a to-one named like another's reference" do
       model =
         update_in(
-          @model.entities[MyApp.Trip].relationships,
+          @model.entity_types[MyApp.Trip].relationships,
           &[{:owner_id, MyApp.User, [optional: true]} | &1]
         )
 
@@ -309,7 +309,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "refuses a set sharing its name with an attribute" do
       model =
         update_in(
-          @model.entities[MyApp.Trip].attributes,
+          @model.entity_types[MyApp.Trip].attributes,
           &[{:tags, :string, [optional: true]} | &1]
         )
 
@@ -327,7 +327,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     end
 
     test "refuses a hop to a type the model no longer has" do
-      model = update_in(@model.entities, &Map.delete(&1, MyApp.User))
+      model = update_in(@model.entity_types, &Map.delete(&1, MyApp.User))
 
       error =
         assert_raise Hologram.CompileError, fn ->
@@ -444,7 +444,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "refuses a to-one sharing its name with an attribute" do
       model =
         update_in(
-          @model.entities[MyApp.Trip].attributes,
+          @model.entity_types[MyApp.Trip].attributes,
           &[{:owner, :string, [optional: true]} | &1]
         )
 
@@ -455,7 +455,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "refuses a to-one named like another's reference" do
       model =
         update_in(
-          @model.entities[MyApp.Trip].relationships,
+          @model.entity_types[MyApp.Trip].relationships,
           &[{:owner_id, MyApp.User, [optional: true]} | &1]
         )
 
@@ -572,7 +572,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "takes the earliest date PostgreSQL stores" do
       term = {:coalesce, [{:name, [:created_on]}, {:value, ~D[-4713-11-24]}]}
-      model = put_in(@model.entities[MyApp.Trip].attributes, [{:created_on, :date, []}])
+      model = put_in(@model.entity_types[MyApp.Trip].attributes, [{:created_on, :date, []}])
 
       assert %{type: :date} =
                resolve!(%Value{term: term}, model, MyApp.Trip, attribute_target(:date))
@@ -582,7 +582,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
       iso = ~U[2026-01-01 03:06:07Z]
       value = %{iso | calendar: Value.ResolverTest.OtherCalendar}
       term = {:coalesce, [{:name, [:due]}, {:value, value}]}
-      model = put_in(@model.entities[MyApp.Trip].attributes, [{:due, :datetime, []}])
+      model = put_in(@model.entity_types[MyApp.Trip].attributes, [{:due, :datetime, []}])
 
       assert %{term: {:coalesce, [_due, {:value, stored, :datetime}]}} =
                resolve!(%Value{term: term}, model, MyApp.Trip, attribute_target(:datetime))
@@ -598,7 +598,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
       }
 
       term = {:coalesce, [{:name, [:due]}, {:value, value}]}
-      model = put_in(@model.entities[MyApp.Trip].attributes, [{:due, :datetime, []}])
+      model = put_in(@model.entity_types[MyApp.Trip].attributes, [{:due, :datetime, []}])
 
       error =
         assert_raise Hologram.CompileError, fn ->
@@ -611,7 +611,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "refuses a date before PostgreSQL's earliest" do
       term = {:coalesce, [{:name, [:created_on]}, {:value, ~D[-4713-11-23]}]}
-      model = put_in(@model.entities[MyApp.Trip].attributes, [{:created_on, :date, []}])
+      model = put_in(@model.entity_types[MyApp.Trip].attributes, [{:created_on, :date, []}])
 
       error =
         assert_raise Hologram.CompileError, fn ->
@@ -638,7 +638,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "refuses a date in a calendar that doesn't exist, naming the member" do
       value = %{~D[2026-01-01] | calendar: Nope.Calendar}
       term = {:coalesce, [{:name, [:created_on]}, {:value, value}]}
-      model = put_in(@model.entities[MyApp.Trip].attributes, [{:created_on, :date, []}])
+      model = put_in(@model.entity_types[MyApp.Trip].attributes, [{:created_on, :date, []}])
 
       error =
         assert_raise Hologram.CompileError, fn ->
@@ -666,7 +666,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "holds a time at microsecond precision, as a column gives it back" do
       term = {:coalesce, [{:name, [:starts]}, {:value, ~T[10:00:00]}]}
-      model = put_in(@model.entities[MyApp.Trip].attributes, [{:starts, :time, []}])
+      model = put_in(@model.entity_types[MyApp.Trip].attributes, [{:starts, :time, []}])
 
       assert %{term: {:coalesce, [_field, {:value, value, :time}]}} =
                resolve!(%Value{term: term}, model, MyApp.Trip, attribute_target(:time))
@@ -751,7 +751,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "names the option where a hop is both a relationship and a field" do
       model =
-        put_in(@model.entities[MyApp.Trip].attributes, [{:owner, :string, []}])
+        put_in(@model.entity_types[MyApp.Trip].attributes, [{:owner, :string, []}])
 
       assert old_clients_get_refusal({:name, [:owner, :name]}, model) =~
                "rename one of them in an op above the old_clients_get"
@@ -759,7 +759,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "names the option where an entity's name is both a relationship and a field" do
       model =
-        put_in(@model.entities[MyApp.Trip].attributes, [{:owner, :string, []}])
+        put_in(@model.entity_types[MyApp.Trip].attributes, [{:owner, :string, []}])
 
       target = relationship_target(MyApp.User)
 
@@ -771,7 +771,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "refuses a server_only attribute, which a backfill reads" do
       model =
-        put_in(@model.entities[MyApp.User].attributes, [{:name, :string, [server_only: true]}])
+        put_in(@model.entity_types[MyApp.User].attributes, [{:name, :string, [server_only: true]}])
 
       term = {:name, [:owner, :name]}
 
@@ -1026,8 +1026,8 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "gives no Elixir spelling for a later hop named like the path's first" do
       model =
         @model
-        |> put_in([:entities, MyApp.User, :attributes], [{:guide, :datetime, []}])
-        |> put_in([:entities, MyApp.Trip, :relationships], [{:guide, MyApp.User, []}])
+        |> put_in([:entity_types, MyApp.User, :attributes], [{:guide, :datetime, []}])
+        |> put_in([:entity_types, MyApp.Trip, :relationships], [{:guide, MyApp.User, []}])
 
       value = %Value{args: [:guide], term: {:name, [:guide, :guide, :year]}}
       target = %{kind: :attribute, line: 7, name: :value, opts: [], type: :integer}
@@ -1153,7 +1153,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     setup do
       model =
         update_in(
-          @model.entities[MyApp.Tag].attributes,
+          @model.entity_types[MyApp.Tag].attributes,
           &(&1 ++
               [
                 {:active, :boolean, [default: false]},
@@ -1188,7 +1188,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "refuses a default the member can't hold" do
       model =
-        put_in(@model.entities[MyApp.Tag].attributes, [
+        put_in(@model.entity_types[MyApp.Tag].attributes, [
           {:kind, :enum, [default: :old, values: [:draft]]}
         ])
 
@@ -1367,7 +1367,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "quotes a key that needs it" do
       model =
         update_in(
-          @model.entities[MyApp.Stop].relationships,
+          @model.entity_types[MyApp.Stop].relationships,
           &[{:"guide-link", MyApp.User, []} | &1]
         )
 
@@ -1377,7 +1377,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
       ambiguous_model =
         update_in(
-          model.entities[MyApp.Stop].attributes,
+          model.entity_types[MyApp.Stop].attributes,
           &[{:"guide-link_id", :string, []} | &1]
         )
 
@@ -1401,7 +1401,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
             {:relationships, {:guide_id, MyApp.User, []}},
             {:relationships, {:guide_id, [MyApp.User], []}}
           ] do
-        model = update_in(@model.entities[MyApp.Stop][list_key], &[member | &1])
+        model = update_in(@model.entity_types[MyApp.Stop][list_key], &[member | &1])
 
         assert create_refusal([guide: {:name, [:owner_id]}], MyApp.Stop, model) ==
                  "guide: of its create, reads :owner_id of MyApp.Trip, an id, where an entity " <>
@@ -1411,7 +1411,10 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "tells that the other key is ambiguous for any value but a path under a to-one's name" do
       model =
-        update_in(@model.entities[MyApp.Stop].relationships, &[{:guide_id, MyApp.User, []} | &1])
+        update_in(
+          @model.entity_types[MyApp.Stop].relationships,
+          &[{:guide_id, MyApp.User, []} | &1]
+        )
 
       assert create_refusal([guide: {:value, @id}], MyApp.Stop, model) ==
                "guide: of its create, takes an entity, which is a to-one or a path ending in " <>
@@ -1420,7 +1423,10 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "doesn't show another key that is ambiguous for an entity under a to-one's reference" do
       model =
-        update_in(@model.entities[MyApp.Stop].relationships, &[{:guide_id, MyApp.User, []} | &1])
+        update_in(
+          @model.entity_types[MyApp.Stop].relationships,
+          &[{:guide_id, MyApp.User, []} | &1]
+        )
 
       assert create_refusal([guide_id_id: {:name, [:owner]}], MyApp.Stop, model) ==
                "guide_id_id: of its create, reads :owner of MyApp.Trip, an entity, where an id " <>
@@ -1468,7 +1474,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
     test "refuses a name that is both a to-one and a field under either key" do
       model =
         update_in(
-          @model.entities[MyApp.Trip].relationships,
+          @model.entity_types[MyApp.Trip].relationships,
           &[{:owner_id, MyApp.User, [optional: true]} | &1]
         )
 

@@ -762,7 +762,7 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities:
+        | entity_types:
             Map.new(relationships, fn {entity_type, relationship} ->
               {entity_type,
                %{
@@ -773,7 +773,7 @@ defmodule Hologram.DB.MapperTest do
                }}
             end),
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       expected_msg =
@@ -794,7 +794,7 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Nonexistent.Post => %{
               attributes: [],
               relationships: [{relationship, [Nonexistent.Post], []}],
@@ -804,7 +804,7 @@ defmodule Hologram.DB.MapperTest do
             entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       expected_msg =
@@ -827,7 +827,7 @@ defmodule Hologram.DB.MapperTest do
     test "derives a unique index from a term's attribute options" do
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Nonexistent.Ghost => %{
               attributes: [{:name, :string, [unique: true]}],
               relationships: [],
@@ -836,7 +836,7 @@ defmodule Hologram.DB.MapperTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       mapping = derive_from_model!(model)
@@ -853,7 +853,7 @@ defmodule Hologram.DB.MapperTest do
     test "derives a unique index per key, over its fields' columns in declared order" do
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Nonexistent.Ghost => %{
               attributes: [{:name, :string, []}, {:rank, :integer, [optional: true]}],
               relationships: [{:owner, Nonexistent.Ghost, [optional: true]}],
@@ -862,7 +862,7 @@ defmodule Hologram.DB.MapperTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       mapping = derive_from_model!(model)
@@ -887,7 +887,7 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Nonexistent.Ghost => %{
               attributes: [{long_field, :string, []}, {:name, :string, []}],
               relationships: [],
@@ -896,7 +896,7 @@ defmodule Hologram.DB.MapperTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       [{name, index}] = Map.to_list(derive_from_model!(model)[Nonexistent.Ghost].indexes)
@@ -910,7 +910,7 @@ defmodule Hologram.DB.MapperTest do
     test "reports a key's index another entity type's unique attribute derives too" do
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Nonexistent.Ghost => %{
               attributes: [{:name, :string, []}, {:tag, :string, []}],
               relationships: [],
@@ -925,7 +925,7 @@ defmodule Hologram.DB.MapperTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       expected_msg =
@@ -940,7 +940,7 @@ defmodule Hologram.DB.MapperTest do
     test "derives a unique index from a term's to-one relationship options" do
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Nonexistent.Ghost => %{
               attributes: [],
               relationships: [{:owner, Nonexistent.Ghost, [optional: true, unique: true]}],
@@ -949,7 +949,7 @@ defmodule Hologram.DB.MapperTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       mapping = derive_from_model!(model)
@@ -966,7 +966,7 @@ defmodule Hologram.DB.MapperTest do
     test "derives without consulting any module" do
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Nonexistent.Ghost => %{
               attributes: [{:name, :string, []}],
               relationships: [],
@@ -975,7 +975,7 @@ defmodule Hologram.DB.MapperTest do
             }
           },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       mapping = derive_from_model!(model)
@@ -989,9 +989,9 @@ defmodule Hologram.DB.MapperTest do
     test "derives the grant store for the user entity type the term holds" do
       model = %{
         Model.empty()
-        | entities: %{Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}},
           roles: %{},
-          user_entity: Module1
+          user_entity_type: Module1
       }
 
       mapping = derive_from_model!(model)
@@ -1002,9 +1002,11 @@ defmodule Hologram.DB.MapperTest do
     test "derives no grant store for a term holding no user entity type" do
       model = %{
         Model.empty()
-        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           roles: %{},
-          user_entity: nil
+          user_entity_type: nil
       }
 
       mapping = derive_from_model!(model)
@@ -1015,11 +1017,11 @@ defmodule Hologram.DB.MapperTest do
     test "derives the grant store's enum values from the term" do
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             Module14 => %{attributes: [], relationships: [], roles: [{:editor, []}], uniques: []}
           },
           roles: %{Nonexistent.Roles.Admin => %{extends: []}},
-          user_entity: Module14
+          user_entity_type: Module14
       }
 
       mapping = derive_from_model!(model)
@@ -1043,9 +1045,11 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           role_grant: role_grant,
-          user_entity: Module14
+          user_entity_type: Module14
       }
 
       mapping = derive_from_model!(model)
@@ -1063,9 +1067,11 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           system_attributes: system_attributes,
-          user_entity: Module14
+          user_entity_type: Module14
       }
 
       mapping = derive_from_model!(model)
@@ -1104,9 +1110,11 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           system_attributes: system_attributes,
-          user_entity: Module14
+          user_entity_type: Module14
       }
 
       mapping = derive_from_model!(model)
@@ -1123,16 +1131,18 @@ defmodule Hologram.DB.MapperTest do
       role_grant = %{
         RoleGrant.fixed_shape()
         | relationships: [
-            {:granted_by, :user_entity, [optional: true]},
-            {:user, :user_entity, [optional: true]}
+            {:granted_by, :user_entity_type, [optional: true]},
+            {:user, :user_entity_type, [optional: true]}
           ]
       }
 
       model = %{
         Model.empty()
-        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           role_grant: role_grant,
-          user_entity: Module14
+          user_entity_type: Module14
       }
 
       mapping = derive_from_model!(model)
@@ -1148,9 +1158,11 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           role_grant: role_grant,
-          user_entity: Module14
+          user_entity_type: Module14
       }
 
       mapping = derive_from_model!(model)
@@ -1173,9 +1185,11 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           roles: %{},
-          user_entity: entity_type
+          user_entity_type: entity_type
       }
 
       expected_msg =
@@ -1190,9 +1204,11 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           roles: %{role_module => %{extends: []}},
-          user_entity: Module14
+          user_entity_type: Module14
       }
 
       expected_msg =
@@ -1207,9 +1223,11 @@ defmodule Hologram.DB.MapperTest do
 
       model = %{
         Model.empty()
-        | entities: %{entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}},
+        | entity_types: %{
+            entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
           roles: %{},
-          user_entity: entity_type
+          user_entity_type: entity_type
       }
 
       mapping = derive_from_model!(model)

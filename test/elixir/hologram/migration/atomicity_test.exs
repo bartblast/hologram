@@ -87,10 +87,10 @@ defmodule Hologram.Migration.AtomicityTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :amount,
           type: :string,
           opts: [optional: true],
@@ -98,7 +98,7 @@ defmodule Hologram.Migration.AtomicityTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [optional: true],
@@ -136,10 +136,10 @@ defmodule Hologram.Migration.AtomicityTest do
 
       refused =
         migration("20260813142237", [
-          %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :total, line: 3},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :amount, to: :total, line: 3},
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             changes: [unique: true],
             line: 4
@@ -195,7 +195,7 @@ defmodule Hologram.Migration.AtomicityTest do
         migration("20260813142237", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :note,
             type: :string,
             opts: [optional: true],
@@ -203,7 +203,7 @@ defmodule Hologram.Migration.AtomicityTest do
           },
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             changes: [optional: false],
             line: 4
@@ -256,7 +256,7 @@ defmodule Hologram.Migration.AtomicityTest do
         migration("20260813142237", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :note,
             type: :string,
             opts: [optional: true],
@@ -264,7 +264,7 @@ defmodule Hologram.Migration.AtomicityTest do
           },
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             changes: [optional: false],
             line: 4

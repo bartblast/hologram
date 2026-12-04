@@ -166,7 +166,7 @@ defmodule Hologram.Migration.Value.Check do
   def requirement_description(reason), do: Validator.requirement_description(reason)
 
   defp attribute_type({entity, name}, model) do
-    case List.keyfind(model.entities[entity].attributes, name, 0) do
+    case List.keyfind(model.entity_types[entity].attributes, name, 0) do
       {_name, type, _opts} -> type
       nil -> nil
     end
@@ -203,7 +203,7 @@ defmodule Hologram.Migration.Value.Check do
   # type counts only where a chunk ends: type changes within one that end on the type it started
   # with cast nothing.
   defp cast_later?(op, later_ops, later_ends, model) do
-    member = {op.entity, op.name}
+    member = {op.entity_type, op.name}
 
     cast_within?(member, attribute_type(member, model), Enum.zip(later_ops, later_ends), model)
   end
@@ -290,8 +290,8 @@ defmodule Hologram.Migration.Value.Check do
   defp created_max_bytes(op, bounds) do
     {:relationship, {_name, target, _opts}} = Value.fill_member(op, bounds.next_model)
 
-    for {name, _type, _opts} <- bounds.next_model.entities[target].attributes,
-        bound = max_bytes(%{entity: target, name: name}, bounds),
+    for {name, _type, _opts} <- bounds.next_model.entity_types[target].attributes,
+        bound = max_bytes(%{entity_type: target, name: name}, bounds),
         into: %{},
         do: {name, bound}
   end
@@ -402,7 +402,7 @@ defmodule Hologram.Migration.Value.Check do
 
   # The unique keys each entity type's table has before the file, as follow_keys/2 takes them.
   defp file_keys(model) do
-    for {entity, entry} <- model.entities,
+    for {entity, entry} <- model.entity_types,
         key <- entity_keys(entity, entry),
         into: MapSet.new() do
       key
@@ -416,11 +416,12 @@ defmodule Hologram.Migration.Value.Check do
   defp final_bound(nil, _final_model), do: nil
 
   defp final_bound({entity, name}, final_model),
-    do: byte_bound(name, final_model.entities[entity])
+    do: byte_bound(name, final_model.entity_types[entity])
 
   defp final_enum_values(op, %{final_model: final_model, later_ops: later_ops}) do
-    with {entity, name} <- final_member(op.entity, op.name, later_ops),
-         {_name, :enum, opts} <- List.keyfind(final_model.entities[entity].attributes, name, 0) do
+    with {entity, name} <- final_member(op.entity_type, op.name, later_ops),
+         {_name, :enum, opts} <-
+           List.keyfind(final_model.entity_types[entity].attributes, name, 0) do
       Keyword.fetch!(opts, :values)
     else
       _gone_or_not_enum -> []
@@ -443,7 +444,7 @@ defmodule Hologram.Migration.Value.Check do
     end)
   end
 
-  defp follow_keys(keys, %{op: kind, entity: entity, from: from, to: to})
+  defp follow_keys(keys, %{op: kind, entity_type: entity, from: from, to: to})
        when kind in [:rename_attribute, :rename_relationship] do
     MapSet.new(keys, fn
       {^entity, fields} ->
@@ -454,25 +455,25 @@ defmodule Hologram.Migration.Value.Check do
     end)
   end
 
-  defp follow_keys(keys, %{op: kind, entity: entity, name: name})
+  defp follow_keys(keys, %{op: kind, entity_type: entity, name: name})
        when kind in [:delete_attribute, :delete_relationship] do
     MapSet.reject(keys, fn {key_entity, fields} -> key_entity == entity and name in fields end)
   end
 
-  defp follow_keys(keys, %{op: :delete_entity_type, entity: entity}) do
+  defp follow_keys(keys, %{op: :delete_entity_type, entity_type: entity}) do
     MapSet.reject(keys, &match?({^entity, _fields}, &1))
   end
 
   defp follow_keys(keys, _op), do: keys
 
-  defp follow_member(%{op: :delete_attribute, entity: entity, name: name}, {entity, name}),
+  defp follow_member(%{op: :delete_attribute, entity_type: entity, name: name}, {entity, name}),
     do: {:halt, nil}
 
-  defp follow_member(%{op: :delete_entity_type, entity: entity}, {entity, _name}),
+  defp follow_member(%{op: :delete_entity_type, entity_type: entity}, {entity, _name}),
     do: {:halt, nil}
 
   defp follow_member(
-         %{op: :rename_attribute, entity: entity, from: name, to: to},
+         %{op: :rename_attribute, entity_type: entity, from: name, to: to},
          {entity, name}
        ),
        do: {:cont, {entity, to}}
@@ -495,15 +496,15 @@ defmodule Hologram.Migration.Value.Check do
 
   defp location(op, option \\ :backfill)
 
-  defp location(%{op: :add_enum_value, entity: entity, attribute: name} = op, option) do
+  defp location(%{op: :add_enum_value, entity_type: entity, attribute: name} = op, option) do
     "the #{option} of #{inspect(name)} on #{inspect(entity)}#{line(op)}"
   end
 
-  defp location(%{entity: entity, name: name} = op, option) do
+  defp location(%{entity_type: entity, name: name} = op, option) do
     "the #{option} of #{inspect(name)} on #{inspect(entity)}#{line(op)}"
   end
 
-  defp location(%{entity: entity} = op, option) do
+  defp location(%{entity_type: entity} = op, option) do
     "the #{option} of #{inspect(entity)}#{line(op)}"
   end
 
@@ -519,13 +520,17 @@ defmodule Hologram.Migration.Value.Check do
       next_model: next_model
     } = bounds
 
-    at_op = byte_bound(op.name, standing_entry(next_model.entities[op.entity], op.entity, keys))
+    at_op =
+      byte_bound(
+        op.name,
+        standing_entry(next_model.entity_types[op.entity_type], op.entity_type, keys)
+      )
 
     at_end =
       if cast_later?(op, later_ops, later_ends, next_model) do
         nil
       else
-        op.entity
+        op.entity_type
         |> final_member(op.name, later_ops)
         |> final_bound(final_model)
       end
@@ -543,7 +548,7 @@ defmodule Hologram.Migration.Value.Check do
     with {:ok, %Value{term: {:create, _pairs}}} <- Value.fetch_backfill(op),
          {:relationship, {_name, target, _opts}} when is_atom(target) <-
            Value.fill_member(op, next_model),
-         {:ok, entry} <- Map.fetch(next_model.entities, target),
+         {:ok, entry} <- Map.fetch(next_model.entity_types, target),
          false <- MapSet.member?(keys, {target, []}) do
       target
       |> entity_keys(entry)
@@ -576,10 +581,10 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
-  defp member(%{entity: entity, name: name, op: op}, model) do
+  defp member(%{entity_type: entity, name: name, op: op}, model) do
     list_key = if op == :update_attribute, do: :attributes, else: :relationships
 
-    List.keyfind(model.entities[entity][list_key], name, 0)
+    List.keyfind(model.entity_types[entity][list_key], name, 0)
   end
 
   defp member_type(op, model) do
@@ -642,7 +647,7 @@ defmodule Hologram.Migration.Value.Check do
       |> Value.fill_target(member, op)
       |> Map.put(:option, :old_clients_get)
 
-    Value.resolve!(expression, next_model, op.entity, target)
+    Value.resolve!(expression, next_model, op.entity_type, target)
 
     :ok
   end
@@ -710,7 +715,7 @@ defmodule Hologram.Migration.Value.Check do
     case Enum.find(op.enum_uses, &MapSet.member?(added, &1)) do
       {_enum_type, value} ->
         refuse!(
-          %{entity: op.entity, line: op.line, name: op.member},
+          %{entity_type: op.entity_type, line: op.line, name: op.member},
           "uses the enum value #{inspect(value)}, which this file adds to its type - PostgreSQL " <>
             "can't use a value in the transaction adding it (#1687), so move #{filling_op(op)}, " <>
             "with its backfill, to the next migration file, under the names things have there"
@@ -846,10 +851,10 @@ defmodule Hologram.Migration.Value.Check do
   # Rows made of the op's own type would need the new to-one too, and a type created below the op
   # or deleted above it has no table there.
   defp validate_create!(pairs, :relationship, {_name, target, _opts}, op, model) do
-    entry = model.entities[target]
+    entry = model.entity_types[target]
 
     cond do
-      target == op.entity ->
+      target == op.entity_type ->
         refuse!(
           op,
           "creates rows of #{inspect(target)} from its own rows, and each would need a row of " <>
@@ -879,7 +884,7 @@ defmodule Hologram.Migration.Value.Check do
 
     if Keyword.has_key?(stated, :type) or Keyword.has_key?(stated, :default) do
       {_name, type, opts} =
-        member = List.keyfind!(next_model.entities[op.entity].attributes, op.name, 0)
+        member = List.keyfind!(next_model.entity_types[op.entity_type].attributes, op.name, 0)
 
       default = opts[:default]
 
@@ -889,7 +894,7 @@ defmodule Hologram.Migration.Value.Check do
       if reason do
         raise Hologram.CompileError,
           message:
-            "the default of #{inspect(op.name)} on #{inspect(op.entity)}#{line(op)} holds " <>
+            "the default of #{inspect(op.name)} on #{inspect(op.entity_type)}#{line(op)} holds " <>
               "#{printed(default)}, which #{describe_refusal(default, type, reason)} - state a " <>
               "default: that fits in this op, or default: nil"
       end
@@ -968,7 +973,7 @@ defmodule Hologram.Migration.Value.Check do
 
   defp validate_old_value!(value, %{op: :add_enum_value} = op, model, _next_model) do
     {_name, _type, opts} =
-      member = List.keyfind!(model.entities[op.entity].attributes, op.attribute, 0)
+      member = List.keyfind!(model.entity_types[op.entity_type].attributes, op.attribute, 0)
 
     validate_sent!(member, op)
 
@@ -1109,7 +1114,7 @@ defmodule Hologram.Migration.Value.Check do
   defp validate_value!(%Value{} = value, kind, member, op, model, _bounds) do
     if kind == :attribute, do: validate_rules_fit!(member, op)
 
-    Value.resolve!(value, model, op.entity, Value.fill_target(kind, member, op))
+    Value.resolve!(value, model, op.entity_type, Value.fill_target(kind, member, op))
 
     :ok
   end

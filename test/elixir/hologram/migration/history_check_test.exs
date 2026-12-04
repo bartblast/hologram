@@ -326,7 +326,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports ops that differ under the same Hologram version though the source doesn't" do
       %{ops: [op | rest]} = recorded = migration(@ops_body)
-      row = record(%{recorded | ops: [%{op | entity: MyApp.Other} | rest]})
+      row = record(%{recorded | ops: [%{op | entity_type: MyApp.Other} | rest]})
 
       assert changed([row], [recorded], @hologram_version) == [{:edited, @version, @path}]
     end

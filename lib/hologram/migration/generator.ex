@@ -131,7 +131,7 @@ defmodule Hologram.Migration.Generator do
     ])
   end
 
-  defp api_entries(%{kind: :entities} = question) do
+  defp api_entries(%{kind: :entity_types} = question) do
     Enum.concat([
       [
         "rename_entity_type MyApp.Old, MyApp.New    - the table is renamed, its rows kept",
@@ -161,7 +161,7 @@ defmodule Hologram.Migration.Generator do
     ])
   end
 
-  defp api_entries(%{kind: :roles, entity: _entity}) do
+  defp api_entries(%{kind: :roles, entity_type: _entity_type}) do
     [
       "rename_role :old, :new                     - existing grants follow the label",
       "delete_role :name                          - the grants of that role die with it",
@@ -190,14 +190,14 @@ defmodule Hologram.Migration.Generator do
     Enum.concat(entries, ["#{call}  - those tabs ask the user to reload"])
   end
 
-  defp delete_fact(%{op: %{op: :delete_entity_type, entity: entity_type}}) do
+  defp delete_fact(%{op: %{op: :delete_entity_type, entity_type: entity_type}}) do
     "RESOLVE: #{inspect(entity_type)} disappeared from the entity types, and tabs opened before " <>
       "the deploy still run code that reads it."
   end
 
   defp delete_fact(%{op: op}) do
-    "RESOLVE: #{inspect(op.name)} disappeared from #{inspect(op.entity)}, and tabs opened before " <>
-      "the deploy still run code that reads it."
+    "RESOLVE: #{inspect(op.name)} disappeared from #{inspect(op.entity_type)}, and tabs opened " <>
+      "before the deploy still run code that reads it."
   end
 
   defp backfill_lines(call, value, rows) do
@@ -211,17 +211,17 @@ defmodule Hologram.Migration.Generator do
 
   # The ops a question asks for that can leave old tabs without something.
   defp asked_ops(%{kind: :enum_values} = question),
-    do: [%{op: :add_enum_value, entity: question.entity, attribute: question.attribute}]
+    do: [%{op: :add_enum_value, entity_type: question.entity_type, attribute: question.attribute}]
 
   defp asked_ops(%{kind: :fill} = question) do
     for {kind, name, changes} <- question.members,
-        do: %{op: kind, entity: question.entity, name: name, changes: changes}
+        do: %{op: kind, entity_type: question.entity_type, name: name, changes: changes}
   end
 
   defp asked_ops(_question), do: []
 
   defp block_op?(op) do
-    Map.has_key?(op, :entity) and op.op not in @flat_entity_type_ops
+    Map.has_key?(op, :entity_type) and op.op not in @flat_entity_type_ops
   end
 
   # A suggestion to move values, in any question, can be answered with a backfill too.
@@ -231,9 +231,9 @@ defmodule Hologram.Migration.Generator do
 
   defp created?(ops), do: Enum.any?(ops, &(&1.op == :create_entity_type))
 
-  defp entity_of(op), do: Map.get(op, :entity)
+  defp entity_of(op), do: Map.get(op, :entity_type)
 
-  defp framework_change?(%{entity: entity_type} = op) do
+  defp framework_change?(%{entity_type: entity_type} = op) do
     Reflection.job?(entity_type) and
       (op[:attribute] || op[:name]) in Job.framework_field_names()
   end
@@ -296,11 +296,11 @@ defmodule Hologram.Migration.Generator do
     if Enum.all?(question.members, &filled?/1) do
       links = for move <- question.moves, uniq: true, do: move_link(move)
 
-      "RESOLVE: #{name_list(question.attributes)} appeared on #{inspect(question.entity)} as " <>
-        "#{name_list(links)} disappeared."
+      "RESOLVE: #{name_list(question.attributes)} appeared on #{inspect(question.entity_type)} " <>
+        "as #{name_list(links)} disappeared."
     else
       "RESOLVE: #{name_list(question.attributes)} #{plural_verb(question.attributes)} required, " <>
-        "and #{inspect(question.entity)} already holds rows - they need a value."
+        "and #{inspect(question.entity_type)} already holds rows - they need a value."
     end
   end
 
@@ -654,7 +654,7 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
-  defp noted_change(%{op: :add_enum_value} = op), do: {op.entity, op.attribute}
+  defp noted_change(%{op: :add_enum_value} = op), do: {op.entity_type, op.attribute}
 
   defp noted_change(op), do: op
 
@@ -690,7 +690,7 @@ defmodule Hologram.Migration.Generator do
   end
 
   # An answer deleting an entity type a suggested backfill reads can't stand where it's asked.
-  defp note_reads(%{kind: :entities, deleted: deleted} = question, read_types) do
+  defp note_reads(%{kind: :entity_types, deleted: deleted} = question, read_types) do
     case Enum.filter(deleted, &(&1 in read_types)) do
       [] ->
         question
@@ -799,8 +799,9 @@ defmodule Hologram.Migration.Generator do
       end
 
     [
-      "RESOLVE: #{name_list(question.attributes)} disappeared from #{inspect(question.entity)} " <>
-        "as #{name_list(links)} to #{inspect(question.target)} appeared, which declares the same.",
+      "RESOLVE: #{name_list(question.attributes)} disappeared from " <>
+        "#{inspect(question.entity_type)} as #{name_list(links)} to " <>
+        "#{inspect(question.target)} appeared, which declares the same.",
       "To move their values, write #{place} below, then delete the resolve! line. To drop " <>
         "them, delete the resolve! line alone. API:"
     ]
@@ -810,9 +811,9 @@ defmodule Hologram.Migration.Generator do
     links = for {name, :id} <- pairs, do: name
 
     [
-      "RESOLVE: #{name_list(question.attributes)} disappeared from #{inspect(question.entity)} " <>
-        "as #{name_list(links)} to it appeared on #{inspect(question.target)}, which declares " <>
-        "the same.",
+      "RESOLVE: #{name_list(question.attributes)} disappeared from " <>
+        "#{inspect(question.entity_type)} as #{name_list(links)} to it appeared on " <>
+        "#{inspect(question.target)}, which declares the same.",
       "To move their values, write both ops here, then delete the resolve! line. To drop " <>
         "them, delete the resolve! line alone. API:"
     ]
@@ -929,7 +930,7 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp member(model, op, name) do
-    entry = model.entities[op.entity]
+    entry = model.entity_types[op.entity_type]
 
     List.keyfind!(entry.attributes ++ entry.relationships, name, 0)
   end
@@ -1060,7 +1061,7 @@ defmodule Hologram.Migration.Generator do
 
   # What the deletes of a rename question can take, with the members whose values a suggested
   # backfill moves spelled out, and the types when it's not for all of them.
-  defp old_value_entries(%{kind: :entities, deleted: deleted, old_clients_get: types}) do
+  defp old_value_entries(%{kind: :entity_types, deleted: deleted, old_clients_get: types}) do
     names =
       if length(types) == length(deleted),
         do: ["MyApp.Old"],
@@ -1102,18 +1103,18 @@ defmodule Hologram.Migration.Generator do
   defp old_value_entries(_question), do: []
 
   # The only deleted type the option isn't for is the user entity type.
-  defp old_value_note(%{kind: :entities, deleted: deleted, old_clients_get: types}) do
+  defp old_value_note(%{kind: :entity_types, deleted: deleted, old_clients_get: types}) do
     note = "After a delete without old_clients_get, those tabs ask the user to reload."
 
     case deleted -- Enum.map(types, &elem(&1, 0)) do
       [] ->
         [note]
 
-      [user_entity] ->
+      [user_entity_type] ->
         [
           note,
-          "After a delete of #{inspect(user_entity)}, the user entity type, they ask for it too, " <>
-            "whatever the other deletes have."
+          "After a delete of #{inspect(user_entity_type)}, the user entity type, they ask for it " <>
+            "too, whatever the other deletes have."
         ]
     end
   end
@@ -1202,7 +1203,7 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp render_op(%{op: :create_entity_type} = op) do
-    render_call("create_entity_type", [op.entity], [])
+    render_call("create_entity_type", [op.entity_type], [])
   end
 
   defp render_op(%{op: :create_role} = op) do
@@ -1214,7 +1215,7 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp render_op(%{op: :delete_entity_type} = op) do
-    render_call("delete_entity_type", [op.entity], [])
+    render_call("delete_entity_type", [op.entity_type], [])
   end
 
   defp render_op(%{op: :delete_enum_value} = op) do
@@ -1225,7 +1226,7 @@ defmodule Hologram.Migration.Generator do
     render_call("delete_relationship", [op.name], [])
   end
 
-  defp render_op(%{op: :delete_role, entity: _entity} = op) do
+  defp render_op(%{op: :delete_role, entity_type: _entity_type} = op) do
     render_call("delete_role", [op.name], [])
   end
 
@@ -1279,7 +1280,7 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp render_op(%{op: :set_user_entity_type} = op) do
-    render_call("set_user_entity_type", [op.entity], [])
+    render_call("set_user_entity_type", [op.entity_type], [])
   end
 
   defp render_op(%{op: :update_attribute} = op) do
@@ -1290,7 +1291,7 @@ defmodule Hologram.Migration.Generator do
     render_call("update_relationship", [op.name], op.changes)
   end
 
-  defp render_op(%{op: :update_role, entity: _entity} = op) do
+  defp render_op(%{op: :update_role, entity_type: _entity_type} = op) do
     render_call("update_role", [op.name], op.changes)
   end
 
@@ -1393,7 +1394,7 @@ defmodule Hologram.Migration.Generator do
     )
   end
 
-  defp render_question(%{kind: :user_entity} = question, _ops) do
+  defp render_question(%{kind: :user_entity_type} = question, _ops) do
     fact_lines = [
       "RESOLVE: #{user_entity_type_summary(question)} - role grants reference " <>
         "#{inspect(question.from)} rows, so they cannot follow it.",
@@ -1547,7 +1548,7 @@ defmodule Hologram.Migration.Generator do
     payload =
       case op do
         %{op: :delete_attribute, name: name} -> [attribute: name]
-        %{op: :delete_entity_type, entity: entity_type} -> [entity: entity_type]
+        %{op: :delete_entity_type, entity_type: entity_type} -> [entity_type: entity_type]
         %{op: :delete_relationship, name: name} -> [relationship: name]
       end
 
@@ -1565,7 +1566,7 @@ defmodule Hologram.Migration.Generator do
     )
   end
 
-  defp render_resolve_op(%{kind: :user_entity} = question) do
+  defp render_resolve_op(%{kind: :user_entity_type} = question) do
     render_call("resolve!", [question.kind], from: question.from, to: question.to)
   end
 
@@ -1638,7 +1639,7 @@ defmodule Hologram.Migration.Generator do
 
   defp rename_verb(:attributes), do: "rename_attribute"
 
-  defp rename_verb(:entities), do: "rename_entity_type"
+  defp rename_verb(:entity_types), do: "rename_entity_type"
 
   defp rename_verb(:relationships), do: "rename_relationship"
 
@@ -1663,7 +1664,7 @@ defmodule Hologram.Migration.Generator do
 
   defp subject(%{kind: :attributes}), do: "the attributes"
 
-  defp subject(%{kind: :entities}), do: "the entity types"
+  defp subject(%{kind: :entity_types}), do: "the entity types"
 
   defp subject(%{kind: :enum_values} = question) do
     "the values of #{inspect(question.attribute)}"
@@ -1746,7 +1747,7 @@ defmodule Hologram.Migration.Generator do
       target == type ->
         widened_lines(op, old_member)
 
-      is_map_key(current_model.entities, type) or is_map_key(replayed.entities, target) ->
+      is_map_key(current_model.entity_types, type) or is_map_key(replayed.entity_types, target) ->
         []
 
       true ->

@@ -281,7 +281,9 @@ defmodule Hologram.Sync.SubscriptionTest do
     # The tab had a member computed from a row, with no value for the ones of the given ids.
     defp hiding_lens(ids) do
       {:ok, built} =
-        Lens.build(Model.empty(), [%{op: :add_role, entity: LazyPolicy, name: :viewer, opts: []}])
+        Lens.build(Model.empty(), [
+          %{op: :add_role, entity_type: LazyPolicy, name: :viewer, opts: []}
+        ])
 
       code = %{
         kind: :attribute,
@@ -524,13 +526,13 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     @rename_sent %{
       op: :rename_enum_value,
-      entity: Order,
+      entity_type: Order,
       attribute: :status,
       from: :shipped,
       to: :sent
     }
 
-    @rename_title %{op: :rename_attribute, entity: Order, from: :name, to: :title}
+    @rename_title %{op: :rename_attribute, entity_type: Order, from: :name, to: :title}
 
     @rename_type %{op: :rename_entity_type, from: @purchase, to: Order}
 
@@ -580,7 +582,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "answers a query the changes since don't touch" do
-      ops = [%{op: :add_attribute, entity: Order, name: :status, type: :enum, opts: []}]
+      ops = [%{op: :add_attribute, entity_type: Order, name: :status, type: :enum, opts: []}]
 
       assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:ok, with_title("a")}
     end
@@ -604,7 +606,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "tries the next reading of the arguments when one gives another key" do
-      ops = [%{op: :rename_attribute, entity: Order, from: :paid, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :paid, to: :title}]
 
       assert rebuild_old(key(with_status(:paid)), "with_status", [:paid], ops) ==
                {:ok, with_status(:paid)}
@@ -619,7 +621,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "refuses as stale a query naming something new since" do
-      ops = [%{op: :add_attribute, entity: Order, name: :title, type: :string, opts: []}]
+      ops = [%{op: :add_attribute, entity_type: Order, name: :title, type: :string, opts: []}]
 
       assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:refused, :stale}
     end
@@ -628,7 +630,7 @@ defmodule Hologram.Sync.SubscriptionTest do
       ops = [
         %{
           op: :add_enum_value,
-          entity: Order,
+          entity_type: Order,
           attribute: :status,
           value: :sent,
           opts: [old_clients_get: :paid]
@@ -648,15 +650,15 @@ defmodule Hologram.Sync.SubscriptionTest do
       ops = [
         %{
           op: :delete_attribute,
-          entity: Order,
+          entity_type: Order,
           line: 1,
           name: :code,
           opts: [old_clients_get: %Value{term: {:coalesce, [name: [:parts_id], value: "none"]}}]
         },
-        %{op: :add_relationship, entity: Order, name: :parts, opts: [], type: [Order]}
+        %{op: :add_relationship, entity_type: Order, name: :parts, opts: [], type: [Order]}
       ]
 
-      model = put_in(Model.empty().entities[Order], entry)
+      model = put_in(Model.empty().entity_types[Order], entry)
       {:ok, lens} = Lens.build(model, ops)
 
       term =
@@ -686,7 +688,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "refuses as raised a field whose function raises for every reading" do
-      ops = [%{op: :rename_attribute, entity: Order, from: :paid, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :paid, to: :title}]
 
       assert rebuild_old(key(Order), "raises_unless_sent", [:paid], ops) == {:refused, :raised}
     end
@@ -697,13 +699,13 @@ defmodule Hologram.Sync.SubscriptionTest do
                {:refused, :stale}
 
       # The other way around: read as :title it raises, and as it came it returns a query.
-      ops = [%{op: :rename_attribute, entity: Order, from: :sent, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :sent, to: :title}]
 
       assert rebuild_old(key(Order), "raises_unless_sent", [:sent], ops) == {:refused, :raised}
     end
 
     test "raises while the model is held, whichever reading finds out" do
-      ops = [%{op: :rename_attribute, entity: Order, from: :sent, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :sent, to: :title}]
 
       assert_error Hologram.StaleModelError, "held", fn ->
         rebuild_old(key(with_title("a")), "held_when_sent", [:sent], ops)

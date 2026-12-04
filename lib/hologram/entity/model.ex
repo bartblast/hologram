@@ -113,11 +113,11 @@ defmodule Hologram.Entity.Model do
   @spec empty() :: %{atom => any}
   def empty do
     %{
-      entities: %{},
+      entity_types: %{},
       role_grant: RoleGrant.fixed_shape(),
       roles: %{},
       system_attributes: Entity.system_attributes(),
-      user_entity: nil
+      user_entity_type: nil
     }
   end
 
@@ -155,7 +155,7 @@ defmodule Hologram.Entity.Model do
   Returns the model term derived from the given entity type modules and global role
   modules.
 
-  The term carries declared facts only: :entities maps each entity type module to its
+  The term carries declared facts only: :entity_types maps each entity type module to its
   :attributes, :relationships, and :roles in the reflection tuple shapes and its :uniques, the
   keys declared with unique, each the list of its field names in declared order, and :roles
   maps each global role module to its :extends list. Members are sorted by name and every opts
@@ -164,7 +164,7 @@ defmodule Hologram.Entity.Model do
   repeats, one target or many, so the two spellings of one target and any order of several
   give one term.
 
-  :user_entity is the entity type module designated as the app's user (nil when none is
+  :user_entity_type is the entity type module designated as the app's user (nil when none is
   designated) - a declared fact like any other, carried in the term so a replayed history
   states the user entity type as it stood at that point rather than as the current modules
   spell it.
@@ -190,15 +190,15 @@ defmodule Hologram.Entity.Model do
   """
   @spec from_modules(list(module), list(module)) :: %{atom => any}
   def from_modules(entity_types, role_modules \\ []) do
-    user_entity = Enum.find(entity_types, &Reflection.user_entity?/1)
+    user_entity_type = Enum.find(entity_types, &Reflection.user_entity?/1)
 
-    entities =
+    entries =
       entity_types
       |> Enum.reject(&(&1 == RoleGrant))
       |> Map.new(fn entity_type ->
         entry = %{
           attributes: normalize_members(entity_type.__attributes__()),
-          relationships: normalize_members(relationships(entity_type, user_entity)),
+          relationships: normalize_members(relationships(entity_type, user_entity_type)),
           roles: normalize_roles(entity_type.__roles__()),
           uniques: entity_type.__uniques__()
         }
@@ -209,11 +209,11 @@ defmodule Hologram.Entity.Model do
     roles = Map.new(role_modules, &{&1, %{extends: Enum.sort(&1.__extends__())}})
 
     %{
-      entities: entities,
+      entity_types: entries,
       role_grant: RoleGrant.fixed_shape(),
       roles: roles,
       system_attributes: Entity.system_attributes(),
-      user_entity: user_entity
+      user_entity_type: user_entity_type
     }
   end
 
@@ -369,7 +369,8 @@ defmodule Hologram.Entity.Model do
         {created_target(op, next_model), next_model}
       end)
 
-    deleted_types = for %{op: :delete_entity_type, entity: entity_type} <- ops, do: entity_type
+    deleted_types =
+      for %{op: :delete_entity_type, entity_type: entity_type} <- ops, do: entity_type
 
     validate_deleted_targets!(folded, deleted_types)
 
@@ -396,9 +397,10 @@ defmodule Hologram.Entity.Model do
     validate_added_enum_values!(op)
     validate_backfill_value!(op)
 
-    added = add_member(model, op.entity, :attributes, "attribute", {op.name, op.type, op.opts})
+    added =
+      add_member(model, op.entity_type, :attributes, "attribute", {op.name, op.type, op.opts})
 
-    validate_key_name_free!(model, op.entity, "attribute", op.name)
+    validate_key_name_free!(model, op.entity_type, "attribute", op.name)
 
     added
   end
@@ -416,35 +418,39 @@ defmodule Hologram.Entity.Model do
   defp apply_op(%{op: :add_relationship} = op, model) do
     member = {op.name, op.type, op.opts}
 
-    validate_unique_relationship!(member, op.entity)
+    validate_unique_relationship!(member, op.entity_type)
 
-    added = add_member(model, op.entity, :relationships, "relationship", member)
+    added = add_member(model, op.entity_type, :relationships, "relationship", member)
 
-    validate_key_name_free!(model, op.entity, "relationship", op.name)
+    validate_key_name_free!(model, op.entity_type, "relationship", op.name)
 
     added
   end
 
   defp apply_op(%{op: :add_role} = op, model) do
-    add_member(model, op.entity, :roles, "role", {op.name, op.opts})
+    add_member(model, op.entity_type, :roles, "role", {op.name, op.opts})
   end
 
   defp apply_op(%{op: :add_unique} = op, model) do
-    entry = fetch_entity!(model, op.entity)
+    entry = fetch_entity!(model, op.entity_type)
 
     validate_key_shape!(op)
     Enum.each(op.fields, &validate_key_field!(entry, op, &1))
     validate_key_absent!(entry, op)
 
-    put_in(model, [:entities, op.entity, :uniques], Enum.sort([op.fields | entry.uniques]))
+    put_in(
+      model,
+      [:entity_types, op.entity_type, :uniques],
+      Enum.sort([op.fields | entry.uniques])
+    )
   end
 
   defp apply_op(%{op: :create_entity_type} = op, model) do
-    validate_absent!(model, op.entity)
+    validate_absent!(model, op.entity_type)
 
     entry = %{attributes: [], relationships: [], roles: [], uniques: []}
 
-    put_in(model, [:entities, op.entity], entry)
+    put_in(model, [:entity_types, op.entity_type], entry)
   end
 
   defp apply_op(%{op: :create_role} = op, model) do
@@ -463,20 +469,22 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :delete_attribute} = op, model) do
-    deleted = delete_member(model, op.entity, :attributes, "attribute", op.name)
+    deleted = delete_member(model, op.entity_type, :attributes, "attribute", op.name)
 
-    validate_no_key!(model, op.entity, "attribute", op.name)
+    validate_no_key!(model, op.entity_type, "attribute", op.name)
 
     deleted
   end
 
   defp apply_op(%{op: :delete_entity_type} = op, model) do
-    fetch_entity!(model, op.entity)
+    fetch_entity!(model, op.entity_type)
 
-    entities = Map.delete(model.entities, op.entity)
-    user_entity = if model.user_entity == op.entity, do: nil, else: model.user_entity
+    entity_types = Map.delete(model.entity_types, op.entity_type)
 
-    %{model | entities: entities, user_entity: user_entity}
+    user_entity_type =
+      if model.user_entity_type == op.entity_type, do: nil, else: model.user_entity_type
+
+    %{model | entity_types: entity_types, user_entity_type: user_entity_type}
   end
 
   defp apply_op(%{op: :delete_enum_value} = op, model) do
@@ -489,7 +497,7 @@ defmodule Hologram.Entity.Model do
         raise Hologram.CompileError,
           message:
             "enum value #{inspect(op.value)} is the default of attribute " <>
-              "#{inspect(op.attribute)} on #{inspect(op.entity)} - " <>
+              "#{inspect(op.attribute)} on #{inspect(op.entity_type)} - " <>
               "change the default before deleting the value"
       end
 
@@ -498,25 +506,25 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :delete_relationship} = op, model) do
-    deleted = delete_member(model, op.entity, :relationships, "relationship", op.name)
+    deleted = delete_member(model, op.entity_type, :relationships, "relationship", op.name)
 
-    validate_no_key!(model, op.entity, "relationship", op.name)
+    validate_no_key!(model, op.entity_type, "relationship", op.name)
 
     deleted
   end
 
-  defp apply_op(%{op: :delete_role, entity: _entity} = op, model) do
-    extended_by = extending_roles(model, op.entity, op.name)
+  defp apply_op(%{op: :delete_role, entity_type: _entity_type} = op, model) do
+    extended_by = extending_roles(model, op.entity_type, op.name)
 
     if extended_by != [] do
       raise Hologram.CompileError,
         message:
-          "role #{inspect(op.name)} on #{inspect(op.entity)} is extended by " <>
+          "role #{inspect(op.name)} on #{inspect(op.entity_type)} is extended by " <>
             "#{Enum.map_join(Enum.sort(extended_by), ", ", &inspect/1)} - " <>
             "delete or change the extending roles first"
     end
 
-    delete_member(model, op.entity, :roles, "role", op.name)
+    delete_member(model, op.entity_type, :roles, "role", op.name)
   end
 
   defp apply_op(%{op: :delete_role, role: _role} = op, model) do
@@ -537,16 +545,16 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :delete_unique} = op, model) do
-    keys = members!(model, op.entity, :uniques)
+    keys = members!(model, op.entity_type, :uniques)
 
     if op.fields not in keys do
       raise Hologram.CompileError,
         message:
-          "no such key #{inspect(op.fields)} on #{inspect(op.entity)} " <>
+          "no such key #{inspect(op.fields)} on #{inspect(op.entity_type)} " <>
             "at this point in migration history#{existing_keys_note(keys, op.fields)}"
     end
 
-    put_in(model, [:entities, op.entity, :uniques], keys -- [op.fields])
+    put_in(model, [:entity_types, op.entity_type, :uniques], keys -- [op.fields])
   end
 
   # A data op folds to nothing: the model term carries declarations, and deleting rows
@@ -554,27 +562,28 @@ defmodule Hologram.Entity.Model do
   defp apply_op(%{op: :delete_role_grants}, model), do: model
 
   defp apply_op(%{op: :rename_attribute} = op, model) do
-    renamed = rename_member(model, op.entity, :attributes, "attribute", op.from, op.to)
+    renamed = rename_member(model, op.entity_type, :attributes, "attribute", op.from, op.to)
 
-    validate_key_name_free!(model, op.entity, "attribute", op.to)
+    validate_key_name_free!(model, op.entity_type, "attribute", op.to)
     validate_key_rename!(model, op, "attribute", :relationships)
 
-    rename_key_field(renamed, op.entity, op.from, op.to)
+    rename_key_field(renamed, op.entity_type, op.from, op.to)
   end
 
   defp apply_op(%{op: :rename_entity_type} = op, model) do
     entry = fetch_entity!(model, op.from)
     validate_absent!(model, op.to)
 
-    entities =
-      model.entities
+    entity_types =
+      model.entity_types
       |> Map.delete(op.from)
       |> Map.put(op.to, entry)
       |> Map.new(fn {entity_type, entry} -> {entity_type, retarget(entry, op.from, op.to)} end)
 
-    user_entity = if model.user_entity == op.from, do: op.to, else: model.user_entity
+    user_entity_type =
+      if model.user_entity_type == op.from, do: op.to, else: model.user_entity_type
 
-    %{model | entities: entities, user_entity: user_entity}
+    %{model | entity_types: entity_types, user_entity_type: user_entity_type}
   end
 
   defp apply_op(%{op: :rename_enum_value} = op, model) do
@@ -582,23 +591,23 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :rename_relationship} = op, model) do
-    renamed = rename_member(model, op.entity, :relationships, "relationship", op.from, op.to)
+    renamed = rename_member(model, op.entity_type, :relationships, "relationship", op.from, op.to)
 
-    validate_key_name_free!(model, op.entity, "relationship", op.to)
+    validate_key_name_free!(model, op.entity_type, "relationship", op.to)
     validate_key_rename!(model, op, "relationship", :attributes)
 
-    rename_key_field(renamed, op.entity, op.from, op.to)
+    rename_key_field(renamed, op.entity_type, op.from, op.to)
   end
 
-  defp apply_op(%{op: :rename_role, entity: _entity} = op, model) do
-    renamed = rename_member(model, op.entity, :roles, "role", op.from, op.to)
+  defp apply_op(%{op: :rename_role, entity_type: _entity_type} = op, model) do
+    renamed = rename_member(model, op.entity_type, :roles, "role", op.from, op.to)
 
     roles =
       renamed
-      |> members!(op.entity, :roles)
+      |> members!(op.entity_type, :roles)
       |> Enum.map(&retarget_role_opts(&1, op.from, op.to))
 
-    put_members(renamed, op.entity, :roles, roles)
+    put_members(renamed, op.entity_type, :roles, roles)
   end
 
   defp apply_op(%{op: :rename_role, from: _from} = op, model) do
@@ -637,8 +646,8 @@ defmodule Hologram.Entity.Model do
           "a draft migration is resolved by hand before it can be replayed"
   end
 
-  defp apply_op(%{op: :set_user_entity_type, entity: nil}, model) do
-    %{model | user_entity: nil}
+  defp apply_op(%{op: :set_user_entity_type, entity_type: nil}, model) do
+    %{model | user_entity_type: nil}
   end
 
   # Setting the user entity type to the one already set is a plain re-set rather than an error: a
@@ -646,15 +655,15 @@ defmodule Hologram.Entity.Model do
   # the file's own set_user_entity_type op redundant by the time it applies - refusing there would
   # refuse a file the generator wrote.
   defp apply_op(%{op: :set_user_entity_type} = op, model) do
-    fetch_entity!(model, op.entity)
+    fetch_entity!(model, op.entity_type)
 
-    %{model | user_entity: op.entity}
+    %{model | user_entity_type: op.entity_type}
   end
 
   defp apply_op(%{op: :update_attribute} = op, model) do
     update_member(
       model,
-      op.entity,
+      op.entity_type,
       :attributes,
       "attribute",
       op.name,
@@ -663,21 +672,21 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :update_relationship} = op, model) do
-    update_member(model, op.entity, :relationships, "relationship", op.name, fn
+    update_member(model, op.entity_type, :relationships, "relationship", op.name, fn
       {name, type, opts} ->
         new_type = Keyword.get(op.changes, :type, type)
         new_opts = Keyword.merge(opts, Keyword.delete(op.changes, :type))
         member = {name, new_type, normalize_opts(new_opts)}
 
-        validate_unique_relationship!(member, op.entity)
-        validate_key_relationship!(model, op.entity, member)
+        validate_unique_relationship!(member, op.entity_type)
+        validate_key_relationship!(model, op.entity_type, member)
 
         member
     end)
   end
 
-  defp apply_op(%{op: :update_role, entity: _entity} = op, model) do
-    update_member(model, op.entity, :roles, "role", op.name, fn {name, opts} ->
+  defp apply_op(%{op: :update_role, entity_type: _entity_type} = op, model) do
+    update_member(model, op.entity_type, :roles, "role", op.name, fn {name, opts} ->
       {name, normalize_opts(Keyword.merge(opts, op.changes))}
     end)
   end
@@ -760,7 +769,7 @@ defmodule Hologram.Entity.Model do
   end
 
   defp fetch_entity!(model, entity_type) do
-    case Map.fetch(model.entities, entity_type) do
+    case Map.fetch(model.entity_types, entity_type) do
       {:ok, entry} ->
         entry
 
@@ -913,14 +922,14 @@ defmodule Hologram.Entity.Model do
   defp prune_values(opts, _type), do: Keyword.delete(opts, :values)
 
   defp put_members(model, entity_type, list_key, members) do
-    put_in(model, [:entities, entity_type, list_key], Enum.sort(members))
+    put_in(model, [:entity_types, entity_type, list_key], Enum.sort(members))
   end
 
   defp raise_enum_value_exists!(op, value) do
     raise Hologram.CompileError,
       message:
         "enum value #{inspect(value)} already exists on attribute #{inspect(op.attribute)} " <>
-          "of #{inspect(op.entity)} at this point in migration history"
+          "of #{inspect(op.entity_type)} at this point in migration history"
   end
 
   defp raise_member_exists!(kind, name, entity_type) do
@@ -934,7 +943,7 @@ defmodule Hologram.Entity.Model do
     raise Hologram.CompileError,
       message:
         "no such enum value #{inspect(value)} on attribute #{inspect(op.attribute)} " <>
-          "of #{inspect(op.entity)} at this point in migration history"
+          "of #{inspect(op.entity_type)} at this point in migration history"
   end
 
   defp raise_no_member!(kind, name, entity_type) do
@@ -973,9 +982,9 @@ defmodule Hologram.Entity.Model do
   end
 
   # The relationships of the given type in a model whose user entity type is the given one.
-  defp relationships(entity_type, user_entity) do
+  defp relationships(entity_type, user_entity_type) do
     if Reflection.job?(entity_type) do
-      Entity.resolve_relationships(entity_type.__declared_relationships__(), user_entity)
+      Entity.resolve_relationships(entity_type.__declared_relationships__(), user_entity_type)
     else
       entity_type.__relationships__()
     end
@@ -1002,7 +1011,7 @@ defmodule Hologram.Entity.Model do
   # A key names its fields, so it follows the rename of one: the index stays, over the same
   # column under its new name.
   defp rename_key_field(model, entity_type, from, to) do
-    update_in(model, [:entities, entity_type, :uniques], fn keys ->
+    update_in(model, [:entity_types, entity_type, :uniques], fn keys ->
       keys
       |> Enum.map(&retarget_targets(&1, from, to))
       |> Enum.sort()
@@ -1083,12 +1092,12 @@ defmodule Hologram.Entity.Model do
   end
 
   defp update_enum_attribute(model, op, fun) do
-    update_member(model, op.entity, :attributes, "attribute", op.attribute, fn
+    update_member(model, op.entity_type, :attributes, "attribute", op.attribute, fn
       {name, type, opts} ->
         if type != :enum do
           raise Hologram.CompileError,
             message:
-              "attribute #{inspect(op.attribute)} on #{inspect(op.entity)} " <>
+              "attribute #{inspect(op.attribute)} on #{inspect(op.entity_type)} " <>
                 "is not an :enum attribute"
         end
 
@@ -1120,7 +1129,7 @@ defmodule Hologram.Entity.Model do
   defp target_type(target), do: target
 
   defp validate_absent!(model, entity_type) do
-    if Map.has_key?(model.entities, entity_type) do
+    if Map.has_key?(model.entity_types, entity_type) do
       raise Hologram.CompileError,
         message:
           "entity type #{inspect(entity_type)} already exists at this point in migration history"
@@ -1134,7 +1143,7 @@ defmodule Hologram.Entity.Model do
     if op.opts[:values] in [nil, []] do
       raise Hologram.CompileError,
         message:
-          "adding attribute #{inspect(op.name)} to #{inspect(op.entity)} " <>
+          "adding attribute #{inspect(op.name)} to #{inspect(op.entity_type)} " <>
             "as :enum requires values:"
     end
   end
@@ -1149,7 +1158,7 @@ defmodule Hologram.Entity.Model do
     if Keyword.has_key?(op.opts, :backfill) and is_nil(op.opts[:backfill]) do
       raise Hologram.CompileError,
         message:
-          "backfill: nil on attribute #{inspect(op.name)} of #{inspect(op.entity)} - " <>
+          "backfill: nil on attribute #{inspect(op.name)} of #{inspect(op.entity_type)} - " <>
             "a backfill is the value existing rows receive, so it needs one - make the " <>
             "attribute optional: true instead, or declare backfill: <value>"
     end
@@ -1169,11 +1178,11 @@ defmodule Hologram.Entity.Model do
   # still name targets it does not carry.
   defp validate_deleted_targets!(model, deleted_types) do
     dangling =
-      for {entity_type, entry} <- model.entities,
+      for {entity_type, entry} <- model.entity_types,
           {name, target, _opts} <- entry.relationships,
           type <- [target_type(target)],
           type in deleted_types,
-          not Map.has_key?(model.entities, type) do
+          not Map.has_key?(model.entity_types, type) do
         "#{inspect(name)} on #{inspect(entity_type)} targets #{inspect(type)}"
       end
 
@@ -1190,7 +1199,7 @@ defmodule Hologram.Entity.Model do
     if opts[:values] in [nil, []] do
       raise Hologram.CompileError,
         message:
-          "changing attribute #{inspect(op.name)} on #{inspect(op.entity)} " <>
+          "changing attribute #{inspect(op.name)} on #{inspect(op.entity_type)} " <>
             "to :enum requires values:"
     end
   end
@@ -1259,13 +1268,13 @@ defmodule Hologram.Entity.Model do
 
   # The type a create backfill makes rows of, read in the model right after its op, since an op
   # tightening a relationship doesn't name it. Nil for any other op.
-  defp created_target(%{op: kind, entity: entity_type, name: name} = op, model)
+  defp created_target(%{op: kind, entity_type: entity_type, name: name} = op, model)
        when kind in [:add_relationship, :update_relationship] do
     options = if kind == :add_relationship, do: op.opts, else: op.changes
 
     with %{term: {:create, _pairs}} <- options[:backfill],
          {_name, target, _opts} <-
-           List.keyfind(model.entities[entity_type].relationships, name, 0) do
+           List.keyfind(model.entity_types[entity_type].relationships, name, 0) do
       target
     else
       _no_create -> nil
@@ -1274,11 +1283,11 @@ defmodule Hologram.Entity.Model do
 
   defp created_target(_op, _model), do: nil
 
-  defp track_created(%{op: :create_entity_type, entity: entity_type}, created_types) do
+  defp track_created(%{op: :create_entity_type, entity_type: entity_type}, created_types) do
     MapSet.put(created_types, entity_type)
   end
 
-  defp track_created(%{op: :delete_entity_type, entity: entity_type}, created_types) do
+  defp track_created(%{op: :delete_entity_type, entity_type: entity_type}, created_types) do
     MapSet.delete(created_types, entity_type)
   end
 
@@ -1290,14 +1299,14 @@ defmodule Hologram.Entity.Model do
 
   defp unfilled?(%{op: kind} = op, created_types)
        when kind in [:add_attribute, :add_relationship] do
-    not MapSet.member?(created_types, op.entity) and not filled?(op)
+    not MapSet.member?(created_types, op.entity_type) and not filled?(op)
   end
 
   defp unfilled?(_op, _created_types), do: false
 
   defp unfilled_names(ops) do
     ops
-    |> Enum.map(&"#{inspect(&1.name)} on #{inspect(&1.entity)}")
+    |> Enum.map(&"#{inspect(&1.name)} on #{inspect(&1.entity_type)}")
     |> Enum.sort()
     |> Enum.join(", ")
   end
@@ -1325,19 +1334,19 @@ defmodule Hologram.Entity.Model do
 
     # The fold is for its raise - the user entity type it threads is scaffolding, not a result.
     _final_user_entity_type =
-      Enum.reduce(ops, model.user_entity, fn
+      Enum.reduce(ops, model.user_entity_type, fn
         %{op: :rename_entity_type} = op, user_entity_type ->
           if user_entity_type == op.from, do: op.to, else: user_entity_type
 
         %{op: :delete_entity_type} = op, user_entity_type ->
-          validate_user_entity_type_delete!(user_entity_type, op.entity, deletes_grants?)
+          validate_user_entity_type_delete!(user_entity_type, op.entity_type, deletes_grants?)
 
-          if user_entity_type == op.entity, do: nil, else: user_entity_type
+          if user_entity_type == op.entity_type, do: nil, else: user_entity_type
 
         %{op: :set_user_entity_type} = op, user_entity_type ->
-          validate_grants_deleted!(user_entity_type, op.entity, deletes_grants?)
+          validate_grants_deleted!(user_entity_type, op.entity_type, deletes_grants?)
 
-          op.entity
+          op.entity_type
 
         _op, user_entity_type ->
           user_entity_type
@@ -1381,7 +1390,7 @@ defmodule Hologram.Entity.Model do
       existing ->
         raise Hologram.CompileError,
           message:
-            "key #{inspect(existing)} already exists on #{inspect(op.entity)} " <>
+            "key #{inspect(existing)} already exists on #{inspect(op.entity_type)} " <>
               "at this point in migration history"
     end
   end
@@ -1395,7 +1404,7 @@ defmodule Hologram.Entity.Model do
       member?(entry.attributes, field) and relationship != nil ->
         raise Hologram.CompileError,
           message:
-            "key #{inspect(op.fields)} on #{inspect(op.entity)} names #{inspect(field)}, " <>
+            "key #{inspect(op.fields)} on #{inspect(op.entity_type)} names #{inspect(field)}, " <>
               "which is both an attribute and a relationship at this point in migration " <>
               "history - a key names one field"
 
@@ -1405,7 +1414,7 @@ defmodule Hologram.Entity.Model do
       match?({_name, [_target], _opts}, relationship) ->
         raise Hologram.CompileError,
           message:
-            "key #{inspect(op.fields)} on #{inspect(op.entity)} names #{inspect(field)}, " <>
+            "key #{inspect(op.fields)} on #{inspect(op.entity_type)} names #{inspect(field)}, " <>
               "a to-many relationship at this point in migration history - a to-many holds " <>
               "no reference a row could repeat"
 
@@ -1415,7 +1424,7 @@ defmodule Hologram.Entity.Model do
       true ->
         raise Hologram.CompileError,
           message:
-            "key #{inspect(op.fields)} on #{inspect(op.entity)} names #{inspect(field)}, " <>
+            "key #{inspect(op.fields)} on #{inspect(op.entity_type)} names #{inspect(field)}, " <>
               "which is not an attribute or a to-one relationship of it at this point in " <>
               "migration history"
     end
@@ -1442,13 +1451,13 @@ defmodule Hologram.Entity.Model do
   end
 
   defp validate_key_rename!(model, op, kind, other_list_key) do
-    key = naming_key(model, op.entity, op.from)
-    other_members = members!(model, op.entity, other_list_key)
+    key = naming_key(model, op.entity_type, op.from)
+    other_members = members!(model, op.entity_type, other_list_key)
 
     if key != nil and member?(other_members, op.to) do
       raise Hologram.CompileError,
         message:
-          "#{kind} #{inspect(op.from)} on #{inspect(op.entity)} is named by key " <>
+          "#{kind} #{inspect(op.from)} on #{inspect(op.entity_type)} is named by key " <>
             "#{inspect(key)}, and the name #{inspect(op.to)} is taken by another member " <>
             "at this point in migration history - delete the key first with " <>
             "`delete_unique #{inspect(key)}`"
@@ -1486,7 +1495,7 @@ defmodule Hologram.Entity.Model do
     if not valid? do
       raise Hologram.CompileError,
         message:
-          "invalid key #{inspect(op.fields)} on #{inspect(op.entity)} - " <>
+          "invalid key #{inspect(op.fields)} on #{inspect(op.entity_type)} - " <>
             "a key is a list of 2 to 32 distinct field names"
     end
   end

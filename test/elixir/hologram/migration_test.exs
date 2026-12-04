@@ -324,16 +324,16 @@ defmodule Hologram.MigrationTest do
                version: "20260813091522",
                path: "app/migrations/20260813091522.ex",
                ops: [
-                 %{op: :create_entity_type, entity: MyApp.Task, line: 4},
+                 %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
                  %{
                    op: :add_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :title,
                    type: :string,
                    opts: [],
                    line: 5
                  },
-                 %{op: :delete_entity_type, entity: MyApp.Archive, line: 8}
+                 %{op: :delete_entity_type, entity_type: MyApp.Archive, line: 8}
                ],
                source: nil
              }
@@ -384,8 +384,8 @@ defmodule Hologram.MigrationTest do
         """)
 
       assert [first, second] = module.__hologram_migration__().ops
-      assert first.entity == MyApp.Short
-      assert second.entity == MyApp.Long.Short
+      assert first.entity_type == MyApp.Short
+      assert second.entity_type == MyApp.Long.Short
     end
 
     test "returns the flat ops of every kind" do
@@ -398,7 +398,7 @@ defmodule Hologram.MigrationTest do
         set_user_entity_type MyApp.User
         delete_role_grants()
         rename_entity_type MyApp.Old, MyApp.New
-        resolve! :entities, deleted: [MyApp.Gone], added: [MyApp.Came]
+        resolve! :entity_types, deleted: [MyApp.Gone], added: [MyApp.Came]
         """)
 
       assert module.__hologram_migration__().ops == [
@@ -411,12 +411,12 @@ defmodule Hologram.MigrationTest do
                },
                %{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Owner, line: 6},
                %{op: :delete_role, role: MyApp.Roles.Guest, line: 7},
-               %{op: :set_user_entity_type, entity: MyApp.User, line: 8},
+               %{op: :set_user_entity_type, entity_type: MyApp.User, line: 8},
                %{op: :delete_role_grants, line: 9},
                %{op: :rename_entity_type, from: MyApp.Old, to: MyApp.New, line: 10},
                %{
                  op: :resolve!,
-                 kind: :entities,
+                 kind: :entity_types,
                  payload: [deleted: [MyApp.Gone], added: [MyApp.Came]],
                  line: 11
                }
@@ -425,7 +425,7 @@ defmodule Hologram.MigrationTest do
 
     test "returns the op removing the user entity type" do
       assert ops("set_user_entity_type nil") == [
-               %{op: :set_user_entity_type, entity: nil, line: 4}
+               %{op: :set_user_entity_type, entity_type: nil, line: 4}
              ]
     end
 
@@ -440,7 +440,7 @@ defmodule Hologram.MigrationTest do
       assert module.__hologram_migration__().ops == [
                %{
                  op: :resolve!,
-                 entity: MyApp.Task,
+                 entity_type: MyApp.Task,
                  kind: :fill,
                  payload: [attributes: [:title]],
                  line: 5
@@ -1291,7 +1291,7 @@ defmodule Hologram.MigrationTest do
     test "records the op with the entity type and the call line" do
       [result] = ops("create_entity_type MyApp.Task")
 
-      assert result == %{op: :create_entity_type, entity: MyApp.Task, line: 4}
+      assert result == %{op: :create_entity_type, entity_type: MyApp.Task, line: 4}
     end
   end
 
@@ -1305,11 +1305,11 @@ defmodule Hologram.MigrationTest do
         """)
 
       assert [create_op, add_op] = result
-      assert create_op == %{op: :create_entity_type, entity: MyApp.Comment, line: 4}
+      assert create_op == %{op: :create_entity_type, entity_type: MyApp.Comment, line: 4}
 
       assert add_op == %{
                op: :add_attribute,
-               entity: MyApp.Comment,
+               entity_type: MyApp.Comment,
                name: :body,
                type: :string,
                opts: [],
@@ -1325,7 +1325,7 @@ defmodule Hologram.MigrationTest do
         """)
 
       assert [create_op] = result
-      assert create_op == %{op: :create_entity_type, entity: MyApp.Marker, line: 4}
+      assert create_op == %{op: :create_entity_type, entity_type: MyApp.Marker, line: 4}
     end
 
     test "rejects a bare name where a member op takes a field name" do
@@ -1381,7 +1381,7 @@ defmodule Hologram.MigrationTest do
     test "records the op with the entity type and the call line" do
       [result] = ops("delete_entity_type MyApp.Task")
 
-      assert result == %{op: :delete_entity_type, entity: MyApp.Task, line: 4}
+      assert result == %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}
     end
   end
 
@@ -1391,7 +1391,7 @@ defmodule Hologram.MigrationTest do
 
       assert result == %{
                op: :delete_entity_type,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                opts: [old_clients_get: []],
                line: 4
              }
@@ -1576,7 +1576,7 @@ defmodule Hologram.MigrationTest do
                """) == [
                  %{
                    op: :add_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :in_review,
                    opts: [after: :todo, old_clients_get: expected],
@@ -1584,28 +1584,28 @@ defmodule Hologram.MigrationTest do
                  },
                  %{
                    op: :delete_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :title,
                    opts: [old_clients_get: expected],
                    line: 6
                  },
                  %{
                    op: :delete_relationship,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :owner,
                    opts: [old_clients_get: expected],
                    line: 7
                  },
                  %{
                    op: :update_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :notes,
                    changes: [optional: true, old_clients_get: expected],
                    line: 8
                  },
                  %{
                    op: :update_relationship,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :creator,
                    changes: [optional: true, old_clients_get: expected],
                    line: 9
@@ -1663,8 +1663,8 @@ defmodule Hologram.MigrationTest do
                delete_relationship :owner
              end
              """) == [
-               %{op: :delete_attribute, entity: MyApp.Task, name: :title, line: 5},
-               %{op: :delete_relationship, entity: MyApp.Task, name: :owner, line: 6}
+               %{op: :delete_attribute, entity_type: MyApp.Task, name: :title, line: 5},
+               %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner, line: 6}
              ]
     end
 
@@ -1857,7 +1857,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_op == %{
                op: :add_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :priority,
                type: :integer,
                opts: [backfill: 0],
@@ -1866,7 +1866,7 @@ defmodule Hologram.MigrationTest do
 
       assert update_op == %{
                op: :update_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :estimate,
                changes: [type: :float],
                line: 6
@@ -1874,14 +1874,14 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :legacy,
                line: 7
              }
 
       assert rename_op == %{
                op: :rename_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                from: :name,
                to: :title,
                line: 8
@@ -1889,7 +1889,7 @@ defmodule Hologram.MigrationTest do
 
       assert resolve_op == %{
                op: :resolve!,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                kind: :attributes,
                payload: [deleted: [:name]],
                line: 9
@@ -1911,7 +1911,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_op == %{
                op: :add_enum_value,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                value: :archived,
                opts: [after: :done],
@@ -1920,7 +1920,7 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_enum_value,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                value: :draft,
                line: 6
@@ -1928,7 +1928,7 @@ defmodule Hologram.MigrationTest do
 
       assert rename_op == %{
                op: :rename_enum_value,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                from: :done,
                to: :completed,
@@ -1937,7 +1937,7 @@ defmodule Hologram.MigrationTest do
 
       assert reorder_op == %{
                op: :reorder_enum_values,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                values: [:todo, :doing, :completed],
                line: 8
@@ -1960,7 +1960,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_one_op == %{
                op: :add_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :author,
                type: MyApp.User,
                opts: [],
@@ -1969,7 +1969,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_many_op == %{
                op: :add_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :tags,
                type: [MyApp.Tag],
                opts: [optional: true],
@@ -1978,7 +1978,7 @@ defmodule Hologram.MigrationTest do
 
       assert update_op == %{
                op: :update_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :author,
                changes: [optional: true],
                line: 7
@@ -1986,14 +1986,14 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :legacy_project,
                line: 8
              }
 
       assert rename_op == %{
                op: :rename_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                from: :author,
                to: :creator,
                line: 9
@@ -2016,7 +2016,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_op == %{
                op: :add_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :editor,
                opts: [],
                line: 5
@@ -2024,7 +2024,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_extends_op == %{
                op: :add_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :owner,
                opts: [extends: :editor],
                line: 6
@@ -2032,7 +2032,7 @@ defmodule Hologram.MigrationTest do
 
       assert update_op == %{
                op: :update_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :owner,
                changes: [granted_to: :creator],
                line: 7
@@ -2040,14 +2040,14 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :viewer,
                line: 8
              }
 
       assert rename_op == %{
                op: :rename_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                from: :moderator,
                to: :maintainer,
                line: 9
@@ -2064,8 +2064,8 @@ defmodule Hologram.MigrationTest do
         """)
 
       assert result == [
-               %{op: :add_unique, entity: MyApp.Task, fields: [:workspace, :slug], line: 5},
-               %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 6}
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug], line: 5},
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 6}
              ]
     end
 
@@ -2081,7 +2081,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_op == %{
                op: :add_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :body,
                type: :string,
                opts: [],

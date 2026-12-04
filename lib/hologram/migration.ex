@@ -595,7 +595,7 @@ defmodule Hologram.Migration do
 
     op =
       quote do
-        %{op: :create_entity_type, entity: unquote(entity_type), line: unquote(line)}
+        %{op: :create_entity_type, entity_type: unquote(entity_type), line: unquote(line)}
       end
 
     register(op, __CALLER__)
@@ -612,7 +612,7 @@ defmodule Hologram.Migration do
 
     create_op =
       quote do
-        %{op: :create_entity_type, entity: unquote(entity_type), line: unquote(line)}
+        %{op: :create_entity_type, entity_type: unquote(entity_type), line: unquote(line)}
       end
 
     member_ops =
@@ -657,7 +657,7 @@ defmodule Hologram.Migration do
 
     op =
       quote do
-        %{op: :delete_entity_type, entity: unquote(entity_type), line: unquote(line)}
+        %{op: :delete_entity_type, entity_type: unquote(entity_type), line: unquote(line)}
       end
 
     register(op, __CALLER__)
@@ -676,7 +676,7 @@ defmodule Hologram.Migration do
       quote do
         %{
           op: :delete_entity_type,
-          entity: unquote(entity_type),
+          entity_type: unquote(entity_type),
           opts: unquote(lower_delete_options(:delete_entity_type, opts, __CALLER__)),
           line: unquote(line)
         }
@@ -788,7 +788,7 @@ defmodule Hologram.Migration do
 
     op =
       quote do
-        %{op: :set_user_entity_type, entity: unquote(entity_type), line: unquote(line)}
+        %{op: :set_user_entity_type, entity_type: unquote(entity_type), line: unquote(line)}
       end
 
     register(op, __CALLER__)
@@ -1090,7 +1090,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :add_attribute,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         type: unquote(type),
         opts: unquote(lower_options(opts, [:backfill], %{caller | line: line})),
@@ -1109,7 +1109,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :add_enum_value,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         attribute: unquote(attribute),
         value: unquote(value),
         opts: unquote(lower_options(opts, [:old_clients_get], %{caller | line: line})),
@@ -1128,7 +1128,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :add_relationship,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         type: unquote(type),
         opts: unquote(lower_options(opts, [:backfill], %{caller | line: line})),
@@ -1147,7 +1147,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :add_role,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         opts: unquote(opts),
         line: unquote(line)
@@ -1161,7 +1161,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :add_unique,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         fields: unquote(fields),
         line: unquote(line)
       }
@@ -1178,7 +1178,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :delete_attribute,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         line: unquote(line)
       }
@@ -1191,7 +1191,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :delete_attribute,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         opts: unquote(lower_delete_options(:delete_attribute, opts, %{caller | line: line})),
         line: unquote(line)
@@ -1205,7 +1205,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :delete_enum_value,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         attribute: unquote(attribute),
         value: unquote(value),
         line: unquote(line)
@@ -1219,7 +1219,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :delete_relationship,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         line: unquote(line)
       }
@@ -1232,7 +1232,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :delete_relationship,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         opts: unquote(lower_delete_options(:delete_relationship, opts, %{caller | line: line})),
         line: unquote(line)
@@ -1246,7 +1246,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :delete_role,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         line: unquote(line)
       }
@@ -1259,7 +1259,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :delete_unique,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         fields: unquote(fields),
         line: unquote(line)
       }
@@ -1272,7 +1272,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :rename_attribute,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         from: unquote(old),
         to: unquote(new),
         line: unquote(line)
@@ -1286,7 +1286,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :rename_enum_value,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         attribute: unquote(attribute),
         from: unquote(old),
         to: unquote(new),
@@ -1301,7 +1301,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :rename_relationship,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         from: unquote(old),
         to: unquote(new),
         line: unquote(line)
@@ -1315,7 +1315,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :rename_role,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         from: unquote(old),
         to: unquote(new),
         line: unquote(line)
@@ -1329,7 +1329,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :reorder_enum_values,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         attribute: unquote(attribute),
         values: unquote(values),
         line: unquote(line)
@@ -1347,7 +1347,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :resolve!,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         kind: unquote(kind),
         payload: unquote(payload),
         line: unquote(line)
@@ -1361,7 +1361,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :update_attribute,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         changes:
           unquote(lower_options(changes, [:backfill, :old_clients_get], %{caller | line: line})),
@@ -1376,7 +1376,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :update_relationship,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         changes:
           unquote(lower_options(changes, [:backfill, :old_clients_get], %{caller | line: line})),
@@ -1391,7 +1391,7 @@ defmodule Hologram.Migration do
     quote do
       %{
         op: :update_role,
-        entity: unquote(entity_type),
+        entity_type: unquote(entity_type),
         name: unquote(name),
         changes: unquote(changes),
         line: unquote(line)

@@ -36,14 +36,14 @@ defmodule Hologram.Migration.ExtractTest do
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.User, line: 2},
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 2},
         attribute(MyApp.User, :nick, :string, optional: true),
-        %{op: :create_entity_type, entity: MyApp.Trip, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 3},
         attribute(MyApp.Trip, :code, :string, optional: true),
         attribute(MyApp.Trip, :street, :string, optional: true),
         attribute(MyApp.Trip, :city, :string, optional: true),
         to_one(MyApp.Trip, :owner, MyApp.User, optional: true),
-        %{op: :create_entity_type, entity: MyApp.Stop, line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.Stop, line: 5},
         attribute(MyApp.Stop, :name, :string, optional: true),
         to_one(MyApp.Stop, :trip, MyApp.Trip, optional: true)
       ])
@@ -56,7 +56,7 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   defp add_unique(entity, fields) do
-    %{op: :add_unique, entity: entity, fields: fields, line: 8}
+    %{op: :add_unique, entity_type: entity, fields: fields, line: 8}
   end
 
   defp apply_file(%{create: create, first_model: first_model}, ops) do
@@ -83,7 +83,7 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   defp attribute(entity, name, type, opts) do
-    %{op: :add_attribute, entity: entity, name: name, type: type, opts: opts, line: 4}
+    %{op: :add_attribute, entity_type: entity, name: name, type: type, opts: opts, line: 4}
   end
 
   defp create(pairs), do: %Value{term: {:create, pairs}}
@@ -92,11 +92,11 @@ defmodule Hologram.Migration.ExtractTest do
     added =
       for {name, opts} <- attributes, do: attribute(MyApp.Address, name, :string, opts)
 
-    [%{op: :create_entity_type, entity: MyApp.Address, line: 3} | added ++ later_ops]
+    [%{op: :create_entity_type, entity_type: MyApp.Address, line: 3} | added ++ later_ops]
   end
 
   defp delete_attribute(entity, name) do
-    %{op: :delete_attribute, entity: entity, name: name, line: 10}
+    %{op: :delete_attribute, entity_type: entity, name: name, line: 10}
   end
 
   defp extract(pairs, opts \\ []) do
@@ -199,7 +199,7 @@ defmodule Hologram.Migration.ExtractTest do
 
   # Each trip's code with the given columns of the row it points at, nil for one pointing at none.
   defp update_attribute(entity, name, changes) do
-    %{op: :update_attribute, entity: entity, name: name, changes: changes, line: 9}
+    %{op: :update_attribute, entity_type: entity, name: name, changes: changes, line: 9}
   end
 
   defp pointed(columns, table \\ "my_app_address", ref \\ "address_id") do
@@ -248,7 +248,7 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   defp to_one(entity, name, target, opts) do
-    %{op: :add_relationship, entity: entity, name: name, type: target, opts: opts, line: 7}
+    %{op: :add_relationship, entity_type: entity, name: name, type: target, opts: opts, line: 7}
   end
 
   defp trip_rows do
@@ -659,7 +659,7 @@ defmodule Hologram.Migration.ExtractTest do
         attribute(MyApp.User, :name, :string, optional: true),
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(name: field(:street))],
           line: 7
@@ -688,7 +688,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -743,7 +743,7 @@ defmodule Hologram.Migration.ExtractTest do
         migration("20260813142237", [
           %{
             op: :update_relationship,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             name: :owner,
             changes: [optional: false, backfill: create(nick: field(:street))],
             line: 7
@@ -804,7 +804,7 @@ defmodule Hologram.Migration.ExtractTest do
          %{create: create, first_model: first_model, scratch: scratch, scratch_opts: scratch_opts} do
       teams =
         migration("20260813100000", [
-          %{op: :create_entity_type, entity: MyApp.Team, line: 2},
+          %{op: :create_entity_type, entity_type: MyApp.Team, line: 2},
           attribute(MyApp.Team, :name, :string, optional: true),
           to_one(MyApp.Trip, :team, MyApp.Team, optional: true),
           update_attribute(MyApp.User, :nick, unique: true)
@@ -814,7 +814,7 @@ defmodule Hologram.Migration.ExtractTest do
         migration("20260813142237", [
           %{
             op: :update_relationship,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             name: :owner,
             changes: [optional: false, backfill: create(nick: {:name, [:team, :name]})],
             line: 7
@@ -873,7 +873,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -902,7 +902,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -933,7 +933,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -973,7 +973,7 @@ defmodule Hologram.Migration.ExtractTest do
     end
 
     defp delete_relationship(entity, name) do
-      %{op: :delete_relationship, entity: entity, name: name, line: 11}
+      %{op: :delete_relationship, entity_type: entity, name: name, line: 11}
     end
 
     defp entries(op, type), do: Enum.filter(log(), &(&1.op == op and &1.type == type))
@@ -990,16 +990,16 @@ defmodule Hologram.Migration.ExtractTest do
       Map.merge(%{op: op, from: from, to: to, line: 12}, rename_entity_type(op))
     end
 
-    defp rename_entity_type(:rename_attribute), do: %{entity: MyApp.Address}
+    defp rename_entity_type(:rename_attribute), do: %{entity_type: MyApp.Address}
 
     defp rename_entity_type(:rename_entity_type), do: %{}
 
-    defp rename_entity_type(:rename_relationship), do: %{entity: MyApp.Trip}
+    defp rename_entity_type(:rename_relationship), do: %{entity_type: MyApp.Trip}
 
     defp widen(name, target, entity \\ MyApp.Trip) do
       %{
         op: :update_relationship,
-        entity: entity,
+        entity_type: entity,
         name: name,
         changes: [type: [target], optional: false],
         line: 8
@@ -1181,10 +1181,10 @@ defmodule Hologram.Migration.ExtractTest do
     test "keep the create of a row a later create links, beside its update",
          %{scratch: scratch} = context do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Address, line: 2},
+        %{op: :create_entity_type, entity_type: MyApp.Address, line: 2},
         attribute(MyApp.Address, :street, :string, []),
         extract(street: field(:street)),
-        %{op: :create_entity_type, entity: MyApp.Place, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 3},
         attribute(MyApp.Place, :name, :string, []),
         to_one(MyApp.Address, :place, MyApp.Place, backfill: create(name: field(:street)))
       ]
@@ -1295,7 +1295,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -1364,7 +1364,7 @@ defmodule Hologram.Migration.ExtractTest do
     test "hold a pair for each given to-one the file widens, on the side of the rows made",
          %{scratch: scratch} = context do
       rename = fn from, to ->
-        %{op: :rename_relationship, entity: MyApp.Stop, from: from, to: to, line: 9}
+        %{op: :rename_relationship, entity_type: MyApp.Stop, from: from, to: to, line: 9}
       end
 
       given = [name: field(:street), guide_id: field(:owner_id), trip_id: field(:id)]
@@ -1460,7 +1460,7 @@ defmodule Hologram.Migration.ExtractTest do
           extract(street: field(:street), owner_id: field(:owner_id)),
           %{
             op: :update_relationship,
-            entity: MyApp.Address,
+            entity_type: MyApp.Address,
             name: :owner,
             changes: [optional: false, backfill: create(nick: field(:street))],
             line: 8
@@ -1533,7 +1533,7 @@ defmodule Hologram.Migration.ExtractTest do
           ),
           %{
             op: :update_relationship,
-            entity: MyApp.Address,
+            entity_type: MyApp.Address,
             name: :guide,
             changes: [optional: false, backfill: create(nick: field(:street))],
             line: 8
@@ -1568,7 +1568,7 @@ defmodule Hologram.Migration.ExtractTest do
           ),
           %{
             op: :update_relationship,
-            entity: MyApp.Address,
+            entity_type: MyApp.Address,
             name: :guide,
             changes: [optional: false, backfill: %Value{term: field(:origin_id)}],
             line: 8
@@ -1619,7 +1619,7 @@ defmodule Hologram.Migration.ExtractTest do
         create_address([street: []], [
           extract(street: field(:street)),
           delete_relationship(MyApp.Trip, :address),
-          %{op: :delete_entity_type, entity: MyApp.Address, line: 12}
+          %{op: :delete_entity_type, entity_type: MyApp.Address, line: 12}
         ])
 
       route(scratch, fn ->
@@ -1636,7 +1636,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -1660,7 +1660,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -1713,7 +1713,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :owner,
           changes: [optional: false, backfill: create(nick: field(:street))],
           line: 7
@@ -2407,7 +2407,7 @@ defmodule Hologram.Migration.ExtractTest do
         create_address([street: [], city: []], [
           extract(street: field(:street), city: field(:city)),
           add_unique(MyApp.Address, [:street, :city]),
-          %{op: :delete_unique, entity: MyApp.Address, fields: [:street, :city], line: 9}
+          %{op: :delete_unique, entity_type: MyApp.Address, fields: [:street, :city], line: 9}
         ])
 
       route(scratch, fn ->
@@ -2495,8 +2495,8 @@ defmodule Hologram.Migration.ExtractTest do
     defp long_default_ops(note_opts, changes \\ []) do
       later_ops = [
         update_attribute(MyApp.Address, :note, Keyword.put(changes, :optional, false)),
-        %{op: :rename_attribute, entity: MyApp.Address, from: :street, to: :road, line: 8},
-        %{op: :delete_unique, entity: MyApp.Address, fields: [:city, :note], line: 9},
+        %{op: :rename_attribute, entity_type: MyApp.Address, from: :street, to: :road, line: 8},
+        %{op: :delete_unique, entity_type: MyApp.Address, fields: [:city, :note], line: 9},
         update_attribute(MyApp.Address, :note, default: nil)
       ]
 

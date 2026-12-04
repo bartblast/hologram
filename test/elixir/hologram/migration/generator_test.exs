@@ -63,7 +63,7 @@ defmodule Hologram.Migration.GeneratorTest do
         {entity_type, entry}
       end)
 
-    %{Model.empty() | entities: entries}
+    %{Model.empty() | entity_types: entries}
   end
 
   defp module_text(module, body) do
@@ -1858,7 +1858,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       current = %{
         model(%{MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}})
-        | user_entity: MyApp.User
+        | user_entity_type: MyApp.User
       }
 
       assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
@@ -2128,18 +2128,18 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders entity type blocks in alphabetical order after the renames" do
       plan = %{
         ops: [
-          %{op: :create_entity_type, entity: MyApp.Comment},
-          %{op: :add_attribute, entity: MyApp.Comment, name: :body, type: :string, opts: []},
+          %{op: :create_entity_type, entity_type: MyApp.Comment},
+          %{op: :add_attribute, entity_type: MyApp.Comment, name: :body, type: :string, opts: []},
           %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch},
-          %{op: :rename_attribute, entity: MyApp.Task, from: :name, to: :title},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :name, to: :title},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [optional: true]
           },
-          %{op: :delete_entity_type, entity: MyApp.Archive}
+          %{op: :delete_entity_type, entity_type: MyApp.Archive}
         ],
         questions: []
       }
@@ -2165,9 +2165,15 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders the user entity type op after the entity type blocks" do
       plan = %{
         ops: [
-          %{op: :create_entity_type, entity: MyApp.Account},
-          %{op: :add_attribute, entity: MyApp.Account, name: :email, type: :string, opts: []},
-          %{op: :set_user_entity_type, entity: MyApp.Account}
+          %{op: :create_entity_type, entity_type: MyApp.Account},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Account,
+            name: :email,
+            type: :string,
+            opts: []
+          },
+          %{op: :set_user_entity_type, entity_type: MyApp.Account}
         ],
         questions: []
       }
@@ -2194,7 +2200,7 @@ defmodule Hologram.Migration.GeneratorTest do
     end
 
     test "renders a removed user entity type as nil" do
-      plan = %{ops: [%{op: :set_user_entity_type, entity: nil}], questions: []}
+      plan = %{ops: [%{op: :set_user_entity_type, entity_type: nil}], questions: []}
 
       expected = """
       set_user_entity_type nil
@@ -2208,7 +2214,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [],
         questions: [
           %{
-            kind: :user_entity,
+            kind: :user_entity_type,
             from: MyApp.User,
             to: MyApp.Account,
             withheld_ops: []
@@ -2221,7 +2227,7 @@ defmodule Hologram.Migration.GeneratorTest do
       # Write both ops, then delete the resolve! line. API:
       #   delete_role_grants()                       - every grant in the store is deleted
       #   set_user_entity_type MyApp.Account         - the store's references follow it
-      resolve! :user_entity, from: MyApp.User, to: MyApp.Account
+      resolve! :user_entity_type, from: MyApp.User, to: MyApp.Account
       """
 
       assert render(plan, @module) == module_text(@module, expected)
@@ -2230,7 +2236,7 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders a removed user entity type question as the store's drop" do
       plan = %{
         ops: [],
-        questions: [%{kind: :user_entity, from: MyApp.User, to: nil, withheld_ops: []}]
+        questions: [%{kind: :user_entity_type, from: MyApp.User, to: nil, withheld_ops: []}]
       }
 
       rendered = render(plan, @module)
@@ -2238,7 +2244,7 @@ defmodule Hologram.Migration.GeneratorTest do
       assert rendered =~
                "set_user_entity_type nil                   - the role grant store is dropped"
 
-      assert rendered =~ "resolve! :user_entity, from: MyApp.User, to: nil"
+      assert rendered =~ "resolve! :user_entity_type, from: MyApp.User, to: nil"
     end
 
     test "renders a fill question for a to-one, which takes no default" do
@@ -2247,7 +2253,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attributes: [:owner],
             members: [{:add_relationship, :owner, MyApp.User, []}],
             withheld_ops: [],
@@ -2269,7 +2275,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attributes: [:title],
             members: [{:update_attribute, :title, [optional: false]}],
             withheld_ops: [],
@@ -2298,7 +2304,7 @@ defmodule Hologram.Migration.GeneratorTest do
       fill = fn entity, name ->
         %{
           kind: :fill,
-          entity: entity,
+          entity_type: entity,
           attributes: [name],
           members: [{:update_attribute, name, [optional: false]}],
           withheld_ops: [],
@@ -2308,8 +2314,13 @@ defmodule Hologram.Migration.GeneratorTest do
 
       plan = %{
         ops: [
-          %{op: :add_attribute, entity: MyApp.Beta, name: :note, type: :string, opts: []},
-          %{op: :update_relationship, entity: MyApp.Beta, name: :a, changes: [optional: true]}
+          %{op: :add_attribute, entity_type: MyApp.Beta, name: :note, type: :string, opts: []},
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Beta,
+            name: :a,
+            changes: [optional: true]
+          }
         ],
         questions: [fill.(MyApp.Alpha, :title), fill.(MyApp.Beta, :rank)]
       }
@@ -2332,7 +2343,7 @@ defmodule Hologram.Migration.GeneratorTest do
       fill = fn entity, name ->
         %{
           kind: :fill,
-          entity: entity,
+          entity_type: entity,
           attributes: [name],
           members: [{:update_attribute, name, [optional: false]}],
           withheld_ops: [],
@@ -2341,7 +2352,7 @@ defmodule Hologram.Migration.GeneratorTest do
       end
 
       update = fn name, changes ->
-        %{op: :update_relationship, entity: MyApp.Beta, name: name, changes: changes}
+        %{op: :update_relationship, entity_type: MyApp.Beta, name: name, changes: changes}
       end
 
       plan = %{
@@ -2351,7 +2362,7 @@ defmodule Hologram.Migration.GeneratorTest do
           update.(:g, type: MyApp.Gamma),
           update.(:d, type: [MyApp.Alpha]),
           update.(:e, unique: true),
-          %{op: :delete_relationship, entity: MyApp.Beta, name: :f}
+          %{op: :delete_relationship, entity_type: MyApp.Beta, name: :f}
         ],
         questions: [fill.(MyApp.Alpha, :title), fill.(MyApp.Beta, :rank)]
       }
@@ -2386,7 +2397,7 @@ defmodule Hologram.Migration.GeneratorTest do
       fill = fn entity, name ->
         %{
           kind: :fill,
-          entity: entity,
+          entity_type: entity,
           attributes: [name],
           members: [{:update_attribute, name, [optional: false]}],
           withheld_ops: [],
@@ -2396,24 +2407,29 @@ defmodule Hologram.Migration.GeneratorTest do
 
       plan = %{
         ops: [
-          %{op: :delete_relationship, entity: MyApp.Alpha, name: :z},
-          %{op: :delete_relationship, entity: MyApp.Beta, name: :a},
+          %{op: :delete_relationship, entity_type: MyApp.Alpha, name: :z},
+          %{op: :delete_relationship, entity_type: MyApp.Beta, name: :a},
           %{
             op: :update_relationship,
-            entity: MyApp.Beta,
+            entity_type: MyApp.Beta,
             name: :d,
             changes: [type: [MyApp.Alpha]]
           },
-          %{op: :update_relationship, entity: MyApp.Beta, name: :e, changes: [unique: true]},
-          %{op: :update_relationship, entity: MyApp.Beta, name: :g, changes: [type: MyApp.Gamma]},
-          %{op: :delete_attribute, entity: MyApp.Beta, name: :note}
+          %{op: :update_relationship, entity_type: MyApp.Beta, name: :e, changes: [unique: true]},
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Beta,
+            name: :g,
+            changes: [type: MyApp.Gamma]
+          },
+          %{op: :delete_attribute, entity_type: MyApp.Beta, name: :note}
         ],
         questions: [
           fill.(MyApp.Alpha, :title),
           fill.(MyApp.Beta, :rank),
           %{
             kind: :relationships,
-            entity: MyApp.Beta,
+            entity_type: MyApp.Beta,
             deleted: [:owner],
             added: [:author],
             hints: [],
@@ -2475,21 +2491,21 @@ defmodule Hologram.Migration.GeneratorTest do
       test "#{if noted?, do: "notes", else: "doesn't note"} the lines that can end a required to-one in the first fill question below #{label}" do
         in_gamma = fn item ->
           item
-          |> Map.put(:entity, MyApp.Gamma)
+          |> Map.put(:entity_type, MyApp.Gamma)
           |> Map.update(:withheld_ops, [], fn ops ->
-            Enum.map(ops, &Map.put(&1, :entity, MyApp.Gamma))
+            Enum.map(ops, &Map.put(&1, :entity_type, MyApp.Gamma))
           end)
         end
 
         plan = %{
           ops: [
-            %{op: :delete_relationship, entity: MyApp.Alpha, name: :e}
+            %{op: :delete_relationship, entity_type: MyApp.Alpha, name: :e}
             | Enum.map(unquote(Macro.escape(gamma_ops)), in_gamma)
           ],
           questions: [
             %{
               kind: :fill,
-              entity: MyApp.Alpha,
+              entity_type: MyApp.Alpha,
               attributes: [:title],
               members: [{:update_attribute, :title, [optional: false]}],
               withheld_ops: [],
@@ -2507,7 +2523,7 @@ defmodule Hologram.Migration.GeneratorTest do
     test "writes the fills last, with the ops freeing a column one takes above them" do
       to_many = %{
         op: :update_relationship,
-        entity: MyApp.Beta,
+        entity_type: MyApp.Beta,
         name: :place,
         changes: [type: [MyApp.Alpha]]
       }
@@ -2515,29 +2531,29 @@ defmodule Hologram.Migration.GeneratorTest do
       fill = %{kind: :fill, withheld_ops: [], freeing_ops: []}
 
       plan = %{
-        ops: [%{op: :delete_attribute, entity: MyApp.Beta, name: :note}, to_many],
+        ops: [%{op: :delete_attribute, entity_type: MyApp.Beta, name: :note}, to_many],
         questions: [
           Map.merge(fill, %{
-            entity: MyApp.Alpha,
+            entity_type: MyApp.Alpha,
             attributes: [:title],
             members: [{:update_attribute, :title, [optional: false]}]
           }),
           Map.merge(fill, %{
-            entity: MyApp.Beta,
+            entity_type: MyApp.Beta,
             attributes: [:place_id],
             members: [{:add_attribute, :place_id, :uuid, []}],
             freeing_ops: [to_many]
           }),
           %{
             kind: :relationships,
-            entity: MyApp.Beta,
+            entity_type: MyApp.Beta,
             deleted: [:foo],
             added: [:bar],
             hints: [],
-            withheld_ops: [%{op: :delete_unique, entity: MyApp.Beta, fields: [:foo, :place]}]
+            withheld_ops: [%{op: :delete_unique, entity_type: MyApp.Beta, fields: [:foo, :place]}]
           },
           Map.merge(fill, %{
-            entity: MyApp.Beta,
+            entity_type: MyApp.Beta,
             attributes: [:rank],
             members: [{:update_attribute, :rank, [optional: false]}],
             freeing_ops: [to_many]
@@ -2587,7 +2603,7 @@ defmodule Hologram.Migration.GeneratorTest do
            [
              %{
                kind: :roles,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                deleted: [MyApp.Roles.Legacy],
                added: [MyApp.Roles.Maintainer],
                hints: [],
@@ -2598,7 +2614,7 @@ defmodule Hologram.Migration.GeneratorTest do
       test "notes no answers above a fill whose block asks #{label} besides" do
         fill = %{
           kind: :fill,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attributes: [:rank],
           members: [{:update_attribute, :rank, [optional: false]}],
           withheld_ops: [],
@@ -2617,7 +2633,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attributes: [:rank],
             members: [{:update_attribute, :rank, [optional: false, type: :string]}],
             withheld_ops: [],
@@ -2643,7 +2659,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attributes: [:rank],
             members: [{:update_attribute, :rank, [max: 10, optional: false]}],
             withheld_ops: [],
@@ -2662,12 +2678,12 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [
           %{
             op: :add_relationship,
-            entity: MyApp.Alpha,
+            entity_type: MyApp.Alpha,
             name: :zed,
             type: MyApp.Zed,
             opts: [optional: true]
           },
-          %{op: :create_entity_type, entity: MyApp.Zed}
+          %{op: :create_entity_type, entity_type: MyApp.Zed}
         ],
         questions: []
       }
@@ -2686,7 +2702,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attributes: [:title],
             members: [{:add_attribute, :title, :string, []}],
             withheld_ops: [],
@@ -2717,7 +2733,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attributes: [:slug],
             members: [{:add_attribute, :slug, :string, [unique: true]}],
             withheld_ops: [],
@@ -2744,18 +2760,18 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders a move question above the op and the deletes its answers leave" do
       link = %{
         op: :add_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :address,
         type: MyApp.Address,
         opts: [optional: true]
       }
 
       plan = %{
-        ops: [%{op: :delete_attribute, entity: MyApp.Trip, name: :street}, link],
+        ops: [%{op: :delete_attribute, entity_type: MyApp.Trip, name: :street}, link],
         questions: [
           %{
             kind: :move,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             target: MyApp.Address,
             attributes: [:street],
             moves: [
@@ -2794,7 +2810,7 @@ defmodule Hologram.Migration.GeneratorTest do
           %{
             op: %{
               op: :add_relationship,
-              entity: MyApp.Trip,
+              entity_type: MyApp.Trip,
               name: name,
               type: MyApp.Address,
               opts: [optional: true]
@@ -2812,7 +2828,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :move,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             target: MyApp.Address,
             attributes: [:street],
             moves: moves,
@@ -2838,14 +2854,14 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :move,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             target: MyApp.Address,
             attributes: [:street],
             moves: [
               %{
                 op: %{
                   op: :add_relationship,
-                  entity: MyApp.Trip,
+                  entity_type: MyApp.Trip,
                   name: :tmp_address,
                   type: MyApp.Address,
                   opts: [optional: true]
@@ -2854,7 +2870,7 @@ defmodule Hologram.Migration.GeneratorTest do
                 target: MyApp.Address,
                 attributes: [:street],
                 later_ops: [
-                  %{op: :delete_relationship, entity: MyApp.Trip, name: :tmp_address}
+                  %{op: :delete_relationship, entity_type: MyApp.Trip, name: :tmp_address}
                 ],
                 notes: []
               }
@@ -2895,7 +2911,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :relationships,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             deleted: [:place],
             added: [:home, :work],
             hints: [],
@@ -2943,7 +2959,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :relationships,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             deleted: [:place],
             added: [:home, :work],
             hints: [],
@@ -2966,7 +2982,7 @@ defmodule Hologram.Migration.GeneratorTest do
       question = fn entity_type, target ->
         op = %{
           op: :add_relationship,
-          entity: entity_type,
+          entity_type: entity_type,
           name: :link,
           type: target,
           opts: [optional: true]
@@ -2974,7 +2990,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         %{
           kind: :move,
-          entity: entity_type,
+          entity_type: entity_type,
           target: target,
           attributes: [:code],
           moves: [
@@ -3049,14 +3065,14 @@ defmodule Hologram.Migration.GeneratorTest do
       question = fn entity_type, target ->
         %{
           kind: :move,
-          entity: entity_type,
+          entity_type: entity_type,
           target: target,
           attributes: [:code],
           moves: [
             %{
               op: %{
                 op: :add_relationship,
-                entity: entity_type,
+                entity_type: entity_type,
                 name: :link,
                 type: target,
                 opts: [optional: true]
@@ -3091,7 +3107,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
     test "says in a rename question that its answer can end a cycle a line above closes" do
       path = %{
-        op: %{op: :add_attribute, entity: MyApp.Trip, name: :street, type: :string, opts: []},
+        op: %{op: :add_attribute, entity_type: MyApp.Trip, name: :street, type: :string, opts: []},
         value: {:path, [:address, :street]},
         target: MyApp.Address,
         attributes: [:street],
@@ -3102,24 +3118,24 @@ defmodule Hologram.Migration.GeneratorTest do
       relationships = fn entity_type ->
         %{
           kind: :relationships,
-          entity: entity_type,
+          entity_type: entity_type,
           deleted: [:order],
           added: [:depot],
           hints: [],
           withheld_ops: [
-            %{op: :delete_unique, entity: entity_type, fields: [:boss, :order]},
-            %{op: :delete_relationship, entity: entity_type, name: :order}
+            %{op: :delete_unique, entity_type: entity_type, fields: [:boss, :order]},
+            %{op: :delete_relationship, entity_type: entity_type, name: :order}
           ]
         }
       end
 
       plan = %{
-        ops: [%{op: :delete_relationship, entity: MyApp.Address, name: :boss}],
+        ops: [%{op: :delete_relationship, entity_type: MyApp.Address, name: :boss}],
         questions: [
           relationships.(MyApp.Address),
           %{
             kind: :fill,
-            entity: MyApp.Order,
+            entity_type: MyApp.Order,
             attributes: [:code],
             members: [{:add_attribute, :code, :string, []}],
             withheld_ops: [],
@@ -3127,7 +3143,7 @@ defmodule Hologram.Migration.GeneratorTest do
           },
           %{
             kind: :attributes,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             deleted: [:code],
             added: [:street],
             hints: [],
@@ -3156,7 +3172,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [],
         questions: [
           %{
-            kind: :entities,
+            kind: :entity_types,
             deleted: [MyApp.Address],
             added: [MyApp.Invoice],
             hints: [],
@@ -3164,7 +3180,7 @@ defmodule Hologram.Migration.GeneratorTest do
           },
           %{
             kind: :fill,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             attributes: [:street],
             members: [{:add_attribute, :street, :string, []}],
             moves: [
@@ -3185,7 +3201,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert render(plan, @module) =~
                "# A backfill suggested below reads MyApp.Address - write a delete_entity_type of it " <>
-                 "below that backfill.\n  resolve! :entities"
+                 "below that backfill.\n  resolve! :entity_types"
     end
 
     test "says how a backfill reads through a to-one an answer above can rename" do
@@ -3194,7 +3210,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :relationships,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             deleted: [:address],
             added: [:place],
             hints: [],
@@ -3202,7 +3218,7 @@ defmodule Hologram.Migration.GeneratorTest do
           },
           %{
             kind: :fill,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             attributes: [:street],
             members: [{:add_attribute, :street, :string, []}],
             moves: [
@@ -3233,7 +3249,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             attributes: [:address],
             members: [{:add_relationship, :address, MyApp.Address, []}],
             moves: [
@@ -3277,7 +3293,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             attributes: [:address],
             members: [{:update_relationship, :address, [optional: false]}],
             moves: [
@@ -3318,7 +3334,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             attributes: [:city, :zip],
             members: [
               {:add_attribute, :city, :string, [optional: true]},
@@ -3353,7 +3369,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :attributes,
-            entity: MyApp.Trip,
+            entity_type: MyApp.Trip,
             deleted: [:code],
             added: [:street],
             hints: [],
@@ -3393,7 +3409,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         question = %{
           kind: :attributes,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           deleted: [:code],
           added: [:street],
           hints: [],
@@ -3425,50 +3441,55 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :estimate,
             changes: [default: nil, type: :float]
           },
-          %{op: :delete_attribute, entity: MyApp.Task, name: :legacy},
+          %{op: :delete_attribute, entity_type: MyApp.Task, name: :legacy},
           %{
             op: :add_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :tags,
             type: [MyApp.Tag],
             opts: [optional: true]
           },
           %{
             op: :update_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :author,
             changes: [type: MyApp.Account]
           },
-          %{op: :rename_relationship, entity: MyApp.Task, from: :author, to: :creator},
-          %{op: :delete_relationship, entity: MyApp.Task, name: :project},
-          %{op: :add_role, entity: MyApp.Task, name: :owner, opts: [extends: :editor]},
-          %{op: :update_role, entity: MyApp.Task, name: :editor, changes: [granted_to: :creator]},
-          %{op: :rename_role, entity: MyApp.Task, from: :moderator, to: :maintainer},
-          %{op: :delete_role, entity: MyApp.Task, name: :viewer},
-          %{op: :add_unique, entity: MyApp.Task, fields: [:workspace, :slug]},
-          %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug]},
+          %{op: :rename_relationship, entity_type: MyApp.Task, from: :author, to: :creator},
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :project},
+          %{op: :add_role, entity_type: MyApp.Task, name: :owner, opts: [extends: :editor]},
+          %{
+            op: :update_role,
+            entity_type: MyApp.Task,
+            name: :editor,
+            changes: [granted_to: :creator]
+          },
+          %{op: :rename_role, entity_type: MyApp.Task, from: :moderator, to: :maintainer},
+          %{op: :delete_role, entity_type: MyApp.Task, name: :viewer},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug]},
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
           %{
             op: :add_enum_value,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attribute: :status,
             value: :doing,
             opts: [after: :todo]
           },
           %{
             op: :rename_enum_value,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attribute: :status,
             from: :done,
             to: :completed
           },
-          %{op: :delete_enum_value, entity: MyApp.Task, attribute: :status, value: :draft},
+          %{op: :delete_enum_value, entity_type: MyApp.Task, attribute: :status, value: :draft},
           %{
             op: :reorder_enum_values,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attribute: :status,
             values: [:todo, :doing, :completed]
           }
@@ -3509,7 +3530,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [
           %{
             op: :reorder_enum_values,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attribute: :priority,
             values: [:high, :low, :medium]
           }
@@ -3557,7 +3578,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [backfill: 0]
@@ -3566,7 +3587,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :attributes,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             deleted: [:desc, :name],
             added: [:body, :title],
             hints: [{:rename, :name, :title}],
@@ -3593,19 +3614,25 @@ defmodule Hologram.Migration.GeneratorTest do
 
     test "says what each answer does to the keys withheld with the question" do
       plan = %{
-        ops: [%{op: :add_unique, entity: MyApp.Task, fields: [:slug, :title]}],
+        ops: [%{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title]}],
         questions: [
           %{
             kind: :attributes,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             deleted: [:name],
             added: [:title],
             hints: [{:rename, :name, :title}],
             withheld_ops: [
-              %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :name]},
-              %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: []},
-              %{op: :delete_attribute, entity: MyApp.Task, name: :name},
-              %{op: :add_unique, entity: MyApp.Task, fields: [:kind, :title]}
+              %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :name]},
+              %{
+                op: :add_attribute,
+                entity_type: MyApp.Task,
+                name: :title,
+                type: :string,
+                opts: []
+              },
+              %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
+              %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title]}
             ]
           }
         ]
@@ -3632,32 +3659,32 @@ defmodule Hologram.Migration.GeneratorTest do
     test "warns when the ops below a question take a field from a key withheld with it" do
       plan = %{
         ops: [
-          %{op: :delete_relationship, entity: MyApp.Task, name: :workspace},
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :workspace},
           %{
             op: :update_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :owner,
             changes: [type: [MyApp.User]]
           },
           %{
             op: :update_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :team,
             changes: [type: MyApp.Group]
           },
-          %{op: :delete_attribute, entity: MyApp.Task, name: :legacy}
+          %{op: :delete_attribute, entity_type: MyApp.Task, name: :legacy}
         ],
         questions: [
           %{
             kind: :attributes,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             deleted: [:slug],
             added: [:handle],
             hints: [],
             withheld_ops: [
               %{
                 op: :delete_unique,
-                entity: MyApp.Task,
+                entity_type: MyApp.Task,
                 fields: [:workspace, :owner, :team, :slug]
               }
             ]
@@ -3676,14 +3703,14 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders the keys that leave above the questions of their block" do
       plan = %{
         ops: [
-          %{op: :delete_unique, entity: MyApp.Task, fields: [:owner, :slug]},
-          %{op: :delete_relationship, entity: MyApp.Task, name: :owner},
-          %{op: :add_unique, entity: MyApp.Task, fields: [:owner, :slug]}
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]},
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug]}
         ],
         questions: [
           %{
             kind: :fill,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attributes: [:owner],
             members: [{:add_attribute, :owner, :string, []}],
             withheld_ops: [],
@@ -3737,7 +3764,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       ops = module.__hologram_migration__().ops
 
-      assert Model.fold(replayed, ops).entities[MyApp.Task] == %{
+      assert Model.fold(replayed, ops).entity_types[MyApp.Task] == %{
                attributes: [{:owner, :string, []}, {:slug, :string, []}],
                relationships: [],
                roles: [],
@@ -3749,7 +3776,7 @@ defmodule Hologram.Migration.GeneratorTest do
       delete_question = fn op, values ->
         %{
           kind: :delete,
-          entity: op.entity,
+          entity_type: op.entity_type,
           op: op,
           old_clients_get: values,
           withheld_ops: []
@@ -3758,18 +3785,18 @@ defmodule Hologram.Migration.GeneratorTest do
 
       add = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :name,
         type: :string,
         opts: [optional: true]
       }
 
-      title = %{op: :delete_attribute, entity: MyApp.Task, name: :title}
-      note = %{op: :delete_attribute, entity: MyApp.Task, name: :note}
-      owner = %{op: :delete_relationship, entity: MyApp.Task, name: :owner}
-      tags = %{op: :delete_relationship, entity: MyApp.Task, name: :tags}
-      role = %{op: :delete_role, entity: MyApp.Task, name: :editor}
-      comment = %{op: :delete_entity_type, entity: MyApp.Comment}
+      title = %{op: :delete_attribute, entity_type: MyApp.Task, name: :title}
+      note = %{op: :delete_attribute, entity_type: MyApp.Task, name: :note}
+      owner = %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner}
+      tags = %{op: :delete_relationship, entity_type: MyApp.Task, name: :tags}
+      role = %{op: :delete_role, entity_type: MyApp.Task, name: :editor}
+      comment = %{op: :delete_entity_type, entity_type: MyApp.Comment}
 
       plan = %{
         ops: [add, title, note, owner, tags, role, comment],
@@ -3818,7 +3845,7 @@ defmodule Hologram.Migration.GeneratorTest do
       # Write the op with one of these, then delete the resolve! line. API:
       #   delete_entity_type MyApp.Comment, old_clients_get: []  - those tabs keep working and see none, and what they save to it is refused
       #   delete_entity_type MyApp.Comment  - those tabs ask the user to reload
-      resolve! :delete, entity: MyApp.Comment
+      resolve! :delete, entity_type: MyApp.Comment
       """
 
       assert render(plan, @module) == module_text(@module, expected)
@@ -3827,7 +3854,7 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders what old tabs can get in the menu of a rename question" do
       question = %{
         kind: :attributes,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         deleted: [:city, :note],
         added: [:body],
         hints: [],
@@ -3877,7 +3904,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [],
         questions: [
           %{
-            kind: :entities,
+            kind: :entity_types,
             deleted: [MyApp.Draft],
             added: [MyApp.Sketch],
             hints: [{:rename, MyApp.Draft, MyApp.Sketch}],
@@ -3896,7 +3923,7 @@ defmodule Hologram.Migration.GeneratorTest do
       #   create_entity_type MyApp.New do ... end    - a new table
       # After a delete without old_clients_get, those tabs ask the user to reload.
       # Looks likely: rename_entity_type MyApp.Draft, MyApp.Sketch
-      resolve! :entities, deleted: [MyApp.Draft], added: [MyApp.Sketch]
+      resolve! :entity_types, deleted: [MyApp.Draft], added: [MyApp.Sketch]
       """
 
       assert render(plan, @module) == module_text(@module, expected)
@@ -3913,8 +3940,8 @@ defmodule Hologram.Migration.GeneratorTest do
       current = model(%{MyApp.Member => %{}})
 
       rendered =
-        %{replayed | user_entity: MyApp.Account}
-        |> Diff.diff(%{current | user_entity: MyApp.Member})
+        %{replayed | user_entity_type: MyApp.Account}
+        |> Diff.diff(%{current | user_entity_type: MyApp.Member})
         |> render(@module)
 
       assert rendered =~
@@ -3936,7 +3963,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :enum_values,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             attribute: :status,
             deleted: [:done],
             added: [:completed],
@@ -3995,7 +4022,7 @@ defmodule Hologram.Migration.GeneratorTest do
         questions: [
           %{
             kind: :roles,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             deleted: [:moderator],
             added: [:maintainer],
             hints: [{:rename, :moderator, :maintainer}],
@@ -4022,14 +4049,14 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders text the loader reads back as the given ops" do
       ops = [
         %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch},
-        %{op: :create_entity_type, entity: MyApp.Comment},
-        %{op: :add_attribute, entity: MyApp.Comment, name: :body, type: :string, opts: []},
-        %{op: :add_attribute, entity: MyApp.Comment, name: :kind, type: :string, opts: []},
-        %{op: :add_unique, entity: MyApp.Comment, fields: [:kind, :body]},
-        %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug]},
+        %{op: :create_entity_type, entity_type: MyApp.Comment},
+        %{op: :add_attribute, entity_type: MyApp.Comment, name: :body, type: :string, opts: []},
+        %{op: :add_attribute, entity_type: MyApp.Comment, name: :kind, type: :string, opts: []},
+        %{op: :add_unique, entity_type: MyApp.Comment, fields: [:kind, :body]},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :status,
           value: :doing,
           opts: [after: :todo]
@@ -4037,7 +4064,7 @@ defmodule Hologram.Migration.GeneratorTest do
         %{op: :create_role, role: MyApp.Roles.Support, opts: []},
         %{op: :update_role, role: MyApp.Roles.Support, changes: [extends: [MyApp.Roles.Staff]]},
         %{op: :delete_role_grants},
-        %{op: :set_user_entity_type, entity: MyApp.Comment}
+        %{op: :set_user_entity_type, entity_type: MyApp.Comment}
       ]
 
       loaded = compile_rendered(%{ops: ops, questions: []})
@@ -4048,7 +4075,7 @@ defmodule Hologram.Migration.GeneratorTest do
     test "renders a draft the loader reads back with its resolve! op" do
       question = %{
         kind: :attributes,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         deleted: [:name],
         added: [:title],
         hints: [{:rename, :name, :title}],
@@ -4060,7 +4087,7 @@ defmodule Hologram.Migration.GeneratorTest do
       assert Enum.map(loaded, &Map.delete(&1, :line)) == [
                %{
                  op: :resolve!,
-                 entity: MyApp.Task,
+                 entity_type: MyApp.Task,
                  kind: :attributes,
                  payload: [deleted: [:name], added: [:title]]
                }

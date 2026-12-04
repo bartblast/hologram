@@ -85,10 +85,10 @@ defmodule Hologram.Migration.ApplyTest do
   setup do
     chain = [
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [],
@@ -98,7 +98,7 @@ defmodule Hologram.Migration.ApplyTest do
       migration("20260813142237", [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [optional: true],
@@ -192,7 +192,7 @@ defmodule Hologram.Migration.ApplyTest do
         migration("20260814142237", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             changes: [unique: true],
             line: 3
@@ -221,10 +221,10 @@ defmodule Hologram.Migration.ApplyTest do
     test "keeps the values of an attribute changed from :uuid to :id", %{scratch: scratch} do
       create =
         migration("20260813091522", [
-          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :ref,
             type: :uuid,
             opts: [],
@@ -234,7 +234,13 @@ defmodule Hologram.Migration.ApplyTest do
 
       update =
         migration("20260813142237", [
-          %{op: :update_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id], line: 3}
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :ref,
+            changes: [type: :id],
+            line: 3
+          }
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)

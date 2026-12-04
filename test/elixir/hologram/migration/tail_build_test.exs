@@ -107,10 +107,10 @@ defmodule Hologram.Migration.TailBuildTest do
   setup %{scratch_opts: scratch_opts} do
     create =
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           type: :string,
           opts: [optional: true],
@@ -124,7 +124,7 @@ defmodule Hologram.Migration.TailBuildTest do
       migration("20260813142237", [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           changes: [unique: true],
           line: 3
@@ -149,10 +149,10 @@ defmodule Hologram.Migration.TailBuildTest do
     } do
       create =
         migration("20260813091522", [
-          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -164,7 +164,7 @@ defmodule Hologram.Migration.TailBuildTest do
         migration("20260813142237", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
@@ -197,10 +197,10 @@ defmodule Hologram.Migration.TailBuildTest do
     } do
       create =
         migration("20260813091522", [
-          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -212,12 +212,12 @@ defmodule Hologram.Migration.TailBuildTest do
         migration("20260813142237", [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
           },
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 4}
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)
@@ -251,10 +251,10 @@ defmodule Hologram.Migration.TailBuildTest do
     } do
       create =
         migration("20260813091522", [
-          %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :kind,
             type: :string,
             opts: [optional: true],
@@ -262,7 +262,7 @@ defmodule Hologram.Migration.TailBuildTest do
           },
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -272,8 +272,8 @@ defmodule Hologram.Migration.TailBuildTest do
 
       unique =
         migration("20260813142237", [
-          %{op: :add_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 3},
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 4}
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)

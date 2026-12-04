@@ -53,14 +53,14 @@ defmodule Hologram.Sync.HandshakeTest do
       later_ops ||
         [
           %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2},
-          %{op: :rename_attribute, entity: Module2, from: :title, to: :c}
+          %{op: :rename_attribute, entity_type: Module2, from: :title, to: :c}
         ]
 
     migrations = [
       %{
         ops: [
-          %{op: :create_entity_type, entity: MyApp.OldTask},
-          %{op: :add_attribute, entity: MyApp.OldTask, name: :title, type: :string, opts: []}
+          %{op: :create_entity_type, entity_type: MyApp.OldTask},
+          %{op: :add_attribute, entity_type: MyApp.OldTask, name: :title, type: :string, opts: []}
           | more_old_ops
         ],
         version: @old_version
@@ -289,7 +289,7 @@ defmodule Hologram.Sync.HandshakeTest do
     end
 
     test "reloads an old client across a change renaming can't give back" do
-      stand_history([%{op: :delete_attribute, entity: MyApp.OldTask, name: :title}])
+      stand_history([%{op: :delete_attribute, entity_type: MyApp.OldTask, name: :title}])
 
       assert check(old_greeting()) == {:reload, :model_digest}
     end
@@ -299,14 +299,14 @@ defmodule Hologram.Sync.HandshakeTest do
     defp stand_deletes do
       deletes =
         for entity_type <- [MyApp.Comment, MyApp.Note],
-            do: %{op: :delete_entity_type, entity: entity_type, opts: [old_clients_get: []]}
+            do: %{op: :delete_entity_type, entity_type: entity_type, opts: [old_clients_get: []]}
 
       renames = [
         %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2},
-        %{op: :rename_attribute, entity: Module2, from: :title, to: :c}
+        %{op: :rename_attribute, entity_type: Module2, from: :title, to: :c}
       ]
 
-      creates = Enum.map(deletes, &%{op: :create_entity_type, entity: &1.entity})
+      creates = Enum.map(deletes, &%{op: :create_entity_type, entity_type: &1.entity_type})
 
       stand_history(renames ++ deletes, creates)
     end
@@ -330,10 +330,10 @@ defmodule Hologram.Sync.HandshakeTest do
     test "serves an old client a type renamed to a deleted one's name under its own old name" do
       stand_history(
         [
-          %{op: :delete_entity_type, entity: Module2, opts: [old_clients_get: []]},
+          %{op: :delete_entity_type, entity_type: Module2, opts: [old_clients_get: []]},
           %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2}
         ],
-        [%{op: :create_entity_type, entity: Module2}]
+        [%{op: :create_entity_type, entity_type: Module2}]
       )
 
       greeting =
@@ -363,9 +363,9 @@ defmodule Hologram.Sync.HandshakeTest do
       stand_history(
         [
           %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2},
-          %{op: :delete_entity_type, entity: MyApp.Comment}
+          %{op: :delete_entity_type, entity_type: MyApp.Comment}
         ],
-        [%{op: :create_entity_type, entity: MyApp.Comment}]
+        [%{op: :create_entity_type, entity_type: MyApp.Comment}]
       )
 
       assert check(old_greeting()) == {:reload, :model_digest}

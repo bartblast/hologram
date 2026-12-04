@@ -5484,9 +5484,9 @@ defmodule Hologram.Sync.SessionTest do
     defp tab_lens(extra_ops \\ []) do
       ops =
         [
-          %{op: :rename_attribute, entity: Module2, from: :title, to: :c},
-          %{op: :add_attribute, entity: Module2, name: :b, type: :integer, opts: []},
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{op: :rename_attribute, entity_type: Module2, from: :title, to: :c},
+          %{op: :add_attribute, entity_type: Module2, name: :b, type: :integer, opts: []},
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ] ++ extra_ops
 
       {:ok, lens} = Lens.build(Model.empty(), ops)
@@ -5542,12 +5542,12 @@ defmodule Hologram.Sync.SessionTest do
         uniques: []
       }
 
-      model = %{Model.empty() | entities: %{Module2 => entry}}
+      model = %{Model.empty() | entity_types: %{Module2 => entry}}
 
       ops = [
         %{
           op: :add_attribute,
-          entity: Module2,
+          entity_type: Module2,
           line: 3,
           name: :c,
           opts: [backfill: %Value{term: {:name, [:heading]}}],
@@ -5555,14 +5555,14 @@ defmodule Hologram.Sync.SessionTest do
         },
         %{
           op: :delete_attribute,
-          entity: Module2,
+          entity_type: Module2,
           line: 4,
           name: :heading,
           opts: [old_clients_get: %Value{term: {:name, [:c]}}]
         },
         %{
           op: :delete_relationship,
-          entity: Module2,
+          entity_type: Module2,
           line: 5,
           name: :tags,
           opts: [old_clients_get: []]
@@ -5639,12 +5639,12 @@ defmodule Hologram.Sync.SessionTest do
       op = %{
         op: :update_attribute,
         changes: [optional: false, backfill: "filled"],
-        entity: Module2,
+        entity_type: Module2,
         line: 3,
         name: :c
       }
 
-      {:ok, built} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
+      {:ok, built} = Lens.build(%{Model.empty() | entity_types: %{Module2 => entry}}, [op])
       lens = %{Lens.resolve(built, [Module2]) | model_digest: Model.digest()}
       task = create("filled")
 
@@ -5655,8 +5655,8 @@ defmodule Hologram.Sync.SessionTest do
     # The tab's Module2 had a required `b` of the given type, which the given changes were made to.
     defp updated_lens(type, changes) do
       entry = %{attributes: [{:b, type, []}], relationships: [], roles: [], uniques: []}
-      op = %{op: :update_attribute, changes: changes, entity: Module2, line: 3, name: :b}
-      {:ok, lens} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
+      op = %{op: :update_attribute, changes: changes, entity_type: Module2, line: 3, name: :b}
+      {:ok, lens} = Lens.build(%{Model.empty() | entity_types: %{Module2 => entry}}, [op])
 
       %{Lens.resolve(lens, [Module2]) | model_digest: Model.digest()}
     end
@@ -5888,7 +5888,7 @@ defmodule Hologram.Sync.SessionTest do
 
       op = %{
         op: :add_enum_value,
-        entity: Module39,
+        entity_type: Module39,
         attribute: :kind,
         value: :staff,
         opts: [old_clients_get: :guest]
@@ -6065,7 +6065,7 @@ defmodule Hologram.Sync.SessionTest do
           RoleGrant.derive_id(user.id, PolicyModule1, nil, role)
         end
 
-      lens = tab_lens([%{op: :add_role, entity: PolicyModule1, name: :editor, opts: []}])
+      lens = tab_lens([%{op: :add_role, entity_type: PolicyModule1, name: :editor, opts: []}])
 
       session =
         start_session!(actor_user_id: user.id, gap: [], lens: lens, synced_types: [RoleGrant])
@@ -6129,7 +6129,13 @@ defmodule Hologram.Sync.SessionTest do
 
       lens =
         tab_lens([
-          %{op: :add_relationship, entity: Module40, name: :players, type: [Module39], opts: []}
+          %{
+            op: :add_relationship,
+            entity_type: Module40,
+            name: :players,
+            type: [Module39],
+            opts: []
+          }
         ])
 
       read_fill = fn entity_type, actor_user_id, replica_id, synced_types ->
@@ -6155,7 +6161,7 @@ defmodule Hologram.Sync.SessionTest do
 
       Auth.grant_role(user, :viewer, PolicyModule1)
 
-      lens = tab_lens([%{op: :add_role, entity: PolicyModule1, name: :viewer, opts: []}])
+      lens = tab_lens([%{op: :add_role, entity_type: PolicyModule1, name: :viewer, opts: []}])
 
       start_session!(actor_user_id: user.id, lens: lens, synced_types: [RoleGrant])
 
@@ -6192,9 +6198,9 @@ defmodule Hologram.Sync.SessionTest do
     # The tab's MyApp.Comment and Module40 were deleted, and a new type took the second's name.
     defp deleted_types_lens do
       tab_lens([
-        %{op: :delete_entity_type, entity: MyApp.Comment, opts: [old_clients_get: []]},
-        %{op: :delete_entity_type, entity: Module40, opts: [old_clients_get: []]},
-        %{op: :create_entity_type, entity: Module40}
+        %{op: :delete_entity_type, entity_type: MyApp.Comment, opts: [old_clients_get: []]},
+        %{op: :delete_entity_type, entity_type: Module40, opts: [old_clients_get: []]},
+        %{op: :create_entity_type, entity_type: Module40}
       ])
     end
 
@@ -6355,7 +6361,7 @@ defmodule Hologram.Sync.SessionTest do
       {model, deletes} =
         Enum.reduce(members, {Model.from_modules(types), []}, fn member, {model, deletes} ->
           {name, type, opts, term} = member
-          op = %{entity: RelatedTrip, line: 3, name: name}
+          op = %{entity_type: RelatedTrip, line: 3, name: name}
           add = Map.merge(op, %{op: :add_attribute, opts: opts, type: type})
           value = if is_struct(term, Value), do: term, else: %Value{term: term}
           delete = Map.merge(op, %{op: :delete_attribute, opts: [old_clients_get: value]})
@@ -6371,7 +6377,7 @@ defmodule Hologram.Sync.SessionTest do
     # A client whose trips had a :tag, turned since into the to-many :tags.
     defp widened_lens(opts) do
       types = [Module14, PlaceMember, RelatedPlace, RelatedRegion, RelatedTag, RelatedTrip]
-      op = %{entity: RelatedTrip, line: 3}
+      op = %{entity_type: RelatedTrip, line: 3}
       delete = Map.merge(op, %{name: :tags, op: :delete_relationship, opts: []})
 
       add =
@@ -7103,10 +7109,10 @@ defmodule Hologram.Sync.SessionTest do
 
       ops = [
         %{op: :rename_entity_type, from: @purchase, to: LazyOrder},
-        %{op: :rename_attribute, entity: LazyOrder, from: :name, to: :title},
+        %{op: :rename_attribute, entity_type: LazyOrder, from: :name, to: :title},
         %{
           op: :add_enum_value,
-          entity: LazyOrder,
+          entity_type: LazyOrder,
           attribute: :status,
           value: :sent,
           opts: sent_opts
@@ -7161,8 +7167,8 @@ defmodule Hologram.Sync.SessionTest do
 
       {:ok, built} =
         Lens.build(Model.empty(), [
-          %{op: :delete_entity_type, entity: LazyOrder, opts: [old_clients_get: []]},
-          %{op: :create_entity_type, entity: LazyOrder}
+          %{op: :delete_entity_type, entity_type: LazyOrder, opts: [old_clients_get: []]},
+          %{op: :create_entity_type, entity_type: LazyOrder}
         ])
 
       lens = %{Lens.resolve(built, [LazyOrder]) | model_digest: Model.digest()}
@@ -7661,17 +7667,17 @@ defmodule Hologram.Sync.SessionTest do
         uniques: []
       }
 
-      model = %{Model.empty() | entities: %{LazyOrder => entry}}
+      model = %{Model.empty() | entity_types: %{LazyOrder => entry}}
 
       ops = [
         %{
           op: :delete_attribute,
-          entity: LazyOrder,
+          entity_type: LazyOrder,
           line: 3,
           name: :title,
           opts: [old_clients_get: "none"]
         },
-        %{op: :add_attribute, entity: LazyOrder, name: :title, type: :string, opts: []}
+        %{op: :add_attribute, entity_type: LazyOrder, name: :title, type: :string, opts: []}
       ]
 
       key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
@@ -7703,7 +7709,7 @@ defmodule Hologram.Sync.SessionTest do
         uniques: []
       }
 
-      model = %{Model.empty() | entities: %{LazyOrder => entry}}
+      model = %{Model.empty() | entity_types: %{LazyOrder => entry}}
       {:ok, lens} = Lens.build(model, ops)
       resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
 
@@ -7714,7 +7720,7 @@ defmodule Hologram.Sync.SessionTest do
       %{
         op: :update_relationship,
         changes: [{:optional, true} | changes],
-        entity: LazyOrder,
+        entity_type: LazyOrder,
         line: 3,
         name: :parent
       }
@@ -7724,7 +7730,7 @@ defmodule Hologram.Sync.SessionTest do
       op = %{
         op: :update_attribute,
         changes: [type: :string],
-        entity: LazyOrder,
+        entity_type: LazyOrder,
         line: 3,
         name: :title
       }

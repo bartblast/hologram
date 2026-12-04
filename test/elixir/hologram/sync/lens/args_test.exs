@@ -51,15 +51,15 @@ defmodule Hologram.Sync.Lens.ArgsTest do
   @board MyApp.Board
   @card MyApp.Card
 
-  @rename_project %{op: :rename_relationship, entity: Task, from: :board, to: :project}
+  @rename_project %{op: :rename_relationship, entity_type: Task, from: :board, to: :project}
   @rename_project_type %{op: :rename_entity_type, from: @board, to: Project}
-  @rename_status %{op: :rename_attribute, entity: Task, from: :state, to: :status}
+  @rename_status %{op: :rename_attribute, entity_type: Task, from: :state, to: :status}
   @rename_task %{op: :rename_entity_type, from: @card, to: Task}
-  @rename_title %{op: :rename_attribute, entity: Task, from: :name, to: :title}
+  @rename_title %{op: :rename_attribute, entity_type: Task, from: :name, to: :title}
 
   @rename_open %{
     op: :rename_enum_value,
-    entity: Task,
+    entity_type: Task,
     attribute: :status,
     from: :open,
     to: :active
@@ -92,7 +92,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
 
   defp rename_values(old_names, names) do
     for {from, to} <- Enum.zip(old_names, names) do
-      %{op: :rename_enum_value, entity: Task, attribute: :status, from: from, to: to}
+      %{op: :rename_enum_value, entity_type: Task, attribute: :status, from: from, to: to}
     end
   end
 
@@ -119,7 +119,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
             {@rename_project, :board, :project},
             {@rename_project, :board_id, :project_id},
             {@rename_task, @card, Task},
-            {%{op: :rename_role, entity: Project, from: :keeper, to: :maintainer}, :keeper,
+            {%{op: :rename_role, entity_type: Project, from: :keeper, to: :maintainer}, :keeper,
              :maintainer},
             {%{op: :rename_role, from: MyApp.Staff, to: MyApp.Admin}, MyApp.Staff, MyApp.Admin}
           ] do
@@ -130,7 +130,13 @@ defmodule Hologram.Sync.Lens.ArgsTest do
     test "reads an atom renamed to several names as each of them, then as itself" do
       ops = [
         @rename_open,
-        %{op: :rename_enum_value, entity: Project, attribute: :phase, from: :open, to: :begun}
+        %{
+          op: :rename_enum_value,
+          entity_type: Project,
+          attribute: :phase,
+          from: :open,
+          to: :begun
+        }
       ]
 
       assert candidates_for([:open], ops) == [[:active], [:begun], [:open]]
@@ -224,15 +230,15 @@ defmodule Hologram.Sync.Lens.ArgsTest do
 
     test "gives a field new since the current struct's default" do
       ops = [
-        %{op: :add_attribute, entity: Task, name: :priority, type: :enum, opts: []},
-        %{op: :add_relationship, entity: Task, name: :project, type: Project, opts: []}
+        %{op: :add_attribute, entity_type: Task, name: :priority, type: :enum, opts: []},
+        %{op: :add_relationship, entity_type: Task, name: :project, type: Project, opts: []}
       ]
 
       assert current!(old_struct(Task, id: "t1", title: "a"), ops) == task(id: "t1", title: "a")
     end
 
     test "gives a server-only attribute new since its placeholder, not its default" do
-      ops = [%{op: :add_attribute, entity: Task, name: :secret, type: :string, opts: []}]
+      ops = [%{op: :add_attribute, entity_type: Task, name: :secret, type: :string, opts: []}]
 
       assert current!(old_struct(Task, title: "a"), ops).secret ==
                %ServerOnly{__meta__: %{field: :secret}}
@@ -240,9 +246,9 @@ defmodule Hologram.Sync.Lens.ArgsTest do
 
     test "gives each of two attributes that swapped names its own value" do
       ops = [
-        %{op: :rename_attribute, entity: Task, from: :title, to: :temporary},
-        %{op: :rename_attribute, entity: Task, from: :secret, to: :title},
-        %{op: :rename_attribute, entity: Task, from: :temporary, to: :secret}
+        %{op: :rename_attribute, entity_type: Task, from: :title, to: :temporary},
+        %{op: :rename_attribute, entity_type: Task, from: :secret, to: :title},
+        %{op: :rename_attribute, entity_type: Task, from: :temporary, to: :secret}
       ]
 
       assert %Task{secret: "a", title: "b"} =
@@ -258,7 +264,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
 
     test "names a renamed attribute in its server-only placeholder" do
       card = old_struct(Task, token: %ServerOnly{__meta__: %{field: :token}})
-      ops = [%{op: :rename_attribute, entity: Task, from: :token, to: :secret}]
+      ops = [%{op: :rename_attribute, entity_type: Task, from: :token, to: :secret}]
 
       assert current!(card, ops).secret == %ServerOnly{__meta__: %{field: :secret}}
     end
@@ -305,7 +311,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
 
       assert %Task{heading: "a!", stage: :open} = current!(card, [@rename_open])
 
-      ops = [%{op: :rename_attribute, entity: Task, from: :heading, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Task, from: :heading, to: :title}]
 
       assert current!(old_struct(Task, heading: "a"), ops) == task(title: "a")
     end
@@ -313,7 +319,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
     test "reads a value the tab has for an older one and one added since as the older one" do
       add_done = %{
         op: :add_enum_value,
-        entity: Task,
+        entity_type: Task,
         attribute: :status,
         value: :done,
         opts: [old_clients_get: :active]
@@ -332,8 +338,8 @@ defmodule Hologram.Sync.Lens.ArgsTest do
     test "names the entity type and the role of a grant, a role by its entity type" do
       ops = [
         @rename_project_type,
-        %{op: :rename_role, entity: Project, from: :keeper, to: :maintainer},
-        %{op: :rename_role, entity: Task, from: :keeper, to: :watcher},
+        %{op: :rename_role, entity_type: Project, from: :keeper, to: :maintainer},
+        %{op: :rename_role, entity_type: Task, from: :keeper, to: :watcher},
         %{op: :rename_role, from: MyApp.Staff, to: MyApp.Admin}
       ]
 
@@ -352,7 +358,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
     test "keeps a struct of a type the tab doesn't have" do
       task = %Task{title: "a"}
 
-      assert current!(task, [%{op: :create_entity_type, entity: Task}]) == task
+      assert current!(task, [%{op: :create_entity_type, entity_type: Task}]) == task
     end
   end
 end

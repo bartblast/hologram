@@ -12,8 +12,8 @@ defmodule Hologram.Migration.ShadowVerifierTest do
   alias Hologram.Test.DatabaseBootstrap
 
   @ops [
-    %{op: :create_entity_type, entity: MyApp.Task, line: 3},
-    %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: [], line: 4}
+    %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+    %{op: :add_attribute, entity_type: MyApp.Task, name: :title, type: :string, opts: [], line: 4}
   ]
 
   @migrations [%{version: "20260813091522", path: "app/migrations/20260813091522.ex", ops: @ops}]
@@ -41,7 +41,7 @@ defmodule Hologram.Migration.ShadowVerifierTest do
   defp mismatched_model do
     done_op = %{
       op: :add_attribute,
-      entity: MyApp.Task,
+      entity_type: MyApp.Task,
       name: :done,
       type: :boolean,
       opts: [default: false],
@@ -84,8 +84,8 @@ defmodule Hologram.Migration.ShadowVerifierTest do
 
     test "passes a chain that sets a user entity type before any role" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.User, line: 3},
-        %{op: :set_user_entity_type, entity: MyApp.User, line: 4}
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 4}
       ]
 
       migrations = [

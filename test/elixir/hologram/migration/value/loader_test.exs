@@ -20,14 +20,14 @@ defmodule Hologram.Migration.Value.LoaderTest do
   }
 
   @ops [
-    %{op: :create_entity_type, entity: MyApp.Tag, line: 1},
-    %{op: :add_attribute, entity: MyApp.Tag, name: :name, type: :string, opts: [], line: 2},
-    %{op: :create_entity_type, entity: MyApp.User, line: 3},
-    %{op: :add_attribute, entity: MyApp.User, name: :name, type: :string, opts: [], line: 4},
-    %{op: :create_entity_type, entity: MyApp.Trip, line: 5},
+    %{op: :create_entity_type, entity_type: MyApp.Tag, line: 1},
+    %{op: :add_attribute, entity_type: MyApp.Tag, name: :name, type: :string, opts: [], line: 2},
+    %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+    %{op: :add_attribute, entity_type: MyApp.User, name: :name, type: :string, opts: [], line: 4},
+    %{op: :create_entity_type, entity_type: MyApp.Trip, line: 5},
     %{
       op: :add_attribute,
-      entity: MyApp.Trip,
+      entity_type: MyApp.Trip,
       name: :title,
       type: :string,
       opts: [optional: true],
@@ -35,7 +35,7 @@ defmodule Hologram.Migration.Value.LoaderTest do
     },
     %{
       op: :add_attribute,
-      entity: MyApp.Trip,
+      entity_type: MyApp.Trip,
       name: :state,
       type: :enum,
       opts: [optional: true, values: [:draft, :live]],
@@ -43,7 +43,7 @@ defmodule Hologram.Migration.Value.LoaderTest do
     },
     %{
       op: :add_attribute,
-      entity: MyApp.Trip,
+      entity_type: MyApp.Trip,
       name: :starts_on,
       type: :date,
       opts: [optional: true],
@@ -51,7 +51,7 @@ defmodule Hologram.Migration.Value.LoaderTest do
     },
     %{
       op: :add_relationship,
-      entity: MyApp.Trip,
+      entity_type: MyApp.Trip,
       name: :owner,
       type: MyApp.User,
       opts: [optional: true],
@@ -59,7 +59,7 @@ defmodule Hologram.Migration.Value.LoaderTest do
     },
     %{
       op: :add_relationship,
-      entity: MyApp.Trip,
+      entity_type: MyApp.Trip,
       name: :parent,
       type: MyApp.Trip,
       opts: [optional: true],
@@ -67,7 +67,7 @@ defmodule Hologram.Migration.Value.LoaderTest do
     },
     %{
       op: :add_relationship,
-      entity: MyApp.Trip,
+      entity_type: MyApp.Trip,
       name: :tags,
       type: [MyApp.Tag],
       opts: [],

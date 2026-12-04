@@ -27,10 +27,10 @@ defmodule Hologram.Migration.ConversionSettingsTest do
   defp prepare_change(from_type, to_type, value) do
     create =
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :value,
           type: from_type,
           opts: [],
@@ -42,7 +42,7 @@ defmodule Hologram.Migration.ConversionSettingsTest do
       migration("20260813142237", [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :value,
           changes: [type: to_type],
           line: 3

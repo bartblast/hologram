@@ -85,10 +85,10 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
   setup do
     create =
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [],
@@ -100,7 +100,7 @@ defmodule Hologram.Migration.ConcurrentApplyTest do
       migration("20260813142237", [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [optional: true],

@@ -12,7 +12,7 @@ defmodule Hologram.Migration.Value.SQLTest do
 
   @model %{
     Model.empty()
-    | entities: %{
+    | entity_types: %{
         MyApp.Address => %{
           attributes: [
             {:city, :string, [optional: true]},
@@ -56,7 +56,7 @@ defmodule Hologram.Migration.Value.SQLTest do
         }
       },
       roles: %{},
-      user_entity: nil
+      user_entity_type: nil
   }
 
   @state {:enum, MyApp.Trip, :state, [:draft, :live]}

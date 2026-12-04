@@ -24,7 +24,7 @@ defmodule Hologram.Migration.RendererTest do
 
     user_entity = if Map.has_key?(entries, UserEntity), do: UserEntity
 
-    %{Model.empty() | entities: entries, roles: %{}, user_entity: user_entity}
+    %{Model.empty() | entity_types: entries, roles: %{}, user_entity_type: user_entity}
   end
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
@@ -37,7 +37,7 @@ defmodule Hologram.Migration.RendererTest do
     test "refuses a computed one naming a field the model lacks", %{pre_model: pre_model} do
       op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :city,
         type: :string,
         opts: [optional: true, backfill: %Value{term: {:name, [:nope]}}],
@@ -52,7 +52,7 @@ defmodule Hologram.Migration.RendererTest do
     test "refuses a constant breaking a declared rule", %{pre_model: pre_model} do
       op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :code,
         type: :string,
         opts: [max_length: 2, backfill: "long"],
@@ -72,7 +72,7 @@ defmodule Hologram.Migration.RendererTest do
 
       op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :external_id,
         type: :uuid,
         opts: [backfill: String.upcase(uuid)],
@@ -92,7 +92,7 @@ defmodule Hologram.Migration.RendererTest do
 
       op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :weight,
         type: :float,
         opts: [backfill: 3],
@@ -123,7 +123,7 @@ defmodule Hologram.Migration.RendererTest do
     defp add(name, opts, line \\ 7) do
       %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: name,
         type: :integer,
         opts: opts,
@@ -163,7 +163,7 @@ defmodule Hologram.Migration.RendererTest do
                op: :fill_column,
                table: "my_app_task",
                column: "copy",
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                member: :copy,
                nulls_only: false,
                required: false,
@@ -192,7 +192,7 @@ defmodule Hologram.Migration.RendererTest do
         %{op: :rename_entity_type, from: MyApp.Tag, to: MyApp.Label, line: 5},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :top,
           type: :integer,
           opts: [
@@ -250,7 +250,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Tag,
+          entity_type: MyApp.Tag,
           name: :label,
           type: :string,
           opts: [optional: true],
@@ -258,7 +258,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :top,
           type: :string,
           opts: [
@@ -267,7 +267,7 @@ defmodule Hologram.Migration.RendererTest do
           ],
           line: 7
         },
-        %{op: :rename_attribute, entity: MyApp.Tag, from: :label, to: :name, line: 8}
+        %{op: :rename_attribute, entity_type: MyApp.Tag, from: :label, to: :name, line: 8}
       ]
 
       %{transactional: transactional} = render(ops, pre_model)
@@ -288,14 +288,14 @@ defmodule Hologram.Migration.RendererTest do
 
     test "doesn't fill a sort key that stood before the file", %{pre_model: pre_model} do
       with_label =
-        put_in(pre_model, [:entities, MyApp.Tag, :attributes], [
+        put_in(pre_model, [:entity_types, MyApp.Tag, :attributes], [
           {:label, :string, []},
           {:rank, :integer, []}
         ])
 
       op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :top,
         type: :string,
         opts: [
@@ -335,12 +335,12 @@ defmodule Hologram.Migration.RendererTest do
     end
 
     defp added(entity, name, type, opts) do
-      %{op: :add_attribute, entity: entity, name: name, type: type, opts: opts, line: 4}
+      %{op: :add_attribute, entity_type: entity, name: name, type: type, opts: opts, line: 4}
     end
 
     defp address_ops(later_ops) do
       [
-        %{op: :create_entity_type, entity: MyApp.Address, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Address, line: 3},
         added(MyApp.Address, :street, :string, max_length: 40),
         added(MyApp.Address, :city, :string, optional: true),
         added(MyApp.Address, :level, :integer, default: 3) | later_ops
@@ -350,7 +350,7 @@ defmodule Hologram.Migration.RendererTest do
     defp extract(pairs, opts \\ []) do
       %{
         op: :add_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :address,
         type: MyApp.Address,
         opts: Keyword.put(opts, :backfill, %Value{term: {:create, pairs}}),
@@ -359,7 +359,7 @@ defmodule Hologram.Migration.RendererTest do
     end
 
     defp unique_op(kind) do
-      %{op: kind, entity: MyApp.Address, fields: [:street, :city], line: 8}
+      %{op: kind, entity_type: MyApp.Address, fields: [:street, :city], line: 8}
     end
 
     defp unique_index_position(ops) do
@@ -408,7 +408,7 @@ defmodule Hologram.Migration.RendererTest do
       assert %{
                column: "address_id",
                columns: columns,
-               entity: MyApp.Trip,
+               entity_type: MyApp.Trip,
                entry: %{table: "my_app_address"},
                fill_target: MyApp.Address,
                given_sql: nil,
@@ -498,7 +498,7 @@ defmodule Hologram.Migration.RendererTest do
     test "gives a to-one no rules, whatever its op declares", %{pre_model: pre_model} do
       resident = %{
         op: :add_relationship,
-        entity: MyApp.Address,
+        entity_type: MyApp.Address,
         name: :resident,
         type: MyApp.Trip,
         opts: [optional: true, max: 3],
@@ -527,7 +527,7 @@ defmodule Hologram.Migration.RendererTest do
     test "creates rows before a tightening", %{pre_model: pre_model} do
       op = %{
         op: :update_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :owner,
         changes: [optional: false, backfill: %Value{term: {:create, [name: {:name, [:street]}]}}],
         line: 7
@@ -616,14 +616,14 @@ defmodule Hologram.Migration.RendererTest do
     test "refuses a given enum value the file adds to the target's type",
          %{pre_model: pre_model} do
       with_phase =
-        put_in(pre_model, [:entities, MyApp.User, :attributes], [
+        put_in(pre_model, [:entity_types, MyApp.User, :attributes], [
           {:phase, :enum, [values: [:draft], optional: true]}
         ])
 
       ops = [
         %{
           op: :add_enum_value,
-          entity: MyApp.User,
+          entity_type: MyApp.User,
           attribute: :phase,
           value: :fresh,
           opts: [],
@@ -631,7 +631,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :guide,
           type: MyApp.User,
           opts: [backfill: %Value{term: {:create, [phase: {:value, :fresh}]}}],
@@ -647,7 +647,7 @@ defmodule Hologram.Migration.RendererTest do
     test "refuses a defaulted enum value the file adds to the target's type",
          %{pre_model: pre_model} do
       with_phase =
-        put_in(pre_model, [:entities, MyApp.User, :attributes], [
+        put_in(pre_model, [:entity_types, MyApp.User, :attributes], [
           {:name, :string, [optional: true]},
           {:phase, :enum, [values: [:draft]]}
         ])
@@ -655,7 +655,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_enum_value,
-          entity: MyApp.User,
+          entity_type: MyApp.User,
           attribute: :phase,
           value: :fresh,
           opts: [],
@@ -663,14 +663,14 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :update_attribute,
-          entity: MyApp.User,
+          entity_type: MyApp.User,
           name: :phase,
           changes: [default: :fresh],
           line: 6
         },
         %{
           op: :add_relationship,
-          entity: MyApp.Trip,
+          entity_type: MyApp.Trip,
           name: :guide,
           type: MyApp.User,
           opts: [backfill: %Value{term: {:create, [name: {:name, [:street]}]}}],
@@ -689,7 +689,7 @@ defmodule Hologram.Migration.RendererTest do
           added(MyApp.Address, :kind, :enum, values: [:draft, :live]),
           %{
             op: :delete_enum_value,
-            entity: MyApp.Address,
+            entity_type: MyApp.Address,
             attribute: :kind,
             value: :live,
             line: 6
@@ -712,12 +712,12 @@ defmodule Hologram.Migration.RendererTest do
     end
 
     defp drop_link(entity, name) do
-      %{op: :delete_relationship, entity: entity, name: name, line: 9}
+      %{op: :delete_relationship, entity_type: entity, name: name, line: 9}
     end
 
     defp followed(later_ops, pre_model) do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Address, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Address, line: 3},
         added(MyApp.Address, :street, :string, optional: true),
         extract(street: {:name, [:street]})
         | later_ops
@@ -734,7 +734,7 @@ defmodule Hologram.Migration.RendererTest do
     defp widen(name) do
       %{
         op: :update_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: name,
         changes: [type: [MyApp.Address], optional: false],
         line: 8
@@ -775,7 +775,7 @@ defmodule Hologram.Migration.RendererTest do
     test "follows renames of both types and of the to-one", %{pre_model: pre_model} do
       later_ops = [
         %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Tour, line: 8},
-        %{op: :rename_relationship, entity: MyApp.Tour, from: :address, to: :stay, line: 9},
+        %{op: :rename_relationship, entity_type: MyApp.Tour, from: :address, to: :stay, line: 9},
         %{op: :rename_entity_type, from: MyApp.Address, to: MyApp.Place, line: 10}
       ]
 
@@ -792,7 +792,7 @@ defmodule Hologram.Migration.RendererTest do
 
     test "loses a link dropped under a name a rename gave it", %{pre_model: pre_model} do
       later_ops = [
-        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stay, line: 8},
+        %{op: :rename_relationship, entity_type: MyApp.Trip, from: :address, to: :stay, line: 8},
         drop_link(MyApp.Trip, :stay)
       ]
 
@@ -804,7 +804,7 @@ defmodule Hologram.Migration.RendererTest do
     test "loses a link whose name the file gives a new to-one", %{pre_model: pre_model} do
       again = %{
         op: :add_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :address,
         type: MyApp.Address,
         opts: [optional: true],
@@ -819,7 +819,7 @@ defmodule Hologram.Migration.RendererTest do
     test "loses the link and the rows of a target type dropped", %{pre_model: pre_model} do
       later_ops = [
         drop_link(MyApp.Trip, :address),
-        %{op: :delete_entity_type, entity: MyApp.Address, line: 10}
+        %{op: :delete_entity_type, entity_type: MyApp.Address, line: 10}
       ]
 
       assert followed(later_ops, pre_model) ==
@@ -827,7 +827,7 @@ defmodule Hologram.Migration.RendererTest do
     end
 
     test "loses the link of a source type dropped, and not the rows", %{pre_model: pre_model} do
-      later_ops = [%{op: :delete_entity_type, entity: MyApp.Trip, line: 10}]
+      later_ops = [%{op: :delete_entity_type, entity_type: MyApp.Trip, line: 10}]
 
       assert followed(later_ops, pre_model) ==
                {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
@@ -837,7 +837,7 @@ defmodule Hologram.Migration.RendererTest do
     test "follows a link the file widens through renames", %{pre_model: pre_model} do
       later_ops = [
         widen(:address),
-        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stays, line: 9},
+        %{op: :rename_relationship, entity_type: MyApp.Trip, from: :address, to: :stays, line: 9},
         %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Tour, line: 10},
         %{op: :rename_entity_type, from: MyApp.Address, to: MyApp.Place, line: 11}
       ]
@@ -855,7 +855,7 @@ defmodule Hologram.Migration.RendererTest do
 
     test "widens a link under the name a rename gave it", %{pre_model: pre_model} do
       later_ops = [
-        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stays, line: 8},
+        %{op: :rename_relationship, entity_type: MyApp.Trip, from: :address, to: :stays, line: 8},
         widen(:stays)
       ]
 
@@ -873,7 +873,7 @@ defmodule Hologram.Migration.RendererTest do
     end
 
     test "loses the pairs of a source type dropped", %{pre_model: pre_model} do
-      later_ops = [widen(:address), %{op: :delete_entity_type, entity: MyApp.Trip, line: 10}]
+      later_ops = [widen(:address), %{op: :delete_entity_type, entity_type: MyApp.Trip, line: 10}]
 
       assert {[%{link: nil, pairs_table: nil, target_table: "my_app_address"}], [{1, false}]} =
                followed(later_ops, pre_model)
@@ -882,7 +882,7 @@ defmodule Hologram.Migration.RendererTest do
     test "loses the pairs of a to-many dropped and added again", %{pre_model: pre_model} do
       again = %{
         op: :add_relationship,
-        entity: MyApp.Trip,
+        entity_type: MyApp.Trip,
         name: :address,
         type: [MyApp.Address],
         opts: [],
@@ -920,9 +920,9 @@ defmodule Hologram.Migration.RendererTest do
       pre_model: pre_model
     } do
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.Place, line: 5},
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 5},
         computed(:copy, {:name, [:seats]}),
-        %{op: :delete_relationship, entity: MyApp.Task, name: :place, line: 9}
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :place, line: 9}
       ]
 
       assert_raise Hologram.CompileError,
@@ -934,8 +934,8 @@ defmodule Hologram.Migration.RendererTest do
       pre_model: pre_model
     } do
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.Place, line: 5},
-        %{op: :create_entity_type, entity: MyApp.Place, line: 6}
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 6}
       ]
 
       expected_msg =
@@ -960,10 +960,10 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.Place, line: 5},
-        %{op: :delete_entity_type, entity: MyApp.Tag, line: 6},
-        %{op: :create_entity_type, entity: MyApp.Place, line: 7},
-        %{op: :create_entity_type, entity: MyApp.Tag, line: 8}
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 5},
+        %{op: :delete_entity_type, entity_type: MyApp.Tag, line: 6},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 7},
+        %{op: :create_entity_type, entity_type: MyApp.Tag, line: 8}
       ]
 
       expected_msg =
@@ -990,8 +990,8 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.Place, line: 5},
-        %{op: :create_entity_type, entity: MyApp.Place, line: 6}
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 6}
       ]
 
       expected_msg =
@@ -1007,12 +1007,12 @@ defmodule Hologram.Migration.RendererTest do
       pre_model: pre_model
     } do
       ops = [
-        %{op: :delete_relationship, entity: MyApp.Task, name: :place, line: 5},
-        %{op: :delete_entity_type, entity: MyApp.Place, line: 6},
-        %{op: :create_entity_type, entity: MyApp.Place, line: 7},
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :place, line: 5},
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 6},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 7},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :place,
           type: MyApp.Place,
           opts: [optional: true],
@@ -1025,8 +1025,8 @@ defmodule Hologram.Migration.RendererTest do
 
     test "accepts the same file with the cleanup moved above the cut", %{pre_model: pre_model} do
       ops = [
-        %{op: :delete_relationship, entity: MyApp.Task, name: :place, line: 5},
-        %{op: :delete_entity_type, entity: MyApp.Place, line: 6},
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :place, line: 5},
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 6},
         computed(:copy, {:name, [:seats]})
       ]
 
@@ -1044,7 +1044,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{op: :delete_role_grants, line: 5},
         computed(:copy, {:name, [:seats]}),
-        %{op: :set_user_entity_type, entity: MyApp.Member, line: 9}
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9}
       ]
 
       assert_raise Hologram.CompileError, ~r/apply apart from the ops around them/, fn ->
@@ -1061,7 +1061,7 @@ defmodule Hologram.Migration.RendererTest do
     } do
       ops = [
         computed(:place_id, {:name, [:seats]}),
-        %{op: :delete_relationship, entity: MyApp.Task, name: :place, line: 9}
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :place, line: 9}
       ]
 
       assert_raise Hologram.CompileError,
@@ -1082,7 +1082,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{op: :delete_role_grants, line: 5},
         computed(:copy, {:name, [:seats]}, [optional: true], 7),
-        %{op: :set_user_entity_type, entity: MyApp.Member, line: 9},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9},
         computed(:other, {:name, [:seats]}, [optional: true], 11)
       ]
 
@@ -1096,14 +1096,14 @@ defmodule Hologram.Migration.RendererTest do
     } do
       add_zone = %{
         op: :add_relationship,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :zone,
         type: MyApp.Zone,
         opts: [optional: true],
         line: 5
       }
 
-      create_zone = %{op: :create_entity_type, entity: MyApp.Zone, line: 9}
+      create_zone = %{op: :create_entity_type, entity_type: MyApp.Zone, line: 9}
       fill = computed(:copy, {:name, [:seats]})
 
       assert_raise Hologram.CompileError, ~r/:zone on MyApp.Task targets MyApp.Zone/, fn ->
@@ -1118,7 +1118,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           type: :enum,
           opts: [values: [:a], optional: true],
@@ -1127,7 +1127,7 @@ defmodule Hologram.Migration.RendererTest do
         computed(:copy, {:name, [:seats]}),
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           value: :fresh,
           opts: [],
@@ -1135,7 +1135,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           changes: [optional: false, default: :fresh],
           line: 9
@@ -1166,7 +1166,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           changes: [optional: false, default: :fresh],
           line: 3
@@ -1174,7 +1174,7 @@ defmodule Hologram.Migration.RendererTest do
         computed(:copy, {:name, [:seats]}),
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           value: :fresh,
           opts: [],
@@ -1202,15 +1202,15 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           changes: [optional: false, default: :fresh],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :seats, to: :places, line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :seats, to: :places, line: 4},
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           value: :fresh,
           opts: [],
@@ -1238,7 +1238,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           changes: [optional: false, default: :a],
           line: 3
@@ -1246,7 +1246,7 @@ defmodule Hologram.Migration.RendererTest do
         computed(:copy, {:name, [:seats]}),
         %{
           op: :rename_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           from: :a,
           to: :z,
@@ -1254,7 +1254,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           value: :a,
           opts: [],
@@ -1272,7 +1272,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           type: :enum,
           opts: [default: :fresh, values: [:a]],
@@ -1281,7 +1281,7 @@ defmodule Hologram.Migration.RendererTest do
         computed(:copy, {:name, [:seats]}),
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           value: :fresh,
           opts: [],
@@ -1306,7 +1306,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           type: :enum,
           opts: [default: :live, values: [:draft]],
@@ -1314,7 +1314,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :rename_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           from: :draft,
           to: :live,
@@ -1339,7 +1339,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           type: :enum,
           opts: [default: :live, values: [:live]],
@@ -1357,7 +1357,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           type: :enum,
           opts: [default: :fresh, values: [:a, :fresh]],
@@ -1384,10 +1384,10 @@ defmodule Hologram.Migration.RendererTest do
       [pre_model: pre_model]
     end
 
-    defp delete(kind, name), do: %{op: kind, entity: MyApp.Task, name: name, line: 5}
+    defp delete(kind, name), do: %{op: kind, entity_type: MyApp.Task, name: name, line: 5}
 
     defp add_member(kind, name, type, opts) do
-      %{op: kind, entity: MyApp.Task, name: name, type: type, opts: opts, line: 6}
+      %{op: kind, entity_type: MyApp.Task, name: name, type: type, opts: opts, line: 6}
     end
 
     test "drops the attribute's column and adds a new one", %{pre_model: pre_model} do
@@ -1467,11 +1467,11 @@ defmodule Hologram.Migration.RendererTest do
       pre_model = model(%{MyApp.Place => %{attributes: [{:name, :string, []}]}})
 
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.Place, line: 5},
-        %{op: :create_entity_type, entity: MyApp.Place, line: 6},
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 6},
         %{
           op: :add_attribute,
-          entity: MyApp.Place,
+          entity_type: MyApp.Place,
           name: :name,
           type: :string,
           opts: [optional: true],
@@ -1564,11 +1564,11 @@ defmodule Hologram.Migration.RendererTest do
       pre_model = model(%{MyApp.TaskItem => %{attributes: [{:name, :string, []}]}})
 
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.TaskItem, line: 5},
-        %{op: :create_entity_type, entity: MyApp.Task.Item, line: 6},
+        %{op: :delete_entity_type, entity_type: MyApp.TaskItem, line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.Task.Item, line: 6},
         %{
           op: :add_attribute,
-          entity: MyApp.Task.Item,
+          entity_type: MyApp.Task.Item,
           name: :name,
           type: :string,
           opts: [optional: true],
@@ -1595,10 +1595,10 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_relationship, entity: MyApp.Task, name: :item_tags, line: 5},
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :item_tags, line: 5},
         %{
           op: :add_relationship,
-          entity: MyApp.Task.Item,
+          entity_type: MyApp.Task.Item,
           name: :tags,
           type: [MyApp.Tag],
           opts: [],
@@ -1635,7 +1635,7 @@ defmodule Hologram.Migration.RendererTest do
     defp filled_phase(values) do
       %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :phase,
         type: :enum,
         opts: [values: values, backfill: :live],
@@ -1644,7 +1644,7 @@ defmodule Hologram.Migration.RendererTest do
     end
 
     defp phase_value_op(kind, value) do
-      %{op: kind, entity: MyApp.Task, attribute: :phase, value: value, opts: [], line: 6}
+      %{op: kind, entity_type: MyApp.Task, attribute: :phase, value: value, opts: [], line: 6}
     end
 
     test "refuses a backfill of an added member whose value the file deletes after it", %{
@@ -1673,18 +1673,18 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_enum_value, entity: MyApp.Task, attribute: :grade, value: :b, line: 2},
+        %{op: :delete_enum_value, entity_type: MyApp.Task, attribute: :grade, value: :b, line: 2},
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           changes: [optional: false, default: :fresh],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :seats, to: :places, line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :seats, to: :places, line: 4},
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :grade,
           value: :fresh,
           opts: [],
@@ -1716,7 +1716,7 @@ defmodule Hologram.Migration.RendererTest do
         filled_phase([:draft, :live]),
         %{
           op: :rename_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :phase,
           from: :live,
           to: :on,
@@ -1747,7 +1747,7 @@ defmodule Hologram.Migration.RendererTest do
     defp add_value(attribute, value) do
       %{
         op: :add_enum_value,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         attribute: attribute,
         value: value,
         opts: [],
@@ -1758,7 +1758,7 @@ defmodule Hologram.Migration.RendererTest do
     defp enum_fill(name, term, values) do
       %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: name,
         type: :enum,
         opts: [values: values, optional: true, backfill: %Value{term: term}],
@@ -1767,7 +1767,7 @@ defmodule Hologram.Migration.RendererTest do
     end
 
     defp rename_attribute(from, to) do
-      %{op: :rename_attribute, entity: MyApp.Task, from: from, to: to, line: 6}
+      %{op: :rename_attribute, entity_type: MyApp.Task, from: from, to: to, line: 6}
     end
 
     @refusal ~r/uses the enum value "fresh", which this file adds to its type .*#1687/
@@ -1793,7 +1793,7 @@ defmodule Hologram.Migration.RendererTest do
         add_value(:kind, :temp),
         %{
           op: :rename_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :kind,
           from: :temp,
           to: :fresh,
@@ -1829,7 +1829,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           type: :enum,
           opts: [values: [:a], optional: true],
@@ -1847,7 +1847,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           type: :enum,
           opts: [values: [:a], optional: true],
@@ -1870,7 +1870,7 @@ defmodule Hologram.Migration.RendererTest do
         add_value(:kind, :fresh),
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :kind,
           changes: [optional: false, backfill: :fresh],
           line: 7
@@ -1900,7 +1900,7 @@ defmodule Hologram.Migration.RendererTest do
         add_value(:grade, :fresh),
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :grade,
           changes: [optional: false, backfill: %Value{term: {:name, [:kind]}}],
           line: 7
@@ -1921,7 +1921,7 @@ defmodule Hologram.Migration.RendererTest do
         rename_attribute(:state, :phase),
         %{
           op: :reorder_enum_values,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :kind,
           values: [:fresh, :live, :draft],
           line: 6
@@ -1971,7 +1971,7 @@ defmodule Hologram.Migration.RendererTest do
     defp tighten(name, backfill, line \\ 7) do
       %{
         op: :update_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: name,
         changes: [optional: false, backfill: backfill],
         line: line
@@ -2044,7 +2044,7 @@ defmodule Hologram.Migration.RendererTest do
       tighten = fn backfill ->
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :owner,
           changes: [type: MyApp.User, optional: false, backfill: backfill],
           line: 3
@@ -2077,19 +2077,19 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :owner,
           changes: [optional: false],
           line: 3
         },
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :seats,
           changes: [type: :string],
           line: 4
         },
-        %{op: :create_entity_type, entity: MyApp.Place, line: 5}
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 5}
       ]
 
       %{transactional: transactional} = render(ops, pre_model)
@@ -2114,7 +2114,7 @@ defmodule Hologram.Migration.RendererTest do
       update = fn changes, line ->
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :reviewer,
           changes: changes,
           line: line
@@ -2150,7 +2150,7 @@ defmodule Hologram.Migration.RendererTest do
     } do
       update = %{
         op: :update_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :rank,
         changes: [type: :string],
         line: 6
@@ -2181,7 +2181,7 @@ defmodule Hologram.Migration.RendererTest do
     test "still renders an added relationship whose options are a map", %{pre_model: pre_model} do
       op = %{
         op: :add_relationship,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :parent,
         type: MyApp.Task,
         opts: %{optional: true},
@@ -2198,7 +2198,7 @@ defmodule Hologram.Migration.RendererTest do
     test "still renders a constant one on an added attribute", %{pre_model: pre_model} do
       op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :summary,
         type: :string,
         opts: [backfill: "none"],
@@ -2229,7 +2229,9 @@ defmodule Hologram.Migration.RendererTest do
           }
         })
 
-      task_op = fn kind, fields -> Map.merge(%{op: kind, entity: MyApp.Task, line: 3}, fields) end
+      task_op = fn kind, fields ->
+        Map.merge(%{op: kind, entity_type: MyApp.Task, line: 3}, fields)
+      end
 
       for {op, key, value} <- [
             {task_op.(:add_enum_value, %{attribute: :status, value: :in_review, opts: []}), :opts,
@@ -2243,11 +2245,11 @@ defmodule Hologram.Migration.RendererTest do
              %Value{term: {:name, [:title]}}},
             {task_op.(:update_relationship, %{name: :creator, changes: [optional: true]}),
              :changes, %Value{term: {:name, [:owner_id]}}},
-            {%{op: :delete_entity_type, entity: MyApp.Comment, line: 3}, :opts, []}
+            {%{op: :delete_entity_type, entity_type: MyApp.Comment, line: 3}, :opts, []}
           ] do
         pre_model =
           if op.op == :delete_entity_type,
-            do: put_in(pre_model.entities[MyApp.Task].relationships, []),
+            do: put_in(pre_model.entity_types[MyApp.Task].relationships, []),
             else: pre_model
 
         with_option =
@@ -2265,7 +2267,7 @@ defmodule Hologram.Migration.RendererTest do
 
       op = %{
         op: :delete_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :title,
         opts: [old_clients_get: 5],
         line: 3
@@ -2282,8 +2284,15 @@ defmodule Hologram.Migration.RendererTest do
   describe "render/2" do
     test "renders an entity creation as its table with columns and constraints" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
-        %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: [], line: 4}
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :title,
+          type: :string,
+          opts: [],
+          line: 4
+        }
       ]
 
       result = render(ops, Model.empty())
@@ -2326,7 +2335,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [backfill: 0],
@@ -2350,13 +2359,13 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [default: 5],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :priority, to: :rank, line: 4}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :priority, to: :rank, line: 4}
       ]
 
       result = render(ops, pre)
@@ -2371,7 +2380,7 @@ defmodule Hologram.Migration.RendererTest do
 
       add_op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :priority,
         type: :integer,
         opts: [default: 5],
@@ -2380,13 +2389,19 @@ defmodule Hologram.Migration.RendererTest do
 
       update_op = %{
         op: :update_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :priority,
         changes: [default: 7],
         line: 5
       }
 
-      rename_op = %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :cost, line: 4}
+      rename_op = %{
+        op: :rename_attribute,
+        entity_type: MyApp.Task,
+        from: :amount,
+        to: :cost,
+        line: 4
+      }
 
       same_chunk = render([add_op, update_op], pre)
       later_chunk = render([add_op, rename_op, update_op], pre)
@@ -2401,7 +2416,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [default: 5, backfill: 0],
@@ -2422,7 +2437,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :code,
           type: :integer,
           opts: [optional: true],
@@ -2430,7 +2445,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           type: MyApp.User,
           opts: [optional: true],
@@ -2438,7 +2453,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :serial,
           type: :integer,
           opts: [optional: true, unique: true],
@@ -2446,14 +2461,14 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :code,
           changes: [type: :float, optional: false],
           line: 6
         },
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           changes: [optional: false],
           line: 7
@@ -2461,7 +2476,7 @@ defmodule Hologram.Migration.RendererTest do
         # The type the attribute has already, which changes nothing.
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :serial,
           changes: [type: :integer, optional: false],
           line: 8
@@ -2486,7 +2501,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :note,
           type: :string,
           opts: [optional: true],
@@ -2494,15 +2509,15 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :legacy,
           type: :integer,
           opts: [optional: true],
           line: 4
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :note, to: :remark, line: 5},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :note, to: :remark, line: 5},
         %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 6},
-        %{op: :delete_attribute, entity: MyApp.Job, name: :legacy, line: 7}
+        %{op: :delete_attribute, entity_type: MyApp.Job, name: :legacy, line: 7}
       ]
 
       result = render(ops, pre)
@@ -2520,7 +2535,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [optional: true, default: 5],
@@ -2544,7 +2559,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Job,
+          entity_type: MyApp.Job,
           name: :code,
           type: :integer,
           opts: [optional: true],
@@ -2552,13 +2567,13 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :code,
           type: :integer,
           opts: [optional: true],
           line: 4
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :code, to: :number, line: 5}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :code, to: :number, line: 5}
       ]
 
       result = render(ops, pre)
@@ -2575,14 +2590,14 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :code,
           type: :integer,
           opts: [optional: true],
           line: 3
         },
         %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 4},
-        %{op: :delete_entity_type, entity: MyApp.Job, line: 5}
+        %{op: :delete_entity_type, entity_type: MyApp.Job, line: 5}
       ]
 
       result = render(ops, pre)
@@ -2596,7 +2611,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [backfill: 0],
@@ -2616,7 +2631,7 @@ defmodule Hologram.Migration.RendererTest do
           MyApp.Task => %{attributes: [{:legacy, :string, []}, {:title, :string, []}]}
         })
 
-      ops = [%{op: :delete_attribute, entity: MyApp.Task, name: :legacy, line: 3}]
+      ops = [%{op: :delete_attribute, entity_type: MyApp.Task, name: :legacy, line: 3}]
 
       result = render(ops, pre)
 
@@ -2635,7 +2650,7 @@ defmodule Hologram.Migration.RendererTest do
     test "renders a deleted entity as its table drop" do
       pre = model(%{MyApp.Archive => %{}, MyApp.Task => %{}, UserEntity => %{}})
 
-      ops = [%{op: :delete_entity_type, entity: MyApp.Archive, line: 3}]
+      ops = [%{op: :delete_entity_type, entity_type: MyApp.Archive, line: 3}]
 
       result = render(ops, pre)
 
@@ -2653,7 +2668,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           type: MyApp.User,
           opts: [optional: true],
@@ -2674,7 +2689,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :tags,
           type: [MyApp.Tag],
           opts: [],
@@ -2696,11 +2711,11 @@ defmodule Hologram.Migration.RendererTest do
 
     test "builds indexes of tables born in the file inside the transaction" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.User, line: 3},
-        %{op: :create_entity_type, entity: MyApp.Task, line: 4},
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           type: MyApp.User,
           opts: [unique: true],
@@ -2716,10 +2731,10 @@ defmodule Hologram.Migration.RendererTest do
 
     test "builds a unique index of a table born in the file inside the transaction" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           type: :string,
           opts: [unique: true],
@@ -2741,7 +2756,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           changes: [unique: true],
           line: 3
@@ -2760,18 +2775,25 @@ defmodule Hologram.Migration.RendererTest do
 
     test "builds a key's index of a table born in the file inside the transaction" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.User, line: 3},
-        %{op: :create_entity_type, entity: MyApp.Task, line: 4},
-        %{op: :add_attribute, entity: MyApp.Task, name: :slug, type: :string, opts: [], line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :slug,
+          type: :string,
+          opts: [],
+          line: 5
+        },
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :owner,
           type: MyApp.User,
           opts: [],
           line: 6
         },
-        %{op: :add_unique, entity: MyApp.Task, fields: [:owner, :slug], line: 7}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], line: 7}
       ]
 
       result = render(ops, Model.empty())
@@ -2784,13 +2806,13 @@ defmodule Hologram.Migration.RendererTest do
                  &(&1.op == :create_index and &1.index == "my_app_task_owner_id_slug_$uidx")
                )
 
-      assert result.post_model.entities[MyApp.Task].uniques == [[:owner, :slug]]
+      assert result.post_model.entity_types[MyApp.Task].uniques == [[:owner, :slug]]
     end
 
     test "builds a key's index of a table that predates the file in the tail" do
       pre = model(%{MyApp.Task => %{attributes: [{:kind, :string, []}, {:slug, :string, []}]}})
 
-      ops = [%{op: :add_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 3}]
+      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3}]
 
       result = render(ops, pre)
 
@@ -2812,7 +2834,7 @@ defmodule Hologram.Migration.RendererTest do
           }
         })
 
-      ops = [%{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 3}]
+      ops = [%{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3}]
 
       result = render(ops, pre)
 
@@ -2830,8 +2852,8 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 3},
-        %{op: :add_unique, entity: MyApp.Task, fields: [:slug, :kind], line: 4}
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 4}
       ]
 
       result = render(ops, pre)
@@ -2850,10 +2872,10 @@ defmodule Hologram.Migration.RendererTest do
 
     test "builds a unique reference index of a table born in the file inside the transaction" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :parent,
           type: MyApp.Task,
           opts: [optional: true, unique: true],
@@ -2883,7 +2905,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :parent,
           changes: [unique: true],
           line: 3
@@ -2906,12 +2928,12 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [unique: true],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :handle, line: 4}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :handle, line: 4}
       ]
 
       result = render(ops, pre)
@@ -2934,8 +2956,8 @@ defmodule Hologram.Migration.RendererTest do
       pre = model(%{MyApp.Task => %{attributes: [{:kind, :string, []}, {:slug, :string, []}]}})
 
       ops = [
-        %{op: :add_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 3},
-        %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 4}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
       ]
 
       result = render(ops, pre)
@@ -2959,7 +2981,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [unique: true],
           line: 3
@@ -2989,13 +3011,13 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :note,
           type: :string,
           opts: [optional: true],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :note, to: :remark, line: 4}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :note, to: :remark, line: 4}
       ]
 
       result = render(ops, pre)
@@ -3016,15 +3038,15 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [unique: true],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :cost, line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :amount, to: :cost, line: 4},
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [unique: false],
           line: 5
@@ -3044,13 +3066,13 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [unique: true],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :handle, line: 4},
-        %{op: :delete_attribute, entity: MyApp.Task, name: :handle, line: 5}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :handle, line: 4},
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :handle, line: 5}
       ]
 
       result = render(ops, pre)
@@ -3071,13 +3093,13 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [unique: true],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :cost, line: 4},
-        %{op: :delete_entity_type, entity: MyApp.Task, line: 5}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :amount, to: :cost, line: 4},
+        %{op: :delete_entity_type, entity_type: MyApp.Task, line: 5}
       ]
 
       result = render(ops, pre)
@@ -3088,10 +3110,10 @@ defmodule Hologram.Migration.RendererTest do
 
     test "builds indexes of a table born in the file inside the transaction, before and after the file renames it" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           type: :string,
           opts: [unique: true],
@@ -3100,7 +3122,7 @@ defmodule Hologram.Migration.RendererTest do
         %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5},
         %{
           op: :add_attribute,
-          entity: MyApp.Job,
+          entity_type: MyApp.Job,
           name: :code,
           type: :string,
           opts: [optional: true, unique: true],
@@ -3126,11 +3148,17 @@ defmodule Hologram.Migration.RendererTest do
       pre = model(%{MyApp.Job => %{attributes: [{:title, :string, []}]}})
 
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Tag, line: 3},
-        %{op: :rename_attribute, entity: MyApp.Job, from: :title, to: :slug, line: 4},
-        %{op: :delete_entity_type, entity: MyApp.Tag, line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.Tag, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Job, from: :title, to: :slug, line: 4},
+        %{op: :delete_entity_type, entity_type: MyApp.Tag, line: 5},
         %{op: :rename_entity_type, from: MyApp.Job, to: MyApp.Tag, line: 6},
-        %{op: :update_attribute, entity: MyApp.Tag, name: :slug, changes: [unique: true], line: 7}
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Tag,
+          name: :slug,
+          changes: [unique: true],
+          line: 7
+        }
       ]
 
       result = render(ops, pre)
@@ -3150,20 +3178,20 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [unique: true],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :cost, line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :amount, to: :cost, line: 4},
         %{
           op: :update_attribute,
-          entity: MyApp.Job,
+          entity_type: MyApp.Job,
           name: :title,
           changes: [unique: true],
           line: 5
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :handle, line: 6}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :handle, line: 6}
       ]
 
       result = render(ops, pre)
@@ -3180,13 +3208,13 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :amount,
           changes: [unique: true],
           line: 3
         },
         %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 4},
-        %{op: :create_entity_type, entity: MyApp.Task, line: 5}
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 5}
       ]
 
       result = render(ops, pre)
@@ -3199,16 +3227,16 @@ defmodule Hologram.Migration.RendererTest do
 
     test "defers the referencing ops past the objects they name" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           type: MyApp.User,
           opts: [],
           line: 4
         },
-        %{op: :create_entity_type, entity: MyApp.User, line: 5}
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 5}
       ]
 
       result = render(ops, Model.empty())
@@ -3301,7 +3329,7 @@ defmodule Hologram.Migration.RendererTest do
     test "renames the derived companions with their string attribute" do
       pre = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      ops = [%{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 3}]
+      ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 3}]
 
       result = render(ops, pre)
 
@@ -3336,7 +3364,9 @@ defmodule Hologram.Migration.RendererTest do
           MyApp.Task => %{attributes: [{:state, :enum, [values: [:todo, :done]]}]}
         })
 
-      ops = [%{op: :rename_attribute, entity: MyApp.Task, from: :state, to: :status, line: 3}]
+      ops = [
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :state, to: :status, line: 3}
+      ]
 
       result = render(ops, pre)
 
@@ -3361,7 +3391,7 @@ defmodule Hologram.Migration.RendererTest do
         model(%{MyApp.Task => %{relationships: [{:author, MyApp.User, []}]}, MyApp.User => %{}})
 
       ops = [
-        %{op: :rename_relationship, entity: MyApp.Task, from: :author, to: :creator, line: 3}
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :author, to: :creator, line: 3}
       ]
 
       result = render(ops, pre)
@@ -3386,7 +3416,7 @@ defmodule Hologram.Migration.RendererTest do
     test "renames a unique attribute's index with it" do
       pre = model(%{MyApp.Task => %{attributes: [{:slug, :string, [unique: true]}]}})
 
-      ops = [%{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}]
+      ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}]
 
       result = render(ops, pre)
 
@@ -3407,7 +3437,7 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :rename_relationship, entity: MyApp.Task, from: :author, to: :creator, line: 3}
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :author, to: :creator, line: 3}
       ]
 
       result = render(ops, pre)
@@ -3443,7 +3473,7 @@ defmodule Hologram.Migration.RendererTest do
           }
         })
 
-      ops = [%{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}]
+      ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}]
 
       result = render(ops, pre)
 
@@ -3464,7 +3494,7 @@ defmodule Hologram.Migration.RendererTest do
                }
              ]
 
-      assert result.post_model.entities[MyApp.Task].uniques == [[:kind, :handle]]
+      assert result.post_model.entity_types[MyApp.Task].uniques == [[:kind, :handle]]
     end
 
     test "renames a key's index with a to-one relationship it names" do
@@ -3479,7 +3509,7 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :rename_relationship, entity: MyApp.Task, from: :owner, to: :author, line: 3}
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :owner, to: :author, line: 3}
       ]
 
       result = render(ops, pre)
@@ -3502,7 +3532,7 @@ defmodule Hologram.Migration.RendererTest do
           }
         })
 
-      ops = [%{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}]
+      ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}]
 
       result = render(ops, pre)
 
@@ -3530,9 +3560,9 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3},
-        %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :handle], line: 4},
-        %{op: :add_unique, entity: MyApp.Task, fields: [:handle, :size], line: 5}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :handle], line: 4},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:handle, :size], line: 5}
       ]
 
       result = render(ops, pre)
@@ -3554,7 +3584,7 @@ defmodule Hologram.Migration.RendererTest do
              ]
 
       assert [%{op: :create_index, index: "my_app_task_handle_size_$uidx"}] = result.tail
-      assert result.post_model.entities[MyApp.Task].uniques == [[:handle, :size]]
+      assert result.post_model.entity_types[MyApp.Task].uniques == [[:handle, :size]]
     end
 
     test "renames a key's index with its entity" do
@@ -3600,7 +3630,7 @@ defmodule Hologram.Migration.RendererTest do
           MyApp.Task => %{attributes: [{:slug, :string, []}]}
         })
 
-      ops = [%{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}]
+      ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}]
 
       result = render(ops, pre)
 
@@ -3640,7 +3670,7 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :rename_relationship, entity: MyApp.Task, from: :author, to: :creator, line: 3}
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :author, to: :creator, line: 3}
       ]
 
       result = render(ops, pre)
@@ -3672,7 +3702,9 @@ defmodule Hologram.Migration.RendererTest do
           MyApp.Task => %{relationships: [{:tags, [MyApp.Tag], []}]}
         })
 
-      ops = [%{op: :rename_relationship, entity: MyApp.Task, from: :tags, to: :labels, line: 3}]
+      ops = [
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :tags, to: :labels, line: 3}
+      ]
 
       result = render(ops, pre)
 
@@ -3706,7 +3738,9 @@ defmodule Hologram.Migration.RendererTest do
     test "renders a to-many relationship rename as its join table and derived names" do
       pre = model(%{MyApp.Tag => %{}, MyApp.Task => %{relationships: [{:tags, [MyApp.Tag], []}]}})
 
-      ops = [%{op: :rename_relationship, entity: MyApp.Task, from: :tags, to: :labels, line: 3}]
+      ops = [
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :tags, to: :labels, line: 3}
+      ]
 
       result = render(ops, pre)
 
@@ -3793,7 +3827,7 @@ defmodule Hologram.Migration.RendererTest do
           UserEntity => %{}
         })
 
-      ops = [%{op: :rename_role, entity: MyApp.Task, from: :viewer, to: :admin, line: 3}]
+      ops = [%{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :admin, line: 3}]
 
       result = render(ops, pre)
 
@@ -3819,7 +3853,7 @@ defmodule Hologram.Migration.RendererTest do
       pre = model(%{MyApp.Task => %{roles: [{:moderator, []}]}, UserEntity => %{}})
 
       ops = [
-        %{op: :rename_role, entity: MyApp.Task, from: :moderator, to: :maintainer, line: 3}
+        %{op: :rename_role, entity_type: MyApp.Task, from: :moderator, to: :maintainer, line: 3}
       ]
 
       result = render(ops, pre)
@@ -3849,7 +3883,7 @@ defmodule Hologram.Migration.RendererTest do
           UserEntity => %{}
         })
 
-      ops = [%{op: :rename_role, entity: MyApp.Task, from: :editor, to: :reviewer, line: 3}]
+      ops = [%{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :reviewer, line: 3}]
 
       result = render(ops, pre)
 
@@ -3883,12 +3917,12 @@ defmodule Hologram.Migration.RendererTest do
     test "renders a global role rename as the grant store's value rename" do
       pre = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
             UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
           roles: %{MyApp.Roles.Moderator => %{extends: []}},
-          user_entity: UserEntity
+          user_entity_type: UserEntity
       }
 
       ops = [
@@ -3921,7 +3955,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :rename_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :status,
           from: :done,
           to: :completed,
@@ -3948,7 +3982,7 @@ defmodule Hologram.Migration.RendererTest do
         %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Sketch,
+          entity_type: MyApp.Sketch,
           name: :summary,
           type: :string,
           opts: [optional: true],
@@ -3977,7 +4011,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :estimate,
           changes: [type: :float],
           line: 3
@@ -4003,7 +4037,7 @@ defmodule Hologram.Migration.RendererTest do
         ops = [
           %{
             op: :update_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :ref,
             changes: [type: to_type],
             line: 3
@@ -4023,7 +4057,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :estimate,
           type: :float,
           opts: [backfill: 7.5],
@@ -4031,7 +4065,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :estimate,
           changes: [type: :integer],
           line: 4
@@ -4055,7 +4089,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :seats,
           type: :integer,
           opts: [backfill: 7],
@@ -4063,7 +4097,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :owner,
           type: MyApp.Owner,
           opts: [optional: true],
@@ -4071,12 +4105,12 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :seats,
           changes: [type: :integer],
           line: 5
         },
-        %{op: :create_entity_type, entity: MyApp.Owner, line: 6}
+        %{op: :create_entity_type, entity_type: MyApp.Owner, line: 6}
       ]
 
       result = render(ops, pre)
@@ -4093,16 +4127,16 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :seats,
           type: :integer,
           opts: [backfill: 7],
           line: 3
         },
-        %{op: :delete_attribute, entity: MyApp.Task, name: :seats, line: 4},
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :seats, line: 4},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :seats,
           type: :integer,
           opts: [optional: true],
@@ -4110,7 +4144,7 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :owner,
           type: MyApp.Owner,
           opts: [optional: true],
@@ -4118,12 +4152,12 @@ defmodule Hologram.Migration.RendererTest do
         },
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :seats,
           changes: [type: :float],
           line: 7
         },
-        %{op: :create_entity_type, entity: MyApp.Owner, line: 8}
+        %{op: :create_entity_type, entity_type: MyApp.Owner, line: 8}
       ]
 
       result = render(ops, pre)
@@ -4141,7 +4175,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [optional: true],
           line: 3
@@ -4162,12 +4196,12 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :amount,
           changes: [optional: false, default: 5],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :cost, line: 4}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :amount, to: :cost, line: 4}
       ]
 
       result = render(ops, pre)
@@ -4182,12 +4216,12 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :note,
           changes: [optional: false, default: "Zed"],
           line: 3
         },
-        %{op: :rename_attribute, entity: MyApp.Task, from: :note, to: :remark, line: 4}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :note, to: :remark, line: 4}
       ]
 
       result = render(ops, pre)
@@ -4206,7 +4240,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :amount,
           changes: [type: :integer, optional: false, default: 5],
           line: 3
@@ -4233,14 +4267,14 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           changes: [default: 0],
           line: 3
         },
         %{
           op: :update_role,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :owner,
           changes: [granted_to: :creator],
           line: 4
@@ -4268,7 +4302,13 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_enum_value, entity: MyApp.Task, attribute: :status, value: :doing, line: 3}
+        %{
+          op: :delete_enum_value,
+          entity_type: MyApp.Task,
+          attribute: :status,
+          value: :doing,
+          line: 3
+        }
       ]
 
       result = render(ops, pre)
@@ -4289,7 +4329,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :reorder_enum_values,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :status,
           values: [:done, :todo, :doing],
           line: 3
@@ -4306,12 +4346,12 @@ defmodule Hologram.Migration.RendererTest do
     test "renders a global role addition as the grant store's value" do
       pre = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
             UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
           roles: %{},
-          user_entity: UserEntity
+          user_entity_type: UserEntity
       }
 
       ops = [%{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 3}]
@@ -4329,8 +4369,8 @@ defmodule Hologram.Migration.RendererTest do
     # what that produces, which is why they needed no renderer change to pass.
     test "renders the first user entity type as the grant store's creation" do
       without_user_type = model(%{UserEntity => %{}})
-      pre = Map.put(without_user_type, :user_entity, nil)
-      ops = [%{op: :set_user_entity_type, entity: UserEntity, line: 3}]
+      pre = Map.put(without_user_type, :user_entity_type, nil)
+      ops = [%{op: :set_user_entity_type, entity_type: UserEntity, line: 3}]
 
       result = render(ops, pre)
 
@@ -4354,7 +4394,7 @@ defmodule Hologram.Migration.RendererTest do
 
       ops = [
         %{op: :delete_role_grants, line: 3},
-        %{op: :set_user_entity_type, entity: MyApp.Member, line: 4}
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4}
       ]
 
       result = render(ops, pre)
@@ -4378,7 +4418,7 @@ defmodule Hologram.Migration.RendererTest do
 
       ops = [
         %{op: :delete_role_grants, line: 3},
-        %{op: :set_user_entity_type, entity: nil, line: 4}
+        %{op: :set_user_entity_type, entity_type: nil, line: 4}
       ]
 
       result = render(ops, pre)
@@ -4403,7 +4443,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :tags,
           changes: [type: [MyApp.Tag]],
           line: 3
@@ -4435,7 +4475,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :tags,
           changes: [type: MyApp.Tag],
           line: 3
@@ -4462,7 +4502,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           changes: [type: MyApp.Account],
           line: 3
@@ -4484,7 +4524,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :status,
           value: :archived,
           opts: [],
@@ -4504,17 +4544,24 @@ defmodule Hologram.Migration.RendererTest do
     # required attribute added after it lands on Job's empty table.
     test "renders a required attribute added to an entity the same file created before a rename" do
       ops = [
-        %{op: :create_entity_type, entity: MyApp.Job, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Job, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Job,
+          entity_type: MyApp.Job,
           name: :title,
           type: :string,
           opts: [],
           line: 4
         },
-        %{op: :rename_attribute, entity: MyApp.Job, from: :title, to: :name, line: 6},
-        %{op: :add_attribute, entity: MyApp.Job, name: :code, type: :integer, opts: [], line: 8}
+        %{op: :rename_attribute, entity_type: MyApp.Job, from: :title, to: :name, line: 6},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Job,
+          name: :code,
+          type: :integer,
+          opts: [],
+          line: 8
+        }
       ]
 
       result = render(ops, Model.empty())
@@ -4522,7 +4569,7 @@ defmodule Hologram.Migration.RendererTest do
       assert %{table: "my_app_job", column: "code"} =
                Enum.find(result.transactional, &(&1.op == :add_column))
 
-      assert result.post_model.entities[MyApp.Job].attributes == [
+      assert result.post_model.entity_types[MyApp.Job].attributes == [
                {:code, :integer, []},
                {:name, :string, []}
              ]
@@ -4532,8 +4579,15 @@ defmodule Hologram.Migration.RendererTest do
       pre = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       ops = [
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 3},
-        %{op: :add_attribute, entity: MyApp.Task, name: :code, type: :integer, opts: [], line: 4}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 3},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :code,
+          type: :integer,
+          opts: [],
+          line: 4
+        }
       ]
 
       expected_msg =
@@ -4555,8 +4609,8 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :set_user_entity_type, entity: MyApp.Member, line: 3},
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
         %{op: :delete_role_grants, line: 5}
       ]
 
@@ -4582,9 +4636,9 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_entity_type, entity: MyApp.User, line: 3},
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 4},
-        %{op: :delete_relationship, entity: MyApp.Task, name: :author, line: 5}
+        %{op: :delete_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :author, line: 5}
       ]
 
       expected_msg =
@@ -4601,7 +4655,7 @@ defmodule Hologram.Migration.RendererTest do
       ops = [
         %{
           op: :update_role,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :editor,
           changes: [granted_to: :creator],
           line: 3

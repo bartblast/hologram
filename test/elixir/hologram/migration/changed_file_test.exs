@@ -42,7 +42,7 @@ defmodule Hologram.Migration.ChangedFileTest do
   defp add_attribute(name, backfill) do
     %{
       op: :add_attribute,
-      entity: MyApp.Task,
+      entity_type: MyApp.Task,
       name: name,
       type: :integer,
       opts: [backfill: backfill],
@@ -97,13 +97,13 @@ defmodule Hologram.Migration.ChangedFileTest do
   setup %{scratch: scratch} do
     chain = [
       migration("20260813091522", [
-        %{op: :create_entity_type, entity: MyApp.Task, line: 2},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 2},
         add_attribute(:rank, 7)
       ]),
       # Nothing of it is left in the model, so a chain without its file still produces the model.
       migration("20260813142237", [
         add_attribute(:scratch, 1),
-        %{op: :delete_attribute, entity: MyApp.Task, name: :scratch, line: 4}
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :scratch, line: 4}
       ]),
       migration("20260814080000", [add_attribute(:size, 1)])
     ]
