@@ -328,6 +328,28 @@ defmodule Hologram.Sync.SubscriptionTest do
       assert read(count, nil, nil, lens) == {:ok, 1, nil}
     end
 
+    test "skips only rows the tab is shown" do
+      ids =
+        for _index <- 1..7 do
+          %{public: true}
+          |> LazyPolicy.new()
+          |> DB.create!()
+          |> Map.fetch!(:id)
+        end
+
+      [hidden_before, _skipped, hidden_next, first, hidden_inside, second, _past] = Enum.sort(ids)
+      lens = hiding_lens([hidden_before, hidden_next, hidden_inside])
+
+      page =
+        LazyPolicy
+        |> Stage.skip(1)
+        |> Stage.take(2)
+        |> Stage.normalize()
+
+      assert {:ok, rows, nil} = read(page, nil, nil, lens)
+      assert Enum.map(rows, & &1.id) == [first, second]
+    end
+
     test "refuses a value the driver can't encode for a tab too" do
       term =
         LazyPolicy
