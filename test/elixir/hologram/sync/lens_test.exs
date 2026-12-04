@@ -2758,6 +2758,14 @@ defmodule Hologram.Sync.LensTest do
       assert data == %{"$revisions": %{kind: 4}, kind: "guest"}
     end
 
+    test "a patch carries a value computed from server_updated_seq, whatever it carries" do
+      lens = giving!(%{level: given_attribute({:field, :server_updated_seq}, :integer)}, [])
+      row = member_row(server_updated_seq: 8)
+
+      assert [%{data: data}] = sent(lens, patch_delta(row, [:kind]), row)
+      assert data == %{"$revisions": %{kind: 4}, kind: "guest", level: 8}
+    end
+
     test "a patch of verdicts alone carries no value" do
       row = member_row()
       verdicts = %{"read:ab" => true}

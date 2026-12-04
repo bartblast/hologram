@@ -1781,10 +1781,11 @@ defmodule Hologram.Sync.Lens do
     [step_field | Enum.map(names, &{type, &1})]
   end
 
+  # Every update moves server_updated_seq, and no patch carries it.
   defp reads_any?(given, data) do
     given.stand_in
     |> StandIn.fields()
-    |> Enum.any?(&is_map_key(data, &1))
+    |> Enum.any?(&(&1 == :server_updated_seq or is_map_key(data, &1)))
   end
 
   defp reads_related?(%{stand_in: stand_in}), do: StandIn.reads(stand_in) != %{}
