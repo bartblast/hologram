@@ -136,8 +136,8 @@ defmodule HologramFeatureTests.OldDatabaseTest do
       );
 
       // No bundle speaks protocol 0, so nothing else opens a database of this name.
-      const [prefix, layout, , modelDigest] = ownName.split(".");
-      const oldName = `${prefix}.${layout}.0.${modelDigest}`;
+      const [prefix, layout, , dataModelDigest] = ownName.split(".");
+      const oldName = `${prefix}.${layout}.0.${dataModelDigest}`;
 
       const own = await result(indexedDB.open(ownName));
       const storeNames = [...own.objectStoreNames];

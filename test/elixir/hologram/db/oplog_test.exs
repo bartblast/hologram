@@ -27,8 +27,8 @@ defmodule Hologram.DB.OplogTest do
 
   defp delete_model_row do
     {:ok, %Postgrex.Result{num_rows: 1}} =
-      Connection.query(~s|DELETE FROM "hologram_system"."model" WHERE "digest" = $1|, [
-        Model.digest()
+      Connection.query(~s|DELETE FROM "hologram_system"."data_model" WHERE "digest" = $1|, [
+        ModelHistory.encode_digest(Model.digest())
       ])
   end
 
@@ -72,7 +72,7 @@ defmodule Hologram.DB.OplogTest do
 
   defp rows do
     statement = """
-    SELECT "op", "type", "entity_id", "data", "model_digest", "mutation_ref", "actor_id",
+    SELECT "op", "type", "entity_id", "data", "data_model_digest", "mutation_ref", "actor_id",
            "authority", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
@@ -85,7 +85,7 @@ defmodule Hologram.DB.OplogTest do
                         type,
                         entity_id,
                         data,
-                        model_digest,
+                        data_model_digest,
                         mutation_ref,
                         actor_id,
                         authority,
@@ -96,8 +96,8 @@ defmodule Hologram.DB.OplogTest do
         actor_id: Codec.decode(actor_id, :id),
         authority: authority,
         data: data,
+        data_model_digest: data_model_digest,
         entity_id: Codec.decode(entity_id, :id),
-        model_digest: model_digest,
         mutation_ref: mutation_ref,
         old: old,
         op: op,
@@ -125,7 +125,7 @@ defmodule Hologram.DB.OplogTest do
        ) do
     statement = """
     INSERT INTO "hologram_system"."oplog"
-      ("op", "type", "entity_id", "data", "tx", "model_digest", "authority", "revisions", "mutation_ref",
+      ("op", "type", "entity_id", "data", "tx", "data_model_digest", "authority", "revisions", "mutation_ref",
        "old")
     VALUES ($1, $2, $3, $4, $5, 'seeded', 'framework', $6, $7, $8)
     RETURNING "seq"
@@ -623,7 +623,7 @@ defmodule Hologram.DB.OplogTest do
       assert count_after(0, 1, "seeded") == {1, false}
     end
 
-    # Every row this suite seeds is written under the model digest "seeded".
+    # Every row this suite seeds is written under the data model digest "seeded".
     test "answers whether an effect counted was written under another model" do
       seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
@@ -796,7 +796,7 @@ defmodule Hologram.DB.OplogTest do
       assert event.op == :delete
       assert event.type == Module2
       assert event.entity_id == @entity_id
-      assert event.model_digest == "seeded"
+      assert event.data_model_digest == "seeded"
     end
 
     test "returns the revisions the effect was stored with" do
@@ -903,7 +903,7 @@ defmodule Hologram.DB.OplogTest do
     # indifferent: what reads an op matches it against atoms and leaves an unknown one alone.
     test "keeps an op this build does not know as the label it was written with" do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_digest", "authority")
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "data_model_digest", "authority")
       VALUES (
         'op_from_a_newer_build', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded',
         'framework'
@@ -956,7 +956,7 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "appends nothing for no effects" do
-      assert append_encoded([], "abc") == :ok
+      assert append_encoded([], "abcd") == :ok
       assert rows() == []
     end
 
@@ -969,7 +969,7 @@ defmodule Hologram.DB.OplogTest do
         |> Enum.with_index(1)
         |> Enum.map(fn {seq, index} -> %{effect | data: %{"b" => index}, seq: seq} end)
 
-      assert append_encoded(effects, "abc") == :ok
+      assert append_encoded(effects, "abcd") == :ok
       assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
       assert seqs() == Enum.map(effects, & &1.seq)
     end
@@ -984,7 +984,7 @@ defmodule Hologram.DB.OplogTest do
 
       before_seq = next_seq()
 
-      assert append_encoded([effect], "abc") == :ok
+      assert append_encoded([effect], "abcd") == :ok
       assert [%{data: data, old: nil, op: "add_relationship", revisions: nil}] = rows()
       assert data == %{"relationship" => "stops", "target_id" => "abc"}
       assert [seq] = seqs()
@@ -994,15 +994,15 @@ defmodule Hologram.DB.OplogTest do
     test "records the values as given, of a type with no compiled module" do
       effect = encoded_effect(%{op: :update, old: %{"owner_id" => nil}})
 
-      assert append_encoded([effect], "abc") == :ok
+      assert append_encoded([effect], "abcd") == :ok
 
       assert rows() == [
                %{
                  actor_id: nil,
                  authority: "framework",
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
+                 data_model_digest: "abcd",
                  entity_id: @entity_id,
-                 model_digest: "abc",
                  mutation_ref: nil,
                  old: %{"owner_id" => nil},
                  op: "update",
@@ -1106,8 +1106,8 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{model_digest: model_digest}] = rows()
-      assert model_digest == Model.digest()
+      assert [%{data_model_digest: data_model_digest}] = rows()
+      assert data_model_digest == Model.digest()
     end
 
     test "records the model the values were written under when it isn't recorded" do
@@ -1117,9 +1117,9 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{model_digest: model_digest}] = rows()
+      assert [%{data_model_digest: data_model_digest}] = rows()
 
-      assert ModelHistory.fetch_model(model_digest) ==
+      assert ModelHistory.fetch_model(data_model_digest) ==
                {:ok,
                 %{
                   hologram_version: to_string(Application.spec(:hologram, :vsn)),
@@ -1151,8 +1151,8 @@ defmodule Hologram.DB.OplogTest do
     test "leaves a recorded model as it is" do
       {:ok, _result} =
         Connection.query(
-          ~s|UPDATE "hologram_system"."model" SET "hologram_version" = '0.0.1' WHERE "digest" = $1|,
-          [Model.digest()]
+          ~s|UPDATE "hologram_system"."data_model" SET "hologram_version" = '0.0.1' WHERE "digest" = $1|,
+          [ModelHistory.encode_digest(Model.digest())]
         )
 
       effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}

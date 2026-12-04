@@ -80,7 +80,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
       "batch_id" => @batch_id,
       "instance_id" => "i1",
       "replica_id" => "c1",
-      "model_digest" => "h",
+      "data_model_digest" => "h",
       "seq" => 1,
       "writes" => writes
     }
@@ -113,8 +113,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
                {:ok,
                 %Envelope{
                   batch_id: @batch_id,
+                  data_model_digest: "h",
                   instance_id: "i1",
-                  model_digest: "h",
                   replica_id: "c1",
                   seq: 1,
                   writes: []
@@ -527,8 +527,9 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert parse(%{raw([]) | "seq" => "1"}) == {:error, "seq must be a non-negative integer"}
     end
 
-    test "refuses a model digest that is not a string" do
-      assert parse(%{raw([]) | "model_digest" => 1}) == {:error, "model_digest must be a string"}
+    test "refuses a data model digest that is not a string" do
+      assert parse(%{raw([]) | "data_model_digest" => 1}) ==
+               {:error, "data_model_digest must be a string"}
     end
 
     test "refuses writes that are not a list" do
@@ -760,14 +761,14 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert %Envelope{
                batch_id: batch_id,
+               data_model_digest: data_model_digest,
                instance_id: instance_id,
-               model_digest: model_digest,
                replica_id: replica_id,
                seq: seq
              } = envelope
 
-      assert {batch_id, instance_id, model_digest, replica_id, seq} ==
-               {batch["batch_id"], batch["instance_id"], batch["model_digest"],
+      assert {batch_id, instance_id, data_model_digest, replica_id, seq} ==
+               {batch["batch_id"], batch["instance_id"], batch["data_model_digest"],
                 batch["replica_id"], batch["seq"]}
     end
 

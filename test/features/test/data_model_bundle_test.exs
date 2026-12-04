@@ -50,7 +50,9 @@ defmodule HologramFeatureTests.DataModelBundleTest do
              .some((entry) => new URL(entry.name).pathname.startsWith("/hologram/data-model-"));
            """)
 
-    model_digest = script_result(session, "return globalThis.Hologram.sync?.modelDigest;")
-    assert is_binary(model_digest) and model_digest != ""
+    data_model_digest =
+      script_result(session, "return globalThis.Hologram.sync?.dataModelDigest;")
+
+    assert is_binary(data_model_digest) and data_model_digest != ""
   end
 end

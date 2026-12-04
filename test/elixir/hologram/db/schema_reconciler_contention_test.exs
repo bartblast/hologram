@@ -133,7 +133,7 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
       scratch_opts: scratch_opts
     } do
       model = Model.from_modules([Module1])
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       claim_context = reconcile_context([])
       context = Map.put(claim_context, :model, model)
@@ -162,7 +162,7 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
           end)
 
         assert Task.await(reconciler, 30_000) == :managed
-        assert {:ok, _fetched} = ModelHistory.fetch_model(model_digest)
+        assert {:ok, _fetched} = ModelHistory.fetch_model(data_model_digest)
       end)
     end
 
@@ -335,10 +335,10 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
         []
       )
 
-      for column <- ["name", "parent"] do
+      for column <- ["name", "table_name"] do
         Postgrex.query!(
           scratch,
-          ~s|UPDATE "hologram_system"."schema_object" SET "#{column}" = 'old_links' | <>
+          ~s|UPDATE "hologram_system"."reconciled_schema_object" SET "#{column}" = 'old_links' | <>
             ~s|WHERE "#{column}" = '#{join_table}'|,
           []
         )

@@ -2027,7 +2027,7 @@ describe("DataLayer", () => {
 
     beforeEach(() => {
       wasFollowed = SyncStream.followedTag;
-      globalThis.Hologram.sync = {modelDigest: "model-1"};
+      globalThis.Hologram.sync = {dataModelDigest: "model-1"};
     });
 
     afterEach(() => {
@@ -2039,8 +2039,8 @@ describe("DataLayer", () => {
       SyncStream.followedTag = "1.tag-1";
 
       assert.deepStrictEqual(DataLayer.commandIdentity(), {
+        dataModelDigest: "model-1",
         identityTag: "1.tag-1",
-        modelDigest: "model-1",
       });
     });
 
@@ -2288,7 +2288,7 @@ describe("DataLayer", () => {
 
     it("is true for a tab stopped over its model, which still sends", () => {
       SyncStream.holdsWrites.callThrough();
-      SyncStream.stopReason = "model_digest";
+      SyncStream.stopReason = "data_model_digest";
 
       try {
         assert.isTrue(DataLayer.holdsUnsentWrites());
@@ -4471,6 +4471,7 @@ describe("DataLayer", () => {
       };
 
       globalThis.Hologram.sync = {
+        dataModelDigest: "model-1",
         model: {
           [TASK]: {
             attributes: {id: "id", title: "string"},
@@ -4478,7 +4479,6 @@ describe("DataLayer", () => {
             serverOnly: [],
           },
         },
-        modelDigest: "model-1",
       };
 
       wasMode = Durability.mode;
@@ -5648,7 +5648,7 @@ describe("DataLayer", () => {
 
   describe("rendered()", () => {
     afterEach(() => {
-      SyncStream.servedModelDigest = null;
+      SyncStream.servedDataModelDigest = null;
       SyncStream.stopReason = null;
     });
 
@@ -5665,10 +5665,10 @@ describe("DataLayer", () => {
     it("leaves the notice down in a tab a server of another model serves", () => {
       const updating = sinon.stub(ReloadNotice, "update");
       const sync = globalThis.Hologram.sync;
-      globalThis.Hologram.sync = {...sync, modelDigest: "a3f9c2"};
+      globalThis.Hologram.sync = {...sync, dataModelDigest: "a3f9c2"};
 
       try {
-        SyncStream.servedModelDigest = "b7e1d4";
+        SyncStream.servedDataModelDigest = "b7e1d4";
 
         DataLayer.rendered();
 
@@ -5681,7 +5681,7 @@ describe("DataLayer", () => {
     it("puts the notice up in a tab the server stopped", () => {
       const updating = sinon.stub(ReloadNotice, "update");
 
-      SyncStream.stopReason = "model_digest";
+      SyncStream.stopReason = "data_model_digest";
 
       DataLayer.rendered();
 
@@ -6064,17 +6064,17 @@ describe("DataLayer", () => {
 
   describe("stopped()", () => {
     afterEach(() => {
-      SyncStream.servedModelDigest = null;
+      SyncStream.servedDataModelDigest = null;
       SyncStream.stopReason = null;
     });
 
     // Served, but the next page would be the new build's, over this tab's runtime and store.
     it("is true while a server of another model serves the tab", () => {
       const sync = globalThis.Hologram.sync;
-      globalThis.Hologram.sync = {...sync, modelDigest: "a3f9c2"};
+      globalThis.Hologram.sync = {...sync, dataModelDigest: "a3f9c2"};
 
       try {
-        SyncStream.servedModelDigest = "b7e1d4";
+        SyncStream.servedDataModelDigest = "b7e1d4";
 
         assert.isTrue(DataLayer.stopped());
       } finally {
@@ -6094,10 +6094,10 @@ describe("DataLayer", () => {
 
     it("is false while a server of this bundle's model serves it", () => {
       const sync = globalThis.Hologram.sync;
-      globalThis.Hologram.sync = {...sync, modelDigest: "a3f9c2"};
+      globalThis.Hologram.sync = {...sync, dataModelDigest: "a3f9c2"};
 
       try {
-        SyncStream.servedModelDigest = "a3f9c2";
+        SyncStream.servedDataModelDigest = "a3f9c2";
 
         assert.isFalse(DataLayer.stopped());
       } finally {
@@ -6146,6 +6146,7 @@ describe("DataLayer", () => {
       releases = [];
 
       globalThis.Hologram.sync = {
+        dataModelDigest: "model-a",
         model: {
           [TASK]: {
             attributes: {id: "id", title: "string"},
@@ -6158,7 +6159,6 @@ describe("DataLayer", () => {
             serverOnly: [],
           },
         },
-        modelDigest: "model-a",
         policyDigest: "0123456789abcdef",
         protocolVersion: 7,
       };

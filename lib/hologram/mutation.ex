@@ -111,10 +111,10 @@ defmodule Hologram.Mutation do
       # Checked before anything is parsed: a client built against another model has its batch
       # rewritten into this model's names first, rather than tripping over a field name its model
       # no longer has.
-      not is_binary(raw["model_digest"]) ->
-        {:invalid, "model_digest must be a string"}
+      not is_binary(raw["data_model_digest"]) ->
+        {:invalid, "data_model_digest must be a string"}
 
-      raw["model_digest"] != Model.digest() ->
+      raw["data_model_digest"] != Model.digest() ->
         put_sync_tokens_digest(translate_and_apply(raw, server_struct, clock_allowance_ms))
 
       true ->
@@ -236,7 +236,7 @@ defmodule Hologram.Mutation do
         envelope.seq,
         envelope.batch_id,
         record_actor_id,
-        envelope.model_digest
+        envelope.data_model_digest
       )
 
       references = widened_references(envelope.writes, translation)
@@ -735,7 +735,7 @@ defmodule Hologram.Mutation do
         batch.seq,
         batch.batch_id,
         actor_id,
-        batch.model_digest,
+        batch.data_model_digest,
         raw,
         answer
       )
@@ -872,7 +872,7 @@ defmodule Hologram.Mutation do
   defp old_kept(kept, _translation) when kept == %{}, do: %{}
 
   defp old_kept(kept, %{translated: %{}} = translation) do
-    case Lens.for_digest(translation.raw["model_digest"]) do
+    case Lens.for_digest(translation.raw["data_model_digest"]) do
       {:ok, lens} ->
         positions = List.to_tuple(translation.info.positions)
         rewritten = List.to_tuple(translation.translated["writes"])
@@ -1236,7 +1236,7 @@ defmodule Hologram.Mutation do
   end
 
   defp replayed_answer(result, batch, raw, actor_id) do
-    if Map.has_key?(result, "$translation") or raw["model_digest"] != Model.digest() do
+    if Map.has_key?(result, "$translation") or raw["data_model_digest"] != Model.digest() do
       replay(result, raw, actor_id)
     else
       current_answer(result, Map.get(batch, :writes, []), actor_id)
@@ -1251,9 +1251,9 @@ defmodule Hologram.Mutation do
 
   defp recorded_result(%{"status" => "confirmed"} = result, translation) do
     stored = %{
+      "data_model_digest" => Model.digest(),
       "filled" => translation.info.filled,
       "holds" => translation.info.holds,
-      "model_digest" => Model.digest(),
       "moved" => translation.info.moved,
       "names" => translation.info.names,
       "positions" => translation.info.positions,
@@ -1367,7 +1367,8 @@ defmodule Hologram.Mutation do
           unwritten: Map.get(recorded, "unwritten", %{})
         }
 
-        case recorded["model_digest"] == Model.digest() && retranslate(raw, info, actor_id) do
+        case recorded["data_model_digest"] == Model.digest() &&
+               retranslate(raw, info, actor_id) do
           {translated, writes} ->
             answer
             |> current_answer(writes, actor_id)
@@ -1472,7 +1473,7 @@ defmodule Hologram.Mutation do
   end
 
   defp retranslate_taking(raw, unchanged, actor_id) do
-    with {:ok, steps} <- History.steps_since(raw["model_digest"]),
+    with {:ok, steps} <- History.steps_since(raw["data_model_digest"]),
          {:ok, translated, %{positions: positions}} <-
            Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)),
          {:ok, envelope} <- Envelope.parse(translated) do
@@ -1603,7 +1604,7 @@ defmodule Hologram.Mutation do
   end
 
   defp translate_new(raw, server_struct, clock_allowance_ms, unchanged, translations_left) do
-    case History.steps_since(raw["model_digest"]) do
+    case History.steps_since(raw["data_model_digest"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 
@@ -1622,8 +1623,8 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp earlier_steps(%{"model_digest" => model_digest}),
-    do: fn -> History.steps_before(model_digest) end
+  defp earlier_steps(%{"data_model_digest" => data_model_digest}),
+    do: fn -> History.steps_before(data_model_digest) end
 
   # A write of something deleted since is refused before its writes are parsed, and kept as it
   # arrived like any refusal. A batch whose own fields are wrong was wrong as it arrived, and is

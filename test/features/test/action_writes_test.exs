@@ -56,12 +56,12 @@ defmodule HologramFeatureTests.ActionWritesTest do
     execute_script(session, """
     globalThis.__storedTitleRewritten = false;
 
-    const modelDigest = globalThis.Hologram.sync.modelDigest;
+    const dataModelDigest = globalThis.Hologram.sync.dataModelDigest;
 
     indexedDB.databases().then((databases) => {
       const name = databases
         .map((database) => database.name)
-        .find((name) => name.startsWith("hologram.") && name.endsWith(modelDigest));
+        .find((name) => name.startsWith("hologram.") && name.endsWith(dataModelDigest));
 
       const attempt = () => {
         const opening = indexedDB.open(name);

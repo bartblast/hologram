@@ -365,7 +365,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
         |> Model.fold_op(add)
         |> Lens.build([Map.merge(member, %{op: :delete_attribute, opts: opts})])
 
-      %{Lens.resolve(lens, types) | model_digest: Model.digest()}
+      %{Lens.resolve(lens, types) | data_model_digest: Model.digest()}
     end
 
     defp create_trip(name, place_fields) do
