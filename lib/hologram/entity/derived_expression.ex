@@ -1113,8 +1113,9 @@ defmodule Hologram.Entity.DerivedExpression do
     end
   end
 
-  # With another number of arguments if is a function of the module, as Kernel has only if/2.
-  defp query_operator?({:if, _meta, args}) when is_list(args), do: length(args) == 2
+  # Without a list of clauses as its second argument if is a function of the module.
+  defp query_operator?({:if, _meta, args}) when is_list(args),
+    do: match?([_condition, clauses] when is_list(clauses), args)
 
   defp query_operator?({operator, _meta, args}) when is_list(args),
     do: operator in @query_operators

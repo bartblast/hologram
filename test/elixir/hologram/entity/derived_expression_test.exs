@@ -1387,6 +1387,17 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
+    test "takes if with two arguments and no clauses as the module's own function" do
+      env = %{env() | macros: [{Kernel, [@: 1]}]}
+
+      for body <- ["if(messages, 2)", "messages |> if(2)", "query(if(messages, 2))"] do
+        {_names, lowered_body, builder_call?} = lower("fn messages -> #{body} end", env: env)
+
+        assert builder_call?
+        assert {:if, _meta, [_messages, 2]} = lowered_body
+      end
+    end
+
     test "takes query with another number of arguments as the module's own function" do
       for body <- ["query(messages, 1)", "messages |> query(1)", "query(messages |> query(1))"] do
         {_names, lowered_body, builder_call?} = lower("fn messages -> #{body} end")
