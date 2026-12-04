@@ -268,7 +268,8 @@ defmodule Hologram.Entity.Derived do
   gives when the server computes it, each as `{entity type, name}` once: what its definition, as the
   build resolved it, compares with `<`, `<=`, `>` or `>=`, on both sides, and what it sorts a query by
   that takes, skips or picks one of the rows - the order the set's relationship declares when the query
-  states none. Every derived field it reads is read through its own definition.
+  states none. Every derived field it reads is read through its own definition, but for one it only
+  sorts by where that doesn't decide which rows it gives (see `deciding_sort_keys/1`).
 
   A derived field compared or sorted by counts as the stored fields it hands on (see
   `handed_on_fields/2`). The order of values it makes up is its own, so it has none here. What the rows
@@ -277,7 +278,7 @@ defmodule Hologram.Entity.Derived do
   @spec ordered_reads(module, atom) :: list({module, atom})
   def ordered_reads(entity_type, name) do
     [{:read, {entity_type, name}}]
-    |> walked_reads([])
+    |> walked_reads([], &deciding_definition/2)
     |> Enum.flat_map(fn {_kind, field} -> direct_ordered_reads(field) end)
     |> Enum.uniq()
   end
@@ -435,8 +436,8 @@ defmodule Hologram.Entity.Derived do
   @spec stored_reads(module, atom, :included | :read) :: list({module, atom})
   def stored_reads(entity_type, name, kind \\ :included) do
     [{kind, {entity_type, name}}]
-    |> walked_reads([])
-    |> Enum.flat_map(&direct_reads/1)
+    |> walked_reads([], &definition/2)
+    |> Enum.flat_map(fn read -> direct_reads(read, &definition/2) end)
     |> Enum.filter(&match?({:stored, _field}, &1))
     |> Enum.map(fn {:stored, field} -> field end)
     |> Enum.uniq()
@@ -492,6 +493,27 @@ defmodule Hologram.Entity.Derived do
       reads(entity_type, quantified_references, [], true, [])
     ])
   end
+
+  # The definition of the given derived field, with its queries sorted only by the keys that can decide
+  # which rows they give.
+  defp deciding_definition(entity_type, name) do
+    entity_type
+    |> definition(name)
+    |> deciding_sorted()
+  end
+
+  defp deciding_sorted({:concat, operands}), do: {:concat, Enum.map(operands, &deciding_sorted/1)}
+
+  defp deciding_sorted({:if, clauses, then_value, else_value}),
+    do: {:if, clauses, deciding_sorted(then_value), deciding_sorted(else_value)}
+
+  defp deciding_sorted({:query, term}) do
+    keys = deciding_sort_keys(term)
+
+    {:query, %{term | sort: Enum.take(term.sort, length(keys))}}
+  end
+
+  defp deciding_sorted(definition), do: definition
 
   defp definition_queries({:if, _clauses, then_value, else_value}) do
     definition_queries(then_value) ++ definition_queries(else_value)
@@ -583,7 +605,7 @@ defmodule Hologram.Entity.Derived do
   # The stored fields whose order the definition of the given derived field itself goes by.
   defp direct_ordered_reads({entity_type, name}) do
     entity_type
-    |> definition(name)
+    |> deciding_definition(name)
     |> ordered_definition_references()
     |> Enum.flat_map(fn {names, read_name} ->
       entity_type
@@ -593,9 +615,10 @@ defmodule Hologram.Entity.Derived do
   end
 
   # What the definition of the given derived field names, each as `{:stored, field}`, or as a derived
-  # field of its own: `{:read, field}`, or `{:included, field}` when its rows or value are included.
-  defp direct_reads({kind, {entity_type, name}}) do
-    definition = definition(entity_type, name)
+  # field of its own: `{:read, field}`, or `{:included, field}` when its rows or value are included. The
+  # given function returns the definition to go by.
+  defp direct_reads({kind, {entity_type, name}}, definition_fun) do
+    definition = definition_fun.(entity_type, name)
     {references, chains} = definition_reads(definition, [])
     paths = Enum.map(references, fn {names, name} -> List.insert_at(names, -1, name) end)
 
@@ -680,7 +703,7 @@ defmodule Hologram.Entity.Derived do
 
   defp handed_on_references(_definition), do: []
 
-  # What the includes of a query read (see `direct_reads/1`), with what orders the included rows.
+  # What the includes of a query read (see `direct_reads/2`), with what orders the included rows.
   defp include_reads(term) do
     Enum.flat_map(term.include, fn {name, sub_term} ->
       if declared?(term.entity, name),
@@ -723,8 +746,8 @@ defmodule Hologram.Entity.Derived do
 
   defp name_of(path), do: path
 
-  # The references a definition compares by order, or sorts a query by where that decides which rows
-  # it gives (see `deciding_sort_keys/1`).
+  # The references a definition compares by order or sorts a query by, given with only the sort keys
+  # that can decide which rows it gives (see `deciding_definition/2`).
   defp ordered_definition_references({:concat, operands}),
     do: Enum.flat_map(operands, &ordered_definition_references/1)
 
@@ -739,10 +762,7 @@ defmodule Hologram.Entity.Derived do
   defp ordered_definition_references({:name, _name}), do: []
 
   defp ordered_definition_references({:query, %{source: {_owner_type, chain}} = term}) do
-    sort_references =
-      term
-      |> deciding_sort_keys()
-      |> Enum.map(&{chain, &1})
+    sort_references = Enum.map(term.sort, fn {name, _direction} -> {chain, name} end)
 
     Stage.ordered_references(term.filter, [chain, []]) ++ sort_references
   end
@@ -760,7 +780,7 @@ defmodule Hologram.Entity.Derived do
     end)
   end
 
-  # What following the given path from a row of the given type reads (see `direct_reads/1`). A to-one
+  # What following the given path from a row of the given type reads (see `direct_reads/2`). A to-one
   # is read from its reference field, a to-many by its own name, and an inverse as what it reverses.
   defp path_reads(_entity_type, []), do: []
 
@@ -984,19 +1004,19 @@ defmodule Hologram.Entity.Derived do
     end)
   end
 
-  # The given derived reads, and those their definitions lead to in turn, as `direct_reads/1` returns
-  # them, each once.
-  defp walked_reads([], _walked), do: []
+  # The given derived reads, and those their definitions lead to in turn, as `direct_reads/2` returns
+  # them, each once. The given function returns the definitions to go by.
+  defp walked_reads([], _walked, _definition_fun), do: []
 
-  defp walked_reads(derived_reads, walked) do
+  defp walked_reads(derived_reads, walked, definition_fun) do
     next_walked = derived_reads ++ walked
 
     found_reads =
       derived_reads
-      |> Enum.flat_map(&direct_reads/1)
+      |> Enum.flat_map(&direct_reads(&1, definition_fun))
       |> Enum.reject(&match?({:stored, _field}, &1))
       |> Enum.uniq()
 
-    derived_reads ++ walked_reads(found_reads -- next_walked, next_walked)
+    derived_reads ++ walked_reads(found_reads -- next_walked, next_walked, definition_fun)
   end
 end

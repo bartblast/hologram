@@ -57,6 +57,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     relationship :tasks, [Task], inverse: project
 
     derived :badged_tasks, [Task], fn tasks -> include(tasks, [noted?, open?]) end
+    derived :by_late, [Task], fn tasks -> sort(tasks, late?) end
     derived :done_tasks, [Task], fn tasks -> filter(tasks, status == :done) end
     derived :first_tasks, [Task], fn tasks -> take(sort(tasks, title), 2) end
     derived :late_count, :integer, fn tasks -> count(filter(tasks, status > :done)) end
@@ -745,6 +746,7 @@ defmodule Hologram.Sync.Lens.TermTest do
       for query <- [
             filter(Project, any(done_tasks)),
             filter(Project, any(first_tasks)),
+            filter(Project, any(task <- by_late, task.title == "a")),
             filter(Project, any(sorted_tasks)),
             filter(Project, open_count > 1),
             filter(Project, task_count > 1),

@@ -354,6 +354,20 @@ defmodule Hologram.Entity.DerivedTest do
       relationship :pinned_tasks, [OrderTask], sort: status
       relationship :tasks, [OrderTask], inverse: project
 
+      derived :advanced_first_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> sort(advanced)
+        |> take(2)
+      end
+
+      derived :advanced_last_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> sort([id, advanced])
+        |> take(2)
+      end
+
+      derived :advanced_sorted_tasks, [OrderTask], fn tasks -> sort(tasks, advanced) end
+
       derived :capped_count, :integer, fn tasks ->
         tasks
         |> sort(status)
@@ -403,6 +417,12 @@ defmodule Hologram.Entity.DerivedTest do
         first_pinned_tasks
         |> filter(previous_status > :open)
         |> count()
+      end
+
+      derived :late_sorted_tasks, [OrderTask], fn tasks ->
+        tasks
+        |> filter(late == true)
+        |> sort(late)
       end
 
       derived :late_tasks, [OrderTask], fn tasks, max_status ->
@@ -577,6 +597,25 @@ defmodule Hologram.Entity.DerivedTest do
 
     test "returns what the derived fields it reads go by" do
       assert ordered_reads(OrderProject, :urgent_first_count) == [{OrderTask, :status}]
+    end
+
+    test "returns what a derived field deciding which rows a query gives goes by" do
+      assert ordered_reads(OrderProject, :advanced_first_tasks) == [
+               {OrderTask, :status},
+               {OrderTask, :previous_status}
+             ]
+    end
+
+    test "returns nothing a derived field sorting a query that gives all its rows goes by" do
+      assert ordered_reads(OrderProject, :advanced_sorted_tasks) == []
+    end
+
+    test "returns nothing a derived field sorting a query after the id goes by" do
+      assert ordered_reads(OrderProject, :advanced_last_tasks) == []
+    end
+
+    test "returns what a derived field goes by when a query sorted by it is filtered by it too" do
+      assert ordered_reads(OrderProject, :late_sorted_tasks) == [{OrderTask, :status}]
     end
 
     test "returns nothing the derived fields its rows include go by" do
