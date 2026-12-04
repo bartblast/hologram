@@ -99,15 +99,21 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   end
 
   # A batch of one old tab, updating the visit with the given data.
-  defp start_batch(scratch_opts, visit, data, stamp) do
-    write = %{
-      "based_on" => %{},
-      "data" => data,
-      "id" => visit.id,
-      "op" => "update",
-      "stamp" => stamp,
-      "type" => inspect(Visit)
-    }
+  defp start_batch(scratch_opts, visit, data, stamp),
+    do: start_batch(scratch_opts, visit, [{data, stamp}])
+
+  defp start_batch(scratch_opts, visit, updates) do
+    writes =
+      for {data, stamp} <- updates do
+        %{
+          "based_on" => %{},
+          "data" => data,
+          "id" => visit.id,
+          "op" => "update",
+          "stamp" => stamp,
+          "type" => inspect(Visit)
+        }
+      end
 
     batch = %{
       "batch_id" => Entity.generate_id(),
@@ -115,7 +121,7 @@ defmodule Hologram.Mutation.OldModelContentionTest do
       "model_hash" => @old_hash,
       "replica_id" => Entity.generate_id(),
       "seq" => 1,
-      "writes" => [write]
+      "writes" => writes
     }
 
     on_own_session(scratch_opts, fn -> Mutation.run(batch, %Server{}) end)
@@ -222,6 +228,45 @@ defmodule Hologram.Mutation.OldModelContentionTest do
       assert [%Stop{city: "Oslo"}] = DB.read(Stop)
       assert %Visit{stop_id: stop_id} = EntityOperations.get(Visit, visit.id)
       assert stop_id == stop.id
+    end)
+  end
+
+  test "leaves out a value typed before its row was pointed at another one and cleared meanwhile",
+       %{
+         scratch: scratch,
+         scratch_opts: scratch_opts,
+         stamp: stamp,
+         user: user,
+         visit: visit
+       } do
+    stop = route(scratch, fn -> create!(Stop, %{city: "Oslo"}) end)
+
+    holder =
+      start_holder(scratch_opts, visit, fn ->
+        :ok = EntityOperations.update(Visit, visit.id, [stop_id: stop.id], stamp: stamp + 1)
+        :ok = EntityOperations.update(Visit, visit.id, [stop_id: nil], stamp: stamp + 2)
+      end)
+
+    updates = [{%{"city" => "Moss"}, stamp}, {%{"keeper_id" => user.id}, stamp + @minute}]
+
+    log =
+      capture_log(fn ->
+        batch = start_batch(scratch_opts, visit, updates)
+        wait_for_blocked_sessions(scratch_opts, 1)
+        release(holder)
+
+        assert {:ok, %{"left_out" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+                 Task.await(batch)
+      end)
+
+    assert log =~ "left out city"
+
+    route(scratch, fn ->
+      assert %Visit{stop_id: stop_id} = EntityOperations.get(Visit, visit.id)
+      assert %Stop{city: nil} = made = EntityOperations.get(Stop, stop_id)
+      assert made.id != stop.id
+      assert made.keeper_id == user.id
+      assert made.__meta__.revisions.city == stamp + 2
     end)
   end
 
