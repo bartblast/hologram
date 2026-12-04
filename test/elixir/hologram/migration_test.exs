@@ -186,9 +186,12 @@ defmodule Hologram.MigrationTest do
       end
       """
 
-      assert_raise ArgumentError, fn ->
-        compile_migration("20260813091522", body)
-      end
+      # Elixir 1.19 also warns that the call in the op will fail.
+      Code.with_diagnostics(fn ->
+        assert_raise ArgumentError, fn ->
+          compile_migration("20260813091522", body)
+        end
+      end)
     end
   end
 
@@ -890,6 +893,8 @@ defmodule Hologram.MigrationTest do
 
         defmacrop o, do: quote(do: @o)
         @o "2"
+
+        def read_o, do: @o
         """)
 
       assert [
