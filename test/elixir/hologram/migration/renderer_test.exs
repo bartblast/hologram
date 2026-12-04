@@ -481,7 +481,10 @@ defmodule Hologram.Migration.RendererTest do
       ops = address_ops([extract([street: {:name, [:street]}], optional: true)])
       create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
 
-      assert create_op.skipped_times == [~s|("$r0"."$revisions"->>'street')::int8|]
+      assert create_op.skipped_times == [
+               ~s|COALESCE(("$r0"."$revisions"->>'street')::int8, | <>
+                 ~s|(EXTRACT(EPOCH FROM "$r0"."created_at") * 1000000)::int8)|
+             ]
     end
 
     test "renders no times for the link of a required to-one, which skips no row",
