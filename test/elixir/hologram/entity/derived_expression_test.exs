@@ -1170,6 +1170,21 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
+    test "reads a pipeline grouped on the right as Elixir does" do
+      for {grouped, plain} <- [
+            {"messages |> (count() |> query())", "messages |> count() |> query()"},
+            {"messages |> (take(2) |> (recent() |> count()))",
+             "messages |> take(2) |> recent() |> count()"},
+            {"messages |> (newest() |> recent())", "messages |> newest() |> recent()"}
+          ] do
+        [{_names, grouped_body, grouped_builder?}, {_plain_names, plain_body, plain_builder?}] =
+          Enum.map([grouped, plain], &lower("fn messages -> #{&1} end"))
+
+        assert emitted(grouped_body) == emitted(plain_body)
+        assert grouped_builder? == plain_builder?
+      end
+    end
+
     test "raises on query(...) around a part of the body" do
       for body <- [
             "count(query(messages))",

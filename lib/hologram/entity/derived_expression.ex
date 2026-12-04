@@ -148,11 +148,12 @@ defmodule Hologram.Entity.DerivedExpression do
         attribute_values
       ) do
     names = Enum.map(args, fn {arg_name, _meta, _context} -> arg_name end)
+    regrouped_body = Macro.prewalk(body, &regroup_pipe/1)
 
     state = %{
       attribute_values: attribute_values,
       bindings: [],
-      body: body,
+      body: regrouped_body,
       defines?: defines?,
       elixir_body?: false,
       end_env: end_env,
@@ -164,7 +165,7 @@ defmodule Hologram.Entity.DerivedExpression do
       plain_attributes?: false
     }
 
-    lowered_body = body(body, state)
+    lowered_body = body(regrouped_body, state)
 
     {names, lowered_body, builder_call?(lowered_body)}
   rescue
@@ -1224,6 +1225,13 @@ defmodule Hologram.Entity.DerivedExpression do
       if module, do: {:import, module}
     end
   end
+
+  # The given pipe with a pipe on its right side moved to its left, as Elixir reads it: a |> (b |> c) is
+  # (a |> b) |> c. Any other code is returned as given.
+  defp regroup_pipe({:|>, meta, [left, {:|>, _right_meta, [middle, last]}]}),
+    do: regroup_pipe({:|>, meta, [{:|>, meta, [left, middle]}, last]})
+
+  defp regroup_pipe(ast), do: ast
 
   # A call into another module is a query builder, standing where a query goes, its arguments read
   # as the body is.
