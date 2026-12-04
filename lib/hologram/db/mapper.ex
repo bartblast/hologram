@@ -260,7 +260,7 @@ defmodule Hologram.DB.Mapper do
 
   @doc """
   Returns the name of the PostgreSQL schema the framework's own bookkeeping tables live in - the
-  managed-database marker, the migration history, the operations log, the mutation record and the
+  managed-database marker, the migration history, the operations log, the write batches and the
   registry of reconciled schema objects - unquoted.
   """
   @spec system_schema() :: String.t()

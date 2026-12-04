@@ -6,6 +6,7 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
+  alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.Realtime
@@ -211,14 +212,14 @@ defmodule HologramFeatureTests.Helpers do
 
   @doc """
   Asserts that the calling process's database is one nothing was written to: no todo, no user, an
-  empty log and no mutation recorded.
+  empty log and no batch recorded.
   """
   @spec assert_nothing_written() :: :ok
   def assert_nothing_written do
     assert DB.read(Todo) == [], "Expected no todo in the database"
     assert DB.read(User) == [], "Expected no user in the database"
 
-    for table <- ["mutation", "oplog"] do
+    for table <- ["oplog", "write_batch"] do
       {:ok, %Postgrex.Result{rows: [[count]]}} =
         Connection.query(~s|SELECT count(*) FROM "hologram_system"."#{table}"|, [])
 
@@ -1535,19 +1536,20 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
-  What the server kept of one browser's batches - the number and the answer of each - scoped to
+  What the server kept of one browser's batches - the number and the status of each - scoped to
   the replica that sent them and ordered by number.
   """
-  @spec mutation_record_rows(String.t()) :: [%{result: map | nil, seq: non_neg_integer}]
+  @spec mutation_record_rows(String.t()) :: [%{seq: non_neg_integer, status: String.t() | nil}]
   def mutation_record_rows(replica_id) do
     statement = """
-    SELECT "result", "seq" FROM "hologram_system"."mutation"
+    SELECT "seq", "status" FROM "hologram_system"."write_batch"
     WHERE "replica_id" = $1 ORDER BY "seq"
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-    Enum.map(rows, fn [result, seq] -> %{result: result, seq: seq} end)
+    Enum.map(rows, fn [seq, status] -> %{seq: seq, status: status} end)
   end
 
   @doc """
