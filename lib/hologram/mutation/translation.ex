@@ -2421,11 +2421,14 @@ defmodule Hologram.Mutation.Translation do
   # What a fill reading another row holds of what its write sent: a write and the rows made for it are of
   # one write, so what one of them has of it, a fill of another can read there.
   defp made_holds(walked, {entry, key}, fill, context) do
-    if MapSet.size(walked.made) == 0 do
+    related =
+      if MapSet.size(walked.made) == 0,
+        do: [],
+        else: Fill.related_reads(fill, entry["id"], context)
+
+    if related == [] do
       MapSet.new()
     else
-      related = Fill.related_reads(fill, entry["id"], context)
-
       for {%{"op" => "create", "id" => id} = other_entry, other} <- walked.writes,
           other != key and arrival(other) == arrival(key),
           {label, ^id, field} <- related,
