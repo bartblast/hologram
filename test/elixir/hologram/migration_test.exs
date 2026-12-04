@@ -135,6 +135,30 @@ defmodule Hologram.MigrationTest do
                "an op holds a value that can't be stored in the database - can't encode an improper list"
     end
 
+    test "refuses an op holding a bitstring that isn't a binary" do
+      for line <- [
+            "add_attribute :title, :string, default: <<1::1>>",
+            "add_attribute :status, :enum, values: [:todo, <<1::1>>]",
+            "add_attribute :title, :string, default: %{a: {1, <<1::1>>}}",
+            "add_attribute :title, :string, backfill: ^<<1::1>>",
+            "delete_attribute :title, old_clients_get: ^<<1::1>>"
+          ] do
+        body = """
+        update_entity_type MyApp.Task do
+          #{line}
+        end
+        """
+
+        error = catch_error(compile_migration("20260813091522000", body))
+
+        assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 5} =
+                 error
+
+        assert error.message =~
+                 "an op holds a value that can't be stored in the database - can't encode <<1::size(1)>>"
+      end
+    end
+
     test "takes an op holding a string with a NUL" do
       body = ~S"""
       update_entity_type MyApp.Task do

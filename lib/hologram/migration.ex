@@ -1705,29 +1705,6 @@ defmodule Hologram.Migration do
     Keyword.get(meta, :line, caller.line)
   end
 
-  defp validate_calendar_values!(%module{calendar: Calendar.ISO} = value)
-       when module in [Date, DateTime, NaiveDateTime, Time] do
-    module.to_iso8601(value)
-  end
-
-  defp validate_calendar_values!(map) when is_map(map) do
-    map
-    |> Map.to_list()
-    |> validate_calendar_values!()
-  end
-
-  defp validate_calendar_values!(list) when is_list(list) do
-    Enum.each(list, &validate_calendar_values!/1)
-  end
-
-  defp validate_calendar_values!(tuple) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> validate_calendar_values!()
-  end
-
-  defp validate_calendar_values!(_term), do: :ok
-
   defp validate_directory!(abs_file, file) do
     dir = Path.dirname(abs_file)
 
@@ -1915,11 +1892,12 @@ defmodule Hologram.Migration do
   # What the database couldn't keep of an op fails the build here, rather than the deploy that
   # applies it. The stored format takes a date or a time built by hand with fields its type doesn't
   # take, but a column doesn't, so that one is refused too, with what reading its fields raises.
+  # No column holds a bitstring that isn't a binary either, though the stored format takes it.
   defp validate_storable!(ops, file) do
     Enum.each(ops, fn op ->
       try do
         Serializer.serialize_for_storage!(op)
-        validate_calendar_values!(op)
+        validate_storable_value!(op)
       rescue
         error ->
           reraise Hologram.CompileError,
@@ -1934,6 +1912,34 @@ defmodule Hologram.Migration do
       end
     end)
   end
+
+  defp validate_storable_value!(%module{calendar: Calendar.ISO} = value)
+       when module in [Date, DateTime, NaiveDateTime, Time] do
+    module.to_iso8601(value)
+  end
+
+  defp validate_storable_value!(map) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> validate_storable_value!()
+  end
+
+  defp validate_storable_value!(list) when is_list(list) do
+    Enum.each(list, &validate_storable_value!/1)
+  end
+
+  defp validate_storable_value!(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> validate_storable_value!()
+  end
+
+  defp validate_storable_value!(bitstring)
+       when is_bitstring(bitstring) and not is_binary(bitstring) do
+    raise ArgumentError, "can't encode #{inspect(bitstring)}"
+  end
+
+  defp validate_storable_value!(_term), do: :ok
 
   # A fn's body is judged on its own once it's known to be Elixir - inside query(...) its calls are
   # words, whatever the file imports.
