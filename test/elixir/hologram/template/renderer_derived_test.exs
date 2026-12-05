@@ -976,13 +976,13 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       html = render_page_html(Module167, %Server{user_id: user.id})
 
-      assert String.contains?(html, ~s|"actorUserId":"#{Auth.owner_key(user.id)}"|)
+      assert String.contains?(html, ~s|"actorKey":"#{Auth.actor_key(user.id)}"|)
     end
 
     test "names nobody for a visitor" do
       html = render_page_html(Module167)
 
-      assert String.contains?(html, ~s|"actorUserId":null|)
+      assert String.contains?(html, ~s|"actorKey":null|)
     end
   end
 
@@ -1469,7 +1469,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> render_page_html(%Server{}, %{user_id: user.id})
         |> boot_data()
 
-      assert boot["actorUserId"] == Auth.owner_key(user.id)
+      assert boot["actorKey"] == Auth.actor_key(user.id)
       assert boot["actorEntityId"] == user.id
     end
 
@@ -1524,7 +1524,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> render_page_html(%Server{user_id: user.id}, %{user_id: nil})
         |> boot_data()
 
-      assert boot["actorUserId"] == nil
+      assert boot["actorKey"] == nil
       assert boot_row_ids(boot, PolicyEntity) == [public_entity.id]
       assert boot_row_ids(boot, Module14) == []
     end
@@ -1554,7 +1554,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> render_page_html(%Server{}, %{user_id: user.id})
         |> boot_data()
 
-      assert boot["actorUserId"] == Auth.owner_key(user.id)
+      assert boot["actorKey"] == Auth.actor_key(user.id)
       assert boot_row_ids(boot, PolicyEntity) == Enum.sort([public_entity.id, private_entity.id])
       assert boot_row_ids(boot, Module14) == [user.id]
     end
@@ -1564,7 +1564,7 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       assert String.contains?(html, "page = 1,2;")
       assert String.contains?(html, "entities = 1,2")
-      assert boot_data(html)["actorUserId"] == Auth.owner_key(user.id)
+      assert boot_data(html)["actorKey"] == Auth.actor_key(user.id)
     end
 
     test "hands a derived function the page computes again for the new user the row it reads with its server-only attributes replaced by the sentinel",
@@ -1681,7 +1681,7 @@ defmodule Hologram.Template.RendererDerivedTest do
       boot = boot_data(html)
 
       assert String.contains?(html, "current user = renderer_signed_in@example.com")
-      assert boot["actorUserId"] == Auth.owner_key(user.id)
+      assert boot["actorKey"] == Auth.actor_key(user.id)
       assert boot_row_ids(boot, Module14) == [user.id]
     end
 

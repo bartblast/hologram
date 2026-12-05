@@ -4,8 +4,8 @@ defmodule HologramClusterTests.Entities.Trip do
   alias HologramClusterTests.Entities.Address
   alias HologramClusterTests.Entities.Guide
 
-  attribute :area, :string
-  attribute :name, :string
+  attribute :area, :string, min_length: 0
+  attribute :name, :string, min_length: 0
   attribute :status, :enum, values: [:draft, :booked, :confirmed, :cancelled]
 
   relationship :address, Address

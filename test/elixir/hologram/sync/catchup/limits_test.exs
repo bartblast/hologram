@@ -5,8 +5,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
   import Hologram.Sync.Catchup
 
-  alias Hologram.DB.Codec
-  alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity.Model
   alias Hologram.Sync.Cursor
@@ -19,18 +18,14 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
     Cursor.encode(place, Oplog.sync_tokens_digest(), @policy_digest, @types_digest, 0)
   end
 
-  defp seed(tx) do
-    statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "data_model_digest", "authority")
-    VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3, 'framework')
-    RETURNING "seq", "tx", "inserted_at"
-    """
-
-    params = [Codec.encode(@entity_id, :id), tx, Model.digest()]
-
-    {:ok, %Postgrex.Result{rows: [[seq, tx, inserted_at]]}} = Connection.query(statement, params)
-
-    Oplog.place(%{inserted_at: inserted_at, seq: seq, tx: tx})
+  defp seed(transaction_id) do
+    %{
+      data_model_id: ModelHistory.model_id(Model.digest()),
+      entity_id: @entity_id,
+      transaction_id: transaction_id
+    }
+    |> insert_oplog_row()
+    |> Oplog.place()
   end
 
   # A place with the given number of effects written after it.
@@ -68,7 +63,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
       place = seed_gap(1)
 
       assert {:ok, [effect]} = gap(cursor(place), nil, @policy_digest, @types_digest, 0)
-      assert effect.tx == 201
+      assert effect.transaction_id == 201
     end
 
     test "sends everything again when the gap is over the limit set" do

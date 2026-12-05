@@ -62,24 +62,24 @@ defmodule Hologram.DB.AuthorityTest do
       assert Context.with_actor(nil, fn -> resolve(:trust) end) == :trust
     end
 
-    test "is the server for a trust claim outside a session" do
-      assert resolve(:trust) == :server
+    test "is outside_session for a trust claim outside a session" do
+      assert resolve(:trust) == :outside_session
     end
 
-    test "is the server for a trust claim in without_session/1 inside a session" do
+    test "is outside_session for a trust claim in without_session/1 inside a session" do
       authority =
         Context.with_actor("user_id_1", fn ->
           Context.without_session(fn -> resolve(:trust) end)
         end)
 
-      assert authority == :server
+      assert authority == :outside_session
     end
 
-    test "is the server for a trust claim in a process a session started that carries none" do
+    test "is outside_session for a trust claim in a process a session started that carries none" do
       authority =
         Context.with_actor("user_id_1", fn -> in_spawned(fn -> resolve(:trust) end) end)
 
-      assert authority == :server
+      assert authority == :outside_session
     end
 
     test "is the rules for no claim in a user's session" do
@@ -90,17 +90,17 @@ defmodule Hologram.DB.AuthorityTest do
       assert Context.with_actor(nil, fn -> resolve(nil) end) == :rules
     end
 
-    test "is the server for no claim outside a session" do
-      assert resolve(nil) == :server
+    test "is outside_session for no claim outside a session" do
+      assert resolve(nil) == :outside_session
     end
 
-    test "is the server for no claim in without_session/1 inside a session" do
+    test "is outside_session for no claim in without_session/1 inside a session" do
       authority =
         Context.with_actor("user_id_1", fn ->
           Context.without_session(fn -> resolve(nil) end)
         end)
 
-      assert authority == :server
+      assert authority == :outside_session
     end
 
     test "raises Hologram.MisuseError for no claim in a process a session started that carries none" do

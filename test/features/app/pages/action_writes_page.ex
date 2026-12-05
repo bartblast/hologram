@@ -3,12 +3,16 @@ defmodule HologramFeatureTests.ActionWritesPage do
   use Hologram.DB
 
   alias HologramFeatureTests.Components.ActionWrites.Todos
+  alias HologramFeatureTests.Entities.Placard
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
 
   route "/action-writes"
 
   layout HologramFeatureTests.Components.DefaultLayout
+
+  # Well formed, and never written, so no client holds a row with it.
+  @unheld_id "02wLIRxqmq3AUo6vl2OW38"
 
   state :result, :string
 
@@ -34,12 +38,18 @@ defmodule HologramFeatureTests.ActionWritesPage do
       <button $click={action: :add_two_todos}> Add two todos </button>
       <button $click={action: :commit_transaction}> Commit a transaction </button>
       <button $click={action: :delete_todo}> Delete the todo </button>
+      <button $click={action: :delete_unheld_todo}> Delete an unheld todo </button>
       <button $click={action: :raise_after_adding}> Raise after adding </button>
       <button $click={action: :read_own_write}> Read own write </button>
+      <button $click={action: :refuse_empty_heading}> Refuse an empty heading </button>
+      <button $click={action: :refuse_empty_subtitle}> Refuse an empty subtitle </button>
       <button $click={action: :refuse_empty_title}> Refuse an empty title </button>
       <button $click={action: :rename_todo}> Rename the todo </button>
       <button $click={action: :retract_vote}> Retract a vote </button>
       <button $click={action: :roll_back_by_result}> Roll back by its result </button>
+      <button $click={action: :save_empty_footnote}> Save an empty footnote </button>
+      <button $click={action: :update_and_show_answer}> Update and show the answer </button>
+      <button $click={action: :update_unheld_todo}> Update an unheld todo </button>
       <button $click={action: :vote}> Vote </button>
     </p>
     <Todos cid="todos" />
@@ -126,6 +136,12 @@ defmodule HologramFeatureTests.ActionWritesPage do
     put_state(component, :result, "deleted")
   end
 
+  def action(:delete_unheld_todo, _params, component) do
+    result = DB.delete(Todo, @unheld_id)
+
+    put_state(component, :result, "deleted_unheld_#{inspect(result)}")
+  end
+
   # Nothing half-done: the action's writes go away with it, so the row this made never appears and
   # no batch is ever sent.
   def action(:raise_after_adding, _params, _component) do
@@ -150,6 +166,31 @@ defmodule HologramFeatureTests.ActionWritesPage do
       |> DB.read()
 
     put_state(component, :result, "read_#{todo.title}")
+  end
+
+  # The heading declares no length rule, yet text needs at least 1 character by default, and the
+  # browser knows it without asking the server.
+  def action(:refuse_empty_heading, _params, component) do
+    {:error, errors} =
+      %{footnote: "", heading: ""}
+      |> Placard.new()
+      |> DB.create()
+
+    %{heading: [{:min_length, min_length}]} = errors
+
+    put_state(component, :result, "refused_heading_#{map_size(errors)}_#{min_length}")
+  end
+
+  # Optional means it may be nil, not that it may be empty.
+  def action(:refuse_empty_subtitle, _params, component) do
+    {:error, errors} =
+      %{footnote: "", heading: "a", subtitle: ""}
+      |> Placard.new()
+      |> DB.create()
+
+    %{subtitle: [{:min_length, min_length}]} = errors
+
+    put_state(component, :result, "refused_subtitle_#{map_size(errors)}_#{min_length}")
   end
 
   # The declarations are baked into the bundle, so this refusal never leaves the browser.
@@ -200,8 +241,38 @@ defmodule HologramFeatureTests.ActionWritesPage do
     put_state(component, :result, "rolled_back_#{inspect(result)}")
   end
 
+  def action(:save_empty_footnote, _params, component) do
+    {:ok, placard} =
+      %{footnote: "", heading: "a"}
+      |> Placard.new()
+      |> DB.create()
+
+    put_state(component, :result, "saved_footnote_of_size_#{byte_size(placard.footnote)}")
+  end
+
   def action(:show_result, params, component) do
     put_state(component, :result, params.result)
+  end
+
+  # The answer is the row as this client now holds it: the put value and the moved counter, before
+  # the server has seen either.
+  def action(:update_and_show_answer, _params, component) do
+    {:ok, todo} =
+      Todo
+      |> filter(title: "alpha")
+      |> one()
+      |> DB.read()
+      |> put_attribute(title: "gamma")
+      |> increment(:votes, 2)
+      |> DB.update()
+
+    put_state(component, :result, "answered_#{todo.title}_#{todo.votes}")
+  end
+
+  def action(:update_unheld_todo, _params, component) do
+    result = DB.update(Todo, @unheld_id, title: "ghost")
+
+    put_state(component, :result, "updated_unheld_#{inspect(result)}")
   end
 
   def action(:vote, _params, component) do

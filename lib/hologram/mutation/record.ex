@@ -17,16 +17,14 @@ defmodule Hologram.Mutation.Record do
   # nowhere else on the server. So is a batch holding a value the server couldn't read, which never
   # had a transaction to roll back.
   #
-  # A landed batch's writes are not kept: the rows it wrote are in the oplog under mutation_ref,
-  # keyed by the same pair, so keeping them here would keep every write twice.
+  # A landed batch's writes are not kept: the rows it wrote are in the oplog under the same
+  # replica_id and number, which is write_batch_seq there, so keeping them here would keep every write
+  # twice.
   #
-  # Only this module knows the columns. The rest of the code has the answer as the wire carries it:
-  # "dropped" is overridden_values, "kept" is replacement_values, "left_out" is untranslated_values,
-  # "write" is rejection_write_index and "reason" is rejection_reason. An empty map or list is saved
-  # as NULL.
+  # The answer's values are in columns of the same names. An empty map or list is saved as NULL.
   #
   # The id of a batch recorded with no actor is the only proof that a resend of it is its sender's,
-  # so nothing else Hologram writes names it: not mutation_ref, a log line or an error.
+  # so nothing else Hologram writes names it: not the oplog, a log line or an error.
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -90,9 +88,9 @@ defmodule Hologram.Mutation.Record do
       seq,
       DateTime.utc_now(:microsecond),
       encode_json(translation),
-      encode_json(answer["left_out"]),
-      encode_json(answer["dropped"]),
-      encode_json(answer["kept"])
+      encode_json(answer["untranslated_values"]),
+      encode_json(answer["overridden_values"]),
+      encode_json(answer["replacement_values"])
     ]
 
     # Answering a batch that was never claimed is a broken invariant rather than something a
@@ -231,8 +229,8 @@ defmodule Hologram.Mutation.Record do
       Codec.encode(replica_id, :uuid),
       seq,
       ModelHistory.encode_digest(data_model_digest),
-      answer["write"],
-      answer["reason"],
+      answer["rejection_write_index"],
+      answer["rejection_reason"],
       encode_json(writes)
     ]
 
@@ -242,17 +240,42 @@ defmodule Hologram.Mutation.Record do
   end
 
   # The answer as the wire carries it, from its columns in the order find/3 selects them. Only a batch
-  # from an older model can have something left out, so "left_out" is there only when something was.
+  # from an older model can have values no current write can carry, so "untranslated_values" is there
+  # only when there were some.
   defp decode_answer([nil | _columns]), do: nil
 
-  defp decode_answer(["confirmed", left_out, dropped, kept, _write, _reason]) do
-    answer = %{"dropped" => dropped || %{}, "kept" => kept || %{}, "status" => "confirmed"}
+  defp decode_answer([
+         "confirmed",
+         untranslated_values,
+         overridden_values,
+         replacement_values,
+         _rejection_write_index,
+         _rejection_reason
+       ]) do
+    answer = %{
+      "overridden_values" => overridden_values || %{},
+      "replacement_values" => replacement_values || %{},
+      "status" => "confirmed"
+    }
 
-    if left_out, do: Map.put(answer, "left_out", left_out), else: answer
+    if untranslated_values,
+      do: Map.put(answer, "untranslated_values", untranslated_values),
+      else: answer
   end
 
-  defp decode_answer(["rejected", _left_out, _dropped, _kept, write, reason]) do
-    %{"reason" => reason, "status" => "rejected", "write" => write}
+  defp decode_answer([
+         "rejected",
+         _untranslated_values,
+         _overridden_values,
+         _replacement_values,
+         rejection_write_index,
+         rejection_reason
+       ]) do
+    %{
+      "rejection_reason" => rejection_reason,
+      "rejection_write_index" => rejection_write_index,
+      "status" => "rejected"
+    }
   end
 
   defp encode_json(value) when value in [%{}, []], do: nil

@@ -171,7 +171,7 @@ describe("Elixir_Hologram_Job", () => {
       ["cancel/2", (id) => cancelById(notify, Type.bitstring(id))],
     ];
 
-    const write = {id: JOB_ID, op: "cancel", type: NOTIFY};
+    const write = {entity_id: JOB_ID, entity_type: NOTIFY, op: "cancel"};
 
     for (const [name, cancelling] of forms) {
       describe(name, () => {
@@ -204,26 +204,52 @@ describe("Elixir_Hologram_Job", () => {
           });
         }
 
-        it("raises for a job this client does not hold, and appends nothing", () => {
+        it("answers {:error, :entity_not_found} for a job this client does not hold, and appends nothing", () => {
           putJob("running");
 
-          assertBoxedError(
-            () => cancelling(ABSENT_ID),
-            "Hologram.MisuseError",
-            `cannot cancel MyApp.Jobs.Notify - no entity with id "${ABSENT_ID}"`,
+          assert.deepStrictEqual(
+            cancelling(ABSENT_ID),
+            Type.tuple([Type.atom("error"), Type.atom("entity_not_found")]),
           );
 
           assert.deepStrictEqual(Batches.current().writes, []);
         });
 
-        it("raises for a job deleted earlier in the action", () => {
+        it("refuses a job this client does not hold, of a type sync never sends", () => {
+          globalThis.Hologram.sync.syncedTypes = [];
+
+          assertBoxedError(
+            () => cancelling(ABSENT_ID),
+            "Hologram.MisuseError",
+            `cannot cancel ${NOTIFY} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or cancel it in a command`,
+          );
+
+          assert.deepStrictEqual(Batches.current().writes, []);
+        });
+
+        it("answers {:error, :entity_not_found} for a job this client does not hold, of a type sync sends", () => {
+          globalThis.Hologram.sync.syncedTypes = [NOTIFY];
+
+          assert.deepStrictEqual(
+            cancelling(ABSENT_ID),
+            Type.tuple([Type.atom("error"), Type.atom("entity_not_found")]),
+          );
+        });
+
+        it("cancels a held job of a type sync never sends", () => {
+          globalThis.Hologram.sync.syncedTypes = [];
+          putJob("running");
+
+          assert.deepStrictEqual(cancelling(JOB_ID), Type.atom("ok"));
+        });
+
+        it("answers {:error, :entity_not_found} for a job deleted earlier in the action", () => {
           putJob("running");
           Elixir_Hologram_DB["delete/2"](notify, Type.bitstring(JOB_ID));
 
-          assertBoxedError(
-            () => cancelling(JOB_ID),
-            "Hologram.MisuseError",
-            `cannot cancel MyApp.Jobs.Notify - no entity with id "${JOB_ID}"`,
+          assert.deepStrictEqual(
+            cancelling(JOB_ID),
+            Type.tuple([Type.atom("error"), Type.atom("entity_not_found")]),
           );
 
           assert.equal(Batches.current().writes.length, 1);
@@ -238,6 +264,26 @@ describe("Elixir_Hologram_Job", () => {
             "Hologram.MisuseError",
             "cancel was called outside an action - a client write happens inside an action, whose writes ship together when it returns",
           );
+        });
+
+        it("raises when no action is open, for a job this client does not hold", () => {
+          Batches.reset();
+
+          assertBoxedError(
+            () => cancelling(ABSENT_ID),
+            "Hologram.MisuseError",
+            "cancel was called outside an action - a client write happens inside an action, whose writes ship together when it returns",
+          );
+        });
+
+        it("raises for a malformed id, and appends nothing", () => {
+          assertBoxedError(
+            () => cancelling("constructor"),
+            "Hologram.MisuseError",
+            'invalid id "constructor" - entity ids are strings of 22 base62 characters',
+          );
+
+          assert.deepStrictEqual(Batches.current().writes, []);
         });
 
         it("raises when the write takes the batch over its size limit", () => {
@@ -257,9 +303,9 @@ describe("Elixir_Hologram_Job", () => {
       assert.deepStrictEqual(cancel(job), Type.atom("ok"));
 
       assert.deepStrictEqual(Batches.current().writes[1], {
-        id,
+        entity_id: id,
+        entity_type: NOTIFY,
         op: "cancel",
-        type: NOTIFY,
       });
 
       assert.equal(LocalDatabase.getRow(NOTIFY, id).status, "cancelled");
@@ -324,9 +370,9 @@ describe("Elixir_Hologram_Job", () => {
       const [write] = Batches.current().writes;
 
       assert.equal(write.op, "create");
-      assert.equal(write.type, NOTIFY);
+      assert.equal(write.entity_type, NOTIFY);
       assert.equal(write.stamp, STAMP);
-      assert.deepStrictEqual(write.data, {reason: "x"});
+      assert.deepStrictEqual(write.new_data, {reason: "x"});
     });
 
     it("leaves the framework's own attributes out of the write", () => {
@@ -334,15 +380,15 @@ describe("Elixir_Hologram_Job", () => {
 
       const [write] = Batches.current().writes;
 
-      assert.notProperty(write.data, "actor_id");
-      assert.notProperty(write.data, "actor_kind");
-      assert.notProperty(write.data, "attempt");
-      assert.notProperty(write.data, "ended_at");
-      assert.notProperty(write.data, "error");
-      assert.notProperty(write.data, "node");
-      assert.notProperty(write.data, "scheduled_at");
-      assert.notProperty(write.data, "started_at");
-      assert.notProperty(write.data, "status");
+      assert.notProperty(write.new_data, "actor_id");
+      assert.notProperty(write.new_data, "actor_kind");
+      assert.notProperty(write.new_data, "attempt");
+      assert.notProperty(write.new_data, "ended_at");
+      assert.notProperty(write.new_data, "error");
+      assert.notProperty(write.new_data, "node");
+      assert.notProperty(write.new_data, "scheduled_at");
+      assert.notProperty(write.new_data, "started_at");
+      assert.notProperty(write.new_data, "status");
     });
 
     it("sends no claim", () => {
@@ -412,7 +458,9 @@ describe("Elixir_Hologram_Job", () => {
 
       create(notify, values([["reason", Type.bitstring("x")]]));
 
-      assert.deepStrictEqual(Batches.current().writes[0].data, {reason: "x"});
+      assert.deepStrictEqual(Batches.current().writes[0].new_data, {
+        reason: "x",
+      });
     });
 
     // The arity-one form is the arity-two one with no values, which is all it claims - this job

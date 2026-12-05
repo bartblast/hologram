@@ -41,7 +41,7 @@ defmodule Hologram.Sync.Lens.ArgsTest do
     relationship :blockers, [Task]
     relationship :project, Project
 
-    derived :heading, :string, fn title -> title <> "!" end
+    derived :heading, :string, fn title -> query(title <> "!") end
     derived :stage, :enum, [values: [:active, :done]], fn status -> status end
 
     allow :read

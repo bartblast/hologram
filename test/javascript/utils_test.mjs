@@ -226,7 +226,9 @@ describe("Utils", () => {
       assert.deepEqual([...ids].sort(), ids);
     });
 
-    // The server has no twin for these: its ids are ordered only across milliseconds.
+    // The server's twin of the within-a-millisecond test is in test/elixir/hologram/entity_test.exs,
+    // with its counter's steps tested in test/elixir/hologram/entity/id_clock_test.exs.
+    // "shares its order with uuidv7()" has no twin, since the server has no uuidv7.
     // The generator is shared with uuidv7(), so each test waits for the real clock to pass the
     // frozen millisecond, and the uuidv7() tests after it start from the real time.
     describe("with the clock frozen", () => {

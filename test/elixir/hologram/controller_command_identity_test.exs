@@ -136,13 +136,13 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert %{
              "actorEntityId" => actor_entity_id,
-             "actorUserId" => actor_user_id,
+             "actorKey" => actor_key,
              "identityTag" => identity_tag,
              "userRow" => %{"put_entity" => %{"Hologram.Test.Fixtures.Entity.Module14" => [row]}}
            } = reply(conn)["identity"]
 
     assert actor_entity_id == user.id
-    assert actor_user_id == Auth.owner_key(user.id)
+    assert actor_key == Auth.actor_key(user.id)
     assert identity_tag == identity_tag_header(conn)
     assert identity_tag != tag_of(@anonymous_session)
 
@@ -214,7 +214,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert reply(conn)["identity"] == %{
              "actorEntityId" => nil,
-             "actorUserId" => nil,
+             "actorKey" => nil,
              "identityTag" => identity_tag_header(conn)
            }
   end
@@ -307,7 +307,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert reply(conn)["identity"] == %{
              "actorEntityId" => user_id,
-             "actorUserId" => Auth.owner_key(user_id),
+             "actorKey" => Auth.actor_key(user_id),
              "identityTag" => identity_tag_header(conn)
            }
   end
@@ -321,7 +321,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert reply(conn)["identity"] == %{
              "actorEntityId" => nil,
-             "actorUserId" => "i7",
+             "actorKey" => "i7",
              "identityTag" => identity_tag_header(conn)
            }
   end
@@ -335,7 +335,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert reply(conn)["identity"] == %{
              "actorEntityId" => nil,
-             "actorUserId" => Auth.owner_key("legacy-7"),
+             "actorKey" => Auth.actor_key("legacy-7"),
              "identityTag" => identity_tag_header(conn)
            }
   end

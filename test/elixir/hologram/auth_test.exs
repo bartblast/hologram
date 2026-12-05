@@ -8,6 +8,7 @@ defmodule Hologram.AuthTest do
   alias Hologram.Auth.RoleGrant
   alias Hologram.DatabaseError
   alias Hologram.DB
+  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
@@ -163,7 +164,7 @@ defmodule Hologram.AuthTest do
     statement = """
     SELECT "op", "authority", "actor_id"
     FROM "hologram_system"."oplog"
-    WHERE "type" = 'Hologram.Auth.RoleGrant' AND "data"->>'user_id' = $1
+    WHERE "entity_type" = 'Hologram.Auth.RoleGrant' AND COALESCE("new_data", "old_data")->>'user_id' = $1
     ORDER BY "seq"
     """
 
@@ -182,7 +183,7 @@ defmodule Hologram.AuthTest do
 
   defp revocation_effects do
     select_sql = """
-    SELECT "type", "entity_id"
+    SELECT "entity_type", "entity_id"
     FROM "hologram_system"."oplog"
     WHERE "op" = 'delete'
     ORDER BY "seq"
@@ -190,10 +191,10 @@ defmodule Hologram.AuthTest do
 
     {:ok, %{rows: rows}} = Connection.query(select_sql)
 
-    Enum.map(rows, fn [type, entity_id] -> {type, Codec.decode(entity_id, :id)} end)
+    Enum.map(rows, fn [entity_type, entity_id] -> {entity_type, Codec.decode(entity_id, :id)} end)
   end
 
-  # The row apply_revocation_write/2 is handed - read back from the store by id, the way the applier
+  # The row apply_revocation_write/3 is handed - read back from the store by id, the way the applier
   # reads it, rather than built: a revocation is judged against the grant as it was made. Read raw,
   # because the store's own read policy would withhold it from a test running with no actor.
   defp held_grant(user_id) do
@@ -287,7 +288,7 @@ defmodule Hologram.AuthTest do
           end)
         end)
 
-      assert in_sandboxed_task(fun) == :ok
+      assert {:ok, %Module1{}} = in_sandboxed_task(fun)
       assert DB.read(Module1, row.id).author_id == other_user.id
     end
   end
@@ -432,7 +433,9 @@ defmodule Hologram.AuthTest do
         |> Hologram.Query.put_attribute(:priority, 7)
         |> Hologram.Query.trust()
 
-      assert {:ran, :ok} = in_session_task(user.id, fn -> DB.update(changed) end)
+      assert {:ran, {:ok, %Module1{priority: 7}}} =
+               in_session_task(user.id, fn -> DB.update(changed) end)
+
       assert DB.read(Module1, row.id).priority == 7
     end
 
@@ -1474,40 +1477,40 @@ defmodule Hologram.AuthTest do
     end
   end
 
-  describe "owner_key/1" do
+  describe "actor_key/1" do
     test "names a visitor as nobody" do
-      assert owner_key(nil) == nil
+      assert actor_key(nil) == nil
     end
 
     test "keeps integer ids past 2^53 exact" do
-      assert owner_key(9_007_199_254_740_992) == "i9007199254740992"
-      assert owner_key(9_007_199_254_740_993) == "i9007199254740993"
+      assert actor_key(9_007_199_254_740_992) == "i9007199254740992"
+      assert actor_key(9_007_199_254_740_993) == "i9007199254740993"
     end
 
     # Browsers keep this text across deploys, so a changed format would strand a user's stored rows
     # and unsent writes.
     test "keeps its exact format" do
-      assert owner_key(7) == "i7"
-      assert owner_key("abc") == "sabc"
+      assert actor_key(7) == "i7"
+      assert actor_key("abc") == "sabc"
 
-      assert owner_key("02x9QDX4pOzriCIlt0xKjn") == "u02x9QDX4pOzriCIlt0xKjn"
+      assert actor_key("02x9QDX4pOzriCIlt0xKjn") == "u02x9QDX4pOzriCIlt0xKjn"
     end
 
     test "keeps an entity id's leading zeros" do
-      assert owner_key("000000002dwHTRTFRxWLTN") == "u000000002dwHTRTFRxWLTN"
+      assert actor_key("000000002dwHTRTFRxWLTN") == "u000000002dwHTRTFRxWLTN"
     end
 
     test "keeps the 36-character UUID form as a plain string" do
-      assert owner_key("0190c4e2-7c1f-7b3a-9d4e-1a2b3c4d5e6f") ==
+      assert actor_key("0190c4e2-7c1f-7b3a-9d4e-1a2b3c4d5e6f") ==
                "s0190c4e2-7c1f-7b3a-9d4e-1a2b3c4d5e6f"
     end
 
     test "keeps an id past the largest 128-bit number as a plain string" do
-      assert owner_key("7n42DGM5Tflk9n8mt7Fhc8") == "s7n42DGM5Tflk9n8mt7Fhc8"
+      assert actor_key("7n42DGM5Tflk9n8mt7Fhc8") == "s7n42DGM5Tflk9n8mt7Fhc8"
     end
 
     test "keeps an integer and the same digits as a string apart" do
-      assert owner_key(1) != owner_key("1")
+      assert actor_key(1) != actor_key("1")
     end
   end
 
@@ -2886,11 +2889,11 @@ defmodule Hologram.AuthTest do
       assert grant_rows(user.id) == []
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("grant-authority-1-user@example.com")
 
       grant_role(user, Role.Module1)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
     test "raises DatabaseError when the pool turns the checkout away" do
@@ -2984,7 +2987,7 @@ defmodule Hologram.AuthTest do
 
       Context.with_actor(actor.id, fn -> grant_role(user, :owner, resource, trust: true) end)
 
-      assert [%{actor_id: actor_id, data: %{"granted_by_id" => nil}}] =
+      assert [%{actor_id: actor_id, new_data: %{"granted_by_id" => nil}}] =
                Oplog.read_type_after(RoleGrant, 0, %{"user_id" => user.id})
 
       assert actor_id == actor.id
@@ -3121,12 +3124,12 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"create", "trust", nil}
     end
 
-    test "records the server for a trust claim outside a session" do
+    test "records outside_session for a trust claim outside a session" do
       user = create_user("grant-authority-5-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource, trust: true)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
     test "records trust and the user for a trust claim on a whole type" do
@@ -3147,11 +3150,11 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"create", "trust", actor.id}
     end
 
-    test "records the server for a trust claim on a global role outside a session" do
+    test "records outside_session for a trust claim on a global role outside a session" do
       user = create_user("grant-authority-8-user@example.com")
 
       grant_role(user, Role.Module1, :global, trust: true)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
     test "raises DatabaseError when the pool turns the checkout away" do
@@ -3484,15 +3487,15 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"create", "rules", actor.id}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("grant-authority-10-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       actor = create_user("grant-authority-11-actor@example.com")
       user = create_user("grant-authority-11-user@example.com")
       resource = create_resource()
@@ -3501,21 +3504,21 @@ defmodule Hologram.AuthTest do
         Context.without_session(fn -> grant_role(user, :owner, resource) end)
       end)
 
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server on a whole type outside a session" do
+    test "records outside_session on a whole type outside a session" do
       user = create_user("grant-authority-12-user@example.com")
 
       grant_role(user, :owner, Module1)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server on a global role outside a session" do
+    test "records outside_session on a global role outside a session" do
       user = create_user("grant-authority-13-user@example.com")
 
       grant_role(user, Role.Module1, :global)
-      assert last_oplog_authority(user.id) == {"create", "server", nil}
+      assert last_oplog_authority(user.id) == {"create", "outside_session", nil}
     end
 
     test "raises DatabaseError when the pool turns the checkout away" do
@@ -4179,13 +4182,13 @@ defmodule Hologram.AuthTest do
       assert [_grant] = grant_rows(user.id)
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("revoke-authority-14-user@example.com")
 
       grant_role(user, Role.Module1)
 
       revoke_role(user, Role.Module1)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
     test "raises DatabaseError when the pool turns the checkout away" do
@@ -4351,14 +4354,14 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"delete", "trust", nil}
     end
 
-    test "records the server for a trust claim outside a session" do
+    test "records outside_session for a trust claim outside a session" do
       user = create_user("revoke-authority-18-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource)
 
       revoke_role(user, :owner, resource, trust: true)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
     test "records trust and the user for a trust claim on a whole type" do
@@ -4383,13 +4386,13 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"delete", "trust", actor.id}
     end
 
-    test "records the server for a trust claim on a global role outside a session" do
+    test "records outside_session for a trust claim on a global role outside a session" do
       user = create_user("revoke-authority-21-user@example.com")
 
       grant_role(user, Role.Module1)
 
       revoke_role(user, Role.Module1, :global, trust: true)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
     test "raises DatabaseError when the pool turns the checkout away" do
@@ -4673,17 +4676,17 @@ defmodule Hologram.AuthTest do
       assert last_oplog_authority(user.id) == {"delete", "rules", user.id}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       user = create_user("revoke-authority-24-user@example.com")
       resource = create_resource()
 
       grant_role(user, :owner, resource)
 
       revoke_role(user, :owner, resource)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       actor = create_user("revoke-authority-25-actor@example.com")
       user = create_user("revoke-authority-25-user@example.com")
       resource = create_resource()
@@ -4694,25 +4697,25 @@ defmodule Hologram.AuthTest do
         Context.without_session(fn -> revoke_role(user, :owner, resource) end)
       end)
 
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server on a whole type outside a session" do
+    test "records outside_session on a whole type outside a session" do
       user = create_user("revoke-authority-26-user@example.com")
 
       grant_role(user, :owner, Module1)
 
       revoke_role(user, :owner, Module1)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server on a global role outside a session" do
+    test "records outside_session on a global role outside a session" do
       user = create_user("revoke-authority-27-user@example.com")
 
       grant_role(user, Role.Module1)
 
       revoke_role(user, Role.Module1, :global)
-      assert last_oplog_authority(user.id) == {"delete", "server", nil}
+      assert last_oplog_authority(user.id) == {"delete", "outside_session", nil}
     end
 
     test "raises DatabaseError when the pool turns the checkout away" do
@@ -4738,7 +4741,7 @@ defmodule Hologram.AuthTest do
     end
   end
 
-  describe "apply_revocation_write/2" do
+  describe "apply_revocation_write/3" do
     # An editor may not revoke on Module1 - the rule names :owner - so this passes only because the
     # row is the actor's own, which is how a member leaves a resource.
     test "revokes the acting user's own row without asking the gate" do
@@ -4751,7 +4754,7 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      assert apply_revocation_write(grant, editor.id) == :ok
+      assert apply_revocation_write(grant, editor.id, Clock.stamp()) == :ok
       assert grant_rows(editor.id) == []
     end
 
@@ -4765,7 +4768,7 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      assert apply_revocation_write(grant, owner.id) == :ok
+      assert apply_revocation_write(grant, owner.id, Clock.stamp()) == :ok
       assert grant_rows(editor.id) == []
     end
 
@@ -4785,7 +4788,7 @@ defmodule Hologram.AuthTest do
           "Declare `allow {:revoke_role, :editor}, to: :editor` on Hologram.Test.Fixtures.Policy.Module1 if that is intended."
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
-        apply_revocation_write(grant, first_editor.id)
+        apply_revocation_write(grant, first_editor.id, Clock.stamp())
       end
     end
 
@@ -4801,7 +4804,7 @@ defmodule Hologram.AuthTest do
         "type-wide roles are revoked only by server code claiming trust: true or running outside a session"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
-        apply_revocation_write(grant, actor.id)
+        apply_revocation_write(grant, actor.id, Clock.stamp())
       end
     end
 
@@ -4816,7 +4819,7 @@ defmodule Hologram.AuthTest do
       expected_msg = "a role is revoked only by a signed-in user - nobody is signed in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
-        apply_revocation_write(grant, nil)
+        apply_revocation_write(grant, nil, Clock.stamp())
       end
     end
 
@@ -4830,7 +4833,9 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      Context.with_actor(owner.id, fn -> apply_revocation_write(grant, owner.id) end)
+      Context.with_actor(owner.id, fn ->
+        apply_revocation_write(grant, owner.id, Clock.stamp())
+      end)
 
       assert last_oplog_authority(editor.id) == {"delete", "rules", owner.id}
     end
@@ -4843,7 +4848,9 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      Context.with_actor(editor.id, fn -> apply_revocation_write(grant, editor.id) end)
+      Context.with_actor(editor.id, fn ->
+        apply_revocation_write(grant, editor.id, Clock.stamp())
+      end)
 
       assert last_oplog_authority(editor.id) == {"delete", "rules", editor.id}
     end

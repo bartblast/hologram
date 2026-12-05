@@ -6,6 +6,7 @@ defmodule Hologram.Entity do
   alias Hologram.Entity.Derived
   alias Hologram.Entity.DerivedExpression
   alias Hologram.Entity.Expression
+  alias Hologram.Entity.IdClock
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.ServerOnly
@@ -118,10 +119,11 @@ defmodule Hologram.Entity do
   end
 
   defmacro __before_compile__(env) do
+    lower_derived_fields(env)
+
     Validator.validate_roles!(env.module)
     Validator.validate_derived_heads!(env.module)
     Validator.validate_uniques!(env.module)
-    DerivedExpression.validate_own_builders!(env.module)
 
     system_attributes =
       @system_attributes
@@ -344,11 +346,41 @@ defmodule Hologram.Entity do
         |> count()
       end
 
-  A query builder computes the field when the body calls it where a query goes, a function of
-  another module or of the entity type's own, the fields passed in by position. A local call named
-  like a query stage is that stage:
+  The database computes the field, and the outermost part of the body decides how the body is read. A
+  field, a path like `channel.name` or a query stage makes it a query, as above. An operator (`<>`, a
+  comparison, `and`, `or`, `in`, `not in`) or `if` needs `query(...)` around the whole body, which
+  always marks a query:
 
-      derived :recent_messages, [MyApp.Message], fn messages -> recent(messages) end
+      derived :heading, :string, fn title, channel -> query(title <> " in " <> channel.name) end
+
+  Inside a query, a module attribute is pinned (`^@x`). A body of only a module attribute is a
+  constant, so it's plain `@x` there:
+
+      derived :load, :enum, [values: [:quiet, :busy]], fn unread_count ->
+        query(if unread_count > ^@busy_from, do: :busy, else: :quiet)
+      end
+
+      derived :max_members, :integer, fn -> @max_members end
+
+  When the outermost call is to another function, the body is Elixir. The function is a query
+  builder, one of another module or of the entity type's own, and it takes the fields by position:
+
+      derived :recent_messages, [MyApp.Message], fn messages -> recent(messages, @limit) end
+
+  A module attribute is plain `@x` there, and a body that also needs a query stage in the arguments
+  needs `query(...)` around the whole body. `<>`, `if` and a comparison compute the field's own value,
+  so none of them is an argument of a builder. A builder called inside a query stands where a query
+  goes, and its module attributes are pinned:
+
+      derived :recent_count, :integer, fn messages -> count(recent(messages, ^@limit)) end
+
+      derived :top_messages, [MyApp.Message], fn messages, score ->
+        query(recent(filter(messages, position > ^score), 20))
+      end
+
+  A call to a function the module defines or imports is that function rather than a query stage of
+  the same name, unless the body is wrapped in `query(...)`, where the name is always the stage. A
+  module can't define or import `query/1` beside a body using `query(...)`.
 
   A field reads its row, so a capture of a function, which leaves the fields it reads unwritten, is
   refused: a zero-arity one reads no field at all, and one with arguments hides them.
@@ -486,16 +518,16 @@ defmodule Hologram.Entity do
   end
 
   @doc """
-  Generates a new entity id - the bits of a UUIDv7, the number of milliseconds since the Unix epoch (1970-01-01 UTC, 48 bits) followed by random bits (74 bits), written in 22 base62 characters.
-  Ids of different milliseconds sort as strings in the order they were made.
+  Generates a new entity id - the bits of a UUIDv7, the number of milliseconds since the Unix epoch (1970-01-01 UTC, 48 bits), then a counter (12 bits), then random bits (62 bits), written in 22 base62 characters.
+  Ids made on one server sort as strings in the order they were made, within a millisecond too.
   Entity ids come only from this function, on the server and on the client alike.
   """
   @spec generate_id() :: id
   def generate_id do
-    unix_ms = System.system_time(:millisecond)
-    <<rand_a::12, rand_b::62, _discarded::6>> = :crypto.strong_rand_bytes(10)
+    <<seed::11, rand::62, _discarded::7>> = :crypto.strong_rand_bytes(10)
+    {unix_ms, counter} = IdClock.next(seed)
 
-    Codec.decode(<<unix_ms::48, 7::4, rand_a::12, 2::2, rand_b::62>>, :id)
+    Codec.decode(<<unix_ms::48, 7::4, counter::12, 2::2, rand::62>>, :id)
   end
 
   @doc """
@@ -575,30 +607,26 @@ defmodule Hologram.Entity do
     end
   end
 
-  # The body is kept as the definition function will run it, so the function is built once every
-  # field is declared - fields read in a body may be declared below it.
+  # The function is lowered once the module body has run (see lower_derived_fields/1), so only what
+  # has to be read where the field is declared is kept here: the values of the module attributes it
+  # reads.
   @doc false
   @spec __put_derived__(
           module,
           atom,
           any,
           T.opts(),
-          list(atom),
-          Macro.t(),
-          boolean,
+          non_neg_integer,
+          %{atom => any},
           {String.t(), pos_integer}
-        ) ::
-          :ok
-  def __put_derived__(module, name, type, opts, args, body, builder_call?, location) do
+        ) :: :ok
+  def __put_derived__(module, name, type, opts, ref, attribute_values, location) do
     Validator.validate_derived!(module, name, type, opts)
 
     Module.put_attribute(module, :__derived__, {name, type, opts})
-    Module.put_attribute(module, :__derived_bodies__, {name, args, body})
     Module.put_attribute(module, :__derived_locations__, {name, location})
 
-    if builder_call? do
-      Module.put_attribute(module, :__derived_builder_calls__, name)
-    end
+    Module.put_attribute(module, :__derived_declarations__, {name, ref, attribute_values})
 
     :ok
   end
@@ -811,6 +839,7 @@ defmodule Hologram.Entity do
       Module.register_attribute(__MODULE__, :__derived__, accumulate: true)
       Module.register_attribute(__MODULE__, :__derived_bodies__, accumulate: true)
       Module.register_attribute(__MODULE__, :__derived_builder_calls__, accumulate: true)
+      Module.register_attribute(__MODULE__, :__derived_declarations__, accumulate: true)
       Module.register_attribute(__MODULE__, :__derived_locations__, accumulate: true)
     end
   end
@@ -1205,7 +1234,24 @@ defmodule Hologram.Entity do
 
     Hologram.Derived.validate_function!(name, definition, env)
 
-    {args, body, builder_call?} = DerivedExpression.function(name, definition, env)
+    DerivedExpression.validate_no_unquote!(name, definition, env)
+
+    # Kept while the module body is expanded, before any of it runs, so no accumulator is registered
+    # yet.
+    functions = Module.get_attribute(env.module, :__derived_functions__, %{})
+    ref = map_size(functions)
+
+    Module.put_attribute(
+      env.module,
+      :__derived_functions__,
+      Map.put(functions, ref, {definition, env})
+    )
+
+    attribute_reads =
+      definition
+      |> DerivedExpression.module_attributes()
+      |> Map.to_list()
+
     location = {env.file, env.line}
 
     quote do
@@ -1214,9 +1260,8 @@ defmodule Hologram.Entity do
         unquote(name),
         unquote(type),
         unquote(opts),
-        unquote(args),
-        unquote(Macro.escape(body, unquote: true)),
-        unquote(builder_call?),
+        unquote(ref),
+        %{unquote_splicing(attribute_reads)},
         unquote(location)
       )
     end
@@ -1241,9 +1286,9 @@ defmodule Hologram.Entity do
   end
 
   # The function each derived field's definition is built by, one clause per field, emitted once
-  # every field is declared. The query stages are imported into each clause rather than into the
-  # module, so they name the stages in a definition and nothing anywhere else - and with warn: false,
-  # since a definition reading no set calls none of them.
+  # every field is declared. The query stages are macros called through their module, which the import
+  # of nothing requires. It also takes the module's own import of the stages out of the clause, where
+  # it would conflict with a function of the module named like one.
   defp derived_reflection(module) do
     clauses =
       module
@@ -1251,9 +1296,9 @@ defmodule Hologram.Entity do
       |> Enum.map(fn {name, _args, body} ->
         quote do
           def __derived_definition__(unquote(name)) do
-            import Hologram.Query, only: unquote(DerivedExpression.stages()), warn: false
+            import Hologram.Query, only: [], warn: false
 
-            Derived.lower(unquote(body))
+            Derived.lower(unquote(DerivedExpression.qualify_stages(body)))
           end
         end
       end)
@@ -1354,6 +1399,29 @@ defmodule Hologram.Entity do
 
   defp inverse_field_type_ast({name, target, _opts}) do
     {name, type_union([remote_type_ast(target), remote_type_ast(Entity.NotIncluded), nil])}
+  end
+
+  # Lowers the function of each declared derived field, in declaration order. It waits for the end of
+  # the module body, since only then is it known which functions the module defines.
+  defp lower_derived_fields(%{module: module} = end_env) do
+    functions = Module.get_attribute(module, :__derived_functions__, %{})
+    defines? = &Module.defines?(module, &1)
+
+    module
+    |> Module.get_attribute(:__derived_declarations__)
+    |> Enum.reverse()
+    |> Enum.each(fn {name, ref, attribute_values} ->
+      {definition, env} = Map.fetch!(functions, ref)
+
+      {args, body, builder_call?} =
+        DerivedExpression.function(name, definition, env, end_env, defines?, attribute_values)
+
+      Module.put_attribute(module, :__derived_bodies__, {name, args, body})
+
+      if builder_call? do
+        Module.put_attribute(module, :__derived_builder_calls__, name)
+      end
+    end)
   end
 
   # The reflection of the relationships kept apart from the stored ones - the inverses and where each

@@ -35,7 +35,7 @@ defmodule Hologram.Sync.FillTest do
         "0123456789abcdef0123456789abcdef"
       )
 
-      Record.complete!(replica_id, seq, %{"dropped" => %{}, "status" => "confirmed"})
+      Record.complete!(replica_id, seq, %{"overridden_values" => %{}, "status" => "confirmed"})
     end)
   end
 

@@ -24,6 +24,7 @@ defmodule Hologram.DB.QueryRunnerTest do
   alias Hologram.Test.Fixtures.Entity.Module13
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15
+  alias Hologram.Test.Fixtures.Entity.Module17
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module22
   alias Hologram.Test.Fixtures.Entity.Module23
@@ -34,6 +35,7 @@ defmodule Hologram.DB.QueryRunnerTest do
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module31
   alias Hologram.Test.Fixtures.Entity.Module32
   alias Hologram.Test.Fixtures.Entity.Module33
   alias Hologram.Test.Fixtures.Entity.Module34
@@ -95,6 +97,8 @@ defmodule Hologram.DB.QueryRunnerTest do
                   )
 
   @quantifier_mapping Mapper.derive!([Module26, Module27, Module28, Module29], [])
+
+  @ranked_mapping Mapper.derive!([Module17, Module31], [])
 
   @seat_mapping Mapper.derive!([Module14, PolicyModule17, PolicyModule18], [])
 
@@ -1043,6 +1047,89 @@ defmodule Hologram.DB.QueryRunnerTest do
       assert_error MisuseError, expected_msg, fn ->
         run(term, @mapping)
       end
+    end
+  end
+
+  describe "run/2 - empty lists" do
+    test "matches no row with a membership" do
+      create_module_2_entities()
+
+      assert run(%{Stage.normalize(Module2) | filter: [{:b, :in, []}]}, @mapping) == []
+    end
+
+    test "matches no row with a membership on a path, also one to a missing row" do
+      {related, _second, _third} = create_module_2_entities()
+      without_related = create_module_3_entity()
+
+      {:ok, _with_related} =
+        %{b_id: related.id, c_id: without_related.c_id}
+        |> Module3.new()
+        |> create()
+
+      assert run(%{Stage.normalize(Module3) | filter: [{[:b, :b], :in, []}]}, @mapping) == []
+    end
+  end
+
+  describe "run/2 - ranked sorts" do
+    setup do
+      items =
+        for {label, priority} <- [a: :low, b: :high, c: nil, d: :medium, e: :high] do
+          {:ok, item} =
+            %{label: Atom.to_string(label), priority: priority}
+            |> Module17.new()
+            |> create()
+
+          item
+        end
+
+      [items: items]
+    end
+
+    defp ranked_labels(ranks, direction, changes \\ %{}) do
+      ranks
+      |> ranked_term(direction)
+      |> Map.merge(changes)
+      |> run(@ranked_mapping)
+      |> Enum.map(& &1.label)
+    end
+
+    defp ranked_term(ranks, direction) do
+      %{
+        Stage.normalize(Module17)
+        | sort: [{{:ranked, :priority, ranks}, direction}, {:label, :asc}, {:id, :asc}]
+      }
+    end
+
+    test "sorts by the place of the value, the values of one list by the next key and nil last" do
+      ranks = [[:high], [:low, :medium]]
+
+      assert ranked_labels(ranks, :asc) == ["b", "e", "a", "d", "c"]
+      assert ranked_labels(ranks, :desc) == ["a", "d", "b", "e", "c"]
+    end
+
+    test "sorts a value in no list with nil" do
+      ranks = [[:medium], [], [:low]]
+
+      assert ranked_labels(ranks, :asc) == ["d", "a", "b", "c", "e"]
+      assert ranked_labels(ranks, :desc) == ["a", "d", "b", "c", "e"]
+    end
+
+    test "cuts a page in the ranked order" do
+      ranks = [[:high], [:low, :medium]]
+
+      assert ranked_labels(ranks, :asc, %{skip: 1, take: 2}) == ["e", "a"]
+    end
+
+    test "sorts and cuts an included set", %{items: items} do
+      {:ok, source} = create(Module31.new())
+
+      Enum.each(items, &add_relationship(Module31, source.id, :items, &1.id))
+
+      items_term = %{ranked_term([[:high], [:low, :medium]], :desc) | take: 3}
+      term = %{Stage.normalize(Module31) | include: %{items: items_term}}
+
+      assert [%Module31{items: included_items}] = run(term, @ranked_mapping)
+      assert Enum.map(included_items, & &1.label) == ["a", "d", "b"]
     end
   end
 

@@ -33,9 +33,9 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
   defp clock_rejection do
     {:ok,
      %{
-       "reason" => Serializer.serialize!(:clock),
-       "status" => "rejected",
-       "write" => 0
+       "rejection_reason" => Serializer.serialize!(:invalid_stamp),
+       "rejection_write_index" => 0,
+       "status" => "rejected"
      }}
   end
 
@@ -55,9 +55,9 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       "writes" => [
         %{
           "op" => "create",
-          "type" => inspect(Module2),
-          "id" => Entity.generate_id(),
-          "data" => %{"public" => true},
+          "entity_type" => inspect(Module2),
+          "entity_id" => Entity.generate_id(),
+          "new_data" => %{"public" => true},
           "stamp" => stamp
         }
       ]
@@ -99,7 +99,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       end
     end
 
-    test "refuses another user's batch as forged when its stamps are now past the allowance" do
+    test "refuses another user's batch as taken when its stamps are now past the allowance" do
       sender = create_user("clock-sender@example.com")
       other = create_user("clock-other@example.com")
       %{batch: batch} = answered_batch(sender.id)
@@ -107,9 +107,9 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       assert run(batch, %Server{user_id: other.id}, @behind) ==
                {:ok,
                 %{
-                  "reason" => Serializer.serialize!(:forged_client),
-                  "status" => "rejected",
-                  "write" => nil
+                  "rejection_reason" => Serializer.serialize!(:taken_by_another_actor),
+                  "rejection_write_index" => nil,
+                  "status" => "rejected"
                 }}
     end
 
@@ -124,7 +124,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
                  clock_rejection()
 
         assert Record.find(batch["replica_id"], batch["seq"], batch["batch_id"]) == nil
-        assert EntityOperations.get(Module2, write["id"]) == nil
+        assert EntityOperations.get(Module2, write["entity_id"]) == nil
       end
     end
   end

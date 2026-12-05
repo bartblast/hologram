@@ -79,7 +79,8 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
   # What the oplog holds, in order, as {op, entity id, target id} - nil for an entry naming no
   # target.
   defp oplog_entries(scratch) do
-    statement = ~s|SELECT "op", "entity_id", "data" FROM "hologram_system"."oplog" ORDER BY "seq"|
+    statement =
+      ~s|SELECT "op", "entity_id", COALESCE("new_data", "old_data") FROM "hologram_system"."oplog" ORDER BY "seq"|
 
     {:ok, %Postgrex.Result{rows: rows}} = route(scratch, fn -> Connection.query(statement) end)
 

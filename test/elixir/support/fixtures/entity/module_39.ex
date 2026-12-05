@@ -10,7 +10,7 @@ defmodule Hologram.Test.Fixtures.Entity.Module39 do
   relationship :member, Module34, optional: true
   relationship :mentors, [Module34]
 
-  derived :gold, :boolean, fn tier -> tier == :gold end
+  derived :gold, :boolean, fn tier -> query(tier == :gold) end
 
   derived :kind_label, :enum, [values: [:guest, :staff]], fn kind -> kind end
 
@@ -19,7 +19,7 @@ defmodule Hologram.Test.Fixtures.Entity.Module39 do
   derived :ratio, :float, fn score -> score end
 
   derived :tier, :enum, [values: [:gold, :silver, :bronze]], fn score ->
-    if score > 10, do: :gold, else: if(score > 5, do: :silver, else: :bronze)
+    query(if score > 10, do: :gold, else: if(score > 5, do: :silver, else: :bronze))
   end
 
   allow :read

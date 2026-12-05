@@ -169,9 +169,8 @@ defmodule Hologram.Query.InterpreterTest do
     entity
   end
 
-  # Ids are time-ordered but not strictly so within a millisecond, and a query with no order of
-  # its own falls back to them - so what a MATCHING test asserts is which rows came back, not
-  # the order the tiebreaker happened to put them in.
+  # A query with no order of its own falls back to the ids - so what a MATCHING test asserts is
+  # which rows came back, not the order the tiebreaker put them in.
   defp matched_names(rows) do
     rows
     |> names()

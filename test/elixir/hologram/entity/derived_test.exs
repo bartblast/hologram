@@ -222,28 +222,28 @@ defmodule Hologram.Entity.DerivedTest do
 
       relationship :project, HandedProject
 
-      derived :label, :string, fn title -> title <> "!" end
+      derived :label, :string, fn title -> query(title <> "!") end
 
-      derived :late, :boolean, fn status -> status > :open end
+      derived :late, :boolean, fn status -> query(status > :open) end
 
       derived :picked_status, :enum, [values: @statuses], fn urgent, shown_status, project ->
-        if urgent == true, do: shown_status, else: project.status
+        query(if urgent == true, do: shown_status, else: project.status)
       end
 
       derived :project_status, :enum, [values: @statuses], fn project -> project.status end
 
       derived :safe_status, :enum, [values: @statuses], fn urgent, status ->
-        if urgent == true, do: :open, else: status
+        query(if urgent == true, do: :open, else: status)
       end
 
       derived :same_status, :enum, [values: @statuses], fn urgent, status, shown_status ->
-        if urgent == true, do: status, else: shown_status
+        query(if urgent == true, do: status, else: shown_status)
       end
 
       derived :shown_status, :enum, [values: @statuses], fn status -> status end
 
       derived :stage, :enum, [values: [:early, :late]], fn status ->
-        if status > :open, do: :late, else: :early
+        query(if status > :open, do: :late, else: :early)
       end
     end
 
@@ -440,13 +440,15 @@ defmodule Hologram.Entity.DerivedTest do
       end
 
       derived :picked_tasks, [OrderTask], fn tasks, name, max_status ->
-        if name == "late" do
-          filter(tasks, previous_status > ^max_status)
-        else
-          tasks
-          |> sort(status)
-          |> take(2)
-        end
+        query(
+          if name == "late" do
+            filter(tasks, previous_status > ^max_status)
+          else
+            tasks
+            |> sort(status)
+            |> take(2)
+          end
+        )
       end
 
       derived :shown_first_tasks, [OrderTask], fn tasks ->
@@ -492,7 +494,9 @@ defmodule Hologram.Entity.DerivedTest do
       relationship :project, OrderProject
       relationship :steps, [OrderStep]
 
-      derived :advanced, :boolean, fn status, previous_status -> status > previous_status end
+      derived :advanced, :boolean, fn status, previous_status ->
+        query(status > previous_status)
+      end
 
       derived :first_steps, [OrderStep], fn steps ->
         steps
@@ -501,23 +505,23 @@ defmodule Hologram.Entity.DerivedTest do
       end
 
       derived :label, :string, fn title, status ->
-        title <> if status >= :done, do: "!", else: "?"
+        query(title <> if(status >= :done, do: "!", else: "?"))
       end
 
-      derived :late, :boolean, fn status -> status > :open end
+      derived :late, :boolean, fn status -> query(status > :open) end
 
-      derived :project_late, :boolean, fn project -> project.status > :open end
+      derived :project_late, :boolean, fn project -> query(project.status > :open) end
 
       derived :shown_title, :string, fn title, status ->
-        if status < :done, do: title, else: ""
+        query(if status < :done, do: title, else: "")
       end
 
       derived :shown_status, :enum, [values: @statuses], fn urgent, status, project ->
-        if urgent == true, do: status, else: project.status
+        query(if urgent == true, do: status, else: project.status)
       end
 
       derived :stage, :enum, [values: [:early, :late]], fn previous_status ->
-        if previous_status > :open, do: :late, else: :early
+        query(if previous_status > :open, do: :late, else: :early)
       end
     end
 
@@ -979,7 +983,7 @@ defmodule Hologram.Entity.DerivedTest do
       derived :picked_cards, [Hologram.Entity.DerivedTest.ReadCard], fn cards,
                                                                         label_count,
                                                                         pinned_cards ->
-        if label_count > 1, do: take(cards, 1), else: pinned_cards
+        query(if label_count > 1, do: take(cards, 1), else: pinned_cards)
       end
 
       derived :ranked_cards, [Hologram.Entity.DerivedTest.ReadCard], fn cards, min_rank ->
@@ -1003,12 +1007,12 @@ defmodule Hologram.Entity.DerivedTest do
       relationship :tags, [Hologram.Entity.DerivedTest.ReadTag]
 
       derived :shown_name, :string, fn board, rank, title ->
-        if rank > 1, do: title, else: board.name
+        query(if rank > 1, do: title, else: board.name)
       end
 
       derived :tag_count, :integer, fn tags -> count(tags) end
 
-      derived :title_tag, :string, fn title -> title <> "!" end
+      derived :title_tag, :string, fn title -> query(title <> "!") end
     end
 
     defmodule ReadTag do
@@ -1105,7 +1109,7 @@ defmodule Hologram.Entity.DerivedTest do
 
       relationship :cards, [Hologram.Entity.DerivedTest.IncludeCard], inverse: board
 
-      derived :kind, :string, fn id -> if id == nil, do: "none", else: "board" end
+      derived :kind, :string, fn id -> query(if id == nil, do: "none", else: "board") end
 
       derived :few_titled_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn titled_cards ->
         take(titled_cards, 2)
@@ -1116,7 +1120,7 @@ defmodule Hologram.Entity.DerivedTest do
       end
 
       derived :picked_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards, id ->
-        if id == nil, do: cards, else: include(cards, title_tag)
+        query(if id == nil, do: cards, else: include(cards, title_tag))
       end
 
       derived :plain_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards ->
@@ -1150,7 +1154,7 @@ defmodule Hologram.Entity.DerivedTest do
         include(links, board)
       end
 
-      derived :title_tag, :string, fn title -> title <> "!" end
+      derived :title_tag, :string, fn title -> query(title <> "!") end
     end
 
     defmodule IncludeNote do
@@ -1158,7 +1162,7 @@ defmodule Hologram.Entity.DerivedTest do
 
       attribute :text, :string
 
-      derived :text_tag, :string, fn text -> text <> "!" end
+      derived :text_tag, :string, fn text -> query(text <> "!") end
     end
 
     setup do

@@ -23,15 +23,15 @@ defmodule Hologram.Mutation.WriteTest do
 
   defp grant_write do
     %Write{
-      data: %{
+      entity_id: @id,
+      entity_type: RoleGrant,
+      new_data: %{
         granted_by_id: @granter_id,
         entity_id: @target_id,
         entity_type: PolicyModule2,
         role: :member,
         user_id: @user_id
       },
-      entity_type: RoleGrant,
-      id: @id,
       op: :create,
       stamp: 5
     }
@@ -39,15 +39,15 @@ defmodule Hologram.Mutation.WriteTest do
 
   defp revocation_write do
     %Write{
-      based_on: %{role: 3},
-      data: %{
+      base_revisions: %{role: 3},
+      entity_id: @id,
+      entity_type: RoleGrant,
+      old_data: %{
         entity_id: @target_id,
         entity_type: PolicyModule2,
         role: :member,
         user_id: @user_id
       },
-      entity_type: RoleGrant,
-      id: @id,
       op: :delete,
       stamp: 5
     }
@@ -70,9 +70,9 @@ defmodule Hologram.Mutation.WriteTest do
   describe "to_entity/1" do
     test "builds a create as a new struct with its declared defaults filled" do
       write = %Write{
-        data: %{c: "x"},
+        entity_id: @id,
         entity_type: Module2,
-        id: @id,
+        new_data: %{c: "x"},
         op: :create,
         stamp: 5
       }
@@ -90,10 +90,10 @@ defmodule Hologram.Mutation.WriteTest do
 
     test "records an update's changes as put ops on the struct and on its metadata" do
       write = %Write{
-        based_on: %{c: 3},
-        data: %{c: "x"},
+        base_revisions: %{c: 3},
+        entity_id: @id,
         entity_type: Module2,
-        id: @id,
+        new_data: %{c: "x"},
         op: :update,
         stamp: 5
       }
@@ -114,8 +114,14 @@ defmodule Hologram.Mutation.WriteTest do
              }
     end
 
-    test "records an update's deltas as increment ops on its metadata alone" do
-      write = %Write{deltas: %{count: 2}, entity_type: Module10, id: @id, op: :update, stamp: 5}
+    test "records an update's operations on attributes on its metadata alone" do
+      write = %Write{
+        attribute_ops: %{count: {:increment, 2}},
+        entity_id: @id,
+        entity_type: Module10,
+        op: :update,
+        stamp: 5
+      }
 
       entity = to_entity(write)
 
@@ -130,9 +136,9 @@ defmodule Hologram.Mutation.WriteTest do
 
     test "records a delete with the revisions it was based on" do
       write = %Write{
-        based_on: %{a: 1, c: 3},
+        base_revisions: %{a: 1, c: 3},
+        entity_id: @id,
         entity_type: Module2,
-        id: @id,
         op: :delete,
         stamp: 5
       }
@@ -153,15 +159,15 @@ defmodule Hologram.Mutation.WriteTest do
     end
 
     test "builds a cancel of nothing but the job's id" do
-      write = %Write{entity_type: JobModule1, id: @id, op: :cancel}
+      write = %Write{entity_id: @id, entity_type: JobModule1, op: :cancel}
 
       assert to_entity(write) == struct!(JobModule1, id: @id, __meta__: %Metadata{claim: :client})
     end
 
     test "records an added edge and leaves its stamp off the metadata" do
       write = %Write{
+        entity_id: @id,
         entity_type: Module16,
-        id: @id,
         op: :add_relationship,
         relationship: :secrets,
         stamp: 5,
@@ -183,8 +189,8 @@ defmodule Hologram.Mutation.WriteTest do
 
     test "records a deleted edge and leaves its stamp off the metadata" do
       write = %Write{
+        entity_id: @id,
         entity_type: Module16,
-        id: @id,
         op: :delete_relationship,
         relationship: :secrets,
         stamp: 5,
@@ -200,11 +206,17 @@ defmodule Hologram.Mutation.WriteTest do
     # A client is never the trusted tier: a server-side verb writes raw when nobody is acting,
     # and a batch instead evaluates the verb's own operation under whatever authority there is.
     test "gives every write the client claim" do
-      create = %Write{data: %{label: "x"}, entity_type: Module15, id: @id, op: :create, stamp: 5}
+      create = %Write{
+        entity_id: @id,
+        entity_type: Module15,
+        new_data: %{label: "x"},
+        op: :create,
+        stamp: 5
+      }
 
       added_edge = %Write{
+        entity_id: @id,
         entity_type: Module16,
-        id: @id,
         op: :add_relationship,
         relationship: :secrets,
         stamp: 5,
@@ -215,7 +227,7 @@ defmodule Hologram.Mutation.WriteTest do
         create,
         %{create | op: :update},
         %{create | op: :delete},
-        %Write{entity_type: JobModule1, id: @id, op: :cancel},
+        %Write{entity_id: @id, entity_type: JobModule1, op: :cancel},
         added_edge,
         %{added_edge | op: :delete_relationship}
       ]

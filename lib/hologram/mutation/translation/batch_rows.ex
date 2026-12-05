@@ -32,7 +32,8 @@ defmodule Hologram.Mutation.Translation.BatchRows do
     writes
     |> Enum.reduce(%{}, fn {entry, index} = write, acc ->
       case entry do
-        %{"op" => op, "type" => label, "id" => id} when is_binary(label) and is_binary(id) ->
+        %{"op" => op, "entity_type" => label, "entity_id" => id}
+        when is_binary(label) and is_binary(id) ->
           lives = Map.get(acc, {label, id}, [])
 
           Map.put(acc, {label, id}, put_change(lives, op, {entry, index, unreadable.(write)}))
@@ -53,7 +54,7 @@ defmodule Hologram.Mutation.Translation.BatchRows do
   @spec fetch_set(life, String.t()) :: {:ok, any} | :error
   def fetch_set(life, field) do
     Enum.reduce(life.changes, :error, fn
-      {%{"data" => %{^field => value}}, _key, _unreadable}, _earlier -> {:ok, value}
+      {%{"new_data" => %{^field => value}}, _key, _unreadable}, _earlier -> {:ok, value}
       _change, earlier -> earlier
     end)
   end

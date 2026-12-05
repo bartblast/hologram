@@ -24,6 +24,7 @@ defmodule HologramFeatureTests.QueriesTest do
   alias HologramFeatureTests.Queries.Page11
   alias HologramFeatureTests.Queries.Page12
   alias HologramFeatureTests.Queries.Page13
+  alias HologramFeatureTests.Queries.Page14
   alias HologramFeatureTests.Queries.Page3
   alias HologramFeatureTests.Queries.Page4
   alias HologramFeatureTests.Queries.Page5
@@ -725,6 +726,45 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # Urgent is on the draft too, which the query word count would count and the label's own count/1
+  # doesn't.
+  feature "renders derived fields computed by if and by a function named like a query word", %{
+    session: session
+  } do
+    seed_labelled_draft()
+
+    session
+    |> visit(Page14)
+    |> await_local_fill()
+    |> assert_text(css("#sent_counts"), ~r/^later:2,urgent:2$/)
+    |> assert_text(css("#statuses"), ~r/^again:sent,bye:sent,draft:draft,hi:sent,there:sent$/)
+
+    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/14")
+
+    assert html =~ ~r{<strong id="sent_counts"><code>later:2,urgent:2</code></strong>}
+
+    assert html =~
+             ~r{<strong id="statuses"><code>again:sent,bye:sent,draft:draft,hi:sent,there:sent</code></strong>}
+  end
+
+  # The write is held in the browser, so the server can't have computed the new values.
+  feature "recomputes derived fields in the browser when an action changes what they read", %{
+    session: session
+  } do
+    seed_labelled_draft()
+
+    session
+    |> visit(Page14)
+    |> await_local_fill()
+    |> mark_this_page_load()
+    |> hold_mutation_requests()
+    |> click(button("Unsend hi"))
+    |> assert_text(css("#sent_counts"), ~r/^later:1,urgent:1$/)
+    |> assert_text(css("#statuses"), ~r/^again:sent,bye:sent,draft:draft,hi:draft,there:sent$/)
+    |> await_pending_writes(1)
+    |> assert_same_page_load()
+  end
+
   # Two products so the parent's ordering picks a definite one to pass down, and reviews split
   # across both so a query filtering by the passed product reads fewer rows than one that does not.
   defp seed_products_and_reviews do
@@ -836,6 +876,17 @@ defmodule HologramFeatureTests.QueriesTest do
       |> DB.create!()
 
     Map.put(seed_channels(), :empty, empty)
+  end
+
+  # The busy channels, with urgent on the draft as well.
+  defp seed_labelled_draft do
+    rows = seed_busy_channels()
+
+    rows.draft
+    |> add_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    rows
   end
 
   # A member of general who saw up to there, at 3, and one of random who saw only up to hi, at 1 -

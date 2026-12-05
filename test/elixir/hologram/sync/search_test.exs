@@ -84,9 +84,10 @@ defmodule Hologram.Sync.SearchTest do
     ]
   }
 
-  # An effect as the log reads it back: data and old references keyed by strings.
-  defp effect(op, type, entity_id, data, old \\ nil) do
-    %{data: data, entity_id: entity_id, old: old, op: op, type: type}
+  # An effect as the log reads it back: new and old data keyed by strings. The given data is the one
+  # its op fills.
+  defp effect(op, type, entity_id, data, old_references \\ nil) do
+    put_effect_data(%{entity_id: entity_id, entity_type: type, op: op}, data, old_references)
   end
 
   defp create!(entity_type, values \\ []) do
@@ -276,6 +277,26 @@ defmodule Hologram.Sync.SearchTest do
       effects = [effect(:update, PolicyModule1, top.id, %{"priority" => 3})]
 
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
+    end
+
+    test "lists the rows a chain leads back to from a time every update moves" do
+      %{bottoms: bottoms, top: top} = seed_chain()
+
+      effects = [effect(:update, PolicyModule1, top.id, %{"priority" => 3})]
+
+      for {name, rows} <- [
+            created_at: %{},
+            server_updated_at: %{PolicyModule12 => ids(bottoms)},
+            updated_at: %{PolicyModule12 => ids(bottoms)}
+          ] do
+        edges = %{
+          {PolicyModule12, :read} => [
+            {:relationship_attributes, [:parent, :parent], PolicyModule1, [name]}
+          ]
+        }
+
+        assert candidates(effects, edges) == %{rows: rows, whole_types: %{}}
+      end
     end
 
     test "lists the rows pointing at a row whose reference a chain is followed through moved" do
@@ -1255,7 +1276,7 @@ defmodule Hologram.Sync.SearchTest do
       assert trips(paths, Tag, fn -> DB.update!(Tag, tag.id, name: "a") end) == ids([trip])
     end
 
-    # The log names the timestamps an update moves, and never the sequence number.
+    # The log's data names none of the fields every update moves.
     test "lists the rows whose related row's system field an update moved" do
       place = create!(Place)
       trip = create!(Trip, place_id: place.id)
