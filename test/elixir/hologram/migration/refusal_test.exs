@@ -605,6 +605,96 @@ defmodule Hologram.Migration.RefusalTest do
       assert_refused(scratch, create, first_model, refused, expected_msg)
     end
 
+    # The rows holding nil in amount are outside the condition, so only the two holding 10
+    # repeat the key.
+    test "refuses a key with a condition over rows that repeat it inside the condition", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        insert_task("three", "10", "done")
+        insert_task("four", nil, "done")
+        insert_task("five", nil, "done")
+      end)
+
+      refused =
+        migration("20260813142237000", [
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:amount, :status],
+            opts: [when: [amount: {:!=, nil}]],
+            line: 3
+          }
+        ])
+
+      expected_msg =
+        ~s{found 1 duplicate key in "my_app_task" over ("amount", "status") - } <>
+          "a unique index cannot be built while rows repeat a key - " <>
+          "update the rows or drop the unique declaration"
+
+      assert_refused(scratch, create, first_model, refused, expected_msg)
+    end
+
+    # The key with the condition took the rows holding nil in amount; without it they repeat
+    # it, and the file's drop of the old index goes back with the refusal.
+    test "refuses a key losing its condition over rows that repeat it through nil", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      keyed =
+        migration("20260813120000000", [
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:amount, :status],
+            opts: [when: [amount: {:!=, nil}]],
+            line: 3
+          }
+        ])
+
+      keyed_model = Model.fold(first_model, keyed.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, keyed], keyed_model, @context)
+
+        insert_task("three", nil, "done")
+        insert_task("four", nil, "done")
+      end)
+
+      refused =
+        migration("20260813142237000", [
+          %{
+            op: :delete_unique,
+            entity_type: MyApp.Task,
+            fields: [:amount, :status],
+            line: 3
+          },
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:amount, :status],
+            opts: [],
+            line: 4
+          }
+        ])
+
+      expected_msg =
+        ~s{found 1 duplicate key in "my_app_task" over ("amount", "status") - } <>
+          "a unique index cannot be built while rows repeat a key - " <>
+          "update the rows or drop the unique declaration"
+
+      assert_refused_after(scratch, [create, keyed], keyed_model, refused, expected_msg)
+
+      route(scratch, fn ->
+        %{tables: %{"my_app_task" => %{indexes: indexes}}} = Introspection.schema()
+
+        assert %{not_null: ["amount"]} = indexes["my_app_task_amount_status_$uidx"]
+      end)
+    end
+
     # The added column holds nil in every row, so the two done rows repeat the key over it.
     test "refuses an optional attribute and a key over it in one file over rows that then " <>
            "repeat it",
@@ -878,16 +968,21 @@ defmodule Hologram.Migration.RefusalTest do
   # schema, and it moves no data. The schema goes before the rows, so a table left renamed
   # reports as a schema difference rather than a failed read.
   defp assert_refused(scratch, create, first_model, refused, expected_msg) do
+    assert_refused_after(scratch, [create], first_model, refused, expected_msg)
+  end
+
+  # The same claims, with the given files applied before the refused one.
+  defp assert_refused_after(scratch, applied, applied_model, refused, expected_msg) do
     route(scratch, fn ->
       rows_before = task_rows()
       schema_before = Introspection.schema()
-      full_model = Model.fold(first_model, refused.ops)
+      full_model = Model.fold(applied_model, refused.ops)
 
       assert_error RuntimeError, expected_msg, fn ->
-        run([create, refused], full_model, @context)
+        run(Enum.concat(applied, [refused]), full_model, @context)
       end
 
-      assert applied_versions_list() == ["20260813091522000"]
+      assert applied_versions_list() == Enum.map(applied, & &1.version)
       assert Introspection.schema() == schema_before
       assert task_rows() == rows_before
     end)

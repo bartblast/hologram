@@ -2242,6 +2242,167 @@ defmodule Hologram.Migration.DiffTest do
              }
     end
 
+    test "emits a key whose condition changed as a delete and an add, for each change" do
+      attributes = [{:kind, :string, [optional: true]}, {:slug, :string, [optional: true]}]
+      on_kind = [when: [kind: {:!=, nil}]]
+      on_both = [when: [kind: {:!=, nil}, slug: {:!=, nil}]]
+
+      Enum.each(
+        [{[], on_kind}, {on_kind, []}, {on_kind, on_both}],
+        fn {old_opts, new_opts} ->
+          replayed =
+            model(%{
+              MyApp.Task => %{attributes: attributes, uniques: [{[:kind, :slug], old_opts}]}
+            })
+
+          current =
+            model(%{
+              MyApp.Task => %{attributes: attributes, uniques: [{[:kind, :slug], new_opts}]}
+            })
+
+          assert %{ops: ops, questions: []} = diff(replayed, current)
+
+          assert ops == [
+                   %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+                   %{
+                     op: :add_unique,
+                     entity_type: MyApp.Task,
+                     fields: [:kind, :slug],
+                     opts: new_opts
+                   }
+                 ]
+
+          assert Model.fold(replayed, ops) == current
+        end
+      )
+    end
+
+    test "emits nothing for a key whose condition stayed" do
+      key = {[:kind, :slug], [when: [slug: {:!=, nil}]]}
+
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, [optional: true]}],
+            uniques: [key]
+          }
+        })
+
+      assert diff(replayed, replayed) == %{ops: [], questions: []}
+    end
+
+    test "emits a created entity type's key with its condition" do
+      key = {[:owner, :number], [when: [number: {:!=, nil}]]}
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:number, :integer, [optional: true]}],
+            relationships: [{:owner, MyApp.User, []}],
+            uniques: [key]
+          }
+        })
+
+      assert %{ops: ops, questions: []} = diff(Model.empty(), current)
+
+      assert List.last(ops) == %{
+               op: :add_unique,
+               entity_type: MyApp.Task,
+               fields: [:owner, :number],
+               opts: [when: [number: {:!=, nil}]]
+             }
+
+      assert Model.fold(Model.empty(), ops) == current
+    end
+
+    test "emits a key once when its condition changes and a field it names changes kind" do
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:slug, :string, []}],
+            relationships: [{:owner, MyApp.User, [optional: true]}],
+            uniques: [{[:owner, :slug], []}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:owner, :string, [optional: true]}, {:slug, :string, []}],
+            uniques: [{[:owner, :slug], [when: [owner: {:!=, nil}]]}]
+          }
+        })
+
+      assert %{ops: ops, questions: []} = diff_without_deletes(replayed, current)
+
+      assert Enum.filter(ops, &(&1.op == :delete_unique)) == [
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]}
+             ]
+
+      assert Enum.filter(ops, &(&1.op == :add_unique)) == [
+               %{
+                 op: :add_unique,
+                 entity_type: MyApp.Task,
+                 fields: [:owner, :slug],
+                 opts: [when: [owner: {:!=, nil}]]
+               }
+             ]
+
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "withholds a key with its condition when a question asks about a member it names" do
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:name, :string, [optional: true]}],
+            uniques: [{[:kind, :name], []}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:title, :string, [optional: true]}],
+            uniques: [{[:kind, :title], [when: [title: {:!=, nil}]]}]
+          }
+        })
+
+      assert %{ops: [], questions: [question]} = diff(replayed, current)
+
+      assert hd(question.withheld_ops) == %{
+               op: :delete_unique,
+               entity_type: MyApp.Task,
+               fields: [:kind, :name]
+             }
+
+      assert List.last(question.withheld_ops) == %{
+               op: :add_unique,
+               entity_type: MyApp.Task,
+               fields: [:kind, :title],
+               opts: [when: [title: {:!=, nil}]]
+             }
+
+      assert Model.fold(replayed, question.withheld_ops) == current
+
+      answer = [
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :name, to: :title, line: 3}
+      ]
+
+      assert diff(Model.fold(replayed, answer), current) == %{
+               ops: [
+                 %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :title]},
+                 %{
+                   op: :add_unique,
+                   entity_type: MyApp.Task,
+                   fields: [:kind, :title],
+                   opts: [when: [title: {:!=, nil}]]
+                 }
+               ],
+               questions: []
+             }
+    end
+
     test "withholds a key naming a member a question asks about, with its new spelling" do
       replayed =
         model(%{

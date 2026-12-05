@@ -2172,6 +2172,25 @@ defmodule Hologram.MigrationTest do
              ]
     end
 
+    test "records a key's condition with the checks lowered" do
+      result =
+        ops("""
+        update_entity_type MyApp.Task do
+          add_unique [:workspace, :team, :number], when: team != nil and number != nil
+        end
+        """)
+
+      assert result == [
+               %{
+                 op: :add_unique,
+                 entity_type: MyApp.Task,
+                 fields: [:workspace, :team, :number],
+                 opts: [when: [team: {:!=, nil}, number: {:!=, nil}]],
+                 line: 5
+               }
+             ]
+    end
+
     test "records a one-op list for a single-statement block" do
       result =
         ops("""
@@ -2292,6 +2311,112 @@ defmodule Hologram.MigrationTest do
 
       expected_msg =
         "app/migrations/20260813091522000.ex:5: add_unique names a field with an atom, got: workspace - write :workspace"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects a bare name naming a field of a unique key with a condition" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_unique [:workspace, number], when: number != nil
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: add_unique names a field with an atom, got: number - write :number"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects a key option other than when:" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_unique [:workspace, :number], when: number != nil, name: :by_number
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: add_unique takes one option, when:, like add_unique [:workspace, :number], when: number != nil, got: name: :by_number"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects old_clients_get: on a key as a key option" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_unique [:workspace, :number], when: number != nil, old_clients_get: fn _row -> nil end
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: add_unique takes one option, when:, like add_unique [:workspace, :number], when: number != nil, got: old_clients_get: fn _row -> nil end"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects options on delete_unique" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_unique [:workspace, :number], when: number != nil
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: delete_unique takes no options - it names a key by its fields alone, and the key's condition goes with it, like delete_unique [:workspace, :number], got: [when: number != nil]"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects old_clients_get: on delete_unique as an option" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_unique [:workspace, :number], old_clients_get: fn _row -> nil end
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: delete_unique takes no options - it names a key by its fields alone, and the key's condition goes with it, like delete_unique [:workspace, :number], got: [old_clients_get: fn _row -> nil end]"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects old_clients_get: written in place of a key's fields" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_unique old_clients_get: fn _row -> nil end
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: add_unique takes no old_clients_get: - it goes on delete_attribute, delete_relationship, delete_entity_type, update_attribute, update_relationship and add_enum_value"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects a key's condition naming a field outside the key" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_unique [:workspace, :number],
+          when: slug != nil
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:6: a key's condition names slug, which is not a field of the key [:workspace, :number] - it takes only != nil checks on the key's own fields"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         compile_migration("20260813091522000", body)

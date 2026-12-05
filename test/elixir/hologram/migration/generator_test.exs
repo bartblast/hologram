@@ -3554,6 +3554,60 @@ defmodule Hologram.Migration.GeneratorTest do
       assert render(plan, @module) == module_text(@module, expected)
     end
 
+    test "renders a key's condition as the entity type writes it" do
+      plan = %{
+        ops: [
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:workspace, :number],
+            opts: [when: [number: {:!=, nil}]]
+          },
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:workspace, :team, :number],
+            opts: [when: [team: {:!=, nil}, number: {:!=, nil}]]
+          }
+        ],
+        questions: []
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_unique [:workspace, :number], when: number != nil
+        add_unique [:workspace, :team, :number], when: team != nil and number != nil
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+
+      ops = compile_rendered(plan)
+
+      assert Enum.map(ops, &Map.delete(&1, :line)) == plan.ops
+    end
+
+    test "renders a file that replays to the model holding a key's condition" do
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:number, :integer, [optional: true]},
+              {:team, :string, [optional: true]}
+            ],
+            relationships: [{:workspace, MyApp.User, []}],
+            uniques: [
+              {[:workspace, :team, :number], [when: [team: {:!=, nil}, number: {:!=, nil}]]}
+            ]
+          }
+        })
+
+      plan = Diff.diff(Model.empty(), current)
+
+      assert plan.questions == []
+      assert Model.fold(Model.empty(), compile_rendered(plan)) == current
+    end
+
     # A reorder reads as a refactor and is not one - the declared order is what ordering by the
     # attribute follows - so the draft says what changed, and what did not.
     test "warns above a reorder, saying no value changes" do
@@ -3685,6 +3739,41 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "names a withheld key with its condition" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Task,
+            deleted: [:name],
+            added: [:title],
+            hints: [{:rename, :name, :title}],
+            withheld_ops: [
+              %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :name]},
+              %{
+                op: :add_attribute,
+                entity_type: MyApp.Task,
+                name: :title,
+                type: :string,
+                opts: [optional: true]
+              },
+              %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
+              %{
+                op: :add_unique,
+                entity_type: MyApp.Task,
+                fields: [:kind, :title],
+                opts: [when: [title: {:!=, nil}]]
+              }
+            ]
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# Key [:kind, :title], when: title != nil names what appeared - the next generated file adds it if the answer leaves it out\n"
     end
 
     test "warns when the ops below a question take a field from a key withheld with it" do
