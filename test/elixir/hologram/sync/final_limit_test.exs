@@ -7,7 +7,8 @@ defmodule Hologram.Sync.FinalLimitTest do
 
   @run "run-1"
 
-  defp entry(seq), do: %{inserted_at: ~U[2026-11-24 00:00:00Z], seq: seq, tx: seq * 10}
+  defp entry(seq),
+    do: %{seq: seq, server_written_at: ~U[2026-11-24 00:00:00Z], transaction_id: seq * 10}
 
   # A round in the given run, over a log holding an entry at every serial unless told otherwise.
   defp advance(state, high, saves, opts \\ []) do
@@ -214,7 +215,7 @@ defmodule Hologram.Sync.FinalLimitTest do
     test "goes back to no limit when the run changes and another entry took the serial" do
       state = advance(new(), 10, [])
 
-      other = %{entry(10) | tx: 999}
+      other = %{entry(10) | transaction_id: 999}
 
       moved = advance(state, 10, ["a"], run: "run-2", entry_at: fn 10 -> {other, "run-2"} end)
 
@@ -225,7 +226,7 @@ defmodule Hologram.Sync.FinalLimitTest do
     test "goes back to no limit when another entry with the same transaction took the serial" do
       state = advance(new(), 10, [])
 
-      other = %{entry(10) | inserted_at: ~U[2026-11-24 00:00:01Z]}
+      other = %{entry(10) | server_written_at: ~U[2026-11-24 00:00:01Z]}
 
       moved = advance(state, 10, ["a"], run: "run-2", entry_at: fn 10 -> {other, "run-2"} end)
 

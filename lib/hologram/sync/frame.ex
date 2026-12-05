@@ -80,12 +80,14 @@ defmodule Hologram.Sync.Frame do
 
   It has to keep the id from being read back, which holds for an id with random bits in it - not
   for one worked out from what it names, like a grant's, which is never dropped by hash, only kept
-  by it (see `keep_hashed/3`). An id `Hologram.Entity.generate_id/0` makes holds the bits of a UUIDv7: a
-  creation time to the millisecond and 74 random bits. Finding ids that hash to a given one means trying the random
-  bits one guess at a time - there is no shortcut back through SHA-256 - and even a search that
-  could finish would leave a thousand ids per digest for every millisecond the row may have been
-  created in, 74 bits against 64, with nothing to tell the dropped one apart. Telling one apart
-  takes knowing it already.
+  by it (see `keep_hashed/3`). An id `Hologram.Entity.generate_id/0` makes holds the bits of a UUIDv7,
+  the same layout on the server and in the browser: the creation millisecond, a 12-bit counter that
+  starts at a random value each millisecond, and 62 random bits. Finding an id that hashes to a
+  given digest means guessing the 62 random bits one at a time - there is no shortcut back through
+  SHA-256 - which is costly but not impossible, and a client that saw another row made in the same
+  millisecond on the same server can narrow the counter down, so a search that finishes may single
+  the id out. The backstop is that an id is no secret and grants no access: the access rules decide
+  who reads a row, so all such a search could learn is an id and its creation time.
   """
   @spec drop_digest(String.t(), String.t()) :: String.t()
   def drop_digest(salt, id) do

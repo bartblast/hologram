@@ -584,7 +584,7 @@ defmodule Hologram.Sync.Session do
   # reading it send its rows, bar the user's own row (see `admit_user_row/1`).
   #
   # A client of an older model is told first of the types deleted since (see `tell_deleted_types/1`).
-  defp fill(state, {edge_seq, _tx, _at} = edge, joined_final) do
+  defp fill(state, {edge_seq, _transaction_id, _at} = edge, joined_final) do
     state = %{state | final_seq: max(edge_seq, joined_final), held_below: edge_seq, place: edge}
     synced_types = state.synced_types
     filled_types = Enum.reject(synced_types, &Reflection.lazy_entity?/1)
@@ -872,7 +872,7 @@ defmodule Hologram.Sync.Session do
   defp tell_gap(%{cut: cut} = state, _gap, _edge) when cut != nil, do: state
 
   defp tell_gap(state, gap, edge) do
-    {edge_seq, _tx, _at} = edge
+    {edge_seq, _transaction_id, _at} = edge
 
     context = %{
       edge: edge_seq,
@@ -908,9 +908,9 @@ defmodule Hologram.Sync.Session do
   defp grant_lost?(_gap, nil), do: false
 
   defp grant_lost?(gap, actor_user_id) do
-    seqs = for %{op: :delete, seq: seq, type: RoleGrant} <- gap, do: seq
+    seqs = for %{entity_type: RoleGrant, op: :delete, seq: seq} <- gap, do: seq
 
-    Oplog.any_data_match?(seqs, %{"user_id" => Auth.canonical_id(actor_user_id)})
+    Oplog.any_old_data_match?(seqs, %{"user_id" => Auth.canonical_id(actor_user_id)})
   end
 
   # The chunk's rows are read after the gap, so they can hold a batch of this client's in a save
@@ -967,22 +967,23 @@ defmodule Hologram.Sync.Session do
   end
 
   # The gap is read without payloads, which keeps its size a count (see `Hologram.Sync.Catchup`),
-  # and the backwards search reads them, so they are read for one chunk at a time.
+  # and the backwards search reads them, so they are read for one chunk at a time. A pair's came with
+  # the gap.
   defp with_data(chunk) do
     data =
       chunk
-      |> Enum.filter(&is_nil(&1.data))
+      |> Enum.reject(&(&1.op in [:add_relationship, :delete_relationship]))
       |> Enum.map(& &1.seq)
       |> Oplog.read_data()
 
-    Enum.map(chunk, fn effect -> %{effect | data: Map.get(data, effect.seq, effect.data)} end)
+    Enum.map(chunk, fn effect -> Map.merge(effect, Map.get(data, effect.seq, %{})) end)
   end
 
   # The place of a chunk's last effect, or the edge when that is lower: a save with an entry below
   # the effect and above the edge can have been running when the gap was read, and commit after,
   # while every one at or below the edge had ended. Claiming the edge replays the effects above it,
   # which hands their rows over again and loses nothing.
-  defp chunk_place(chunk, {edge_seq, _tx, _at} = edge) do
+  defp chunk_place(chunk, {edge_seq, _transaction_id, _at} = edge) do
     case List.last(chunk) do
       %{seq: seq} = last when seq <= edge_seq -> Oplog.place(last)
       _above_edge -> edge
@@ -1061,7 +1062,7 @@ defmodule Hologram.Sync.Session do
   # the catch-up read and not in the rest, so it hands its rows over whole (see `trusts_held?/2`).
   defp caught_up(%{cut: cut} = state, _edge, _joined_final) when cut != nil, do: state
 
-  defp caught_up(state, {edge_seq, _tx, _at} = edge, joined_final) do
+  defp caught_up(state, {edge_seq, _transaction_id, _at} = edge, joined_final) do
     told = admit_user_row(state)
 
     announce_all(%{
@@ -1779,7 +1780,7 @@ defmodule Hologram.Sync.Session do
   # and the fill's place before any. A client cut off mid-batch replays that batch.
   defp cursor(state) do
     case {holds_a_whole_pot?(state), state.place} do
-      {true, {_seq, _tx, _at} = place} ->
+      {true, {_seq, _transaction_id, _at} = place} ->
         Cursor.encode(
           place,
           state.sync_tokens_digest,
@@ -2074,7 +2075,9 @@ defmodule Hologram.Sync.Session do
   # the fill or the catch-up: the gap holds every effect committed since the client's place when it
   # was read, and its chunks judge them on rows read after. A batch read from the edge or above was
   # read after every save at or below the edge ended.
-  defp tell_part_unless_held(%{held_below: below} = state, %{place: {place_seq, _tx, _at}})
+  defp tell_part_unless_held(%{held_below: below} = state, %{
+         place: {place_seq, _transaction_id, _at}
+       })
        when is_integer(below) and place_seq < below do
     state
   end
@@ -2623,7 +2626,10 @@ defmodule Hologram.Sync.Session do
   # another, so they never order two places.
   defp max_place(nil, place), do: place
 
-  defp max_place({seq, _tx, _at} = place, {other_seq, _other_tx, _other_at})
+  defp max_place(
+         {seq, _transaction_id, _at} = place,
+         {other_seq, _other_transaction_id, _other_at}
+       )
        when seq >= other_seq,
        do: place
 

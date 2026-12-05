@@ -14,8 +14,9 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Sync.FinalLimit
 
-  @append ~s|INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data_model_digest", "authority") | <>
-            ~s|VALUES ('delete', 'Task', gen_random_uuid(), 'digest', 'framework') RETURNING "seq"|
+  @append ~s|INSERT INTO "hologram_system"."oplog" ("op", "entity_type", "entity_id", "data_model_id", "authority", "written_at", "server_written_at") | <>
+            ~s|VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(), 0, 'framework', now(), now()) | <>
+            ~s|RETURNING "seq"|
 
   defp advance(scratch, state), do: route(scratch, fn -> FinalLimit.advance(state) end)
 
@@ -615,7 +616,7 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     assert_received {:trace, _pid, :call, {Connection, :query, [first | _args]}}
     assert_received {:trace, _pid, :call, {Connection, :query, [second | _args]}}
 
-    assert first =~ "oplog_seq_seq"
+    assert first =~ "oplog_seq_$seq"
     assert second =~ "pg_locks"
   end
 

@@ -6,12 +6,15 @@
 defmodule Hologram.Test.Fixtures.Job.Module3 do
   use Hologram.Job
 
+  import Hologram.Query, only: [trust: 1]
+
   alias Hologram.Auth
   alias Hologram.Auth.Context
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Mapper
+  alias Hologram.Test.Fixtures.Entity.Module13
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Policy.Module9, as: PolicyModule9
@@ -21,6 +24,7 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
       :cancelled_error,
       :cancelled_ok,
       :create_allowed_row,
+      :create_granting_row,
       :create_next,
       :create_row,
       :delete_self,
@@ -62,6 +66,16 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
   # Creates a row any user may create, so a run as its user lands it under the rules.
   def run(%{outcome: :create_allowed_row}) do
     Hologram.DB.create!(PolicyModule9.new())
+
+    :ok
+  end
+
+  # Creates a row whose creator is granted a role on it, so a run as its user writes the grant too.
+  def run(%{outcome: :create_granting_row}) do
+    %{title: "by job"}
+    |> Module13.new()
+    |> trust()
+    |> Hologram.DB.create!()
 
     :ok
   end

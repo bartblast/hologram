@@ -18,7 +18,7 @@ defmodule Hologram.Entity.ValidatorTest do
   alias Hologram.Test.Fixtures.Entity.Module52
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
-  alias Hologram.Test.Fixtures.Entity.Module65
+  alias Hologram.Test.Fixtures.Entity.Module66
 
   # Where a declaration on the given line of this file is, as a whole-model refusal spells it.
   defp location(line), do: "#{Path.relative_to_cwd(__ENV__.file)}:#{line}: "
@@ -461,6 +461,11 @@ defmodule Hologram.Entity.ValidatorTest do
 
       assert requirement_description({:max_bytes, 6}) ==
                "must hold at most 6 bytes (the most its unique index can carry)"
+
+      assert requirement_description({:cast, :integer}) == "can't be cast to :integer"
+
+      assert requirement_description({:not_incrementable, :float}) ==
+               "can't be incremented or decremented"
     end
   end
 
@@ -722,39 +727,39 @@ defmodule Hologram.Entity.ValidatorTest do
     test "reports empty text in a required string attribute setting no length rule" do
       data = %{code: "abc", handle: "ab", suffix: "", title: ""}
 
-      assert validate(Module65, data) == {:error, [{:title, {:min_length, 1}}]}
+      assert validate(Module66, data) == {:error, [{:title, {:min_length, 1}}]}
     end
 
     test "reports empty text in an optional string attribute setting no length rule" do
       data = %{code: "abc", handle: "ab", note: "", suffix: "", title: "a"}
 
-      assert validate(Module65, data) == {:error, [{:note, {:min_length, 1}}]}
+      assert validate(Module66, data) == {:error, [{:note, {:min_length, 1}}]}
     end
 
     test "reports nil in a required string attribute as required" do
       data = %{code: "abc", handle: "ab", suffix: "", title: nil}
 
-      assert validate(Module65, data) == {:error, [{:title, :required}]}
+      assert validate(Module66, data) == {:error, [{:title, :required}]}
     end
 
     test "accepts empty text in a string attribute setting min_length: 0" do
-      assert validate(Module65, %{code: "abc", handle: "ab", suffix: "", title: "a"}) == :ok
+      assert validate(Module66, %{code: "abc", handle: "ab", suffix: "", title: "a"}) == :ok
     end
 
     test "accepts whitespace-only text" do
-      assert validate(Module65, %{code: "abc", handle: "ab", suffix: "", title: "   "}) == :ok
+      assert validate(Module66, %{code: "abc", handle: "ab", suffix: "", title: "   "}) == :ok
     end
 
     test "keeps the length option's own rule for empty text" do
       data = %{code: "", handle: "ab", suffix: "", title: "a"}
 
-      assert validate(Module65, data) == {:error, [{:code, {:length, 3}}]}
+      assert validate(Module66, data) == {:error, [{:code, {:length, 3}}]}
     end
 
     test "keeps a declared min_length for empty text" do
       data = %{code: "abc", handle: "", suffix: "", title: "a"}
 
-      assert validate(Module65, data) == {:error, [{:handle, {:min_length, 2}}]}
+      assert validate(Module66, data) == {:error, [{:handle, {:min_length, 2}}]}
     end
 
     test "reports max_length violations with the declared maximum" do
@@ -2477,16 +2482,16 @@ defmodule Hologram.Entity.ValidatorTest do
     end
 
     test "reports empty text in a string attribute setting no length rule" do
-      assert validate_changes(Module65, %{note: "", title: ""}) ==
+      assert validate_changes(Module66, %{note: "", title: ""}) ==
                {:error, [{:note, {:min_length, 1}}, {:title, {:min_length, 1}}]}
     end
 
     test "accepts empty text in a string attribute setting min_length: 0" do
-      assert validate_changes(Module65, %{suffix: ""}) == :ok
+      assert validate_changes(Module66, %{suffix: ""}) == :ok
     end
 
     test "accepts whitespace-only text" do
-      assert validate_changes(Module65, %{title: " "}) == :ok
+      assert validate_changes(Module66, %{title: " "}) == :ok
     end
 
     test "reports max_bytes violations for a unique string one byte over" do

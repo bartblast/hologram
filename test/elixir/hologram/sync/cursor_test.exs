@@ -80,10 +80,19 @@ defmodule Hologram.Sync.CursorTest do
     end
 
     test "returns the place a transaction id far beyond 32 bits names" do
-      tx = 9_000_000_000
+      transaction_id = 9_000_000_000
 
-      assert decode(encode({1, tx, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0)) ==
-               {:ok, {1, tx, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 0}
+      assert decode(
+               encode(
+                 {1, transaction_id, 789},
+                 @sync_tokens_digest,
+                 @policy_digest,
+                 @types_digest,
+                 0
+               )
+             ) ==
+               {:ok, {1, transaction_id, 789}, @sync_tokens_digest, @policy_digest, @types_digest,
+                0}
     end
 
     test "refuses a cursor that is not a place at all" do
@@ -95,7 +104,7 @@ defmodule Hologram.Sync.CursorTest do
     end
 
     test "refuses a cursor holding parts that are not numbers" do
-      assert decode("seq.tx.at.#{@rest}") == :error
+      assert decode("seq.transaction_id.at.#{@rest}") == :error
     end
 
     test "refuses a cursor holding a negative place" do

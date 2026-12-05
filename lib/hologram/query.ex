@@ -70,7 +70,7 @@ defmodule Hologram.Query do
           | :starts_with
           | :starts_with_exact
 
-  @type ordering :: {atom | placeholder, :asc | :desc | placeholder}
+  @type ordering :: {atom | placeholder | ranked, :asc | :desc | placeholder}
 
   # Two or more names: the to-one relationships followed from the queried type, in order, and an
   # attribute of the row they lead to.
@@ -86,6 +86,11 @@ defmodule Hologram.Query do
 
   # A clause of a policy condition: a filter's, or a check on a related row.
   @type policy_clause :: clause | new_row_check | {:or, list(list(policy_clause))}
+
+  # An enum attribute ordered by the given lists of its values rather than by its declared order, the
+  # values of one list as one. Only in the terms built for a browser with an older model, whose
+  # labels can each stand for several values - no stage builds one.
+  @type ranked :: {:ranked, atom, list(list(atom))}
 
   # The data form a policy condition is given in: a filter's, with a check on a related row keyed
   # by what it asks and paired with the chain to that row.
@@ -481,7 +486,7 @@ defmodule Hologram.Query do
   overwriting the other. Only the recorded amount is written, never the field. The attribute's
   constraints are judged on that result at the write, so a move that would cross a declared
   minimum, maximum or range is reported by DB.update/1. In the browser only the server can judge
-  that result: DB.update/1 answers :ok and the move applies at once, and if the server refuses
+  that result: DB.update/1 succeeds and the move applies at once, and if the server refuses
   it, all of the action's writes roll back.
 
   Stages apply in order and the struct holds one op per attribute: moving an attribute the

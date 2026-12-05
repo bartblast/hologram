@@ -24,6 +24,7 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
   alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
+  alias Hologram.Test.Fixtures.Policy.Module67, as: LazyInvoice
 
   use_module_stub :query_cache
 
@@ -93,8 +94,10 @@ defmodule Hologram.Sync.SubscriptionTest do
     use Hologram.Component
     use Hologram.DB
 
+    prop :offset, :integer
     prop :order, Order
     prop :status, :atom
+    prop :statuses, :list
     prop :title, :string
 
     derived :coded, [Order], fn title -> filter(Order, coded? == true and title == ^title) end
@@ -105,17 +108,36 @@ defmodule Hologram.Sync.SubscriptionTest do
       |> count()
     end
 
+    derived :count_past_draft, :integer, fn ->
+      Order
+      |> filter(status > :draft)
+      |> count()
+    end
+
     derived :held_when_sent, [Order], fn status ->
       if status == :sent, do: raise(Hologram.StaleDataModelError, message: "held"), else: Order
     end
 
+    derived :invoices, [LazyInvoice], fn status -> filter(LazyInvoice, status == ^status) end
+
     derived :like, [Order], fn order -> filter(Order, title == ^order.title) end
+
+    derived :page, [Order], fn offset ->
+      Order
+      |> sort(status: :desc)
+      |> skip(^offset)
+      |> take(2)
+    end
 
     derived :raises_unless_sent, [Order], fn status ->
       if status == :sent, do: filter(Order, status == :sent), else: raise("boom")
     end
 
+    derived :settled, [Order], fn -> filter(Order, status in [:sent, :paid]) end
+
     derived :titled, [Order], fn title -> filter(Order, title == ^title) end
+
+    derived :with_any_status, [Order], fn statuses -> filter(Order, status in ^statuses) end
 
     derived :with_status, [Order], fn status ->
       send(self(), {:ran, status})
@@ -226,6 +248,12 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     test "doesn't hold for a set sorted by a time the writes move on their own" do
       refute own_columns_of?(Stage.sort(LazyModule, updated_at: :desc))
+    end
+
+    test "doesn't hold for a set sorted by a given order of values" do
+      ranked = {:ranked, :name, [[:a], [:b]]}
+
+      refute own_columns?(%Query{entity: LazyModule, sort: [{ranked, :asc}, {:id, :asc}]})
     end
 
     test "doesn't hold for a window" do
@@ -543,6 +571,15 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     @rename_type %{op: :rename_entity_type, from: @purchase, to: Order}
 
+    # A tab's paid orders are the ones sent too.
+    @share_paid %{
+      op: :add_enum_value,
+      entity_type: Order,
+      attribute: :status,
+      value: :sent,
+      opts: [old_clients_get: :paid]
+    }
+
     # The key a tab spells, from a term in its own names: the stages refuse ones the model doesn't
     # have.
     defp old_key(fields) do
@@ -633,19 +670,130 @@ defmodule Hologram.Sync.SubscriptionTest do
       assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:refused, :stale}
     end
 
-    test "refuses as stale a query comparing an enum one of whose values goes out as an older one" do
+    test "answers a value another one goes out as with the rows of both" do
+      key = old_key(filter: [{:status, :==, :paid}])
+
+      assert {:ok, %Query{filter: [{:status, :in, [:paid, :sent]}]}} =
+               rebuild_old(key, "with_status", [:paid], [@share_paid])
+    end
+
+    test "answers a value renamed since that another one goes out as, given in the tab's name" do
+      ops = [%{@rename_sent | from: :settled, to: :paid}, @share_paid]
+
+      key = old_key(filter: [{:status, :==, :settled}])
+
+      assert {:ok, %Query{filter: [{:status, :in, [:paid, :sent]}]}} =
+               rebuild_old(key, "with_status", [:settled], ops)
+    end
+
+    test "answers a list the tab repeats a value in that another one goes out as" do
+      key = old_key(filter: [{:status, :in, [:paid, :paid]}])
+
+      assert {:ok, %Query{filter: [{:status, :in, [:paid, :sent]}]}} =
+               rebuild_old(key, "with_any_status", [[:paid, :paid]], [@share_paid])
+    end
+
+    test "answers a comparison with a value split since, whose parts the function lists" do
+      key = old_key(filter: [{:status, :==, :paid}])
+
+      assert {:ok, %Query{filter: [{:status, :in, [:paid, :sent]}]}} =
+               rebuild_old(key, "settled", [], [@share_paid])
+    end
+
+    test "answers a page and a count in the tab's order" do
+      entry = %{
+        attributes: [{:status, :enum, values: [:paid, :draft]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      reorder = %{
+        op: :reorder_enum_values,
+        entity_type: Order,
+        attribute: :status,
+        values: [:draft, :paid, :sent]
+      }
+
+      {:ok, lens} =
+        Lens.build(%{Model.empty() | entity_types: %{Order => entry}}, [@share_paid, reorder])
+
+      opts = [actor_user_id: nil, lens: Lens.resolve(lens, [Order]), synced_types: [Order]]
+      page_key = old_key(skip: 2, sort: [status: :desc, id: :asc], take: 2)
+      count_key = old_key(cardinality: :count, filter: [{:status, :>, :draft}], sort: [])
+
+      assert {:ok, %Query{skip: 2, sort: sort, take: 2}} =
+               rebuild(page_key, @orders, "page", [2], opts)
+
+      assert sort == [{{:ranked, :status, [[:paid, :sent], [:draft]]}, :desc}, {:id, :asc}]
+
+      # The tab has no value past a draft.
+      assert {:ok, %Query{cardinality: :count, filter: [{:status, :in, []}]}} =
+               rebuild(count_key, @orders, "count_past_draft", [], opts)
+    end
+
+    test "refuses as stale a key with a value others go out as that the function doesn't build" do
+      for {filter, field, args} <- [
+            {[{:status, :==, :paid}], "with_status", [:draft]},
+            {[{:status, :!=, :paid}], "with_status", [:paid]},
+            {[{:status, :in, [:paid, :sent]}], "settled", []},
+            {[{:status, :==, :paid}], "titled", ["a"]}
+          ] do
+        assert rebuild_old(old_key(filter: filter), field, args, [@share_paid]) ==
+                 {:refused, :stale}
+      end
+    end
+
+    test "refuses as stale a query on an attribute deleted since, also with a value in its place" do
+      entry = %{
+        attributes: [{:name, :string, []}, {:title, :string, []}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
       ops = [
         %{
-          op: :add_enum_value,
+          op: :delete_attribute,
           entity_type: Order,
-          attribute: :status,
-          value: :sent,
-          opts: [old_clients_get: :paid]
+          line: 1,
+          name: :name,
+          opts: [old_clients_get: %Value{term: {:name, [:title]}}]
         }
       ]
 
-      assert rebuild_old(key(with_status(:paid)), "with_status", [:paid], ops) ==
+      {:ok, lens} = Lens.build(%{Model.empty() | entity_types: %{Order => entry}}, ops)
+      opts = [actor_user_id: nil, lens: Lens.resolve(lens, [Order]), synced_types: [Order]]
+
+      assert rebuild(old_key(filter: [{:name, :==, "a"}]), @orders, "titled", ["a"], opts) ==
                {:refused, :stale}
+
+      assert rebuild(key(with_title("a")), @orders, "titled", ["a"], opts) ==
+               {:ok, with_title("a")}
+    end
+
+    test "has the access rules judge the value a row has, not the one it goes out with" do
+      [_draft, _paid, sent] =
+        for status <- [:draft, :paid, :sent] do
+          %{status: status}
+          |> LazyInvoice.new()
+          |> DB.create!()
+        end
+
+      {:ok, built} = Lens.build(Model.empty(), [%{@share_paid | entity_type: LazyInvoice}])
+      lens = Lens.resolve(built, [LazyInvoice])
+      key = old_key(entity: LazyInvoice, filter: [{:status, :==, :paid}])
+      opts = [actor_user_id: nil, lens: lens, synced_types: [LazyInvoice]]
+
+      assert {:ok, term} = rebuild(key, @orders, "invoices", [:paid], opts)
+
+      # Only the sent ones may be read, which the tab has as paid.
+      assert {:ok, [%LazyInvoice{id: id, status: :sent}], nil} =
+               term
+               |> read_term()
+               |> read(nil, nil, lens)
+
+      assert id == sent.id
     end
 
     test "answers a derived field read from an attribute called as the reference of a to-many new since" do

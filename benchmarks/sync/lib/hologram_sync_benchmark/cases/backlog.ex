@@ -402,7 +402,7 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
       Postgrex.query!(
         conn,
         ~s|SELECT count(*) FROM "#{Mapper.system_schema()}"."oplog" | <>
-          ~s|WHERE "tx" > $1|,
+          ~s|WHERE "transaction_id" > $1|,
         [xid],
         timeout: :infinity
       )

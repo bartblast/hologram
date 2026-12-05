@@ -6,15 +6,17 @@ defmodule Hologram.DB.Authority do
   #
   #   * :rules - the access rules judged it, for the entry's actor, or for a visitor when it has none
   #   * :trust - server code in a session claimed trust
-  #   * :server - server code outside a session, with or without a trust claim
+  #   * :outside_session - server code outside a session, with or without a trust claim
   #   * :creator_grant - a granted_to: :creator grant, whatever let the create itself through
-  #   * :framework - Hologram's own write, like a job's progress
+  #   * :migration - a migration's write, which `Hologram.DB.Oplog.append_encoded/2` records without
+  #     setting it here
+  #   * :framework - Hologram's own bookkeeping, like a job's progress
   #
   # Process-local and not inherited, like the batch in `Hologram.Mutation.Ref` beside it.
 
   alias Hologram.Auth.Context
 
-  @type t :: :creator_grant | :framework | :rules | :server | :trust
+  @type t :: :creator_grant | :framework | :migration | :outside_session | :rules | :trust
 
   @key {__MODULE__, :authority}
 
@@ -30,19 +32,20 @@ defmodule Hologram.DB.Authority do
 
   @doc """
   Returns the authority of a write with the given claim, made by the calling process. A trust claim
-  is :trust in a session and :server outside one, read from the calling process alone, since it may
-  be resolved while a row is locked. Raises Hologram.MisuseError for no claim in a process started
-  for a session's work that carries no session (see Hologram.Auth.Context.session?/0).
+  is :trust in a session and :outside_session outside one, read from the calling process alone,
+  since it may be resolved while a row is locked. Raises Hologram.MisuseError for no claim in a
+  process started for a session's work that carries no session (see
+  Hologram.Auth.Context.session?/0).
   """
   @spec resolve(:client | :trust | nil) :: t
   def resolve(:client), do: :rules
 
   def resolve(:trust) do
-    if Context.in_session?(), do: :trust, else: :server
+    if Context.in_session?(), do: :trust, else: :outside_session
   end
 
   def resolve(nil) do
-    if Context.session?(), do: :rules, else: :server
+    if Context.session?(), do: :rules, else: :outside_session
   end
 
   @doc """

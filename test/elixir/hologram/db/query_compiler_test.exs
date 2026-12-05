@@ -14,6 +14,7 @@ defmodule Hologram.DB.QueryCompilerTest do
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15
+  alias Hologram.Test.Fixtures.Entity.Module17
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module24
   alias Hologram.Test.Fixtures.Entity.Module25
@@ -22,6 +23,7 @@ defmodule Hologram.DB.QueryCompilerTest do
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module31
   alias Hologram.Test.Fixtures.Entity.Module32
   alias Hologram.Test.Fixtures.Entity.Module33
   alias Hologram.Test.Fixtures.Entity.Module34
@@ -1077,6 +1079,14 @@ defmodule Hologram.DB.QueryCompilerTest do
       assert String.contains?(sql, ~s( WHERE "b" IS NOT NULL))
     end
 
+    test "compiles empty membership as FALSE without a bind slot" do
+      mapping = Mapper.derive!([Module2], [])
+      term = %{Stage.normalize(Module2) | filter: [{:b, :in, []}]}
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+      assert String.contains?(sql, " WHERE FALSE ORDER BY")
+    end
+
     test "aliases sibling includes distinctly" do
       mapping = Mapper.derive!([Module1, Module2, Module3], [])
 
@@ -1466,6 +1476,80 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       assert %{params: [], sql: sql} = compile(term, mapping)
       assert String.ends_with?(sql, ~s( ORDER BY "priority" ASC, "id" ASC))
+    end
+
+    test "compiles a ranked ordering to the place of the value, NULL last in both directions" do
+      mapping = Mapper.derive!([Module17], [])
+      ranked = {:ranked, :priority, [[:high], [:low, :medium]]}
+      ascending_term = %{Stage.normalize(Module17) | sort: [{ranked, :asc}, {:id, :asc}]}
+      descending_term = %{Stage.normalize(Module17) | sort: [{ranked, :desc}, {:id, :asc}]}
+
+      rank =
+        ~s|CASE WHEN "priority" IN ('high') THEN 1 WHEN "priority" IN ('low', 'medium') THEN 2 END|
+
+      assert %{params: [], sql: ascending_sql} = compile(ascending_term, mapping)
+      assert String.ends_with?(ascending_sql, ~s| ORDER BY #{rank} ASC, "id" ASC|)
+
+      assert %{params: [], sql: descending_sql} = compile(descending_term, mapping)
+      assert String.ends_with?(descending_sql, ~s| ORDER BY #{rank} DESC NULLS LAST, "id" ASC|)
+    end
+
+    test "places a value ranked nowhere last when descending on a required attribute" do
+      mapping = Mapper.derive!([Module4], [])
+
+      term = %{
+        Stage.normalize(Module4)
+        | sort: [{{:ranked, :c, [[:y]]}, :desc}, {:id, :asc}]
+      }
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+
+      assert String.ends_with?(
+               sql,
+               ~s| ORDER BY CASE WHEN "c" IN ('y') THEN 1 END DESC NULLS LAST, "id" ASC|
+             )
+    end
+
+    test "compiles an empty list of a ranked ordering to a place no value has" do
+      mapping = Mapper.derive!([Module17], [])
+
+      term = %{
+        Stage.normalize(Module17)
+        | sort: [{{:ranked, :priority, [[], [:low]]}, :asc}, {:id, :asc}]
+      }
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+
+      assert String.ends_with?(
+               sql,
+               ~s| ORDER BY CASE WHEN FALSE THEN 1 WHEN "priority" IN ('low') THEN 2 END ASC, "id" ASC|
+             )
+    end
+
+    test "applies a ranked ordering to a to-many include" do
+      mapping = Mapper.derive!([Module17, Module31], [])
+
+      items_term = %{
+        Stage.normalize(Module17)
+        | sort: [{{:ranked, :priority, [[:high], [:low]]}, :desc}, {:id, :asc}]
+      }
+
+      term = %{Stage.normalize(Module31) | include: %{items: items_term}}
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+
+      assert String.contains?(
+               sql,
+               ~s|ORDER BY CASE WHEN "priority" IN ('high') THEN 1 | <>
+                 ~s|WHEN "priority" IN ('low') THEN 2 END DESC NULLS LAST, "id" ASC) AS "$i1"|
+             )
+
+      assert String.contains?(
+               sql,
+               ~s|ORDER BY CASE WHEN "$i1"."priority" IN ('high') THEN 1 | <>
+                 ~s|WHEN "$i1"."priority" IN ('low') THEN 2 END DESC NULLS LAST, | <>
+                 ~s|"$i1"."id" ASC), '[]'::jsonb|
+             )
     end
 
     test "compiles single-result queries with a zero take as zero" do
@@ -2910,6 +2994,17 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       assert %{params: [{:value, ["x"]}], sql: sql} = compile(term, mapping)
       assert String.contains?(sql, ~s| WHERE (#{b_c} != ALL($1) OR #{b_c} IS NULL) ORDER BY|)
+    end
+
+    # The path isn't rendered, so the slots its hop's policy would bind are left out with it.
+    test "compiles empty membership on a path without the slots of its hop's policy" do
+      mapping = path_mapping([PathSource1, PathTarget1])
+      policy = %{rules: Policy.build(PathSource1)[:read]}
+
+      term = %{Stage.normalize(PathSource1) | filter: [{[:target, :name], :in, []}]}
+
+      assert %{params: [], sql: sql} = compile(term, mapping, policy)
+      assert String.contains?(sql, " WHERE FALSE ORDER BY")
     end
 
     test "applies the hop type's read policy to the row a hop reads under a policied read" do

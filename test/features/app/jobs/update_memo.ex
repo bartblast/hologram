@@ -15,5 +15,7 @@ defmodule HologramFeatureTests.Jobs.UpdateMemo do
   @impl Hologram.Job
   def run(%{memo_id: memo_id}) do
     DB.update!(Memo, memo_id, body: "changed_by_job")
+
+    :ok
   end
 end

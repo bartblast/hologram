@@ -961,7 +961,7 @@ defmodule Hologram.Mutation.TranslationTest do
     write = update(%{"tally" => 3}, attribute_ops: %{"tally" => %{"increment" => 1}})
 
     assert translate(batch([write]), steps([retype(:tally, :float)], model)) ==
-             {:rejected, 0, %{tally: [{:counter, :float}]}}
+             {:rejected, 0, %{tally: [{:not_incrementable, :float}]}}
   end
 
   test "refuses the first write the batch sent that a cast refuses, under the place its call starts at" do
