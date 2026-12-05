@@ -75,6 +75,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Vault
   alias HologramFeatureTests.Entities.Voucher
   alias HologramFeatureTests.Entities.Waybill
+  alias HologramFeatureTests.Entities.WikiPage
   alias HologramFeatureTests.Entities.Workshop
   alias HologramFeatureTests.Jobs.FlakyRun
   alias HologramFeatureTests.Jobs.HoldRun
@@ -2090,6 +2091,7 @@ defmodule HologramFeatureTests.Helpers do
         Vault,
         Voucher,
         Waybill,
+        WikiPage,
         Workshop
       ]
       |> Enum.map(&Mapper.table_name/1)
