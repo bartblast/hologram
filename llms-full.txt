@@ -3826,6 +3826,8 @@ When working with cookies, consider the following security best practices:
 - **Minimal data** - Store only necessary data in cookies to keep them lightweight and secure
 - **Set expiration** - Use `max_age` to limit cookie lifetime
 
+The browser can change a cookie before sending it back, so Hologram refuses some values in one. `put_cookie/3` and `put_cookie/4` raise `Hologram.MisuseError` for a value that holds a function, a dropped file or HTML marked with `trust_html/1`, at any depth. When a cookie that comes back can't be decoded or holds such a value, Hologram leaves it out of `server.cookies` and logs a warning with its name, so your code sees it as missing. The browser keeps it until it expires or your app sets it again.
+
 #### Common Use Cases
 
 - **User preferences** - Theme, language, layout settings
@@ -5216,6 +5218,8 @@ Under enforcement the browser also refuses a few attributes your templates can w
 Everything a request carries comes from the client and can be faked: a page's params, the module, name, target and params of a command, the request headers, the cookies, and the `host`. Users can read and change client code too, since it runs in their browser, so authorize on the server, never in an action alone. Decide who may see a page in its middleware or `init/3`, and who may run a command in middleware or in the command itself.
 
 A command can be sent to any component, not only through the buttons a page shows, and only the middleware of the component it names runs. A gate on a page doesn't cover its components' commands, so attach it to each component that needs it. The Middleware documentation shows how.
+
+Some values can't come from the client. A command whose params hold HTML marked with `trust_html/1` fails before it runs. Send the HTML as a string instead, and mark it in the command after sanitizing what users wrote. Hologram leaves a cookie out of `server.cookies` and logs a warning when it can't decode it or when it holds a function, a dropped file or trusted HTML. See the Cookies documentation.
 
 The `host` is client-supplied even with no proxy in front. Validate it against an allowlist before using it for a security decision, such as picking a tenant, and never build a security-sensitive URL from it, such as a password reset link in an email.
 
