@@ -215,6 +215,34 @@ describe("Elixir_Hologram_Job", () => {
           assert.deepStrictEqual(Batches.current().writes, []);
         });
 
+        it("refuses a job this client does not hold, of a type sync never sends", () => {
+          globalThis.Hologram.sync.syncedTypes = [];
+
+          assertBoxedError(
+            () => cancelling(ABSENT_ID),
+            "Hologram.MisuseError",
+            `cannot cancel ${NOTIFY} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or cancel it in a command`,
+          );
+
+          assert.deepStrictEqual(Batches.current().writes, []);
+        });
+
+        it("answers {:error, :entity_not_found} for a job this client does not hold, of a type sync sends", () => {
+          globalThis.Hologram.sync.syncedTypes = [NOTIFY];
+
+          assert.deepStrictEqual(
+            cancelling(ABSENT_ID),
+            Type.tuple([Type.atom("error"), Type.atom("entity_not_found")]),
+          );
+        });
+
+        it("cancels a held job of a type sync never sends", () => {
+          globalThis.Hologram.sync.syncedTypes = [];
+          putJob("running");
+
+          assert.deepStrictEqual(cancelling(JOB_ID), Type.atom("ok"));
+        });
+
         it("answers {:error, :entity_not_found} for a job deleted earlier in the action", () => {
           putJob("running");
           Elixir_Hologram_DB["delete/2"](notify, Type.bitstring(JOB_ID));

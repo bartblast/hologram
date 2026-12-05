@@ -187,6 +187,9 @@ defmodule Hologram.DB do
   reports the first such reference only. This is the one translated constraint error - any
   other constraint violation raises. Deleting a nonexistent id is a no-op. Returns :ok.
 
+  In the browser, an id naming no row the browser holds returns {:error, :entity_not_found}, with
+  nothing sent to the server.
+
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
   overwrite its personal fields with update/1, revoke the roles the user holds with
@@ -208,7 +211,10 @@ defmodule Hologram.DB do
   instead, and the caller's transaction is the one to retry.
   """
   @spec delete(module, Entity.id()) ::
-          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
+          :ok
+          | {:error,
+             :entity_not_found
+             | {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity_type, id) do
     Validator.validate_writable!(entity_type)
     Validator.validate_deletable!(entity_type)
@@ -221,7 +227,8 @@ defmodule Hologram.DB do
   transaction, and returns :ok. delete/2 for a struct in hand rather than a type and an id -
   an incoming reference restricts it the same way, returning
   {:error, {:referenced_by, %{entity_type: entity_type, relationship: name}}}, and a struct
-  whose id names no row is a no-op.
+  whose id names no row is a no-op. In the browser, a struct whose id names no row the browser
+  holds returns {:error, :entity_not_found}, with nothing sent to the server.
 
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
@@ -246,7 +253,10 @@ defmodule Hologram.DB do
   instead, and the caller's transaction is the one to retry.
   """
   @spec delete(Entity.t()) ::
-          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
+          :ok
+          | {:error,
+             :entity_not_found
+             | {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
     Validator.validate_deletable!(entity.__struct__)
@@ -255,7 +265,9 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Like delete/1, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like delete/1, raising Hologram.WriteError instead of returning {:error, ...} - in the browser
+  also for a struct whose id names no row the browser holds. On the server such a delete is still
+  a no-op.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a
   restriction takes delete/1. A denied write raises Hologram.AccessDeniedError from either.
@@ -277,7 +289,8 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Like delete/2, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like delete/2, raising Hologram.WriteError instead of returning {:error, ...} - in the browser
+  also for an id naming no row the browser holds. On the server such a delete is still a no-op.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a conflict
   takes delete/2.
@@ -644,7 +657,8 @@ defmodule Hologram.DB do
   `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one.
 
   Returns {:ok, entity}, the entity as described below, {:error, :entity_not_found} when no entity
-  has the given id, or {:error, violations} - the map Entity.validate/2 returns, naming each
+  has the given id - in the browser, when the browser holds no row with that id - or
+  {:error, violations} - the map Entity.validate/2 returns, naming each
   field the changes leave breaking a declaration: the declared constraints a changed value
   breaks (type, enum values, the required-nil rule, the constraint options), :unique for a
   changed unique
@@ -690,6 +704,11 @@ defmodule Hologram.DB do
   Hologram.Entity.NotIncluded. In a session it is read through the session user's :read policies,
   so an update that takes away the user's right to read the entity returns {:ok, nil}. A trusted
   update, or one outside a session, always returns the entity.
+
+  In the browser the returned entity is the row the browser holds right after the write, with
+  the action's own writes applied, and the server's answer isn't waited for. An update that takes
+  away the user's right to read the entity still returns it there: the browser keeps the row until
+  the next sync removes it.
   """
   @spec update(module, Entity.id(), map | keyword) ::
           {:ok, Entity.t() | nil}
@@ -737,8 +756,9 @@ defmodule Hologram.DB do
   Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
   instead, and the caller's transaction is the one to retry.
 
-  Returns {:error, :entity_not_found} when no entity has the struct's id, and {:error, violations}
-  for a refused value, exactly as update/3 does. A moved attribute is
+  Returns {:error, :entity_not_found} when no entity has the struct's id - in the browser, when
+  the browser holds no row with it - and {:error, violations} for a refused value, exactly as
+  update/3 does. A moved attribute is
   judged on the value the write leaves, so a move that would cross a declared bound is reported
   the same way. In the browser only the server can judge that value: the call succeeds and the
   move applies at once, and if the server refuses it, all of the action's writes roll back.
@@ -1316,15 +1336,15 @@ defmodule Hologram.DB do
       String.contains?(message, [" - {:tls_alert, ", " - {:options, "])
   end
 
-  # In dev the reset creates the database along with Hologram's tables, so the error names it.
-  # A test run makes its own database, and every other env's is the deploy's to create, so the
-  # reset is no way out there.
   defp raise_entity_not_found!(entity_type, id) do
     raise WriteError,
       message: "cannot update #{inspect(entity_type)} #{inspect(id)} - no entity with that id",
       reason: :entity_not_found
   end
 
+  # In dev the reset creates the database along with Hologram's tables, so the error names it.
+  # A test run makes its own database, and every other env's is the deploy's to create, so the
+  # reset is no way out there.
   defp raise_missing_database!(error, database) do
     if Hologram.env() == :dev do
       raise ~s(database "#{database}" does not exist - create it, or run mix holo.db.reset to ) <>

@@ -463,10 +463,6 @@ defmodule Hologram.DB.Writer do
     end)
   end
 
-  # A create that landed with a reference its rule read as absent landed on a row the rule didn't
-  # judge, so it's refused and rolled back with its oplog entry and its creator's grants. Worded as
-  # the rule's own refusal, since whether a row exists isn't something a refusal may say. A create
-  # the foreign key refused answers with its violations, as it would have anyway.
   # What DB.read answers for the row right after the update, read inside the update's own
   # transaction, so no other write lands in between. A write the rules judged reads through the
   # user's policies, so an update that takes away the user's read access answers nil. A trusted
@@ -481,6 +477,10 @@ defmodule Hologram.DB.Writer do
     |> DB.read()
   end
 
+  # A create that landed with a reference its rule read as absent landed on a row the rule didn't
+  # judge, so it's refused and rolled back with its oplog entry and its creator's grants. Worded as
+  # the rule's own refusal, since whether a row exists isn't something a refusal may say. A create
+  # the foreign key refused answers with its violations, as it would have anyway.
   defp refuse_absent_references!({:ok, _created}, entity, [_field | _rest]) do
     raise_denied!(:create, entity)
   end

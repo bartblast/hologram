@@ -280,6 +280,22 @@ function modelCarries(entityType) {
   return Object.hasOwn(globalThis.Hologram.sync?.model ?? {}, entityType);
 }
 
+// A row this client doesn't hold, of a type the bundle lists among the ones sync sends no rows of
+// (Hologram.sync.syncedTypes), is one it never will hold, so the write is refused rather than
+// answered as a missing row, which it would be on every call. A bundle without the list, like one
+// built before it, checks nothing.
+//
+// WARNING: worded like QueryCheck.unsyncedRefusal.
+function refuseUnsynced(verb, entityType) {
+  const synced = globalThis.Hologram.sync?.syncedTypes;
+
+  if (Array.isArray(synced) && !synced.includes(entityType)) {
+    Interpreter.raiseMisuseError(
+      `cannot ${verb} ${entityType} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or ${verb} it in a command`,
+    );
+  }
+}
+
 // One bulleted line per violated declaration, sorted the way the server's are - by field, then by
 // reason, over the boxed pair, so the ordering follows Elixir's own term order rather than a rule
 // written twice.
@@ -472,6 +488,7 @@ export {
   entityNotFound,
   isServerOnlySentinel,
   raiseWriteError,
+  refuseUnsynced,
   structField,
   structValues,
   validateChangeNames,
@@ -754,6 +771,8 @@ function deleteRow(entityType, id) {
         `cannot delete ${entityType} - no entity with id "${rowId}"`,
       );
     }
+
+    refuseUnsynced("delete", entityType);
 
     return entityNotFound();
   }
@@ -1085,6 +1104,8 @@ const Elixir_Hologram_DB = {
     // for the rows it holds - which is also what makes a move meaningful, since an increment needs
     // a value to preview against.
     if (held === null) {
+      refuseUnsynced("update", entityType);
+
       return entityNotFound();
     }
 
@@ -1196,6 +1217,8 @@ const Elixir_Hologram_DB = {
           `cannot update ${type} - no entity with id "${rowId}"`,
         );
       }
+
+      refuseUnsynced("update", type);
 
       return entityNotFound();
     }

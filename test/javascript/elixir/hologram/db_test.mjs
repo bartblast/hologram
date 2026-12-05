@@ -1558,6 +1558,42 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(Batches.current().writes, []);
     });
 
+    // A type sync never sends has no row this client will ever hold, so the answer would never
+    // change.
+    it("refuses a row this client does not hold, of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+
+      assertBoxedError(
+        () =>
+          update(putAttribute(absent, pairs([["title", Type.bitstring("y")]]))),
+        "Hologram.MisuseError",
+        `cannot update ${TASK} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or update it in a command`,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("answers {:error, :entity_not_found} for a row this client does not hold, of a type sync sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [TASK];
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+
+      assert.deepStrictEqual(
+        update(putAttribute(absent, pairs([["title", Type.bitstring("y")]]))),
+        entityNotFound,
+      );
+    });
+
+    it("updates a held row of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      const result = update(
+        putAttribute(held(), pairs([["title", Type.bitstring("y")]])),
+      );
+
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+    });
+
     it("raises the batch error outside an action, for a row this client does not hold", () => {
       const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
       Batches.reset();
@@ -2822,6 +2858,36 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(Batches.current().writes, []);
     });
 
+    it("refuses a row this client does not hold, of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      assertBoxedError(
+        () =>
+          updateById(
+            task,
+            Type.bitstring(ID_2),
+            changes([["title", Type.bitstring("x")]]),
+          ),
+        "Hologram.MisuseError",
+        `cannot update ${TASK} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or update it in a command`,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("answers {:error, :entity_not_found} for a row this client does not hold, of a type sync sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [TASK];
+
+      assert.deepStrictEqual(
+        updateById(
+          task,
+          Type.bitstring(ID_2),
+          changes([["title", Type.bitstring("x")]]),
+        ),
+        entityNotFound,
+      );
+    });
+
     it("raises the batch error outside an action, for a row this client does not hold", () => {
       Batches.reset();
 
@@ -3110,6 +3176,44 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(deleteEntity(absent), entityNotFound);
       assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("refuses a row this client does not hold, of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+      const message = `cannot delete ${TASK} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or delete it in a command`;
+
+      assertBoxedError(
+        () => deleteById(task, Type.bitstring(ID_2)),
+        "Hologram.MisuseError",
+        message,
+      );
+
+      assertBoxedError(
+        () => deleteEntity(absent),
+        "Hologram.MisuseError",
+        message,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("answers {:error, :entity_not_found} for a row this client does not hold, of a type sync sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [TASK];
+
+      assert.deepStrictEqual(
+        deleteById(task, Type.bitstring(ID_2)),
+        entityNotFound,
+      );
+    });
+
+    it("deletes a held row of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      assert.deepStrictEqual(
+        deleteById(task, Type.bitstring(ID_1)),
+        Type.atom("ok"),
+      );
     });
 
     it("answers {:error, :entity_not_found} for a row deleted earlier in the action", () => {

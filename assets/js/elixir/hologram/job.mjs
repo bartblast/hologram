@@ -6,6 +6,7 @@ import {
   currentBatch,
   entityNotFound,
   raiseWriteError,
+  refuseUnsynced,
   structField,
   structValues,
   validateId,
@@ -63,7 +64,8 @@ function build(jobType, values, opts) {
 // The write names the job and nothing else: the server sets the status under its own clock, so there
 // is no stamp and nothing it was based on. It's sent whatever status the held row shows, since that
 // can be out of date and the server's is the one that counts. A job this client doesn't hold
-// answers {:error, :entity_not_found}, as the data verbs do.
+// answers {:error, :entity_not_found}, as the data verbs do, and one of a type sync never sends is
+// refused, as theirs is.
 function cancelJob(type, id) {
   validateId(id);
 
@@ -71,6 +73,8 @@ function cancelJob(type, id) {
   const batch = currentBatch("cancel");
 
   if (LocalDatabase.getRow(type, jobId) === null) {
+    refuseUnsynced("cancel", type);
+
     return entityNotFound();
   }
 
