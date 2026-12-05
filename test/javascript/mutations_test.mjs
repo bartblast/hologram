@@ -18,7 +18,7 @@ describe("Mutations", () => {
     let fetchStub, originalHologram, originalInstanceId;
 
     const batch = {
-      actorUserId: "i42",
+      actorKey: "i42",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 7,
       writes: [
@@ -118,7 +118,7 @@ describe("Mutations", () => {
       await Mutations.send(batch);
 
       assert.deepStrictEqual(JSON.parse(sentBody()), {
-        actor_user_id: "i42",
+        actor_key: "i42",
         batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
         data_model_digest: "test-data-model-digest",
         instance_id: "test-instance-id",
@@ -177,12 +177,12 @@ describe("Mutations", () => {
     it("names a visitor's batch as nobody's", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({...batch, actorUserId: null});
+      await Mutations.send({...batch, actorKey: null});
 
       const body = JSON.parse(sentBody());
 
-      assert.property(body, "actor_user_id");
-      assert.isNull(body.actor_user_id);
+      assert.property(body, "actor_key");
+      assert.isNull(body.actor_key);
     });
 
     it("sends a big integer as its digits", async () => {

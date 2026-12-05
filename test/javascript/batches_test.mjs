@@ -84,7 +84,7 @@ describe("Batches", () => {
     // Not covered by LocalDatabase.reset(), which leaves the acting user alone on purpose - a
     // resync replaces what the server said and does not change who is signed in. So a test that
     // sets one has to put it back, or it reaches every suite that runs after this file.
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     Replica.reset();
@@ -101,7 +101,7 @@ describe("Batches", () => {
     });
 
     const held = (seq, landed = []) => ({
-      actorUserId: null,
+      actorKey: null,
       landed,
       seq,
       writes: [write("t1"), write("t2")],
@@ -234,7 +234,7 @@ describe("Batches", () => {
       const ROW = `${TODO} t1`;
 
       const record = (seq) => ({
-        actorUserId: null,
+        actorKey: null,
         landed: [],
         seq,
         writes: [creating("t1", "stored")],
@@ -388,7 +388,7 @@ describe("Batches", () => {
       let written;
 
       beforeEach(() => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         sinon
           .stub(Durability, "replicaWritten")
@@ -405,7 +405,7 @@ describe("Batches", () => {
 
         await waitForEventLoop();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         written();
         await flushing;
@@ -423,7 +423,7 @@ describe("Batches", () => {
 
         await waitForEventLoop();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         const second = sealed(creating("t2", "second"));
 
         written();
@@ -449,7 +449,7 @@ describe("Batches", () => {
 
         Batches.adopt([
           {
-            actorUserId: "u1",
+            actorKey: "u1",
             landed: [],
             seq: 5,
             writes: [creating("t1", "first")],
@@ -504,7 +504,7 @@ describe("Batches", () => {
 
         assert.isTrue(sendStub.calledOnce);
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
 
         answer({httpStatus: 403, status: "failed"});
@@ -532,7 +532,7 @@ describe("Batches", () => {
 
         await waitForEventLoop();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
 
         answer(confirmed());
@@ -563,7 +563,7 @@ describe("Batches", () => {
 
         assert.isTrue(sendStub.calledOnce);
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
         const second = sealed(creating("t2", "second"));
         Tabs.leader = false;
@@ -687,7 +687,7 @@ describe("Batches", () => {
 
       sinon.stub(Durability, "queuedBatches").resolves([
         {
-          actorUserId: null,
+          actorKey: null,
           landed: [],
           seq: 3,
           writes: [creating("t3", "filed elsewhere")],
@@ -859,7 +859,7 @@ describe("Batches", () => {
     // is in the queue with nothing said about it, and it ships before anything numbered above it.
     it("takes up what the store holds, before sending", async () => {
       const filed = {
-        actorUserId: null,
+        actorKey: null,
         landed: [],
         seq: 3,
         writes: [creating("t3", "filed elsewhere")],
@@ -884,7 +884,7 @@ describe("Batches", () => {
       Durability.mode = "indexeddb";
 
       const record = {
-        actorUserId: null,
+        actorKey: null,
         landed: [],
         seq: 3,
         writes: [creating("t3", "filed elsewhere")],
@@ -1008,10 +1008,10 @@ describe("Batches", () => {
       });
 
       // What another tab does when it files a batch and hasn't said so yet, or never will.
-      const filedElsewhere = async (id, actorUserId = null) => {
+      const filedElsewhere = async (id, actorKey = null) => {
         const batch = new Batch(null);
 
-        batch.actorUserId = actorUserId;
+        batch.actorKey = actorKey;
         batch.append(creating(id, id));
 
         await Durability.fileBatch(batch);
@@ -1854,7 +1854,7 @@ describe("Batches", () => {
       let reconnecting, sent, wasStarted;
 
       const record = (seq) => ({
-        actorUserId: null,
+        actorKey: null,
         landed: [],
         seq,
         writes: [creating(`t${seq}`, "stored")],
@@ -2752,7 +2752,7 @@ describe("Batches", () => {
 
       // The flush the move started found the sender busy, so nothing else sends the new user's.
       it("sends the next user's batches when the tab follows that user during the read", async () => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
         sealed(creating("t1", "first"));
 
         sendStub.onFirstCall().resolves({httpStatus: 503, status: "failed"});
@@ -2762,7 +2762,7 @@ describe("Batches", () => {
 
         sinon.stub(Durability, "queuedBatches").callsFake(async () => {
           if (sendStub.calledOnce && next === null) {
-            LocalDatabase.actorUserId = "u2";
+            LocalDatabase.actorKey = "u2";
             Batches.releaseForeign("u2");
             next = sealed(creating("t2", "second"));
           }
@@ -3337,7 +3337,7 @@ describe("Batches", () => {
         await timers.tickAsync(30_000);
 
         Batches.releaseForeign("u2");
-        Batches.releaseForeign(batch.actorUserId);
+        Batches.releaseForeign(batch.actorKey);
 
         await Batches.flush();
 
@@ -3358,7 +3358,7 @@ describe("Batches", () => {
 
         await timers.tickAsync(60_000);
 
-        Batches.releaseForeign(batch.actorUserId);
+        Batches.releaseForeign(batch.actorKey);
 
         assert.deepStrictEqual(Batches.pending, [batch]);
         assert.isFalse(batch.switchedPair);
@@ -3627,7 +3627,7 @@ describe("Batches", () => {
 
         Batches.adopt([
           {
-            actorUserId: null,
+            actorKey: null,
             landed: [],
             seq: 3,
             writes: [creating("t1", "stored")],
@@ -3660,7 +3660,7 @@ describe("Batches", () => {
         sinon.assert.notCalled(persisting);
         assert.equal(Replica.id, "r-page");
 
-        Batches.releaseForeign(batch.actorUserId);
+        Batches.releaseForeign(batch.actorKey);
 
         assert.deepStrictEqual(Batches.pending, [batch]);
       });
@@ -3737,13 +3737,13 @@ describe("Batches", () => {
 
         // The batches in the queue by then are that user's, marked under another pair.
         it("keeps the marks of a user the tab followed while the new pair was recorded", async () => {
-          LocalDatabase.actorUserId = "u1";
+          LocalDatabase.actorKey = "u1";
 
           const returning = sealed(creating("t1", "first"));
 
           Batches.land(1, new Set([`${TODO} t1`]));
 
-          LocalDatabase.actorUserId = "u2";
+          LocalDatabase.actorKey = "u2";
           Batches.releaseForeign("u2");
 
           Replica.keepFresh(NEXT);
@@ -3751,7 +3751,7 @@ describe("Batches", () => {
           const refused = sealed(creating("t2", "second"));
 
           persisting.callsFake(async () => {
-            LocalDatabase.actorUserId = "u1";
+            LocalDatabase.actorKey = "u1";
             Batches.releaseForeign("u1");
           });
 
@@ -4091,7 +4091,7 @@ describe("Batches", () => {
     });
 
     const queued = (seq, ...writes) => {
-      Batches.adopt([{actorUserId: null, landed: [], seq, writes}]);
+      Batches.adopt([{actorKey: null, landed: [], seq, writes}]);
 
       return Batches.pending.find((batch) => batch.seq === seq);
     };
@@ -4404,7 +4404,7 @@ describe("Batches", () => {
 
     const queued = (seq, id) => {
       const record = {
-        actorUserId: null,
+        actorKey: null,
         landed: [],
         seq,
         writes: [
@@ -4563,7 +4563,7 @@ describe("Batches", () => {
       };
 
       const adopted = (seq, ...writes) => {
-        Batches.adopt([{actorUserId: null, landed: [], seq, writes}]);
+        Batches.adopt([{actorKey: null, landed: [], seq, writes}]);
 
         return Batches.pending.find((batch) => batch.seq === seq);
       };
@@ -5078,19 +5078,19 @@ describe("Batches", () => {
     // The page that eventually sends this batch may belong to somebody else, and only a page
     // mounted under this user takes it up again.
     it("seals the batch under the page's user", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       wrote("t1");
 
-      assert.equal(Batches.close().actorUserId, "u1");
+      assert.equal(Batches.close().actorKey, "u1");
     });
 
     // Set BEFORE the write rather than after it. The record is built at the moment the batch is
     // written down, so an owner assigned afterwards would be stored as nobody - and no later page
     // load would ever take the batch up, whoever signed in.
     it("writes the batch down under the page's user", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       let stored = null;
 
@@ -5102,24 +5102,24 @@ describe("Batches", () => {
       wrote("t1");
       Batches.close();
 
-      assert.equal(stored.actorUserId, "u1");
+      assert.equal(stored.actorKey, "u1");
     });
 
     // An action can be suspended across a login.
     describe("of an action whose user changed while it was open", () => {
       const closedAfterChange = () => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         Batches.open("todos");
         wrote("t1");
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return Batches.close();
       };
 
       it("keeps the batch under the user who opened it", () => {
-        assert.equal(closedAfterChange().actorUserId, "u1");
+        assert.equal(closedAfterChange().actorKey, "u1");
       });
 
       it("stores it under that user", () => {
@@ -5133,7 +5133,7 @@ describe("Batches", () => {
 
         closedAfterChange();
 
-        assert.equal(stored.actorUserId, "u1");
+        assert.equal(stored.actorKey, "u1");
       });
 
       it("doesn't queue it", () => {
@@ -5167,13 +5167,13 @@ describe("Batches", () => {
           .returns(new Promise((resolve) => (answer = resolve)));
 
         Durability.mode = "indexeddb";
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         Batches.open("todos");
         wrote("t1");
         const batch = Batches.close();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         answer();
         await batch.recorded;
@@ -5196,7 +5196,7 @@ describe("Batches", () => {
         Batches.open("todos");
         wrote("t2");
 
-        assert.equal(Batches.close().actorUserId, "u2");
+        assert.equal(Batches.close().actorKey, "u2");
         assert.equal(Batches.pending.length, 1);
       });
     });
@@ -5295,12 +5295,12 @@ describe("Batches", () => {
     });
 
     it("seals a visitor's batch under nobody", () => {
-      LocalDatabase.actorUserId = undefined;
+      LocalDatabase.actorKey = undefined;
 
       Batches.open("todos");
       wrote("t1");
 
-      assert.isNull(Batches.close().actorUserId);
+      assert.isNull(Batches.close().actorKey);
     });
 
     // A batch waiting for the store to number it cannot be wrong at the tail: whatever number it
@@ -5322,7 +5322,7 @@ describe("Batches", () => {
         .callsFake((batch) => filing.then(() => batch.seal(4)));
 
       Batches.adopt([
-        {actorUserId: null, landed: [], seq: 9, writes: [write("t9")]},
+        {actorKey: null, landed: [], seq: 9, writes: [write("t9")]},
       ]);
 
       Batches.open("todos");
@@ -5501,13 +5501,13 @@ describe("Batches", () => {
           }),
         );
 
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
         Batches.open("todos");
         wrote("t1");
       });
 
       it("waits for one closed after the user changed", async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.close();
 
         await waitFor();
@@ -5516,14 +5516,14 @@ describe("Batches", () => {
       it("waits for one let go of while still being filed", async () => {
         Batches.close();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
 
         await waitFor();
       });
 
       it("doesn't wait for it again once it is written down", async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         const batch = Batches.close();
 
@@ -5540,7 +5540,7 @@ describe("Batches", () => {
 
   describe("releaseForeign()", () => {
     const made = (owner, id) => {
-      LocalDatabase.actorUserId = owner;
+      LocalDatabase.actorKey = owner;
 
       Batches.open("todos");
       wrote(id);
@@ -5580,7 +5580,7 @@ describe("Batches", () => {
 
     // An action suspended across the login has its writes on the screen before it is sealed.
     it("takes an open batch of another user off the screen", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       wrote("t1");
@@ -5602,7 +5602,7 @@ describe("Batches", () => {
 
     describe("of an action open when its user leaves and returns", () => {
       beforeEach(() => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         Batches.open("todos");
         wrote("t1");
@@ -5633,7 +5633,7 @@ describe("Batches", () => {
 
       // As a sealed batch, where no store holds it (see the tests below).
       it("brings back once one that closed while away", () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         const batch = Batches.close();
 
         Batches.releaseForeign("u1");
@@ -5750,7 +5750,7 @@ describe("Batches", () => {
       Durability.mode = "indexeddb";
       const batch = made("u1", "t1");
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
       Durability.mode = "memory";
@@ -5773,10 +5773,10 @@ describe("Batches", () => {
       Durability.mode = "indexeddb";
       const batch = made("u1", "t1");
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Batches.releaseForeign("u1");
 
       Durability.mode = "memory";
@@ -5813,16 +5813,16 @@ describe("Batches", () => {
       // A store that failed after the page had one, which numbers a batch only in its turn.
       Durability.hadStore = true;
       Durability.mode = "indexeddb";
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       Batches.current().append(edge("add_relationship"));
       const batch = Batches.close();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Batches.releaseForeign("u1");
 
       Batches.open("todos");
@@ -5878,7 +5878,7 @@ describe("Batches", () => {
 
       Durability.hadStore = true;
       Durability.mode = "indexeddb";
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       Batches.current().append(edge("add_relationship"));
@@ -5890,10 +5890,10 @@ describe("Batches", () => {
       Batches.current().append(edge("delete_relationship"));
       const second = Batches.close();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Batches.releaseForeign("u1");
 
       try {
@@ -5931,7 +5931,7 @@ describe("Batches", () => {
     it("lets every pending batch go, and takes its rows with it", () => {
       Batches.adopt([
         {
-          actorUserId: null,
+          actorKey: null,
           landed: [],
           seq: 3,
           writes: [
@@ -5958,7 +5958,7 @@ describe("Batches", () => {
     // to be above them whatever identity it is making it under.
     it("leaves the numbers it has seen alone", () => {
       Batches.adopt([
-        {actorUserId: null, landed: [], seq: 9, writes: [write("t9")]},
+        {actorKey: null, landed: [], seq: 9, writes: [write("t9")]},
       ]);
 
       Batches.disown();
@@ -6236,7 +6236,7 @@ describe("Batches", () => {
     const STAMP = 1_756_100_000_123_000;
 
     const stored = (seq, id, landed = []) => ({
-      actorUserId: "u1",
+      actorKey: "u1",
       landed,
       seq,
       writes: [
@@ -6253,7 +6253,7 @@ describe("Batches", () => {
     beforeEach(() => {
       globalThis.Hologram.sync = {model: TODO_MODEL};
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       LocalDatabase.reset();
       Model.reset();
@@ -6446,7 +6446,7 @@ describe("Batches", () => {
     // Left where it is rather than dropped: the server applies a batch under the user of the
     // session that sends it, so the page mounted under its owner is what takes it up.
     it("passes over another user's batch", () => {
-      Batches.adopt([{...stored(3, "t1"), actorUserId: "u2"}]);
+      Batches.adopt([{...stored(3, "t1"), actorKey: "u2"}]);
 
       assert.deepStrictEqual(Batches.pending, []);
     });
@@ -6504,7 +6504,7 @@ describe("Batches", () => {
     // Even the ones it does not take. A number another tab has spent is a number this tab must not
     // spend, whoever made that batch - the server answers a repeat from the first one's record.
     it("counts past every number it is shown", () => {
-      Batches.adopt([{...stored(9, "t1"), actorUserId: "u2"}]);
+      Batches.adopt([{...stored(9, "t1"), actorKey: "u2"}]);
 
       Batches.open("todos");
       wrote("t2");
@@ -6550,7 +6550,7 @@ describe("Batches", () => {
     it("repaints for what it took, and not for what it passed over", () => {
       const rendering = SyncStream.scheduleRender;
 
-      Batches.adopt([{...stored(3, "t1"), actorUserId: "u2"}]);
+      Batches.adopt([{...stored(3, "t1"), actorKey: "u2"}]);
 
       assert.isFalse(rendering.called);
 

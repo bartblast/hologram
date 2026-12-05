@@ -154,7 +154,7 @@ defmodule Hologram.ControllerMutationTest do
   # Names the session's user unless the batch says otherwise, as a tab serving that user does.
   defp post_batch(raw, session \\ @anonymous_session, opts \\ []) do
     raw
-    |> Map.put_new("actor_user_id", Auth.owner_key(session[:hologram_user_id]))
+    |> Map.put_new("actor_key", Auth.actor_key(session[:hologram_user_id]))
     |> Jason.encode!()
     |> post_body(session, opts)
   end
@@ -305,7 +305,7 @@ defmodule Hologram.ControllerMutationTest do
       raw =
         [public_write(id)]
         |> envelope()
-        |> Map.put("actor_user_id", nil)
+        |> Map.put("actor_key", nil)
 
       conn = post_batch(raw, session_of(user.id))
 
@@ -322,7 +322,7 @@ defmodule Hologram.ControllerMutationTest do
       raw =
         [public_write(id)]
         |> envelope()
-        |> Map.put("actor_user_id", Auth.owner_key(7))
+        |> Map.put("actor_key", Auth.actor_key(7))
 
       conn = post_batch(raw)
 
@@ -343,7 +343,7 @@ defmodule Hologram.ControllerMutationTest do
           replica_id: replica_id,
           replica_token: ReplicaIdentity.issue(replica_id, @hologram_session_id, "previous-user")
         )
-        |> Map.put("actor_user_id", Auth.owner_key("previous-user"))
+        |> Map.put("actor_key", Auth.actor_key("previous-user"))
 
       conn = post_batch(raw, session_of(user.id))
 

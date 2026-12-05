@@ -174,7 +174,7 @@ export default class OldDatabases {
   }
 
   static #owner() {
-    return LocalDatabase.actorUserId ?? null;
+    return LocalDatabase.actorKey ?? null;
   }
 
   static async #run() {

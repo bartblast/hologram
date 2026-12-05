@@ -920,7 +920,7 @@ describe("SyncStream", () => {
 
       Batches.adopt([
         {
-          actorUserId: null,
+          actorKey: null,
           landed: [],
           seq: 3,
           writes: [
@@ -2352,7 +2352,7 @@ describe("SyncStream", () => {
   describe("sync_identity event", () => {
     const frame = {
       actor_entity_id: "entity-2",
-      actor_user_id: "u2",
+      actor_key: "u2",
       identity_tag: "2.tag-2",
       sync_tokens_digest: "digest-1",
       user_row: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
@@ -2386,7 +2386,7 @@ describe("SyncStream", () => {
 
       sinon.assert.calledOnceWithExactly(following, {
         actorEntityId: "entity-2",
-        actorUserId: "u2",
+        actorKey: "u2",
         identityTag: "2.tag-2",
         syncTokensDigest: "digest-1",
         userRow: frame.user_row,

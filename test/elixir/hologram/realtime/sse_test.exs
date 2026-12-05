@@ -1689,7 +1689,7 @@ defmodule Hologram.Realtime.SSETest do
 
       assert Jason.decode!(data) == %{
                "actor_entity_id" => nil,
-               "actor_user_id" => "i8",
+               "actor_key" => "i8",
                "identity_tag" => "1.tag",
                "protocol_version" => 1,
                "sync_tokens_digest" => nil

@@ -315,7 +315,7 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Builds the SSE event-stream chunk telling a client who its session is now: the user's id as the
-  browser keys its store by it (see `Hologram.Auth.owner_key/1`), the id its rules compare (see
+  browser keys its store by it (see `Hologram.Auth.actor_key/1`), the id its rules compare (see
   `Hologram.Auth.canonical_id/1`), and the tag of the identity (see
   `Hologram.Runtime.Session.identity_tag/1`), with the user's row spelled the way a page carries its
   rows (see `Hologram.Template.Renderer.session_user_rows/1`), or nil when there's none to carry.
@@ -339,7 +339,7 @@ defmodule Hologram.Sync.Frame do
     payload =
       %{
         actor_entity_id: Auth.canonical_id(user_id),
-        actor_user_id: Auth.owner_key(user_id),
+        actor_key: Auth.actor_key(user_id),
         protocol_version: @protocol_version,
         sync_tokens_digest: sync_tokens_digest
       }

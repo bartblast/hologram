@@ -108,7 +108,7 @@ describe("Durability", () => {
     // Left alone by LocalDatabase.reset() on purpose - a resync replaces what the server said and
     // does not change who is signed in - so the seed's owner has to be put back by hand, or it
     // reaches every suite that runs after this file.
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     Replica.reset();
@@ -201,7 +201,7 @@ describe("Durability", () => {
   };
 
   // The pair stored for the given user, by default the one this page is mounted for.
-  const readPair = async (owner = LocalDatabase.actorUserId ?? null) =>
+  const readPair = async (owner = LocalDatabase.actorKey ?? null) =>
     readMeta(`replica:${owner ?? "anonymous"}`);
 
   const writeMeta = async (entries, name = DATABASE_NAME) => {
@@ -227,10 +227,10 @@ describe("Durability", () => {
     type: "MyApp.Task",
   });
 
-  const sealedBatch = (seq, actorUserId = "u1") => {
+  const sealedBatch = (seq, actorKey = "u1") => {
     const batch = new Batch(null);
 
-    batch.actorUserId = actorUserId;
+    batch.actorKey = actorKey;
     batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
     batch.seal(seq);
 
@@ -239,20 +239,20 @@ describe("Durability", () => {
 
   // Through a real batch rather than a literal of its own, so a seed writes exactly what the
   // module writes and the two cannot drift apart.
-  const batchRecord = (seq, actorUserId = "u1") =>
-    sealedBatch(seq, actorUserId).record();
+  const batchRecord = (seq, actorKey = "u1") =>
+    sealedBatch(seq, actorKey).record();
 
   // A batch as filing leaves it: its record in the queue, and its number and the clock in meta.
-  const storeBatch = async (seq, actorUserId = "u1") => {
-    await writeBatches([batchRecord(seq, actorUserId)]);
+  const storeBatch = async (seq, actorKey = "u1") => {
+    await writeBatches([batchRecord(seq, actorKey)]);
     await writeMeta({clock: Clock.last(), seq});
   };
 
   // Unsealed, because filing is what gives a batch its number.
-  const unfiledBatch = (actorUserId = "u1") => {
+  const unfiledBatch = (actorKey = "u1") => {
     const batch = new Batch(null);
 
-    batch.actorUserId = actorUserId;
+    batch.actorKey = actorKey;
     batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
 
     return batch;
@@ -316,7 +316,7 @@ describe("Durability", () => {
     await writeRecords([taskRecord("t1", "Draft copy")]);
 
     const {replica, ...meta} = {
-      actorUserId: "u1",
+      actorKey: "u1",
       clock: 1_756_100_000_123_004,
       cursor: "place-1",
       replica: {id: "r-stored", token: "statement-stored"},
@@ -328,12 +328,12 @@ describe("Durability", () => {
       replica
         ? {
             ...meta,
-            [`replica:${meta.actorUserId ?? "anonymous"}`]: replica,
+            [`replica:${meta.actorKey ?? "anonymous"}`]: replica,
           }
         : meta,
     );
 
-    LocalDatabase.actorUserId = "u1";
+    LocalDatabase.actorKey = "u1";
     Replica.offer({id: "r-fresh", token: "statement-fresh"});
   };
 
@@ -442,12 +442,12 @@ describe("Durability", () => {
       );
 
       await writeMeta({
-        actorUserId: "u1",
+        actorKey: "u1",
         "replica:u1": {id: "r1", token: "statement"},
         seq: 41,
       });
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await Durability.clear();
 
@@ -457,7 +457,7 @@ describe("Durability", () => {
       assert.isUndefined(await readMeta("syncTokensDigest"));
       assert.isUndefined(await readMeta("write"));
 
-      assert.equal(await readMeta("actorUserId"), "u1");
+      assert.equal(await readMeta("actorKey"), "u1");
       assert.equal(await readMeta("seq"), 41);
 
       assert.deepStrictEqual(await readPair("u1"), {
@@ -523,7 +523,7 @@ describe("Durability", () => {
       assert.equal(await readMeta("cursor"), "place-1");
 
       sinon.stub(Tabs, "storeLost").callsFake(() => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Replica.owner = "u2";
       });
 
@@ -995,7 +995,7 @@ describe("Durability", () => {
       it("leaves the batch when the store has moved to another identity", async () => {
         await letGo();
         await writeMeta({
-          [`replica:${LocalDatabase.actorUserId ?? "anonymous"}`]: {
+          [`replica:${LocalDatabase.actorKey ?? "anonymous"}`]: {
             id: "r-other",
             token: "statement-other",
           },
@@ -1432,8 +1432,8 @@ describe("Durability", () => {
     const listedNames = async (owner = "u1") =>
       (await Durability.oldDatabases(owner)).map(({name}) => name);
 
-    const stampedRecord = (seq, stamp, actorUserId = "u1") => ({
-      ...batchRecord(seq, actorUserId),
+    const stampedRecord = (seq, stamp, actorKey = "u1") => ({
+      ...batchRecord(seq, actorKey),
       writes: [
         {entity_id: "t1", entity_type: "MyApp.Task", op: "delete", stamp},
       ],
@@ -1693,7 +1693,7 @@ describe("Durability", () => {
         const {record, replica} = await Durability.oldBatch(OLD_NAME, "u1");
 
         assert.equal(record.seq, 3);
-        assert.equal(record.actorUserId, "u1");
+        assert.equal(record.actorKey, "u1");
         assert.deepStrictEqual(replica, pair);
       });
 
@@ -3056,7 +3056,7 @@ describe("Durability", () => {
       const first = Durability.fileBatch(unfiledBatch("u1"));
 
       visit = "visit-back";
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       const second = Durability.fileBatch(unfiledBatch("u1"));
 
@@ -3087,14 +3087,14 @@ describe("Durability", () => {
       const first = Durability.fileBatch(unfiledBatch("u1"));
 
       visit = "visit-2";
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       const held = Durability.fileBatch(unfiledBatch("u1"));
       const next = unfiledBatch("u2");
       const filing = Durability.fileBatch(next);
 
       visit = "visit-3";
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       starting.firstCall.returnValue.abort();
 
@@ -3748,7 +3748,7 @@ describe("Durability", () => {
 
         const batch = new Batch(null);
 
-        batch.actorUserId = null;
+        batch.actorKey = null;
         batch.append({
           entity_id: "t2",
           entity_type: "MyApp.Task",
@@ -3824,7 +3824,7 @@ describe("Durability", () => {
         await Durability.open();
         await Durability.load();
         await storeBatch(7, null);
-        await writeMeta({actorUserId: "u2"});
+        await writeMeta({actorKey: "u2"});
 
         await Durability.persistFrame(
           [taskRecord("t1", "Draft copy")],
@@ -3976,7 +3976,7 @@ describe("Durability", () => {
 
       const batch = new Batch(null);
 
-      batch.actorUserId = "u1";
+      batch.actorKey = "u1";
       batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
       batch.append({entity_id: "t2", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
@@ -4000,7 +4000,7 @@ describe("Durability", () => {
 
       const batch = new Batch(null);
 
-      batch.actorUserId = "u1";
+      batch.actorKey = "u1";
       batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
 
@@ -4028,7 +4028,7 @@ describe("Durability", () => {
 
       const batch = new Batch(null);
 
-      batch.actorUserId = "u1";
+      batch.actorKey = "u1";
       batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
       batch.append({entity_id: "t2", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
@@ -4091,7 +4091,7 @@ describe("Durability", () => {
 
       Durability.restore(true);
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       await Durability.persistReplica({id: "r-u1b", token: "statement-u1b"});
 
@@ -4103,10 +4103,10 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      LocalDatabase.actorUserId = "i1";
+      LocalDatabase.actorKey = "i1";
       await Durability.persistReplica({id: "r-number", token: "statement"});
 
-      LocalDatabase.actorUserId = "s1";
+      LocalDatabase.actorKey = "s1";
       await Durability.persistReplica({id: "r-string", token: "statement"});
 
       assert.equal((await readPair("i1")).id, "r-number");
@@ -4446,7 +4446,7 @@ describe("Durability", () => {
 
     // One store serves every user of the browser, each in a group of their own.
     it("answers who the store belongs to", async () => {
-      await seedPreviousLoad({actorUserId: "u2"});
+      await seedPreviousLoad({actorKey: "u2"});
       await Durability.open();
       await Durability.load();
 
@@ -4454,7 +4454,7 @@ describe("Durability", () => {
     });
 
     it("answers nobody as the owner of a store nobody signed in to", async () => {
-      await seedPreviousLoad({actorUserId: undefined});
+      await seedPreviousLoad({actorKey: undefined});
       await Durability.open();
       await Durability.load();
 
@@ -4890,13 +4890,13 @@ describe("Durability", () => {
       ]);
 
       await writeMeta({
-        actorUserId: "u1",
+        actorKey: "u1",
         cursor: "place-1",
         finalSeq: 10,
         syncTokensDigest: "digest-1",
       });
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await Durability.open();
       await Durability.load();
@@ -5026,7 +5026,7 @@ describe("Durability", () => {
       // A tab that stops before the claim leaves the previous user's rows for their next load.
       it("writes no set into a store another user owns until it is claimed", async () => {
         await seedWithProduct();
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         await Durability.open();
         await Durability.load();
@@ -5043,7 +5043,7 @@ describe("Durability", () => {
 
       it("writes the set into a store it claims from another user", async () => {
         await seedWithProduct();
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         await Durability.open();
         await Durability.load();
@@ -5255,7 +5255,7 @@ describe("Durability", () => {
         await Durability.open();
         await Durability.load();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         Durability.writeId = "write-before";
         Durability.restore(leader);
@@ -5293,7 +5293,7 @@ describe("Durability", () => {
     });
 
     it("answers that it took no rows as a follower of another user's store", async () => {
-      await seedPreviousLoad({actorUserId: "u9"});
+      await seedPreviousLoad({actorKey: "u9"});
       await Durability.open();
       await Durability.load();
 
@@ -5385,7 +5385,7 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       assert.deepStrictEqual(
         Durability.restore(true).batches.map((record) => record.seq),
@@ -5399,12 +5399,12 @@ describe("Durability", () => {
     });
 
     it("treats two anonymous loads as one owner's batches", async () => {
-      await seedPreviousLoad({actorUserId: null});
+      await seedPreviousLoad({actorKey: null});
       await writeBatches([batchRecord(7, null)]);
       await Durability.open();
       await Durability.load();
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
       assert.deepStrictEqual(
         Durability.restore(true).batches.map((record) => record.seq),
@@ -5440,7 +5440,7 @@ describe("Durability", () => {
       await createSchema();
       await writeBatches([batchRecord(4)]);
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await Durability.open();
       await Durability.load();
@@ -5477,7 +5477,7 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       Durability.restore(true);
 
@@ -5497,7 +5497,7 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       Durability.restore(true);
 
@@ -5529,7 +5529,7 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       Durability.restore(true);
 
@@ -5537,7 +5537,7 @@ describe("Durability", () => {
 
       assert.deepStrictEqual(await readAll("entities"), []);
       assert.isUndefined(await readMeta("cursor"));
-      assert.equal(await readMeta("actorUserId"), "u2");
+      assert.equal(await readMeta("actorKey"), "u2");
 
       assert.deepStrictEqual(await readPair(), {
         id: "r-fresh",
@@ -5588,7 +5588,7 @@ describe("Durability", () => {
         await Durability.open();
         await Durability.load();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         const resumed = Durability.restore(false);
 
@@ -5598,7 +5598,7 @@ describe("Durability", () => {
 
         assert.equal((await readAll("entities")).length, 1);
         assert.equal(await readMeta("cursor"), "place-1");
-        assert.equal(await readMeta("actorUserId"), "u1");
+        assert.equal(await readMeta("actorKey"), "u1");
       });
 
       it("adopts a stored identity", async () => {
@@ -5623,13 +5623,13 @@ describe("Durability", () => {
       });
 
       it("writes no owner", async () => {
-        await seedPreviousLoad({actorUserId: "u2"});
+        await seedPreviousLoad({actorKey: "u2"});
         await Durability.open();
         await Durability.load();
 
         Durability.restore(false);
 
-        assert.equal(await readMeta("actorUserId"), "u2");
+        assert.equal(await readMeta("actorKey"), "u2");
       });
 
       it("tells the group nothing", async () => {
@@ -5686,7 +5686,7 @@ describe("Durability", () => {
 
       await seedPreviousLoad();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       await Durability.open();
       await Durability.load();
@@ -5700,9 +5700,9 @@ describe("Durability", () => {
     // Two visitors on one browser share a session-bound identity the server already treats as one,
     // so nobody has become anybody.
     it("treats two anonymous loads as one owner", async () => {
-      await seedPreviousLoad({actorUserId: null});
+      await seedPreviousLoad({actorKey: null});
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
       await Durability.open();
       await Durability.load();
@@ -5719,13 +5719,13 @@ describe("Durability", () => {
       sinon.stub(Tabs, "post");
 
       await seedPreviousLoad({
-        actorUserId: "u2",
+        actorKey: "u2",
         replica: {id: "r-u2", token: "statement-u2"},
       });
 
       await writeMeta({"replica:u1": {id: "r-u1", token: "statement-u1"}});
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await Durability.open();
       await Durability.load();
@@ -5770,9 +5770,9 @@ describe("Durability", () => {
     it("remembers who this page belongs to", async () => {
       sinon.stub(Durability, "clear");
 
-      await seedPreviousLoad({actorUserId: null});
+      await seedPreviousLoad({actorKey: null});
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await Durability.open();
       await Durability.load();
@@ -5781,7 +5781,7 @@ describe("Durability", () => {
 
       await storeBatch(41);
 
-      assert.equal(await readMeta("actorUserId"), "u1");
+      assert.equal(await readMeta("actorKey"), "u1");
     });
 
     it("answers nothing to resume from in memory mode", () => {
@@ -5815,7 +5815,7 @@ describe("Durability", () => {
       assert.isUndefined(await readMeta("cursor"));
       assert.isUndefined(await readMeta("syncTokensDigest"));
       assert.isUndefined(await readMeta("write"));
-      assert.equal(await readMeta("actorUserId"), "u2");
+      assert.equal(await readMeta("actorKey"), "u2");
       assert.deepStrictEqual(await readPair("u2"), replica);
     });
 
@@ -5876,7 +5876,7 @@ describe("Durability", () => {
 
       assert.equal((await readAll("entities")).length, 1);
       assert.equal(await readMeta("cursor"), "place-1");
-      assert.equal(await readMeta("actorUserId"), "u1");
+      assert.equal(await readMeta("actorKey"), "u1");
       assert.deepStrictEqual(await readPair(), replica);
     });
 
@@ -5888,7 +5888,7 @@ describe("Durability", () => {
       await Durability.claim(null, replica);
 
       assert.deepStrictEqual(await readAll("entities"), []);
-      assert.isNull(await readMeta("actorUserId"));
+      assert.isNull(await readMeta("actorKey"));
     });
 
     it("leaves the queue alone", async () => {
@@ -5939,7 +5939,7 @@ describe("Durability", () => {
       ]);
 
       assert.equal(await readMeta("cursor"), "place-1");
-      assert.equal(await readMeta("actorUserId"), "u1");
+      assert.equal(await readMeta("actorKey"), "u1");
     };
 
     beforeEach(async () => {
@@ -5947,7 +5947,7 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
     });
 
     it("takes no frame's rows or place", async () => {
@@ -6011,7 +6011,7 @@ describe("Durability", () => {
     });
 
     it("does not read as placeless with no place of its own", async () => {
-      await writeMeta({actorUserId: "u1"});
+      await writeMeta({actorKey: "u1"});
 
       const {db} = await rawOpen();
 
@@ -6058,7 +6058,7 @@ describe("Durability", () => {
       assert.deepStrictEqual(await readPair("u2"), replica);
 
       assert.deepStrictEqual(
-        (await readAll("queue")).map((record) => record.actorUserId),
+        (await readAll("queue")).map((record) => record.actorKey),
         ["u2"],
       );
 
@@ -6071,7 +6071,7 @@ describe("Durability", () => {
       await Durability.persistFrame([], "place-2");
 
       await writeMeta({
-        actorUserId: "u2",
+        actorKey: "u2",
         claim: "claim-of-another-tab",
         cursor: "place-3",
       });
@@ -6091,10 +6091,10 @@ describe("Durability", () => {
 
     // The tab wrote nothing while the store was someone else's, so only the claim can tell it.
     it("stays closed to an idle tab when the store went away and came back", async () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await writeMeta({
-        actorUserId: "u1",
+        actorKey: "u1",
         claim: "claim-of-another-tab",
         cursor: "place-9",
       });
@@ -6114,7 +6114,7 @@ describe("Durability", () => {
 
     // A follower can have read the store before its leader claimed it, and takes the lead later.
     it("takes up a newer claim of its own user through a repair", async () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await writeMeta({claim: "claim-of-the-leader"});
 
@@ -6130,7 +6130,7 @@ describe("Durability", () => {
     });
 
     it("takes up a newer claim of its own user through a clear", async () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       await writeMeta({claim: "claim-of-the-leader"});
 
@@ -6150,7 +6150,7 @@ describe("Durability", () => {
 
       await Durability.clear();
 
-      await writeMeta({actorUserId: "u2"});
+      await writeMeta({actorKey: "u2"});
 
       await Durability.persistFrame(
         [taskRecord("t2", "Not theirs")],
@@ -6233,14 +6233,14 @@ describe("Durability", () => {
       Durability.restore(true);
       await Durability.replicaWritten();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
 
       await Durability.persistFrame(
         [taskRecord("t2", "The frame refused")],
         "place-2",
       );
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
     });
 
     it("stores no frame past the one it was refused", async () => {
@@ -6299,7 +6299,7 @@ describe("Durability", () => {
       );
 
       assert.equal(await readMeta("cursor"), "place-of-u2");
-      assert.equal(await readMeta("actorUserId"), "u2");
+      assert.equal(await readMeta("actorKey"), "u2");
     };
 
     beforeEach(async () => {
@@ -6323,12 +6323,12 @@ describe("Durability", () => {
       });
 
       await writeMeta({
-        actorUserId: "u2",
+        actorKey: "u2",
         claim: "claim-of-u2",
         cursor: "place-of-u2",
       });
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
     });
 
     it("does not repair the new user's store with the previous user's rows", async () => {

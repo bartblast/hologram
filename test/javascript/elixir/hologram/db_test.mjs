@@ -253,7 +253,7 @@ describe("Elixir_Hologram_DB", () => {
 
     Batches.reset();
     Clock.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
     LocalDatabase.reset();
     Model.reset();
@@ -279,7 +279,7 @@ describe("Elixir_Hologram_DB", () => {
     // A batch belongs to the user signed in when its action opened it.
     const openAs = (userId) => {
       Batches.discard();
-      LocalDatabase.actorUserId = userId;
+      LocalDatabase.actorKey = userId;
       Batches.open("todos");
     };
 
@@ -3438,7 +3438,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
     beforeEach(() => {
-      LocalDatabase.actorUserId = ACTOR;
+      LocalDatabase.actorKey = ACTOR;
       LocalDatabase.actorEntityId = ACTOR;
       LocalDatabase.putRow(
         TASK,
@@ -3660,7 +3660,7 @@ describe("Elixir_Hologram_DB", () => {
     beforeEach(() => {
       timers = sinon.useFakeTimers(1_756_100_000_123);
 
-      LocalDatabase.actorUserId = "i1";
+      LocalDatabase.actorKey = "i1";
       Batches.open("todos");
 
       LocalDatabase.putRow(TASK, {
@@ -3670,7 +3670,7 @@ describe("Elixir_Hologram_DB", () => {
         $revisions: {done: 10, title: 11},
       });
 
-      LocalDatabase.actorUserId = "i2";
+      LocalDatabase.actorKey = "i2";
     });
 
     afterEach(() => {
@@ -3687,7 +3687,7 @@ describe("Elixir_Hologram_DB", () => {
 
     // What it read while the other user was signed in was theirs.
     it("refuses a write once the user who started the action is back", () => {
-      LocalDatabase.actorUserId = "i1";
+      LocalDatabase.actorKey = "i1";
 
       assertBoxedError(
         () => creating(),
@@ -3743,9 +3743,9 @@ describe("Elixir_Hologram_DB", () => {
     // stamped null.
     it("takes a visitor named as undefined for the same visitor", () => {
       Batches.discard();
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       Batches.open("todos");
-      LocalDatabase.actorUserId = undefined;
+      LocalDatabase.actorKey = undefined;
 
       creating();
 

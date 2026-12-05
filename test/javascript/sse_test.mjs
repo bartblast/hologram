@@ -1853,7 +1853,7 @@ describe("Sse", () => {
     describe("with a data layer", () => {
       const session = {
         actorEntityId: "entity-2",
-        actorUserId: "u2",
+        actorKey: "u2",
         identityTag: "2.tag-2",
         sessionReplica: {id: "replica-2", token: "token-2"},
       };
@@ -1882,7 +1882,7 @@ describe("Sse", () => {
 
         sinon.assert.calledOnceWithExactly(taking, {
           actorEntityId: "entity-2",
-          actorUserId: "u2",
+          actorKey: "u2",
           identityTag: "2.tag-2",
           replica: {id: "replica-2", token: "token-2"},
         });

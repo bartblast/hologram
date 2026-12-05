@@ -2623,7 +2623,7 @@ describe("Elixir_Hologram_Auth", () => {
 
     afterEach(() => {
       Batches.reset();
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
     });
 
@@ -2684,7 +2684,7 @@ describe("Elixir_Hologram_Auth", () => {
     });
 
     it("grants on the session user's verdict asked about the session user", () => {
-      LocalDatabase.actorUserId = ALICE;
+      LocalDatabase.actorKey = ALICE;
       LocalDatabase.actorEntityId = ALICE;
       putFolder({[KEY]: true});
 
@@ -2697,7 +2697,7 @@ describe("Elixir_Hologram_Auth", () => {
     // The server worked the verdict out for the session's user, and another user's documents may
     // be ones this client does not hold.
     it("grants nothing on the session user's verdict asked about another user", () => {
-      LocalDatabase.actorUserId = ALICE;
+      LocalDatabase.actorKey = ALICE;
       LocalDatabase.actorEntityId = ALICE;
       putFolder({[KEY]: true});
 
@@ -2710,7 +2710,7 @@ describe("Elixir_Hologram_Auth", () => {
     // The server works the verdicts of a session whose user id names no user entity out for a
     // visitor, so they answer a visitor's question.
     it("grants on the verdict of a session whose user id Hologram doesn't generate", () => {
-      LocalDatabase.actorUserId = "user_id_1";
+      LocalDatabase.actorKey = "user_id_1";
       putFolder({[KEY]: true});
 
       assert.deepStrictEqual(
@@ -2725,7 +2725,7 @@ describe("Elixir_Hologram_Auth", () => {
     // visitor when it is no user entity's id, and works the verdicts out for a visitor, so they
     // answer a visitor's question even though the raw id looks like an entity id.
     it("grants on the verdict of a session whose user id is no entity id however it is spelled", () => {
-      LocalDatabase.actorUserId = ALICE;
+      LocalDatabase.actorKey = ALICE;
       LocalDatabase.actorEntityId = null;
       putFolder({[KEY]: true});
 
@@ -2733,7 +2733,7 @@ describe("Elixir_Hologram_Auth", () => {
     });
 
     it("grants nothing on the session user's verdict asked about a visitor", () => {
-      LocalDatabase.actorUserId = ALICE;
+      LocalDatabase.actorKey = ALICE;
       LocalDatabase.actorEntityId = ALICE;
       putFolder({[KEY]: true});
 
@@ -2996,7 +2996,7 @@ describe("Elixir_Hologram_Auth", () => {
       };
 
       beforeEach(() => {
-        LocalDatabase.actorUserId = ALICE;
+        LocalDatabase.actorKey = ALICE;
         LocalDatabase.actorEntityId = ALICE;
       });
 
@@ -3051,7 +3051,7 @@ describe("Elixir_Hologram_Auth", () => {
       };
 
       beforeEach(() => {
-        LocalDatabase.actorUserId = ALICE;
+        LocalDatabase.actorKey = ALICE;
         LocalDatabase.actorEntityId = ALICE;
       });
 
@@ -3151,7 +3151,7 @@ describe("Elixir_Hologram_Auth", () => {
       };
 
       beforeEach(() => {
-        LocalDatabase.actorUserId = ALICE;
+        LocalDatabase.actorKey = ALICE;
         LocalDatabase.actorEntityId = ALICE;
       });
 
@@ -3266,7 +3266,7 @@ describe("Elixir_Hologram_Auth", () => {
       };
 
       beforeEach(() => {
-        LocalDatabase.actorUserId = ALICE;
+        LocalDatabase.actorKey = ALICE;
         LocalDatabase.actorEntityId = ALICE;
       });
 
@@ -5347,7 +5347,7 @@ describe("Elixir_Hologram_Auth", () => {
     const serverOnlyMarker = {server: true};
 
     afterEach(() => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
     });
 
@@ -5552,7 +5552,7 @@ describe("Elixir_Hologram_Auth", () => {
 
       // The server worked the verdict out for the session's user.
       it("grants nothing on the session user's verdict asked about another user", () => {
-        LocalDatabase.actorUserId = ALICE;
+        LocalDatabase.actorKey = ALICE;
         LocalDatabase.actorEntityId = ALICE;
 
         defineServerOnlyModel(
@@ -6650,7 +6650,7 @@ describe("Elixir_Hologram_Auth", () => {
         user_id: ALICE,
       });
 
-      LocalDatabase.actorUserId = ALICE;
+      LocalDatabase.actorKey = ALICE;
       LocalDatabase.actorEntityId = ALICE;
       Batches.reset();
       Batches.open("leave");
@@ -6673,7 +6673,7 @@ describe("Elixir_Hologram_Auth", () => {
         );
       } finally {
         Batches.reset();
-        LocalDatabase.actorUserId = null;
+        LocalDatabase.actorKey = null;
         LocalDatabase.actorEntityId = null;
       }
     });
@@ -7084,7 +7084,7 @@ describe("grant_role/3", () => {
     Batches.reset();
     Clock.reset();
     LocalDatabase.reset();
-    LocalDatabase.actorUserId = GATED_ALICE;
+    LocalDatabase.actorKey = GATED_ALICE;
     LocalDatabase.actorEntityId = GATED_ALICE;
     LocalDatabase.putRow(
       GATED_GRANT,
@@ -7101,7 +7101,7 @@ describe("grant_role/3", () => {
   afterEach(() => {
     timers.restore();
     Batches.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
   });
 
@@ -7259,7 +7259,7 @@ describe("grant_role/3", () => {
   });
 
   it("raises when nobody is signed in", () => {
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
@@ -7271,7 +7271,7 @@ describe("grant_role/3", () => {
 
   // The server's batch answers a user id no user entity can have as nobody, so this does too.
   it("raises for a user id no user entity can have, as for nobody", () => {
-    LocalDatabase.actorUserId = 7;
+    LocalDatabase.actorKey = 7;
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
@@ -7324,7 +7324,7 @@ describe("grant_role/3", () => {
   });
 
   it("raises when the user changed while the action was suspended", () => {
-    LocalDatabase.actorUserId = "someone-else";
+    LocalDatabase.actorKey = "someone-else";
 
     assertBoxedError(
       () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
@@ -7564,7 +7564,7 @@ describe("revoke_role/3", () => {
     Batches.reset();
     Clock.reset();
     LocalDatabase.reset();
-    LocalDatabase.actorUserId = GATED_ALICE;
+    LocalDatabase.actorKey = GATED_ALICE;
     LocalDatabase.actorEntityId = GATED_ALICE;
     LocalDatabase.putRow(GATED_GRANT, heldRow(GATED_ALICE, "editor"));
     LocalDatabase.putRow(GATED_GRANT, heldRow(GATED_BOB, "viewer"));
@@ -7575,7 +7575,7 @@ describe("revoke_role/3", () => {
   afterEach(() => {
     timers.restore();
     Batches.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
   });
 
@@ -7708,7 +7708,7 @@ describe("revoke_role/3", () => {
   });
 
   it("raises when nobody is signed in", () => {
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
@@ -7719,7 +7719,7 @@ describe("revoke_role/3", () => {
   });
 
   it("raises for a user id no user entity can have, as for nobody", () => {
-    LocalDatabase.actorUserId = "abc";
+    LocalDatabase.actorKey = "abc";
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
@@ -7740,7 +7740,7 @@ describe("revoke_role/3", () => {
   });
 
   it("raises when the user changed while the action was suspended", () => {
-    LocalDatabase.actorUserId = "someone-else";
+    LocalDatabase.actorKey = "someone-else";
 
     assertBoxedError(
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
@@ -7826,20 +7826,20 @@ describe("a creator's own grant", () => {
     Batches.reset();
     Clock.reset();
     LocalDatabase.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
     Batches.open("notes");
   });
 
   afterEach(() => {
     Batches.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
   });
 
   it("lets the creator do what the role it takes gates", () => {
     Batches.discard();
-    LocalDatabase.actorUserId = OWNER;
+    LocalDatabase.actorKey = OWNER;
     LocalDatabase.actorEntityId = OWNER;
     Batches.open("notes");
 

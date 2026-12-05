@@ -108,7 +108,7 @@ describe("OldDatabases", () => {
     OldDatabases.reset();
     Replica.reset();
 
-    LocalDatabase.actorUserId = "u1";
+    LocalDatabase.actorKey = "u1";
 
     Replica.adopt({id: "r-new", token: "statement-new"});
 
@@ -167,7 +167,7 @@ describe("OldDatabases", () => {
     }
 
     LocalDatabase.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     globalThis.Hologram.sync = originalSync;
@@ -216,8 +216,8 @@ describe("OldDatabases", () => {
     }
   };
 
-  const record = (id, seq, {actorUserId = "u1", stamp = 5_000 + seq} = {}) => ({
-    actorUserId,
+  const record = (id, seq, {actorKey = "u1", stamp = 5_000 + seq} = {}) => ({
+    actorKey,
     id,
     landed: [],
     seq,
@@ -388,7 +388,7 @@ describe("OldDatabases", () => {
 
       const [batch, origin] = sendStub.firstCall.args;
 
-      assert.equal(batch.actorUserId, "u1");
+      assert.equal(batch.actorKey, "u1");
       assert.equal(batch.seq, 1);
       assert.deepStrictEqual(batch.writes, record("b1", 1).writes);
       assert.deepStrictEqual(origin, {
@@ -435,9 +435,9 @@ describe("OldDatabases", () => {
     });
 
     it("sends a visitor's batches", async () => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
-      await seed(OLD_NAME, [record("b1", 1, {actorUserId: null})], {
+      await seed(OLD_NAME, [record("b1", 1, {actorKey: null})], {
         "replica:anonymous": OLD_PAIR,
       });
 
@@ -452,7 +452,7 @@ describe("OldDatabases", () => {
 
     it("keeps another user's batches", async () => {
       await seed(OLD_NAME, [
-        record("b1", 1, {actorUserId: "u2"}),
+        record("b1", 1, {actorKey: "u2"}),
         record("b2", 2),
       ]);
 
@@ -606,12 +606,12 @@ describe("OldDatabases", () => {
     it("stops when the user changes", async () => {
       await seed(OLD_NAME, [
         record("b2", 2),
-        record("b3", 3, {actorUserId: "u2"}),
+        record("b3", 3, {actorKey: "u2"}),
       ]);
 
       sendStub.callsFake(async (batch) => {
         sent.push(batch.id);
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return confirmed();
       });
@@ -625,13 +625,13 @@ describe("OldDatabases", () => {
     it("runs again when woken while it runs", async () => {
       await seed(
         OLD_NAME,
-        [record("b2", 2), record("b3", 3, {actorUserId: "u2"})],
+        [record("b2", 2), record("b3", 3, {actorKey: "u2"})],
         {"replica:u2": OTHER_PAIR},
       );
 
       sendStub.onFirstCall().callsFake(async (batch) => {
         sent.push(batch.id);
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         OldDatabases.drain();
 
         return confirmed();
@@ -830,7 +830,7 @@ describe("OldDatabases", () => {
       const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
 
       sendStub.callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return refused("entity_not_found");
       });
@@ -921,12 +921,12 @@ describe("OldDatabases", () => {
     });
 
     it("is run again by a wake during a send that failed as the user changed", async () => {
-      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+      await seed(OLD_NAME, [record("b2", 2, {actorKey: "u2"})], {
         "replica:u2": OTHER_PAIR,
       });
 
       sendStub.onFirstCall().callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         OldDatabases.drain();
 
         return {httpStatus: 409, status: "failed"};
@@ -957,7 +957,7 @@ describe("OldDatabases", () => {
     });
 
     it("is run again by a wake during a delete that failed as the user changed", async () => {
-      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+      await seed(OLD_NAME, [record("b2", 2, {actorKey: "u2"})], {
         "replica:u2": OTHER_PAIR,
       });
 
@@ -966,7 +966,7 @@ describe("OldDatabases", () => {
         .callThrough()
         .onFirstCall()
         .callsFake(async () => {
-          LocalDatabase.actorUserId = "u2";
+          LocalDatabase.actorKey = "u2";
           OldDatabases.drain();
 
           return false;
@@ -1149,7 +1149,7 @@ describe("OldDatabases", () => {
 
     it("doesn't retry after a send that failed as the user changed", async () => {
       sendStub.callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return {httpStatus: 409, status: "failed"};
       });
@@ -1189,7 +1189,7 @@ describe("OldDatabases", () => {
     it("is run again by a wake during a run that raised as the user changed", async () => {
       sinon.stub(console, "error");
 
-      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+      await seed(OLD_NAME, [record("b2", 2, {actorKey: "u2"})], {
         "replica:u2": OTHER_PAIR,
       });
 
@@ -1198,7 +1198,7 @@ describe("OldDatabases", () => {
         .callThrough()
         .onFirstCall()
         .callsFake(async () => {
-          LocalDatabase.actorUserId = "u2";
+          LocalDatabase.actorKey = "u2";
           OldDatabases.drain();
 
           throw new Error("no locks");
@@ -1320,7 +1320,7 @@ describe("OldDatabases", () => {
     it("keeps a database with another user's batch", async () => {
       await seed(OLD_NAME, [
         record("b1", 1),
-        record("b2", 2, {actorUserId: "u2"}),
+        record("b2", 2, {actorKey: "u2"}),
       ]);
 
       await drain();
@@ -1678,13 +1678,13 @@ describe("OldDatabases", () => {
     it("takes another once the user changes", async () => {
       await seed(
         OLD_NAME,
-        [record("b4", 4), record("b5", 5, {actorUserId: "u2"})],
+        [record("b4", 4), record("b5", 5, {actorKey: "u2"})],
         {},
       );
 
       await OldDatabases.drain();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       await OldDatabases.drain();
 
       assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
@@ -1699,7 +1699,7 @@ describe("OldDatabases", () => {
       await seed(OLD_NAME, [record("b4", 4)]);
 
       sendStub.callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return FORBIDDEN;
       });

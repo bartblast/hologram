@@ -159,14 +159,14 @@ describe("DataLayer", () => {
         sinon.stub(Deltas, "apply").returns(new Set());
 
         DataLayer.ingestMountData({
-          actorUserId: null,
+          actorKey: null,
           syncCountTypes: {[key]: [TASK]},
           syncCounts: {[key]: 42},
           syncRows: {},
         });
 
         DataLayer.ingestMountData({
-          actorUserId: null,
+          actorKey: null,
           syncCountTypes: {},
           syncCounts: {},
           syncRows: {},
@@ -1320,7 +1320,7 @@ describe("DataLayer", () => {
 
           const mount = () =>
             DataLayer.ingestMountData({
-              actorUserId: LocalDatabase.actorUserId,
+              actorKey: LocalDatabase.actorKey,
               syncLazyKeys: {[KEY]: ["t1"]},
               syncRows: [],
             });
@@ -1357,7 +1357,7 @@ describe("DataLayer", () => {
             posting.resetHistory();
 
             DataLayer.ingestMountData({
-              actorUserId: LocalDatabase.actorUserId,
+              actorKey: LocalDatabase.actorKey,
               syncLazyKeys: {[KEY]: ["t_new"]},
               syncRows: {
                 put_entity: {[TASK]: [{id: "t_new", server_created_seq: 7}]},
@@ -1673,8 +1673,8 @@ describe("DataLayer", () => {
   });
 
   describe("boot()", () => {
-    const identity = (readActorUserId = () => "u1") => ({
-      readActorUserId: readActorUserId,
+    const identity = (readActorKey = () => "u1") => ({
+      readActorKey: readActorKey,
       replica: {id: "r1", token: "SFMyNTY.minted"},
     });
 
@@ -2342,7 +2342,7 @@ describe("DataLayer", () => {
       originalPeriod = IdentityTracker.period;
       IdentityTracker.period = null;
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
       LocalDatabase.syncCountTypes = {};
       LocalDatabase.syncCounts = {};
@@ -2352,7 +2352,7 @@ describe("DataLayer", () => {
     afterEach(() => {
       IdentityTracker.period = originalPeriod;
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
       LocalDatabase.syncCountTypes = {};
       LocalDatabase.syncCounts = {};
@@ -2383,7 +2383,7 @@ describe("DataLayer", () => {
 
       DataLayer.ingestMountData({
         actorEntityId: "u1",
-        actorUserId: "u1",
+        actorKey: "u1",
         syncCountTypes: {"MyApp.Counting/count/": ["MyApp.Task"]},
         syncCounts: {"MyApp.Counting/count/": 3},
         syncRows: rows,
@@ -2395,7 +2395,7 @@ describe("DataLayer", () => {
       });
 
       assert.equal(LocalDatabase.actorEntityId, "u1");
-      assert.equal(LocalDatabase.actorUserId, "u1");
+      assert.equal(LocalDatabase.actorKey, "u1");
 
       assert.deepStrictEqual(LocalDatabase.syncCounts, {
         "MyApp.Counting/count/": 3,
@@ -2408,7 +2408,7 @@ describe("DataLayer", () => {
 
     it("marks the lazy queries the page answered carried", () => {
       DataLayer.ingestMountData({
-        actorUserId: null,
+        actorKey: null,
         syncLazyKeys: {'{"a":1}': []},
         syncRows: {},
       });
@@ -2420,7 +2420,7 @@ describe("DataLayer", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
-        actorUserId: null,
+        actorKey: null,
         syncPoint: "42",
         syncRebuildSeq: 3,
         syncRows: {},
@@ -2434,7 +2434,7 @@ describe("DataLayer", () => {
     it("notes no point and no digest of the sync tokens for a page that carried none", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
-      DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
+      DataLayer.ingestMountData({actorKey: null, syncRows: {}});
 
       sinon.assert.calledOnceWithExactly(noting, null, null, 0);
     });
@@ -2458,7 +2458,7 @@ describe("DataLayer", () => {
 
         DataLayer.ingestMountData({
           actorEntityId: "u1",
-          actorUserId: "u1",
+          actorKey: "u1",
           syncCountTypes: {[key]: ["MyApp.Task"]},
           syncCounts: {[key]: 3},
           syncPoint: "42",
@@ -2487,7 +2487,7 @@ describe("DataLayer", () => {
 
           // Who the page is for is the session's, which no rebuild repairs.
           assert.equal(LocalDatabase.actorEntityId, "u1");
-          assert.equal(LocalDatabase.actorUserId, "u1");
+          assert.equal(LocalDatabase.actorKey, "u1");
         });
       }
 
@@ -2517,7 +2517,7 @@ describe("DataLayer", () => {
 
       const mount = () =>
         DataLayer.ingestMountData({
-          actorUserId: null,
+          actorKey: null,
           syncPoint: "42",
           syncRebuildSeq: 1,
           syncRows: {
@@ -2622,7 +2622,7 @@ describe("DataLayer", () => {
 
       const mount = (id, syncTokensDigest) =>
         DataLayer.ingestMountData({
-          actorUserId: null,
+          actorKey: null,
           syncRows: {put_entity: {[TASK]: [row(id)]}},
           syncTokensDigest: syncTokensDigest,
         });
@@ -2673,7 +2673,7 @@ describe("DataLayer", () => {
 
       it("is adopted by a page that carried no rows", () => {
         DataLayer.ingestMountData({
-          actorUserId: null,
+          actorKey: null,
           syncRows: {},
           syncTokensDigest: "digest-1",
         });
@@ -2770,7 +2770,7 @@ describe("DataLayer", () => {
       // The follow's reset would clear a digest adopted before it.
       it("is adopted after the reset that follows the page's user", () => {
         LocalDatabase.adoptSyncTokensDigest("digest-1");
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
         DataLayer.isStoreRestored = true;
 
         sinon.stub(DataLayer, "followIdentity").callsFake(() => {
@@ -2779,7 +2779,7 @@ describe("DataLayer", () => {
 
         try {
           DataLayer.ingestMountData({
-            actorUserId: "u2",
+            actorKey: "u2",
             syncRows: {put_entity: {[TASK]: [row("t1")]}},
             syncTokensDigest: "digest-2",
           });
@@ -2801,12 +2801,12 @@ describe("DataLayer", () => {
     it("files a user id no user entity can have beside no entity id", () => {
       DataLayer.ingestMountData({
         actorEntityId: null,
-        actorUserId: "i7",
+        actorKey: "i7",
         syncRows: {},
       });
 
       assert.isNull(LocalDatabase.actorEntityId);
-      assert.equal(LocalDatabase.actorUserId, "i7");
+      assert.equal(LocalDatabase.actorKey, "i7");
     });
 
     it("keeps the counts an earlier page carried", () => {
@@ -2814,7 +2814,7 @@ describe("DataLayer", () => {
       LocalDatabase.syncCountTypes = {"MyApp.Earlier/count/": ["MyApp.Task"]};
 
       DataLayer.ingestMountData({
-        actorUserId: null,
+        actorKey: null,
         syncCountTypes: {"MyApp.Later/count/": ["MyApp.Task"]},
         syncCounts: {"MyApp.Later/count/": 3},
         syncRows: {},
@@ -2835,7 +2835,7 @@ describe("DataLayer", () => {
       LocalDatabase.syncCounts = {"MyApp.Earlier/count/": 9};
       LocalDatabase.syncCountTypes = {"MyApp.Earlier/count/": ["MyApp.Task"]};
 
-      DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
+      DataLayer.ingestMountData({actorKey: null, syncRows: {}});
 
       assert.deepStrictEqual(LocalDatabase.syncCounts, {
         "MyApp.Earlier/count/": 9,
@@ -2847,7 +2847,7 @@ describe("DataLayer", () => {
       LocalDatabase.syncCountTypes = {"MyApp.Held/count/": ["MyApp.Task"]};
 
       DataLayer.ingestMountData({
-        actorUserId: null,
+        actorKey: null,
         syncCountTypes: {"MyApp.Held/count/": ["MyApp.Note"]},
         syncCounts: {"MyApp.Held/count/": 10},
         syncRows: {},
@@ -2863,12 +2863,12 @@ describe("DataLayer", () => {
     });
 
     it("drops the earlier counts when the page is for another user", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       LocalDatabase.syncCounts = {"MyApp.Earlier/count/": 9};
       LocalDatabase.syncCountTypes = {"MyApp.Earlier/count/": ["MyApp.Task"]};
 
       DataLayer.ingestMountData({
-        actorUserId: "u2",
+        actorKey: "u2",
         syncCountTypes: {"MyApp.Later/count/": ["MyApp.Task"]},
         syncCounts: {"MyApp.Later/count/": 3},
         syncRows: {},
@@ -2885,14 +2885,14 @@ describe("DataLayer", () => {
 
     // A user who signed out and back in has one id, so only the period tells the two visits apart.
     it("drops the earlier counts when the identity period changed under the same id", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       LocalDatabase.syncCounts = {"MyApp.Earlier/count/": 9};
       LocalDatabase.syncCountTypes = {"MyApp.Earlier/count/": ["MyApp.Task"]};
 
       IdentityTracker.period = "period-2";
 
       DataLayer.ingestMountData({
-        actorUserId: "u1",
+        actorKey: "u1",
         syncRows: {},
       });
 
@@ -2907,7 +2907,7 @@ describe("DataLayer", () => {
       IdentityTracker.period = "period-2";
 
       DataLayer.ingestMountData({
-        actorUserId: 9007199254740992,
+        actorKey: 9007199254740992,
         identityPeriod: "period-1",
         syncCountTypes: {"MyApp.Late/count/": ["MyApp.Task"]},
         syncCounts: {"MyApp.Late/count/": 42},
@@ -2917,7 +2917,7 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.syncCountsPeriod, "period-1");
 
       DataLayer.ingestMountData({
-        actorUserId: 9007199254740992,
+        actorKey: 9007199254740992,
         identityPeriod: "period-2",
         syncRows: {},
       });
@@ -2931,7 +2931,7 @@ describe("DataLayer", () => {
       LocalDatabase.syncCountsPeriod = "period-1";
       LocalDatabase.syncCounts = {"MyApp.Earlier/count/": 9};
 
-      DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
+      DataLayer.ingestMountData({actorKey: null, syncRows: {}});
 
       assert.deepStrictEqual(LocalDatabase.syncCounts, {
         "MyApp.Earlier/count/": 9,
@@ -2941,16 +2941,16 @@ describe("DataLayer", () => {
     it("drops the earlier counts when a visitor signs in", () => {
       LocalDatabase.syncCounts = {"MyApp.Earlier/count/": 9};
 
-      DataLayer.ingestMountData({actorUserId: "u1", syncRows: {}});
+      DataLayer.ingestMountData({actorKey: "u1", syncRows: {}});
 
       assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
 
     it("drops the earlier counts when the user signs out", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       LocalDatabase.syncCounts = {"MyApp.Earlier/count/": 9};
 
-      DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
+      DataLayer.ingestMountData({actorKey: null, syncRows: {}});
 
       assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
@@ -2958,11 +2958,11 @@ describe("DataLayer", () => {
     it("leaves the database as it was for mount data carrying no rows", () => {
       LocalDatabase.syncCounts = {"MyApp.Held/count/": 9};
 
-      DataLayer.ingestMountData({actorUserId: "u1", syncCounts: {}});
+      DataLayer.ingestMountData({actorKey: "u1", syncCounts: {}});
 
       sinon.assert.notCalled(applying);
 
-      assert.isNull(LocalDatabase.actorUserId);
+      assert.isNull(LocalDatabase.actorKey);
       assert.isNull(LocalDatabase.actorEntityId);
       assert.deepStrictEqual(LocalDatabase.syncCounts, {
         "MyApp.Held/count/": 9,
@@ -2973,33 +2973,33 @@ describe("DataLayer", () => {
   describe("holdsOtherUser()", () => {
     afterEach(() => {
       DataLayer.isStoreRestored = false;
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
     });
 
     it("is true for another user once the store is read", () => {
       DataLayer.isStoreRestored = true;
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       assert.isTrue(DataLayer.holdsOtherUser("u2"));
     });
 
     it("is false for the user it holds", () => {
       DataLayer.isStoreRestored = true;
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       assert.isFalse(DataLayer.holdsOtherUser("u1"));
     });
 
     it("takes undefined and null as the same visitor", () => {
       DataLayer.isStoreRestored = true;
-      LocalDatabase.actorUserId = undefined;
+      LocalDatabase.actorKey = undefined;
 
       assert.isFalse(DataLayer.holdsOtherUser(null));
     });
 
     // The document's first mount is what says who it is for.
     it("is false before the store is read", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       assert.isFalse(DataLayer.holdsOtherUser("u2"));
     });
@@ -3031,7 +3031,7 @@ describe("DataLayer", () => {
 
       DataLayer.caughtUpTag = null;
       LocalDatabase.reset();
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Replica.reset();
       SyncStream.followedTag = "1.tag-1";
     });
@@ -3049,7 +3049,7 @@ describe("DataLayer", () => {
 
       DataLayer.caughtUpTag = null;
       LocalDatabase.reset();
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
       Replica.reset();
       SyncStream.awaitingIdentity = false;
@@ -3071,7 +3071,7 @@ describe("DataLayer", () => {
       catchUp();
 
       assert.equal(SyncStream.followedTag, "1.tag-1");
-      assert.equal(LocalDatabase.actorUserId, "u1");
+      assert.equal(LocalDatabase.actorKey, "u1");
     });
 
     it("gives the stream a moment to tell the tab of the identity", () => {
@@ -3088,7 +3088,7 @@ describe("DataLayer", () => {
 
       DataLayer.followIdentity({
         actorEntityId: "entity-2",
-        actorUserId: "u2",
+        actorKey: "u2",
         identityTag: "2.tag-2",
       });
 
@@ -3163,7 +3163,7 @@ describe("DataLayer", () => {
 
       DataLayer.followIdentity({
         actorEntityId: "entity-3",
-        actorUserId: "u3",
+        actorKey: "u3",
         identityTag: "3.tag-3",
       });
 
@@ -3182,7 +3182,7 @@ describe("DataLayer", () => {
 
       DataLayer.takeHandshake({
         actorEntityId: "entity-1",
-        actorUserId: "u1",
+        actorKey: "u1",
         identityTag: "1.tag-1",
         replica: null,
       });
@@ -3199,7 +3199,7 @@ describe("DataLayer", () => {
 
       DataLayer.takeHandshake({
         actorEntityId: "entity-1",
-        actorUserId: "u1",
+        actorKey: "u1",
         identityTag: null,
         replica: null,
       });
@@ -3215,7 +3215,7 @@ describe("DataLayer", () => {
 
       DataLayer.takeHandshake({
         actorEntityId: "entity-2",
-        actorUserId: "u2",
+        actorKey: "u2",
         identityTag: "2.tag-2",
         replica: {id: "replica-2", token: "token-2"},
       });
@@ -3223,7 +3223,7 @@ describe("DataLayer", () => {
       catchUp();
 
       sinon.assert.calledOnce(reconnecting);
-      assert.equal(LocalDatabase.actorUserId, "u2");
+      assert.equal(LocalDatabase.actorKey, "u2");
       assert.equal(SyncStream.followedTag, "2.tag-2");
       assert.deepStrictEqual(Replica.current(), {
         id: "replica-2",
@@ -3277,7 +3277,7 @@ describe("DataLayer", () => {
       LocalDatabase.reset();
       IdentityTracker.init("1.tag-1");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       LocalDatabase.actorEntityId = "entity-1";
       LocalDatabase.putRow(TASK, {id: "t1", title: "the first user's"});
 
@@ -3298,7 +3298,7 @@ describe("DataLayer", () => {
       Replica.reset();
       LocalDatabase.reset();
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
 
       SyncStream.awaitingIdentity = false;
@@ -3319,7 +3319,7 @@ describe("DataLayer", () => {
       DataLayer.followIdentity(
         {
           actorEntityId: "entity-2",
-          actorUserId: "u2",
+          actorKey: "u2",
           identityTag: "2.tag-2",
           ...fields,
         },
@@ -3351,7 +3351,7 @@ describe("DataLayer", () => {
       const followBack = () =>
         DataLayer.followIdentity({
           actorEntityId: "entity-1",
-          actorUserId: "u1",
+          actorKey: "u1",
           identityTag: "3.tag-3",
         });
 
@@ -3413,10 +3413,10 @@ describe("DataLayer", () => {
         sealed("t1");
 
         followToSecondUser();
-        DataLayer.followIdentity({actorUserId: "u3", identityTag: "3.tag-3"});
+        DataLayer.followIdentity({actorKey: "u3", identityTag: "3.tag-3"});
         DataLayer.followIdentity({
           actorEntityId: "entity-1",
-          actorUserId: "u1",
+          actorKey: "u1",
           identityTag: "4.tag-4",
         });
 
@@ -3434,14 +3434,14 @@ describe("DataLayer", () => {
       it("answers for the new user", () => {
         followToSecondUser();
 
-        assert.equal(LocalDatabase.actorUserId, "u2");
+        assert.equal(LocalDatabase.actorKey, "u2");
         assert.equal(LocalDatabase.actorEntityId, "entity-2");
       });
 
       it("takes a sign-out as nobody", () => {
-        followToSecondUser({actorEntityId: undefined, actorUserId: null});
+        followToSecondUser({actorEntityId: undefined, actorKey: null});
 
-        assert.isNull(LocalDatabase.actorUserId);
+        assert.isNull(LocalDatabase.actorKey);
         assert.isNull(LocalDatabase.actorEntityId);
       });
 
@@ -3683,12 +3683,12 @@ describe("DataLayer", () => {
         it("takes the pair of a handshake that tells it of the new user", () => {
           DataLayer.takeHandshake({
             actorEntityId: "entity-2",
-            actorUserId: "u2",
+            actorKey: "u2",
             identityTag: "2.tag-2",
             replica: pair,
           });
 
-          assert.equal(LocalDatabase.actorUserId, "u2");
+          assert.equal(LocalDatabase.actorKey, "u2");
           assert.deepStrictEqual(Replica.current(), pair);
           assert.deepStrictEqual(Replica.fresh, pair);
           assert.isFalse(SyncStream.holdsWrites());
@@ -3718,7 +3718,7 @@ describe("DataLayer", () => {
         try {
           DataLayer.takeHandshake({
             actorEntityId: "entity-2",
-            actorUserId: "u2",
+            actorKey: "u2",
             identityTag: "2.tag-2",
             replica: pair,
           });
@@ -4143,7 +4143,7 @@ describe("DataLayer", () => {
         it("stays in its group for the same user", async () => {
           DataLayer.followIdentity({
             actorEntityId: "entity-1",
-            actorUserId: "u1",
+            actorKey: "u1",
             identityTag: "1.tag-1",
           });
 
@@ -4167,7 +4167,7 @@ describe("DataLayer", () => {
 
         beforeEach(() => {
           IdentityTracker.init("5.tag");
-          LocalDatabase.actorUserId = "u1";
+          LocalDatabase.actorKey = "u1";
           settling = sinon.stub(Client, "settleIdentity").resolves();
           reconnecting = sinon.stub(Sse, "reconnect");
         });
@@ -4181,14 +4181,14 @@ describe("DataLayer", () => {
         const followBehind = () =>
           DataLayer.followIdentity({
             actorEntityId: "entity-2",
-            actorUserId: "u2",
+            actorKey: "u2",
             identityTag: "4.other",
           });
 
         it("stays with the user it holds", () => {
           followBehind();
 
-          assert.equal(LocalDatabase.actorUserId, "u1");
+          assert.equal(LocalDatabase.actorKey, "u1");
           assert.equal(IdentityTracker.tag, "5.tag");
         });
 
@@ -4224,9 +4224,9 @@ describe("DataLayer", () => {
       });
 
       it("treats a visitor named undefined as a visitor", () => {
-        LocalDatabase.actorUserId = undefined;
+        LocalDatabase.actorKey = undefined;
 
-        DataLayer.followIdentity({actorUserId: null, identityTag: "2.tag-2"});
+        DataLayer.followIdentity({actorKey: null, identityTag: "2.tag-2"});
 
         assert.isNotNull(LocalDatabase.getRow(TASK, "t1"));
       });
@@ -4236,7 +4236,7 @@ describe("DataLayer", () => {
       const followToSameUser = (fields = {}) =>
         DataLayer.followIdentity({
           actorEntityId: "entity-1",
-          actorUserId: "u1",
+          actorKey: "u1",
           identityTag: "1.tag-1",
           ...fields,
         });
@@ -4290,10 +4290,10 @@ describe("DataLayer", () => {
     describe("from a page's mount data", () => {
       let reconnecting;
 
-      const mount = (actorUserId) =>
+      const mount = (actorKey) =>
         DataLayer.ingestMountData({
           actorEntityId: "entity-2",
-          actorUserId,
+          actorKey,
           identityPeriod: IdentityTracker.period,
           syncRows: {},
         });
@@ -4318,7 +4318,7 @@ describe("DataLayer", () => {
         const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
         DataLayer.ingestMountData({
-          actorUserId: "u2",
+          actorKey: "u2",
           identityPeriod: IdentityTracker.period,
           syncPoint: "42",
           syncRows: {},
@@ -4332,7 +4332,7 @@ describe("DataLayer", () => {
       it("follows a user the page was rendered for", () => {
         mount("u2");
 
-        assert.equal(LocalDatabase.actorUserId, "u2");
+        assert.equal(LocalDatabase.actorKey, "u2");
         assert.isNull(LocalDatabase.getRow(TASK, "t1"));
       });
 
@@ -4347,7 +4347,7 @@ describe("DataLayer", () => {
         LocalDatabase.carryQueries({'{"earlier":1}': []});
 
         DataLayer.ingestMountData({
-          actorUserId: "u2",
+          actorKey: "u2",
           identityPeriod: IdentityTracker.period,
           syncLazyKeys: {'{"later":1}': []},
           syncRows: {},
@@ -4418,7 +4418,7 @@ describe("DataLayer", () => {
 
         mount("u2");
 
-        assert.equal(LocalDatabase.actorUserId, "u2");
+        assert.equal(LocalDatabase.actorKey, "u2");
         assert.isNotNull(LocalDatabase.getRow(TASK, "t1"));
         assert.isFalse(SyncStream.awaitingIdentity);
       });
@@ -4465,7 +4465,7 @@ describe("DataLayer", () => {
 
     const identity = {
       actorEntityId: "entity-2",
-      actorUserId: "u2",
+      actorKey: "u2",
       identityTag: "2.tag-2",
       syncTokensDigest: "digest-1",
       userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
@@ -4506,7 +4506,7 @@ describe("DataLayer", () => {
       IdentityTracker.observe("2.tag-2");
 
       DataLayer.isStoreRestored = true;
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       LocalDatabase.actorEntityId = "entity-1";
       LocalDatabase.putRow(TASK, {id: "t1", title: "the first user's"});
       SyncStream.followedTag = "1.tag-1";
@@ -4525,7 +4525,7 @@ describe("DataLayer", () => {
 
       DataLayer.isStoreRestored = false;
       Durability.mode = wasMode;
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
       Sse.isStarted = wasStarted;
       SyncStream.awaitingIdentity = false;
@@ -4543,7 +4543,7 @@ describe("DataLayer", () => {
     it("moves the tab to the user it names", () => {
       DataLayer.followReplyIdentity(identity);
 
-      assert.equal(LocalDatabase.actorUserId, "u2");
+      assert.equal(LocalDatabase.actorKey, "u2");
       assert.equal(LocalDatabase.actorEntityId, "entity-2");
       assert.equal(SyncStream.followedTag, "2.tag-2");
       assert.isNull(LocalDatabase.getRow(TASK, "t1"));
@@ -4563,11 +4563,11 @@ describe("DataLayer", () => {
     it("takes a sign-out as nobody", () => {
       DataLayer.followReplyIdentity({
         actorEntityId: null,
-        actorUserId: null,
+        actorKey: null,
         identityTag: "2.tag-2",
       });
 
-      assert.isNull(LocalDatabase.actorUserId);
+      assert.isNull(LocalDatabase.actorKey);
       assert.isNull(LocalDatabase.actorEntityId);
       sinon.assert.notCalled(applying);
     });
@@ -4592,13 +4592,13 @@ describe("DataLayer", () => {
 
       DataLayer.followReplyIdentity(identity);
 
-      assert.equal(LocalDatabase.actorUserId, "u2");
+      assert.equal(LocalDatabase.actorKey, "u2");
       assert.isTrue(SyncStream.awaitingIdentity);
       sinon.assert.notCalled(reconnecting);
     });
 
     it("does nothing for the user the tab holds", () => {
-      DataLayer.followReplyIdentity({...identity, actorUserId: "u1"});
+      DataLayer.followReplyIdentity({...identity, actorKey: "u1"});
 
       assert.equal(SyncStream.followedTag, "1.tag-1");
       assert.isNotNull(LocalDatabase.getRow(TASK, "t1"));
@@ -4622,7 +4622,7 @@ describe("DataLayer", () => {
 
       DataLayer.followReplyIdentity(identity);
 
-      assert.equal(LocalDatabase.actorUserId, "u1");
+      assert.equal(LocalDatabase.actorKey, "u1");
       assert.equal(SyncStream.followedTag, "1.tag-1");
       assert.isFalse(SyncStream.awaitingIdentity);
       sinon.assert.notCalled(reconnecting);
@@ -4753,7 +4753,7 @@ describe("DataLayer", () => {
 
         sinon.stub(Hologram, "schedulePushedAction").callsFake(() => {
           Batches.open("page");
-          batchUserId = Batches.current().actorUserId;
+          batchUserId = Batches.current().actorKey;
           Batches.discard();
         });
 
@@ -4769,7 +4769,7 @@ describe("DataLayer", () => {
 
     const answer = (fields = {}) => ({
       actorEntityId: "entity-1",
-      actorUserId: "u1",
+      actorKey: "u1",
       identityTag: "1.tag-1",
       replica: pair,
       ...fields,
@@ -4793,7 +4793,7 @@ describe("DataLayer", () => {
       Replica.reset();
       IdentityTracker.init("1.tag-1");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Replica.owner = "u1";
       SyncStream.followedTag = "1.tag-1";
 
@@ -4814,7 +4814,7 @@ describe("DataLayer", () => {
 
       Replica.reset();
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       SyncStream.awaitingIdentity = false;
       SyncStream.awaitingPair = false;
       SyncStream.followedTag = null;
@@ -4853,7 +4853,7 @@ describe("DataLayer", () => {
       const opens = DataLayer.takeHandshake(
         answer({
           actorEntityId: "entity-2",
-          actorUserId: "u2",
+          actorKey: "u2",
           identityTag: "2.tag-2",
         }),
       );
@@ -4863,7 +4863,7 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnceWithExactly(
         following,
-        {actorEntityId: "entity-2", actorUserId: "u2", identityTag: "2.tag-2"},
+        {actorEntityId: "entity-2", actorKey: "u2", identityTag: "2.tag-2"},
         {heldSync: false},
       );
     });
@@ -4881,7 +4881,7 @@ describe("DataLayer", () => {
 
       const takeBehind = () =>
         DataLayer.takeHandshake(
-          answer({actorUserId: "u0", identityTag: "1.tag-1"}),
+          answer({actorKey: "u0", identityTag: "1.tag-1"}),
         );
 
       it("opens no stream", () => {
@@ -4922,7 +4922,7 @@ describe("DataLayer", () => {
       it("keeps the user it follows", () => {
         takeBehind();
 
-        assert.equal(LocalDatabase.actorUserId, "u1");
+        assert.equal(LocalDatabase.actorKey, "u1");
         assert.equal(SyncStream.followedTag, "2.tag-2");
       });
 
@@ -5205,7 +5205,7 @@ describe("DataLayer", () => {
       answer();
 
       sinon.stub(Deltas, "apply").returns(new Set());
-      DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
+      DataLayer.ingestMountData({actorKey: null, syncRows: {}});
 
       assert.deepStrictEqual(DataLayer.pageCounts(), []);
     });
@@ -5229,7 +5229,7 @@ describe("DataLayer", () => {
       sinon.stub(Deltas, "apply").returns(new Set());
 
       DataLayer.ingestMountData({
-        actorUserId: null,
+        actorKey: null,
         syncCountTypes: {[key]: [TASK]},
         syncCounts: {[key]: 42},
         syncRows: {},
@@ -5279,7 +5279,7 @@ describe("DataLayer", () => {
       DataLayer.isStoreRestored = false;
       DataLayer.restoreCounts([[key, 42, [TASK]]]);
 
-      DataLayer.ingestMountData({actorUserId: null});
+      DataLayer.ingestMountData({actorKey: null});
 
       assert.deepStrictEqual(DataLayer.pageCounts(), []);
     });
@@ -5314,7 +5314,7 @@ describe("DataLayer", () => {
         DataLayer.restoreCounts([[key, 42, [TASK]]]);
 
         sinon.stub(Deltas, "apply").returns(new Set());
-        DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
+        DataLayer.ingestMountData({actorKey: null, syncRows: {}});
 
         assert.deepStrictEqual(DataLayer.pageCounts(), []);
       });
@@ -5945,7 +5945,7 @@ describe("DataLayer", () => {
 
       Model.reset();
       LocalDatabase.reset();
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       LocalDatabase.actorEntityId = "u1";
 
       LocalDatabase.putRow(USER, {
@@ -5963,7 +5963,7 @@ describe("DataLayer", () => {
 
     afterEach(() => {
       LocalDatabase.reset();
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
       Overlay.reset();
       delete globalThis.Hologram.sync;
@@ -6037,14 +6037,14 @@ describe("DataLayer", () => {
     });
 
     it("answers nil when the acting user's row isn't held", () => {
-      LocalDatabase.actorUserId = "u3";
+      LocalDatabase.actorKey = "u3";
       LocalDatabase.actorEntityId = "u3";
 
       assert.deepStrictEqual(DataLayer.sessionUser(), Type.nil());
     });
 
     it("answers nil for an anonymous session", () => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
 
       assert.deepStrictEqual(DataLayer.sessionUser(), Type.nil());
@@ -6052,7 +6052,7 @@ describe("DataLayer", () => {
 
     // The server reads no row for a session user id that is not a canonical entity id.
     it("answers nil for an actor id spelled like a member every object inherits", () => {
-      LocalDatabase.actorUserId = "constructor";
+      LocalDatabase.actorKey = "constructor";
       LocalDatabase.actorEntityId = "constructor";
 
       assert.deepStrictEqual(DataLayer.sessionUser(), Type.nil());
@@ -6066,7 +6066,7 @@ describe("DataLayer", () => {
         id: "undefined",
       });
 
-      LocalDatabase.actorUserId = undefined;
+      LocalDatabase.actorKey = undefined;
       LocalDatabase.actorEntityId = undefined;
 
       assert.deepStrictEqual(DataLayer.sessionUser(), Type.nil());
@@ -6181,7 +6181,7 @@ describe("DataLayer", () => {
       IdentityTracker.init("1.tag-1");
 
       DataLayer.isStoreRestored = false;
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       sinon.stub(Batches, "flush");
       sinon.stub(Sse, "reconnect");
@@ -6204,7 +6204,7 @@ describe("DataLayer", () => {
       LocalDatabase.reset();
 
       DataLayer.isStoreRestored = false;
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
 
       SyncStream.awaitingIdentity = false;
@@ -6288,7 +6288,7 @@ describe("DataLayer", () => {
     it("takes the stored record over the page's older row in a tab handed the lead while starting", async () => {
       await writeStore((transaction) => {
         putMeta(transaction, {
-          actorUserId: "u1",
+          actorKey: "u1",
           clock: 0,
           cursor: "12.7.1700000000000000.digest-1.p0.t0",
           syncTokensDigest: "digest-1",
@@ -6307,7 +6307,7 @@ describe("DataLayer", () => {
       const release = await holdLeaderLock(Durability.groupName("u1"));
 
       await DataLayer.boot({
-        readActorUserId: () => "u1",
+        readActorKey: () => "u1",
         replica: {id: "replica-2", token: "token-2"},
       });
 
@@ -6317,7 +6317,7 @@ describe("DataLayer", () => {
       assert.isTrue(Tabs.leader);
 
       DataLayer.ingestMountData({
-        actorUserId: "u1",
+        actorKey: "u1",
         identityPeriod: IdentityTracker.period,
         syncPoint: "20",
         syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
@@ -6340,7 +6340,7 @@ describe("DataLayer", () => {
       it(`keeps ${kept} copy over a store of ${syncTokensDigest}, leading from it with a page of digest-1`, async () => {
         await writeStore((transaction) => {
           putMeta(transaction, {
-            actorUserId: "u1",
+            actorKey: "u1",
             clock: 0,
             cursor: `12.7.1700000000000000.${syncTokensDigest}.p0.t0`,
             syncTokensDigest,
@@ -6357,14 +6357,14 @@ describe("DataLayer", () => {
         });
 
         await DataLayer.boot({
-          readActorUserId: () => "u1",
+          readActorKey: () => "u1",
           replica: {id: "replica-2", token: "token-2"},
         });
 
         assert.isTrue(Tabs.leadsFromStore());
 
         DataLayer.ingestMountData({
-          actorUserId: "u1",
+          actorKey: "u1",
           identityPeriod: IdentityTracker.period,
           syncPoint: "20",
           syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
@@ -6383,7 +6383,7 @@ describe("DataLayer", () => {
     it("counts a move once when the stored row already holds it", async () => {
       await writeStore((transaction) =>
         putMeta(transaction, {
-          actorUserId: "u2",
+          actorKey: "u2",
           clock: 0,
           cursor: "10.7.1700000000000000.digest-1.p0.t0",
           "replica:u2": {id: "replica-2", token: "token-2"},
@@ -6440,7 +6440,7 @@ describe("DataLayer", () => {
 
       DataLayer.followIdentity({
         actorEntityId: "u2",
-        actorUserId: "u2",
+        actorKey: "u2",
         identityTag: "2.tag-2",
         userRow: {
           put_entity: {[USER]: [{$revisions: {}, id: "u2", points: 1}]},

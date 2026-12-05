@@ -82,7 +82,7 @@ function currentBatch(verb) {
   // write built from that would go into the previous user's batch, and be sent as theirs. Counted
   // rather than compared, since the previous user may be back by now, after the action read
   // somebody else's rows.
-  if (batch.actorUserChanges !== LocalDatabase.actorUserChanges) {
+  if (batch.actorKeyChanges !== LocalDatabase.actorKeyChanges) {
     Interpreter.raiseMisuseError(
       `${verb} was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action`,
     );

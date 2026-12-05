@@ -2130,7 +2130,7 @@ describe("Tabs", () => {
     it("takes up a batch another tab has filed", () => {
       const adopting = sinon.stub(Batches, "adopt");
       const record = {
-        actorUserId: null,
+        actorKey: null,
         id: "4fXPgrMlrHtYA9xPEmAuCe",
         landed: [],
         seq: 3,
@@ -2152,7 +2152,7 @@ describe("Tabs", () => {
       Tabs.receive({
         kind: "sealed",
         record: {
-          actorUserId: null,
+          actorKey: null,
           id: "4fXPgrMlrHtYA9xPEmAuCe",
           landed: [],
           seq: 3,
@@ -2176,7 +2176,7 @@ describe("Tabs", () => {
       Tabs.receive({
         kind: "sealed",
         record: {
-          actorUserId: null,
+          actorKey: null,
           id: "4fXPgrMlrHtYA9xPEmAuCe",
           landed: [],
           seq: 3,
@@ -2717,8 +2717,8 @@ describe("Tabs", () => {
       beforeEach(() => {
         // Nobody is signed in, as the stored rows here say: a tab takes up only a store its own
         // user's group filled, and the user is not reset between files.
-        actor = LocalDatabase.actorUserId;
-        LocalDatabase.actorUserId = null;
+        actor = LocalDatabase.actorKey;
+        LocalDatabase.actorKey = null;
 
         rendering = sinon.stub(SyncStream, "scheduleRender");
 
@@ -2733,7 +2733,7 @@ describe("Tabs", () => {
       });
 
       afterEach(() => {
-        LocalDatabase.actorUserId = actor;
+        LocalDatabase.actorKey = actor;
       });
 
       // A state names an identity only once it's written down.
@@ -3305,9 +3305,9 @@ describe("Tabs", () => {
       });
 
       it("takes up the store its own user's group filled, when signed in", async () => {
-        const actor = LocalDatabase.actorUserId;
+        const actor = LocalDatabase.actorKey;
 
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",
@@ -3331,7 +3331,7 @@ describe("Tabs", () => {
 
           assert.equal(SyncStream.syncCursor, "place-2");
         } finally {
-          LocalDatabase.actorUserId = actor;
+          LocalDatabase.actorKey = actor;
         }
       });
 
@@ -3340,7 +3340,7 @@ describe("Tabs", () => {
       it("takes the landed marks of the batches it holds from the store", async () => {
         Batches.adopt([
           {
-            actorUserId: null,
+            actorKey: null,
             landed: [],
             seq: 7,
             writes: [
@@ -3396,7 +3396,7 @@ describe("Tabs", () => {
 
         Batches.adopt([
           {
-            actorUserId: null,
+            actorKey: null,
             landed: [],
             seq: 7,
             writes: [
@@ -5613,7 +5613,7 @@ describe("Tabs", () => {
 
           sinon.stub(Durability, "readBase").resolves({
             cursor: placeOf(rebuildSeq),
-            owner: LocalDatabase.actorUserId,
+            owner: LocalDatabase.actorKey,
             records: [],
           });
 
@@ -6410,9 +6410,9 @@ describe("Tabs", () => {
 
       // Nobody is signed in, as the batch says: a page takes up only its own user's batches, and
       // the user is not reset between files.
-      const actor = LocalDatabase.actorUserId;
+      const actor = LocalDatabase.actorKey;
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
       sinon.stub(Batches, "flush");
       sinon.stub(SyncStream, "scheduleRender");
@@ -6440,7 +6440,7 @@ describe("Tabs", () => {
       other.postMessage({
         kind: "sealed",
         record: {
-          actorUserId: null,
+          actorKey: null,
           landed: [],
           seq: 1,
           writes: [
@@ -6494,7 +6494,7 @@ describe("Tabs", () => {
         Batches.reset();
         Clock.reset();
         LocalDatabase.reset();
-        LocalDatabase.actorUserId = actor;
+        LocalDatabase.actorKey = actor;
         Model.reset();
         SyncStream.syncCursor = null;
       }
@@ -6676,9 +6676,9 @@ describe("Tabs", () => {
       await hasArrived;
 
       // Nobody is signed in, as the store says: a tab takes up only its own user's store.
-      const actor = LocalDatabase.actorUserId;
+      const actor = LocalDatabase.actorKey;
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
       try {
         SyncStream.syncCursor = "place-1";
@@ -6693,7 +6693,7 @@ describe("Tabs", () => {
         assert.deepStrictEqual(seen, ["barrier", "state", "frame"]);
       } finally {
         LocalDatabase.reset();
-        LocalDatabase.actorUserId = actor;
+        LocalDatabase.actorKey = actor;
         SyncStream.syncCursor = null;
       }
     });

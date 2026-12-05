@@ -5726,7 +5726,7 @@ describe("Hologram", () => {
         const showPage = async (pageDigest, fields = {}) => {
           await Hologram.loadNewPage("/target", {
             ...payloadFor(pageDigest),
-            actorUserId: "u1",
+            actorKey: "u1",
             identityPeriod: IdentityTracker.period,
             syncRows: {},
             ...fields,
@@ -5994,7 +5994,7 @@ describe("Hologram", () => {
 
             await fetchPageStub.firstCall.args[1]({
               ...payloadFor("restored-answer-4"),
-              actorUserId: "u2",
+              actorKey: "u2",
               identityPeriod: IdentityTracker.period,
               syncRows: {},
             });
@@ -6023,7 +6023,7 @@ describe("Hologram", () => {
 
             await fetchPageStub.firstCall.args[1]({
               ...payloadFor("restored-answer"),
-              actorUserId: "u2",
+              actorKey: "u2",
               identityPeriod: IdentityTracker.period,
               syncRows: freshRows,
             });
@@ -6045,7 +6045,7 @@ describe("Hologram", () => {
             }
 
             sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
-              actorUserId: "u2",
+              actorKey: "u2",
               pageDigest: "restored-answer",
               syncRows: freshRows,
             });
@@ -6059,7 +6059,7 @@ describe("Hologram", () => {
 
           await Hologram.loadNewPage("/target", {
             ...payloadFor("pointed-1"),
-            actorUserId: "u1",
+            actorKey: "u1",
             identityPeriod: IdentityTracker.period,
             syncPoint: "9007199254740993",
             syncRebuildSeq: 3,
@@ -7619,7 +7619,7 @@ describe("Hologram", () => {
 
         block.textContent = JSON.stringify({
           actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-          actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
+          actorKey: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
           syncLazyKeys,
@@ -7696,7 +7696,7 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithExactly(dataLayer.ingestMountData, {
           actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-          actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
+          actorKey: "u02x9QDX4pOzriCIlt0xKjn",
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
@@ -12088,7 +12088,7 @@ describe("Hologram", () => {
 
       block.textContent = JSON.stringify({
         actorEntityId: null,
-        actorUserId: null,
+        actorKey: null,
         componentRegistry: serialized(Type.map()),
         pageDigest: "first-page",
         pageModule: serialized(pageModule),
@@ -13398,7 +13398,7 @@ describe("Hologram", () => {
 
       block.textContent = JSON.stringify({
         actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-        actorUserId: "02x9QDX4pOzriCIlt0xKjn",
+        actorKey: "02x9QDX4pOzriCIlt0xKjn",
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
@@ -13457,7 +13457,7 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnceWithExactly(ingestMountDataSpy, {
         actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-        actorUserId: "02x9QDX4pOzriCIlt0xKjn",
+        actorKey: "02x9QDX4pOzriCIlt0xKjn",
         identityPeriod: IdentityTracker.documentPeriod,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},

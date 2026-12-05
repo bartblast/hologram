@@ -1434,40 +1434,40 @@ defmodule Hologram.AuthTest do
     end
   end
 
-  describe "owner_key/1" do
+  describe "actor_key/1" do
     test "names a visitor as nobody" do
-      assert owner_key(nil) == nil
+      assert actor_key(nil) == nil
     end
 
     test "keeps integer ids past 2^53 exact" do
-      assert owner_key(9_007_199_254_740_992) == "i9007199254740992"
-      assert owner_key(9_007_199_254_740_993) == "i9007199254740993"
+      assert actor_key(9_007_199_254_740_992) == "i9007199254740992"
+      assert actor_key(9_007_199_254_740_993) == "i9007199254740993"
     end
 
     # Browsers keep this text across deploys, so a changed format would strand a user's stored rows
     # and unsent writes.
     test "keeps its exact format" do
-      assert owner_key(7) == "i7"
-      assert owner_key("abc") == "sabc"
+      assert actor_key(7) == "i7"
+      assert actor_key("abc") == "sabc"
 
-      assert owner_key("02x9QDX4pOzriCIlt0xKjn") == "u02x9QDX4pOzriCIlt0xKjn"
+      assert actor_key("02x9QDX4pOzriCIlt0xKjn") == "u02x9QDX4pOzriCIlt0xKjn"
     end
 
     test "keeps an entity id's leading zeros" do
-      assert owner_key("000000002dwHTRTFRxWLTN") == "u000000002dwHTRTFRxWLTN"
+      assert actor_key("000000002dwHTRTFRxWLTN") == "u000000002dwHTRTFRxWLTN"
     end
 
     test "keeps the 36-character UUID form as a plain string" do
-      assert owner_key("0190c4e2-7c1f-7b3a-9d4e-1a2b3c4d5e6f") ==
+      assert actor_key("0190c4e2-7c1f-7b3a-9d4e-1a2b3c4d5e6f") ==
                "s0190c4e2-7c1f-7b3a-9d4e-1a2b3c4d5e6f"
     end
 
     test "keeps an id past the largest 128-bit number as a plain string" do
-      assert owner_key("7n42DGM5Tflk9n8mt7Fhc8") == "s7n42DGM5Tflk9n8mt7Fhc8"
+      assert actor_key("7n42DGM5Tflk9n8mt7Fhc8") == "s7n42DGM5Tflk9n8mt7Fhc8"
     end
 
     test "keeps an integer and the same digits as a string apart" do
-      assert owner_key(1) != owner_key("1")
+      assert actor_key(1) != actor_key("1")
     end
   end
 

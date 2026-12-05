@@ -145,7 +145,7 @@ export default class Batches {
   // everything it takes up is in place - and a function that only picks things up is one a test can
   // call without reaching the network.
   static adopt(records) {
-    const owner = LocalDatabase.actorUserId ?? null;
+    const owner = LocalDatabase.actorKey ?? null;
 
     let taken = false;
 
@@ -156,7 +156,7 @@ export default class Batches {
 
       if (
         held ||
-        record.actorUserId !== owner ||
+        record.actorKey !== owner ||
         Batches.#answered.has(record.seq) ||
         Durability.wasAnswered(record.seq)
       ) {
@@ -241,7 +241,7 @@ export default class Batches {
     // The user changed while the action was suspended, so this tab can't send the batch: the server
     // applies a batch under the user of the session that sends it. It waits in the store for a page
     // of its owner. Where there is no store, it waits in this tab (see releaseForeign).
-    if (batch.actorUserId !== (LocalDatabase.actorUserId ?? null)) {
+    if (batch.actorKey !== (LocalDatabase.actorKey ?? null)) {
       Overlay.remove(batch);
 
       batch.recorded = Batches.#number(batch);
@@ -337,7 +337,7 @@ export default class Batches {
   static releaseForeign(owner) {
     // A mount can leave the actor undefined, and batches of a visitor are stamped null.
     const current = owner ?? null;
-    const isForeign = (batch) => batch.actorUserId !== current;
+    const isForeign = (batch) => batch.actorKey !== current;
     const foreign = Batches.pending.filter(isForeign);
 
     foreign.forEach(Batches.#trackFiling);
@@ -662,9 +662,9 @@ export default class Batches {
         // The user can have changed during the waits above, and the send goes out under the session
         // of whoever is signed in now. A batch with a lower number can have arrived from another
         // tab too, and has to go first. Nothing is awaited from here to the request.
-        const owner = LocalDatabase.actorUserId ?? null;
+        const owner = LocalDatabase.actorKey ?? null;
 
-        if (batch.actorUserId !== owner || Batches.pending[0] !== batch) {
+        if (batch.actorKey !== owner || Batches.pending[0] !== batch) {
           Batches.releaseForeign(owner);
 
           continue;
@@ -1070,8 +1070,8 @@ export default class Batches {
   static open(target) {
     const batch = new Batch(target);
 
-    batch.actorUserId = LocalDatabase.actorUserId ?? null;
-    batch.actorUserChanges = LocalDatabase.actorUserChanges;
+    batch.actorKey = LocalDatabase.actorKey ?? null;
+    batch.actorKeyChanges = LocalDatabase.actorKeyChanges;
 
     Batches.#running = batch;
     Overlay.push(batch);
@@ -1262,7 +1262,7 @@ export default class Batches {
     // be sending one batch.
     if (
       batch.filed !== false &&
-      batch.actorUserId === (LocalDatabase.actorUserId ?? null)
+      batch.actorKey === (LocalDatabase.actorKey ?? null)
     ) {
       Tabs.post({kind: "sealed", record: batch.record()});
     }
@@ -1286,13 +1286,13 @@ export default class Batches {
       }
 
       if (batch.filed === false) {
-        if (!Batches.#setAside.has(batch.actorUserId)) {
-          Batches.#setAside.set(batch.actorUserId, []);
+        if (!Batches.#setAside.has(batch.actorKey)) {
+          Batches.#setAside.set(batch.actorKey, []);
         }
 
-        Batches.#setAside.get(batch.actorUserId).push(batch);
+        Batches.#setAside.get(batch.actorKey).push(batch);
       } else if (batch.filed === null) {
-        const owner = batch.actorUserId;
+        const owner = batch.actorKey;
 
         if (!Batches.#filingAside.has(owner)) {
           Batches.#filingAside.set(owner, []);
@@ -1316,7 +1316,7 @@ export default class Batches {
 
           if (batch.filed === false) {
             Batches.#putAside([batch]);
-            Batches.releaseForeign(LocalDatabase.actorUserId);
+            Batches.releaseForeign(LocalDatabase.actorKey);
             Batches.flush();
           } else {
             Batches.#asideOrder.delete(batch);

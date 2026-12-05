@@ -31,7 +31,7 @@ export default class Mutations {
     } = {},
   ) {
     return {
-      actor_user_id: batch.actorUserId,
+      actor_key: batch.actorKey,
       batch_id: batch.id,
       data_model_digest: dataModelDigest,
       instance_id: App.instanceId,

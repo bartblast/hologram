@@ -153,7 +153,7 @@ describe("Batch", () => {
 
   describe("fromRecord()", () => {
     const record = {
-      actorUserId: "u1",
+      actorKey: "u1",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       landed: [1],
       seq: 4,
@@ -163,7 +163,7 @@ describe("Batch", () => {
     it("builds a pending batch out of what was kept", async () => {
       const batch = Batch.fromRecord(record);
 
-      assert.equal(batch.actorUserId, "u1");
+      assert.equal(batch.actorKey, "u1");
       assert.equal(batch.id, "4fXPgrMlrHtYA9xPEmAuCe");
       assert.equal(batch.seq, 4);
       assert.equal(batch.state, "pending");
@@ -288,7 +288,7 @@ describe("Batch", () => {
       batch.seal(4);
 
       assert.deepStrictEqual(Object.keys(batch.record()), [
-        "actorUserId",
+        "actorKey",
         "id",
         "landed",
         "seq",

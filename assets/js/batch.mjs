@@ -17,12 +17,12 @@ export default class Batch {
   // the server applies a batch under the user of the session that SENDS it, so a batch taken up
   // by a page somebody else has since signed in on would be written in their name. Alice's note
   // would become Bob's.
-  actorUserId = null;
+  actorKey = null;
 
   // How many times the signed-in user had changed when the action opened this batch (see
-  // LocalDatabase.actorUserChanges). Not part of `record()`: only the action that opened the batch
+  // LocalDatabase.actorKeyChanges). Not part of `record()`: only the action that opened the batch
   // asks.
-  actorUserChanges = 0;
+  actorKeyChanges = 0;
 
   // Whether the store holds this batch: null while the filing is in flight, true once it is stored
   // and for a batch read back from it, false when it never got there. A batch the store doesn't
@@ -162,7 +162,7 @@ export default class Batch {
   static fromRecord(record) {
     const batch = new Batch(null);
 
-    batch.actorUserId = record.actorUserId;
+    batch.actorKey = record.actorKey;
     batch.filed = true;
     batch.id = record.id;
     batch.landed = new Set(record.landed);
@@ -221,7 +221,7 @@ export default class Batch {
   // user may not read is filed.
   record() {
     return {
-      actorUserId: this.actorUserId,
+      actorKey: this.actorKey,
       id: this.id,
       landed: Array.from(this.landed).sort((left, right) => left - right),
       seq: this.seq,
