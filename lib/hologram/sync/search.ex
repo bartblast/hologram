@@ -33,6 +33,10 @@ defmodule Hologram.Sync.Search do
   # asks about (see `Hologram.Sync.Live`).
   @max_lazy_step_ids 5_000
 
+  # The fields an update moves beside the ones its data names. A migration's update keeps the row's
+  # updated_at, and counts as moving it all the same, which only rechecks more.
+  @update_system_names [:server_updated_at, :server_updated_seq, :updated_at]
+
   @whole_row_ops [:create, :delete]
 
   @pair_ops [:add_relationship, :delete_relationship]
@@ -479,16 +483,15 @@ defmodule Hologram.Sync.Search do
     ~s|SELECT #{column} FROM #{qualified_table(table)} WHERE "id" = ANY($1::uuid[])|
   end
 
-  # A create says what a row became and a delete what it was, every column of it, so they touch
-  # every name. An update touches the columns it wrote, and server_updated_seq, which every update
-  # moves and no effect's data holds, since the effect's own place in the log is the number. No rule
-  # reads it, but a stand-in can. Names are matched as the log spells them, so nothing read from it
-  # becomes an atom.
+  # A create makes the whole row and a delete removes it, so they touch every name. An update
+  # touches the fields in its data and the ones in @update_system_names. No rule reads
+  # server_updated_seq, but a stand-in can. Names are matched as the log spells them, so nothing
+  # read from it becomes an atom.
   defp touches?(%{op: op, data: data}, _names) when op in @whole_row_ops and is_map(data),
     do: true
 
   defp touches?(%{op: :update, data: data}, names) when is_map(data) do
-    :server_updated_seq in names or Enum.any?(names, &Map.has_key?(data, Atom.to_string(&1)))
+    Enum.any?(names, &(&1 in @update_system_names or Map.has_key?(data, Atom.to_string(&1))))
   end
 
   defp touches?(%{op: op, data: data}, _names) when op in @pair_ops and is_map(data), do: false

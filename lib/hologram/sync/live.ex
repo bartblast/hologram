@@ -462,8 +462,8 @@ defmodule Hologram.Sync.Live do
        when is_map(data) do
     names = Map.get(read_names, entity_type, MapSet.new())
 
-    data
-    |> Map.keys()
+    :update
+    |> written_names(data)
     |> Enum.any?(&MapSet.member?(names, &1))
   end
 
@@ -587,11 +587,22 @@ defmodule Hologram.Sync.Live do
     end)
   end
 
-  # An effect's data leaves out the row's sequence numbers, since its own place in the log is the
-  # number, so the ones its op moves are named here.
-  defp sequence_names(:create), do: ["server_created_seq", "server_updated_seq"]
+  # The fields Hologram itself writes with each op. The data of a create or an update holds only
+  # fields the app declared, so the others are named here. A migration's update keeps the row's
+  # updated_at, and naming it all the same only sends and rechecks more.
+  defp system_names(:create) do
+    [
+      "created_at",
+      "id",
+      "server_created_at",
+      "server_created_seq",
+      "server_updated_at",
+      "server_updated_seq",
+      "updated_at"
+    ]
+  end
 
-  defp sequence_names(:update), do: ["server_updated_seq"]
+  defp system_names(:update), do: ["server_updated_at", "server_updated_seq", "updated_at"]
 
   # The to-many of the given type the log names by the given label, with its target type - matched
   # as the log spells it, so nothing read from it becomes an atom.
@@ -663,7 +674,7 @@ defmodule Hologram.Sync.Live do
     Enum.reduce(effects, %{}, fn
       %{op: op, data: data, entity_id: id, seq: seq}, written
       when op in @written_ops and is_map(data) ->
-        names = MapSet.new(Map.keys(data) ++ sequence_names(op))
+        names = MapSet.new(written_names(op, data))
 
         Map.update(written, id, {names, seq}, fn {more_names, other_seq} ->
           {MapSet.union(more_names, names), max(other_seq, seq)}
@@ -686,4 +697,7 @@ defmodule Hologram.Sync.Live do
         else: {id, names}
     end
   end
+
+  # The name of every field an effect of the given op and data wrote, as the log spells it.
+  defp written_names(op, data), do: Map.keys(data) ++ system_names(op)
 end

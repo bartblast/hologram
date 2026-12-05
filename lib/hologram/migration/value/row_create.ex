@@ -129,15 +129,11 @@ defmodule Hologram.Migration.Value.RowCreate do
     end
   end
 
-  # The columns EntityOperations logs of a row it creates.
+  # The columns EntityOperations logs of a row it creates, which are the fields the app declared.
   defp create_read(created, mapping) do
     {entity_type, entry} = table_entry(mapping, created.target_table)
 
-    columns =
-      Enum.reject(
-        entry.columns,
-        &(Mapper.derived?(&1) or Mapper.sequence?(&1) or &1.source == :revisions)
-      )
+    columns = Enum.filter(entry.columns, &Revisions.settable?/1)
 
     %{
       columns: columns,
@@ -165,8 +161,6 @@ defmodule Hologram.Migration.Value.RowCreate do
   defp field_name(%{source: {:attribute, name}}), do: Atom.to_string(name)
 
   defp field_name(%{source: {:relationship, name}}), do: "#{name}_id"
-
-  defp field_name(%{source: :system, name: name}), do: name
 
   defp json(nil, _column), do: nil
 
@@ -439,10 +433,11 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   # Paged by the source row ahead of the join, so each page reads its own rows and not the table.
+  # There may be no columns, when the file leaves the rows' type no field the app declared.
   defp read_sql(table, id, seq, columns) do
-    selected = Enum.map_join(columns, ", ", &~s("$t".#{Mapper.quote_identifier(&1.name)}))
+    selected = Enum.map_join(columns, &~s(, "$t".#{Mapper.quote_identifier(&1.name)}))
 
-    ~s|SELECT "$w"."source_id" AS "$source_id", #{id}, #{seq}, #{selected} FROM #{page_sql()} | <>
+    ~s|SELECT "$w"."source_id" AS "$source_id", #{id}, #{seq}#{selected} FROM #{page_sql()} | <>
       ~s|JOIN #{qualified(table)} AS "$t" ON "$t"."id" = #{id} ORDER BY "$w"."source_id"|
   end
 
@@ -514,21 +509,18 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp unset(op), do: ~s|"$r0".#{Mapper.quote_identifier(op.column)} IS NULL|
 
-  # What the write changes on a source row, as an update's entry holds it, without the updated_at
-  # the row keeps.
+  # The link the write changes on a source row, as an update's entry holds it.
   defp update_read(created, mapping) do
     {entity_type, entry} = table_entry(mapping, created.link.table)
     link = Enum.find(entry.columns, &(&1.name == created.link.column))
-    server_updated_at = Enum.find(entry.columns, &(&1.name == "server_updated_at"))
-    columns = [link, server_updated_at]
 
     %{
-      columns: columns,
+      columns: [link],
       entity_type: entity_type,
       number: created.number,
       old: %{field_name(link) => nil},
       op: :update,
-      sql: read_sql(entry.table, ~s("$w"."source_id"), ~s("$w"."link_seq"), columns)
+      sql: read_sql(entry.table, ~s("$w"."source_id"), ~s("$w"."link_seq"), [link])
     }
   end
 

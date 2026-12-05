@@ -384,15 +384,13 @@ defmodule Hologram.DB.EntityOperations do
           reference_fields = reference_fields(sorted_changes, columns_by_field)
 
           # A moved column comes back: the value the statement left is the only one the
-          # declarations can be judged on, and what the effect records. So does updated_at, which
-          # the statement keeps when it is later than the write's.
+          # declarations can be judged on, and what the effect records.
           delta_columns = Enum.map(delta_entries, fn {column, _amount} -> column end)
 
           returning_list =
             Enum.join(
               [
-                ~s|"server_updated_seq"|,
-                ~s|"updated_at"|
+                ~s|"server_updated_seq"|
                 | Enum.map(delta_columns, &Mapper.quote_identifier(&1.name))
               ],
               ", "
@@ -419,18 +417,12 @@ defmodule Hologram.DB.EntityOperations do
           params =
             changed_values ++ [stamp, encoded_written_at, encoded_server_updated_at, encoded_id]
 
-          # The timestamps travel with the changes, since a client holding the row holds both too:
-          # every update moves server_updated_at, and run_update!/7 adds the updated_at the
-          # statement left. The derived companions do not - they are derived from the values beside
-          # them, and a reader recomputes them rather than being told.
-          data = Map.put(changes_map, :server_updated_at, server_updated_at)
-
           # The transaction's reason is whatever refused the write, the way create/1's is - a
           # refusal rolls the update back rather than raising.
           Connection.transaction(fn ->
             old = prepare_update!(entity_type, id, changes_map, reference_fields)
 
-            run_update!(statement, params, entity_type, id, data, old, delta_columns)
+            run_update!(statement, params, entity_type, id, changes_map, old, delta_columns)
           end)
 
         {:error, violations} ->
@@ -1079,28 +1071,34 @@ defmodule Hologram.DB.EntityOperations do
       op: :create,
       entity_type: entity.__struct__,
       entity_id: entity.id,
-      data: effect_data(entity),
+      data: declared_data(entity),
       seq: seq
     }
   end
 
   # A delete says what the row WAS, the way a create says what it became - so a row that is gone
-  # stays readable for as long as the log keeps its entry.
+  # stays readable for as long as the log keeps its entry. Its four times are kept too,
+  # as it last held them.
   defp delete_effect(entity) do
     %{
       op: :delete,
       entity_type: entity.__struct__,
       entity_id: entity.id,
-      data: effect_data(entity)
+      data:
+        entity
+        |> declared_data()
+        |> Map.merge(
+          Map.take(entity, [:created_at, :server_created_at, :server_updated_at, :updated_at])
+        )
     }
   end
 
-  # What a row held, as the oplog records it: every column it carries except the derived
-  # companions, which are derived from the values beside them rather than written.
-  defp effect_data(entity) do
+  # The fields of a row the app declared, server_only ones included, as the oplog records them. The
+  # derived companions are left out, since they're derived from the values beside them.
+  defp declared_data(entity) do
     entity.__struct__
     |> persisted_columns()
-    |> Enum.reject(&(&1.source == :revisions or Mapper.sequence?(&1)))
+    |> Enum.filter(&Revisions.settable?/1)
     |> Map.new(fn column ->
       name = field_name(column)
 
@@ -1134,9 +1132,11 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  defp run_update!(statement, params, entity_type, id, data, old, delta_columns) do
+  # The effect records the changed fields alone. The derived companions are left out, since they're
+  # derived from the values beside them.
+  defp run_update!(statement, params, entity_type, id, changes, old, delta_columns) do
     case Connection.query(statement, params) do
-      {:ok, %Postgrex.Result{num_rows: 1, rows: [[seq, updated_at | returned_values]]}} ->
+      {:ok, %Postgrex.Result{num_rows: 1, rows: [[seq | returned_values]]}} ->
         results =
           delta_columns
           |> Enum.zip(returned_values)
@@ -1149,17 +1149,12 @@ defmodule Hologram.DB.EntityOperations do
         # refused create gets, and nothing is recorded.
         case Entity.validate(entity_type, results) do
           :ok ->
-            stored_data =
-              data
-              |> Map.merge(results)
-              |> Map.put(:updated_at, Codec.decode(updated_at, :datetime))
-
             Oplog.append([
               %{
                 op: :update,
                 entity_type: entity_type,
                 entity_id: id,
-                data: stored_data,
+                data: Map.merge(changes, results),
                 old: old,
                 seq: seq
               }

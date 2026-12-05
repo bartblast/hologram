@@ -278,6 +278,26 @@ defmodule Hologram.Sync.SearchTest do
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
     end
 
+    test "lists the rows a chain leads back to from a time every update moves" do
+      %{bottoms: bottoms, top: top} = seed_chain()
+
+      effects = [effect(:update, PolicyModule1, top.id, %{"priority" => 3})]
+
+      for {name, rows} <- [
+            created_at: %{},
+            server_updated_at: %{PolicyModule12 => ids(bottoms)},
+            updated_at: %{PolicyModule12 => ids(bottoms)}
+          ] do
+        edges = %{
+          {PolicyModule12, :read} => [
+            {:relationship_attributes, [:parent, :parent], PolicyModule1, [name]}
+          ]
+        }
+
+        assert candidates(effects, edges) == %{rows: rows, whole_types: %{}}
+      end
+    end
+
     test "lists the rows pointing at a row whose reference a chain is followed through moved" do
       %{bottoms: bottoms, middle: middle, other_top: other_top} = seed_chain()
 
@@ -1255,7 +1275,7 @@ defmodule Hologram.Sync.SearchTest do
       assert trips(paths, Tag, fn -> DB.update!(Tag, tag.id, name: "a") end) == ids([trip])
     end
 
-    # The log names the timestamps an update moves, and never the sequence number.
+    # The log's data names none of the fields every update moves.
     test "lists the rows whose related row's system field an update moved" do
       place = create!(Place)
       trip = create!(Trip, place_id: place.id)

@@ -212,6 +212,23 @@ defmodule Hologram.Sync.LiveTest do
       assert parts[nil].moved == %{}
     end
 
+    test "moves a row an update wrote, when its read rule reads a time every update moves",
+         context do
+      project = create!(PolicyModule17)
+      effects = [effect(:update, PolicyModule17, project.id, %{"name" => "renamed"})]
+
+      for {name, moved} <- [
+            created_at: %{},
+            server_updated_at: %{PolicyModule17 => ids([project])},
+            updated_at: %{PolicyModule17 => ids([project])}
+          ] do
+        edges = %{{PolicyModule17, :read} => [{:attributes, [name]}]}
+        parts = parts(effects, context.sessions, edges, @synced, @place)
+
+        assert unpacked(parts[nil].moved) == moved
+      end
+    end
+
     test "moves a row created or deleted", context do
       created = create!(PolicyModule17)
       deleted_id = Entity.generate_id()
@@ -463,7 +480,14 @@ defmodule Hologram.Sync.LiveTest do
         assert part.seq_range == {100, 101}
 
         assert part.written == %{
-                 project.id => MapSet.new(["name", "public", "server_updated_seq"])
+                 project.id =>
+                   MapSet.new([
+                     "name",
+                     "public",
+                     "server_updated_at",
+                     "server_updated_seq",
+                     "updated_at"
+                   ])
                }
       end
     end
@@ -776,7 +800,17 @@ defmodule Hologram.Sync.LiveTest do
 
       assert part.written == %{
                project.id =>
-                 MapSet.new(["name", "public", "server_created_seq", "server_updated_seq"])
+                 MapSet.new([
+                   "created_at",
+                   "id",
+                   "name",
+                   "public",
+                   "server_created_at",
+                   "server_created_seq",
+                   "server_updated_at",
+                   "server_updated_seq",
+                   "updated_at"
+                 ])
              }
     end
 
@@ -789,7 +823,8 @@ defmodule Hologram.Sync.LiveTest do
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
 
       assert parts[context.alice].written == %{
-               project.id => MapSet.new(["name", "server_updated_seq"])
+               project.id =>
+                 MapSet.new(["name", "server_updated_at", "server_updated_seq", "updated_at"])
              }
 
       assert parts[context.bob].written == %{}
@@ -813,7 +848,8 @@ defmodule Hologram.Sync.LiveTest do
       part = Map.fetch!(parts, nil)
 
       assert part.written == %{
-               row.id => MapSet.new(["name", "server_updated_seq"]),
+               row.id =>
+                 MapSet.new(["name", "server_updated_at", "server_updated_seq", "updated_at"]),
                behind.id =>
                  MapSet.new([
                    "created_at",

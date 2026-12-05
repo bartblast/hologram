@@ -35,6 +35,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
   alias Hologram.Test.Fixtures.Entity.Module58
+  alias Hologram.Test.Fixtures.Entity.Module64
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyModule17
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyModule19
@@ -368,18 +369,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert copy_seq > stored.server_created_seq
     end
 
-    test "leaves the sequence numbers out of the effect's data" do
-      {:ok, created_entity} = create(Module2.new(a: true, c: "some text"))
-
-      statement = ~s|SELECT "data" FROM "hologram_system"."oplog" WHERE "entity_id" = $1|
-
-      {:ok, %Postgrex.Result{rows: [[data]]}} =
-        Connection.query(statement, [Codec.encode(created_entity.id, :id)])
-
-      refute Map.has_key?(data, "server_created_seq")
-      refute Map.has_key?(data, "server_updated_seq")
-    end
-
     test "refuses an :id attribute value that is not an id" do
       assert create(Module58.new(a: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f")) ==
                {:error, %{a: [type: :id]}}
@@ -437,25 +426,25 @@ defmodule Hologram.DB.EntityOperationsTest do
                Connection.query(select_sql, [encoded_id])
     end
 
-    test "records the insert as an effect carrying the whole entity" do
-      entity = Module2.new(a: true, c: "some text")
+    test "records the insert as an effect carrying every field the app declared" do
+      {:ok, parent} = create(Module64.new(secret: "a", status: :draft, title: "parent"))
 
-      {:ok, created_entity} = create(entity)
+      {:ok, created_entity} =
+        %{parent_id: parent.id, secret: "b", status: :paid, title: "child"}
+        |> Module64.new()
+        |> create()
 
-      assert [effect] = oplog_effects()
+      assert [_parent_effect, effect] = oplog_effects()
       assert effect.op == "create"
-      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module2"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module64"
       assert effect.entity_id == created_entity.id
 
       assert effect.data == %{
-               "a" => true,
-               "b" => nil,
-               "c" => "some text",
-               "created_at" => DateTime.to_iso8601(created_entity.created_at),
-               "id" => created_entity.id,
-               "server_created_at" => DateTime.to_iso8601(created_entity.server_created_at),
-               "server_updated_at" => DateTime.to_iso8601(created_entity.server_updated_at),
-               "updated_at" => DateTime.to_iso8601(created_entity.updated_at)
+               "note" => nil,
+               "parent_id" => parent.id,
+               "secret" => "b",
+               "status" => "paid",
+               "title" => "child"
              }
     end
 
@@ -1429,22 +1418,40 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     # A delete says what the row WAS, so the row stays readable in the log after it is gone.
-    test "records the deletion, with the row it removed" do
-      {:ok, created_entity} = create(Module1.new())
+    test "records the deletion, with the fields the app declared and the times of the row" do
+      {:ok, parent} = create(Module64.new(secret: "a", status: :draft, title: "parent"))
 
-      delete(Module1, created_entity.id)
+      {:ok, created_entity} =
+        %{parent_id: parent.id, secret: "b", status: :paid, title: "child"}
+        |> Module64.new()
+        |> create()
+
+      written_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      clock_at = DateTime.add(created_entity.updated_at, 2, :hour)
+
+      :ok =
+        update(Module64, created_entity.id, [status: :sent],
+          clock_stamp: stamp_at(clock_at),
+          stamp: stamp_at(written_at)
+        )
+
+      delete(Module64, created_entity.id)
 
       assert effect = List.last(oplog_effects())
       assert effect.op == "delete"
-      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module1"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module64"
       assert effect.entity_id == created_entity.id
 
       assert effect.data == %{
                "created_at" => DateTime.to_iso8601(created_entity.created_at),
-               "id" => created_entity.id,
+               "note" => nil,
+               "parent_id" => parent.id,
+               "secret" => "b",
                "server_created_at" => DateTime.to_iso8601(created_entity.server_created_at),
-               "server_updated_at" => DateTime.to_iso8601(created_entity.server_updated_at),
-               "updated_at" => DateTime.to_iso8601(created_entity.updated_at)
+               "server_updated_at" => DateTime.to_iso8601(clock_at),
+               "status" => "sent",
+               "title" => "child",
+               "updated_at" => DateTime.to_iso8601(written_at)
              }
     end
 
@@ -2071,24 +2078,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert stored.server_updated_seq > before.server_updated_seq
     end
 
-    test "records the updated_at the row keeps when an older write lands late" do
-      {:ok, created_entity} =
-        %{a: true, c: "before"}
-        |> Module2.new()
-        |> create()
-
-      older_at = DateTime.add(created_entity.updated_at, 1, :hour)
-      newer_at = DateTime.add(created_entity.updated_at, 3, :hour)
-
-      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(newer_at))
-      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp_at(older_at))
-
-      assert %{op: "update", data: data} = List.last(oplog_effects())
-
-      assert data["a"] == false
-      assert data["updated_at"] == DateTime.to_iso8601(newer_at)
-    end
-
     test "keeps an updated_at ahead of this node's clock when the server writes" do
       {:ok, created_entity} =
         %{a: true, c: "before"}
@@ -2132,25 +2121,27 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert reloaded_entity.server_created_at == created_entity.server_created_at
     end
 
-    test "records the changed attributes and the stamp they moved" do
+    test "records the changed fields alone" do
+      {:ok, parent} = create(Module64.new(secret: "a", status: :draft, title: "parent"))
+
       {:ok, created_entity} =
-        %{a: true, b: 1, c: "before"}
-        |> Module2.new()
+        %{note: "before", secret: "b", status: :draft, title: "child"}
+        |> Module64.new()
         |> create()
 
-      update(Module2, created_entity.id, %{c: "after"})
+      changes = %{note: nil, parent_id: parent.id, secret: "c", status: :paid}
+      update(Module64, created_entity.id, changes)
 
-      reloaded_entity = get(Module2, created_entity.id)
-
-      assert %{op: "update", entity_type: "Hologram.Test.Fixtures.Entity.Module2"} =
+      assert %{op: "update", entity_type: "Hologram.Test.Fixtures.Entity.Module64"} =
                effect = List.last(oplog_effects())
 
       assert effect.entity_id == created_entity.id
 
       assert effect.data == %{
-               "c" => "after",
-               "server_updated_at" => DateTime.to_iso8601(reloaded_entity.server_updated_at),
-               "updated_at" => DateTime.to_iso8601(reloaded_entity.updated_at)
+               "note" => nil,
+               "parent_id" => parent.id,
+               "secret" => "c",
+               "status" => "paid"
              }
     end
 
@@ -2167,8 +2158,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       update(Module14, created_entity.id, %{password_hash: "hashed_secret_v2"})
 
       assert effect = List.last(oplog_effects())
-      assert Map.keys(effect.data) == ["password_hash", "server_updated_at", "updated_at"]
-      assert effect.data["password_hash"] == "hashed_secret_v2"
+      assert effect.data == %{"password_hash" => "hashed_secret_v2"}
     end
 
     test "records nothing when no entity has the given id" do
@@ -2382,8 +2372,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert [_create_effect, update_effect] = oplog_effects()
 
       assert update_effect.op == "update"
-      assert update_effect.data["count"] == 8
-      assert Map.has_key?(update_effect.data, "updated_at")
+      assert update_effect.data == %{"count" => 8}
     end
 
     test "keeps updated_at when an older move lands late" do

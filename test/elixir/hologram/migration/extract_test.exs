@@ -1094,8 +1094,6 @@ defmodule Hologram.Migration.ExtractTest do
 
     defp id_text(id), do: Codec.decode(id, :id)
 
-    defp json_moment(moment), do: DateTime.to_iso8601(moment)
-
     defp rename(op, from, to) do
       Map.merge(%{op: op, from: from, to: to, line: 12}, rename_entity(op))
     end
@@ -1126,9 +1124,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        [[address_id, moment, address_seq]] =
-          rows("my_app_address", ["id", "created_at", "server_created_seq"], "id")
-
+        [[address_id, address_seq]] = rows("my_app_address", ["id", "server_created_seq"], "id")
         [[trip_id, trip_seq]] = rows("my_app_trip", ["id", "server_updated_seq"], "id")
 
         digest = post_digest(context, ops)
@@ -1137,15 +1133,7 @@ defmodule Hologram.Migration.ExtractTest do
                  %{
                    actor_id: nil,
                    authority: "migration",
-                   data: %{
-                     "city" => nil,
-                     "created_at" => json_moment(moment),
-                     "id" => id_text(address_id),
-                     "server_created_at" => json_moment(moment),
-                     "server_updated_at" => json_moment(moment),
-                     "street" => "Main",
-                     "updated_at" => json_moment(moment)
-                   },
+                   data: %{"city" => nil, "street" => "Main"},
                    data_model_digest: digest,
                    entity_id: address_id,
                    entity_type: "MyApp.Address",
@@ -1158,10 +1146,7 @@ defmodule Hologram.Migration.ExtractTest do
                  %{
                    actor_id: nil,
                    authority: "migration",
-                   data: %{
-                     "address_id" => id_text(address_id),
-                     "server_updated_at" => json_moment(moment)
-                   },
+                   data: %{"address_id" => id_text(address_id)},
                    data_model_digest: digest,
                    entity_id: trip_id,
                    entity_type: "MyApp.Trip",
@@ -1190,6 +1175,8 @@ defmodule Hologram.Migration.ExtractTest do
           attribute(MyApp.Address, :token, :uuid,
             default: "7f9c24e8-3b12-4c8f-9a6d-1e5b0c7d2a43"
           ),
+          attribute(MyApp.Address, :secret, :string, default: "hidden", server_only: true),
+          attribute(MyApp.Address, :note, :string, optional: true),
           to_one(MyApp.Address, :resident, MyApp.User, optional: true),
           extract(street: field(:street), resident_id: field(:owner_id))
         ])
@@ -1202,16 +1189,39 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [%{data: data}] = entries("create", "MyApp.Address")
 
-        assert Map.take(data, ~w(state day at hour ratio live token resident_id)) == %{
+        assert data == %{
                  "at" => "2026-01-02T03:04:05.000000Z",
                  "day" => "2026-01-02",
                  "hour" => "03:04:05.000000",
                  "live" => true,
+                 "note" => nil,
                  "ratio" => 1.5,
                  "resident_id" => id_text(user_id),
+                 "secret" => "hidden",
                  "state" => "zqx_only_here",
+                 "street" => "Main",
                  "token" => "7f9c24e8-3b12-4c8f-9a6d-1e5b0c7d2a43"
                }
+      end)
+    end
+
+    test "hold no values when the file leaves the rows made no field",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          delete_attribute(MyApp.Address, :street)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[address_id]] = rows("my_app_address", ["id"], "id")
+
+        assert [%{data: data, entity_id: ^address_id}] = entries("create", "MyApp.Address")
+        assert data == %{}
       end)
     end
 

@@ -67,9 +67,9 @@ defmodule Hologram.DB.Oplog do
   reconciliation record the model ahead of the writes.
 
   An effect names its `:op`, the `:entity_type` and `:entity_id` it happened to, and what the op
-  carries: `:data` for `:create` (every attribute), `:update` (the changed ones) and `:delete`
-  (every attribute the row held when it was removed), `:relationship` and `:target_id` for the
-  relationship ops.
+  carries: `:data` for `:create` (every field the app declared), `:update` (the changed ones) and
+  `:delete` (every field the app declared and the row's four times, as the row held them when it was
+  removed), `:relationship` and `:target_id` for the relationship ops.
 
   A create says what a row became and a delete says what it was, so a row that is gone stays
   readable for as long as the log keeps its entry.

@@ -103,6 +103,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_entity_module61",
                "test_fixtures_entity_module62",
                "test_fixtures_entity_module63",
+               "test_fixtures_entity_module64",
                "test_fixtures_entity_module6_a_$join",
                "test_fixtures_entity_module7",
                "test_fixtures_entity_module8",
@@ -716,6 +717,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Entity.Module61",
                  "Hologram.Test.Fixtures.Entity.Module62",
                  "Hologram.Test.Fixtures.Entity.Module63",
+                 "Hologram.Test.Fixtures.Entity.Module64",
                  "Hologram.Test.Fixtures.Entity.Module7",
                  "Hologram.Test.Fixtures.Entity.Module8",
                  "Hologram.Test.Fixtures.Entity.Module9",
@@ -865,6 +867,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_entity_module31_tier_$enum" => ["low", "high"],
                "test_fixtures_entity_module39_kind_$enum" => ["guest", "staff"],
                "test_fixtures_entity_module63_status_$enum" => ["draft", "paid", "sent"],
+               "test_fixtures_entity_module64_status_$enum" => ["draft", "paid", "sent"],
                "test_fixtures_job_module1_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module1_status_$enum" => [
                  "queued",

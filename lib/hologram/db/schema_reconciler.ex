@@ -1084,8 +1084,8 @@ defmodule Hologram.DB.SchemaReconciler do
   #
   # The oplog's old column holds what the to-one references an update changed held before it,
   # which is what points sync at the rows a move took a row away from. It is NULL for an update
-  # that changed no reference and for every other effect: a create has no before, a delete keeps the
-  # whole row in data, and an edge names both ends.
+  # that changed no reference and for every other effect: a create has no before, a delete keeps
+  # what the row held in data, and an edge names both ends.
   #
   # The oplog's replica_id and write_batch_seq columns name the batch of client writes that wrote the
   # row, by the replica_id and seq of its write_batch row. Both are NULL for a change made outside a
