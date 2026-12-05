@@ -31,7 +31,7 @@ defmodule Hologram.DB.Oplog do
   @max_rows_per_insert 5_000
 
   # The columns every read of effects ends with, after the seq, op, entity type, entity ID and data.
-  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
+  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "revisions", "old", "replica_id", "write_batch_seq", "inserted_at"|
 
   @relationship_ops [:add_relationship, :delete_relationship]
 
@@ -106,12 +106,14 @@ defmodule Hologram.DB.Oplog do
 
   def append(effects) do
     {data_model_digest, model} = Model.identified()
+    batch = Ref.get()
 
     written = %{
       actor_id: Codec.encode(Context.actor_entity_id(), :id),
       authority: Authority.get(),
       data_model_digest: data_model_digest,
-      mutation_ref: Ref.get()
+      replica_id: Codec.encode(batch[:replica_id], :uuid),
+      write_batch_seq: batch[:seq]
     }
 
     effects
@@ -144,7 +146,8 @@ defmodule Hologram.DB.Oplog do
       actor_id: nil,
       authority: :migration,
       data_model_digest: data_model_digest,
-      mutation_ref: nil
+      replica_id: nil,
+      write_batch_seq: nil
     }
 
     insert_all(effects, written, fn ->
@@ -408,24 +411,24 @@ defmodule Hologram.DB.Oplog do
     {firsts, lasts} = Enum.unzip(unsent)
 
     statement = """
-    SELECT "mutation_ref"->>'replica_id', max(("mutation_ref"->>'seq')::bigint)
+    SELECT "replica_id", max("write_batch_seq")
     FROM (
-      SELECT "mutation_ref"
+      SELECT "replica_id", "write_batch_seq"
       FROM "#{Mapper.system_schema()}"."oplog"
       WHERE "seq" > $1
       UNION ALL
-      SELECT "mutation_ref"
+      SELECT "replica_id", "write_batch_seq"
       FROM "#{Mapper.system_schema()}"."oplog"
       JOIN unnest($2::bigint[], $3::bigint[]) AS "unsent" ("first", "last")
       ON "seq" BETWEEN "unsent"."first" AND "unsent"."last"
     ) AS "unread"
-    WHERE "mutation_ref" IS NOT NULL
-    GROUP BY 1
+    WHERE "replica_id" IS NOT NULL
+    GROUP BY "replica_id"
     """
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [seq, firsts, lasts])
 
-    Map.new(rows, fn [replica_id, seq] -> {replica_id, seq} end)
+    Map.new(rows, fn [replica_id, seq] -> {Codec.decode(replica_id, :uuid), seq} end)
   end
 
   @doc """
@@ -697,7 +700,8 @@ defmodule Hologram.DB.Oplog do
          actor_id,
          revisions,
          old,
-         mutation_ref,
+         replica_id,
+         write_batch_seq,
          inserted_at
        ]) do
     %{
@@ -707,12 +711,13 @@ defmodule Hologram.DB.Oplog do
       entity_id: Codec.decode(entity_id, :id),
       entity_type: entity_type(entity_type),
       inserted_at: inserted_at,
-      mutation_ref: mutation_ref,
       old: old,
       op: operation(op),
+      replica_id: Codec.decode(replica_id, :uuid),
       revisions: revisions,
       seq: seq,
-      transaction_id: transaction_id
+      transaction_id: transaction_id,
+      write_batch_seq: write_batch_seq
     }
   end
 
@@ -742,14 +747,15 @@ defmodule Hologram.DB.Oplog do
 
     statement = """
     INSERT INTO "#{system_schema}"."oplog" (
-      "seq", "actor_id", "mutation_ref", "authority", "data_model_id", "op", "entity_type",
-      "entity_id", "data", "old", "revisions"
+      "seq", "actor_id", "replica_id", "write_batch_seq", "authority", "data_model_id", "op",
+      "entity_type", "entity_id", "data", "old", "revisions"
     )
     SELECT
       COALESCE("effect"."seq", #{next_seq_sql()}),
       $2::uuid,
-      $3::jsonb,
-      $4::text::"#{system_schema}"."oplog_authority_$enum",
+      $3::uuid,
+      $4::bigint,
+      $5::text::"#{system_schema}"."oplog_authority_$enum",
       "effect"."data_model_id",
       "effect"."op"::"#{system_schema}"."oplog_op_$enum",
       "effect"."entity_type"::"#{system_schema}"."oplog_entity_type_$enum",
@@ -761,7 +767,7 @@ defmodule Hologram.DB.Oplog do
       SELECT "given".*, "model"."id" AS "data_model_id"
       FROM "#{system_schema}"."data_model" AS "model"
       CROSS JOIN unnest(
-        $5::bigint[], $6::text[], $7::text[], $8::uuid[], $9::jsonb[], $10::jsonb[], $11::jsonb[]
+        $6::bigint[], $7::text[], $8::text[], $9::uuid[], $10::jsonb[], $11::jsonb[], $12::jsonb[]
       ) WITH ORDINALITY AS "given" (
         "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", "position"
       )
@@ -774,7 +780,8 @@ defmodule Hologram.DB.Oplog do
     params = [
       ModelHistory.encode_digest(written.data_model_digest),
       written.actor_id,
-      written.mutation_ref,
+      written.replica_id,
+      written.write_batch_seq,
       Atom.to_string(written.authority),
       Enum.map(effects, &Map.get(&1, :seq)),
       Enum.map(effects, &Atom.to_string(&1.op)),

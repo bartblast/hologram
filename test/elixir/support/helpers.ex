@@ -295,8 +295,8 @@ defmodule Hologram.Test.Helpers do
   the entry (see `Hologram.DB.Oplog.place/1`).
 
   The values are keyed by column, and a column given none, or nil, takes its default. The entity type
-  can be a module or the label the log holds, and the entity ID is given as an entity holds it. The
-  data model ID is 0 by default, which no recorded model has.
+  can be a module or the label the log holds, and the entity ID is given as an entity holds it, as is
+  the replica ID, as text. The data model ID is 0 by default, which no recorded model has.
   """
   @spec insert_oplog_row(%{optional(atom) => term}) :: Oplog.log_entry()
   def insert_oplog_row(values \\ %{}) do
@@ -770,6 +770,8 @@ defmodule Hologram.Test.Helpers do
   defp encode_oplog_value(:entity_type, entity_type) when is_atom(entity_type) do
     Codec.encode_enum_value(entity_type)
   end
+
+  defp encode_oplog_value(:replica_id, replica_id), do: Codec.encode(replica_id, :uuid)
 
   defp encode_oplog_value(_column, value), do: value
 end

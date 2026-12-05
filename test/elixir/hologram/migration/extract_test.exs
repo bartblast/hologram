@@ -173,7 +173,7 @@ defmodule Hologram.Migration.ExtractTest do
     {:ok, %{rows: rows}} =
       Connection.query(
         ~s|SELECT "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", | <>
-          ~s|encode("digest", 'hex'), "actor_id", "authority", "mutation_ref" | <>
+          ~s|encode("digest", 'hex'), "actor_id", "authority", "replica_id", "write_batch_seq" | <>
           ~s|FROM "hologram_system"."oplog" | <>
           ~s|LEFT JOIN "hologram_system"."data_model" ON "data_model"."id" = "data_model_id" | <>
           ~s|ORDER BY "seq"|
@@ -190,7 +190,8 @@ defmodule Hologram.Migration.ExtractTest do
           data_model_digest,
           actor_id,
           authority,
-          ref
+          replica_id,
+          write_batch_seq
         ] <- rows do
       %{
         actor_id: actor_id,
@@ -199,11 +200,12 @@ defmodule Hologram.Migration.ExtractTest do
         data_model_digest: data_model_digest,
         entity_id: entity_id,
         entity_type: entity_type,
-        mutation_ref: ref,
         old: old,
         op: op,
+        replica_id: replica_id,
         revisions: revisions,
-        seq: seq
+        seq: seq,
+        write_batch_seq: write_batch_seq
       }
     end
   end
@@ -1062,11 +1064,12 @@ defmodule Hologram.Migration.ExtractTest do
                    data_model_digest: digest,
                    entity_id: address_id,
                    entity_type: "MyApp.Address",
-                   mutation_ref: nil,
                    old: nil,
                    op: "create",
+                   replica_id: nil,
                    revisions: %{"city" => stamp, "street" => @old_stamp},
-                   seq: address_seq
+                   seq: address_seq,
+                   write_batch_seq: nil
                  },
                  %{
                    actor_id: nil,
@@ -1078,11 +1081,12 @@ defmodule Hologram.Migration.ExtractTest do
                    data_model_digest: digest,
                    entity_id: trip_id,
                    entity_type: "MyApp.Trip",
-                   mutation_ref: nil,
                    old: %{"address_id" => nil},
                    op: "update",
+                   replica_id: nil,
                    revisions: %{"address_id" => @old_stamp},
-                   seq: trip_seq
+                   seq: trip_seq,
+                   write_batch_seq: nil
                  }
                ]
       end)
@@ -1348,7 +1352,7 @@ defmodule Hologram.Migration.ExtractTest do
                    ]
                  )
 
-        assert %{actor_id: nil, mutation_ref: nil, old: nil, revisions: nil} =
+        assert %{actor_id: nil, old: nil, replica_id: nil, revisions: nil, write_batch_seq: nil} =
                  pair = Enum.find(logged, &(&1.entity_id == trip_id))
 
         assert pair.data_model_digest == post_digest(context, ops)

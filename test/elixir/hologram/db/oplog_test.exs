@@ -14,7 +14,9 @@ defmodule Hologram.DB.OplogTest do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module3
 
-  @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
+  @replica_id_1 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
+  @replica_id_2 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e12"
+  @replica_id_3 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e13"
   @entity_id "02y1zRviSAYGVwSyzxs4q7"
   @target_id "02y1zRviSAYGVwSyzxs4q8"
 
@@ -72,8 +74,8 @@ defmodule Hologram.DB.OplogTest do
 
   defp rows do
     statement = """
-    SELECT "op", "entity_type", "entity_id", "data", "data_model_id", "mutation_ref", "actor_id",
-           "authority", "revisions", "old"
+    SELECT "op", "entity_type", "entity_id", "data", "data_model_id", "replica_id",
+           "write_batch_seq", "actor_id", "authority", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
     """
@@ -86,7 +88,8 @@ defmodule Hologram.DB.OplogTest do
                         entity_id,
                         data,
                         data_model_id,
-                        mutation_ref,
+                        replica_id,
+                        write_batch_seq,
                         actor_id,
                         authority,
                         revisions,
@@ -99,10 +102,11 @@ defmodule Hologram.DB.OplogTest do
         data_model_id: data_model_id,
         entity_id: Codec.decode(entity_id, :id),
         entity_type: entity_type,
-        mutation_ref: mutation_ref,
         old: old,
         op: op,
-        revisions: revisions
+        replica_id: Codec.decode(replica_id, :uuid),
+        revisions: revisions,
+        write_batch_seq: write_batch_seq
       }
     end)
   end
@@ -120,20 +124,23 @@ defmodule Hologram.DB.OplogTest do
          entity_id,
          data \\ nil,
          revisions \\ nil,
-         mutation_ref \\ nil,
+         batch \\ %{},
          old \\ nil
        ) do
+    values = %{
+      data: data,
+      entity_id: entity_id,
+      entity_type: type_label,
+      old: old,
+      op: op,
+      revisions: revisions,
+      transaction_id: transaction_id
+    }
+
     entry =
-      insert_oplog_row(%{
-        data: data,
-        entity_id: entity_id,
-        entity_type: type_label,
-        mutation_ref: mutation_ref,
-        old: old,
-        op: op,
-        revisions: revisions,
-        transaction_id: transaction_id
-      })
+      values
+      |> Map.merge(batch)
+      |> insert_oplog_row()
 
     entry.seq
   end
@@ -407,26 +414,26 @@ defmodule Hologram.DB.OplogTest do
 
       first =
         seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-          "replica_id" => "a",
-          "seq" => 3
+          replica_id: @replica_id_1,
+          write_batch_seq: 3
         })
 
       seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-        "replica_id" => "a",
-        "seq" => 5
+        replica_id: @replica_id_1,
+        write_batch_seq: 5
       })
 
       seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-        "replica_id" => "a",
-        "seq" => 4
+        replica_id: @replica_id_1,
+        write_batch_seq: 4
       })
 
       seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-        "replica_id" => "b",
-        "seq" => 9
+        replica_id: @replica_id_2,
+        write_batch_seq: 9
       })
 
-      assert replica_seqs_after(first - 1) == %{"a" => 5, "b" => 9}
+      assert replica_seqs_after(first - 1) == %{@replica_id_1 => 5, @replica_id_2 => 9}
     end
 
     test "leaves out the batches with entries only at the given seq and below it" do
@@ -434,17 +441,17 @@ defmodule Hologram.DB.OplogTest do
 
       first =
         seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-          "replica_id" => "a",
-          "seq" => 3
+          replica_id: @replica_id_1,
+          write_batch_seq: 3
         })
 
       second =
         seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-          "replica_id" => "b",
-          "seq" => 9
+          replica_id: @replica_id_2,
+          write_batch_seq: 9
         })
 
-      assert replica_seqs_after(first) == %{"b" => 9}
+      assert replica_seqs_after(first) == %{@replica_id_2 => 9}
       assert replica_seqs_after(second) == %{}
     end
 
@@ -465,22 +472,25 @@ defmodule Hologram.DB.OplogTest do
 
       in_range =
         seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-          "replica_id" => "a",
-          "seq" => 3
+          replica_id: @replica_id_1,
+          write_batch_seq: 3
         })
 
       sent =
         seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-          "replica_id" => "b",
-          "seq" => 9
+          replica_id: @replica_id_2,
+          write_batch_seq: 9
         })
 
       seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
-        "replica_id" => "c",
-        "seq" => 2
+        replica_id: @replica_id_3,
+        write_batch_seq: 2
       })
 
-      assert replica_seqs_after(sent, [{in_range, in_range}]) == %{"a" => 3, "c" => 2}
+      assert replica_seqs_after(sent, [{in_range, in_range}]) == %{
+               @replica_id_1 => 3,
+               @replica_id_3 => 2
+             }
     end
   end
 
@@ -523,7 +533,7 @@ defmodule Hologram.DB.OplogTest do
         @entity_id,
         data,
         nil,
-        nil,
+        %{},
         old
       )
 
@@ -543,19 +553,19 @@ defmodule Hologram.DB.OplogTest do
     # pair rather than a value of the app's own size, and it is what tells a reader which of the
     # effects it is being told about are its own doing.
     test "returns the batch the effect was written by" do
-      ref = %{"replica_id" => @replica_id, "seq" => 7}
+      batch = %{replica_id: @replica_id_1, write_batch_seq: 7}
 
-      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, nil, ref)
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, nil, batch)
 
       assert [event] = read_after(0, 10)
-      assert event.mutation_ref == ref
+      assert %{replica_id: @replica_id_1, write_batch_seq: 7} = event
     end
 
     test "returns nothing for the batch of an effect no batch wrote" do
       seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [event] = read_after(0, 10)
-      assert event.mutation_ref == nil
+      assert %{replica_id: nil, write_batch_seq: nil} = event
     end
 
     test "leaves out the effect at the given seq, which the reader already has" do
@@ -783,7 +793,7 @@ defmodule Hologram.DB.OplogTest do
         @entity_id,
         data,
         nil,
-        nil,
+        %{},
         old
       )
 
@@ -852,7 +862,7 @@ defmodule Hologram.DB.OplogTest do
           @entity_id,
           nil,
           nil,
-          nil,
+          %{},
           old
         )
 
@@ -870,19 +880,19 @@ defmodule Hologram.DB.OplogTest do
     test "returns the batch the effect was written under" do
       seq =
         seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, nil, nil, %{
-          replica_id: @replica_id,
-          seq: 7
+          replica_id: @replica_id_1,
+          write_batch_seq: 7
         })
 
       assert [event] = read_unsent(seq - 1, [])
-      assert event.mutation_ref == %{"replica_id" => @replica_id, "seq" => 7}
+      assert %{replica_id: @replica_id_1, write_batch_seq: 7} = event
     end
 
     test "returns no batch for an effect written outside one" do
       seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert [event] = read_unsent(seq - 1, [])
-      assert event.mutation_ref == nil
+      assert %{replica_id: nil, write_batch_seq: nil} = event
     end
 
     test "leaves out the effect at the highest sent, which the reader already has" do
@@ -1038,10 +1048,11 @@ defmodule Hologram.DB.OplogTest do
                  data_model_id: ModelHistory.model_id(data_model_digest),
                  entity_id: @entity_id,
                  entity_type: "Hologram.Test.Fixtures.Entity.Module2",
-                 mutation_ref: nil,
                  old: %{"owner_id" => nil},
                  op: "update",
-                 revisions: %{"state" => 5}
+                 replica_id: nil,
+                 revisions: %{"state" => 5},
+                 write_batch_seq: nil
                }
              ]
 
@@ -1286,9 +1297,9 @@ defmodule Hologram.DB.OplogTest do
     test "records the batch an effect was written under" do
       effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
 
-      assert Ref.with_ref(%{replica_id: @replica_id, seq: 7}, fn -> append([effect]) end) == :ok
+      assert Ref.with_ref(%{replica_id: @replica_id_1, seq: 7}, fn -> append([effect]) end) == :ok
 
-      assert [%{mutation_ref: %{"replica_id" => @replica_id, "seq" => 7}}] = rows()
+      assert [%{replica_id: @replica_id_1, write_batch_seq: 7}] = rows()
     end
 
     test "records no batch for an effect written outside one" do
@@ -1296,7 +1307,7 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{mutation_ref: nil}] = rows()
+      assert [%{replica_id: nil, write_batch_seq: nil}] = rows()
     end
 
     test "stores the revisions an effect carries" do

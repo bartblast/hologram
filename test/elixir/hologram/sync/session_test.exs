@@ -140,21 +140,20 @@ defmodule Hologram.Sync.SessionTest do
   # One entry of what a returning client missed, in the shape the log reports it once the catch-up
   # has filled in its payload - at the given seq, since each chunk of the gap claims the place of its
   # last effect.
-  defp logged(op, type, entity_id, data, seq, mutation_ref \\ nil) do
-    %{
+  defp logged(op, type, entity_id, data, seq, batch \\ ref(nil, nil)) do
+    Map.merge(batch, %{
       actor_id: nil,
       data: data,
       data_model_id: 0,
       entity_id: entity_id,
       entity_type: type,
       inserted_at: @logged_at,
-      mutation_ref: mutation_ref,
       old: nil,
       op: op,
       revisions: nil,
       seq: seq,
       transaction_id: @logged_transaction_id
-    }
+    })
   end
 
   # The place of an entry the test logged at the given seq (see `Hologram.DB.Oplog.place/1`), and
@@ -3091,15 +3090,14 @@ defmodule Hologram.Sync.SessionTest do
       |> Live.route(at_seq(seq))
     end
 
-    defp live_effect(op, type, entity_id, data, mutation_ref \\ nil) do
-      %{
+    defp live_effect(op, type, entity_id, data, batch \\ ref(nil, nil)) do
+      Map.merge(batch, %{
         data: data,
         entity_id: entity_id,
         entity_type: type,
-        mutation_ref: mutation_ref,
         old: nil,
         op: op
-      }
+      })
     end
 
     # Waits, inside the session, until the test has routed the batch it is about to send.
@@ -3346,7 +3344,7 @@ defmodule Hologram.Sync.SessionTest do
       RoleGrant
       |> Oplog.read_type_after(0, %{})
       |> Enum.drop(length(before))
-      |> Enum.map(&Map.put(&1, :mutation_ref, nil))
+      |> Enum.map(&Map.merge(&1, ref(nil, nil)))
       |> route()
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :put_entity}], _applied_seq,
@@ -3360,7 +3358,7 @@ defmodule Hologram.Sync.SessionTest do
       RoleGrant
       |> Oplog.read_type_after(0, %{})
       |> Enum.drop(length(granted))
-      |> Enum.map(&Map.put(&1, :mutation_ref, nil))
+      |> Enum.map(&Map.merge(&1, ref(nil, nil)))
       |> route()
 
       assert_receive {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], _applied_seq,
@@ -3779,7 +3777,7 @@ defmodule Hologram.Sync.SessionTest do
       RoleGrant
       |> Oplog.read_type_after(0, %{})
       |> Enum.drop(length(before))
-      |> Enum.map(&Map.merge(&1, %{mutation_ref: nil, seq: 1}))
+      |> Enum.map(&Map.merge(&1, %{replica_id: nil, seq: 1, write_batch_seq: nil}))
       |> route(1)
 
       assert_receive {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq}
@@ -8880,8 +8878,8 @@ defmodule Hologram.Sync.SessionTest do
       end
     end
 
-    defp route_created(row, mutation_ref \\ nil) do
-      route([live_effect(:create, LazyModule, row.id, %{"name" => row.name}, mutation_ref)])
+    defp route_created(row, batch \\ ref(nil, nil)) do
+      route([live_effect(:create, LazyModule, row.id, %{"name" => row.name}, batch)])
     end
 
     defp rename(row, name) do
@@ -9579,18 +9577,18 @@ defmodule Hologram.Sync.SessionTest do
     insert_oplog_row(%{
       entity_id: row.id,
       entity_type: row.__struct__,
-      mutation_ref: %{"replica_id" => @replica_id, "seq" => batch_seq},
       op: "update",
-      seq: log_seq
+      replica_id: @replica_id,
+      seq: log_seq,
+      write_batch_seq: batch_seq
     })
 
     :ok
   end
 
-  # The batch a write belonged to, as the log spells it - string keys, since it comes back out of
-  # a jsonb column.
+  # The batch a write belonged to, as an effect of the log names it, with nils for a write outside one.
   defp ref(replica_id, seq) do
-    %{"replica_id" => replica_id, "seq" => seq}
+    %{replica_id: replica_id, write_batch_seq: seq}
   end
 
   defp verdict_label(name) do

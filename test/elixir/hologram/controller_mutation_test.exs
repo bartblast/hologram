@@ -136,17 +136,18 @@ defmodule Hologram.ControllerMutationTest do
     }
   end
 
-  # Scoped to the batch by its own mutation_ref rather than reading the whole table: the oplog is
+  # Scoped to the batch by its own replica rather than reading the whole table: the oplog is
   # shared, and what this file asks about is the effects of ONE batch.
   defp oplog_actor_ids(replica_id) do
     statement = """
     SELECT "actor_id"
     FROM "hologram_system"."oplog"
-    WHERE "mutation_ref"->>'replica_id' = $1
+    WHERE "replica_id" = $1
     ORDER BY "seq"
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
     Enum.map(rows, fn [actor_id] -> Codec.decode(actor_id, :id) end)
   end

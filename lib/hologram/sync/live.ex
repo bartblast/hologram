@@ -429,8 +429,8 @@ defmodule Hologram.Sync.Live do
   defp own_creates(effects, synced) do
     effects
     |> Enum.flat_map(fn
-      %{entity_type: entity_type, mutation_ref: %{"replica_id" => replica_id}, op: :create} =
-          effect ->
+      %{entity_type: entity_type, op: :create, replica_id: replica_id} = effect
+      when replica_id != nil ->
         if MapSet.member?(synced, entity_type),
           do: [{replica_id, entity_type, effect.entity_id}],
           else: []
@@ -490,7 +490,7 @@ defmodule Hologram.Sync.Live do
   # command's write, a seed's, the framework's own - is nobody's.
   defp own_seqs(effects) do
     Enum.reduce(effects, %{}, fn
-      %{mutation_ref: %{"replica_id" => replica_id, "seq" => seq}}, seqs ->
+      %{replica_id: replica_id, write_batch_seq: seq}, seqs when replica_id != nil ->
         Map.update(seqs, replica_id, seq, &max(&1, seq))
 
       _effect, seqs ->

@@ -1061,10 +1061,10 @@ defmodule Hologram.DB.SchemaReconciler do
   # no log.
   #
   # The rejected_writes column is filled for a refused batch only. A batch that LANDED has its rows
-  # in the oplog under mutation_ref, keyed by the same pair, so keeping them here would keep
-  # every write twice - a refused batch's rows are nowhere else, which is what this column is
-  # for. A refused batch's claim rolls back with its transaction, and its row is written
-  # afterwards, on its own statement.
+  # in the oplog under the same replica and number, so keeping them here would keep every write
+  # twice - a refused batch's rows are nowhere else, which is what this column is for. A refused
+  # batch's claim rolls back with its transaction, and its row is written afterwards, on its own
+  # statement.
   #
   # The oplog is read in seq order, up to the serial every save at or below has ended at (see
   # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The
@@ -1086,6 +1086,11 @@ defmodule Hologram.DB.SchemaReconciler do
   # which is what points sync at the rows a move took a row away from. It is NULL for an update
   # that changed no reference and for every other effect: a create has no before, a delete keeps the
   # whole row in data, and an edge names both ends.
+  #
+  # The oplog's replica_id and write_batch_seq columns name the batch of client writes that wrote the
+  # row, by the replica_id and seq of its write_batch row. Both are NULL for a change made outside a
+  # batch. The batch's own id must never get into the oplog: for a batch with no actor it's the only
+  # proof that a resend is its sender's.
   #
   # The oplog's authority column says how the write got through access control (see
   # `Hologram.DB.Authority`). It has no default, so a write that names none fails. Its type and the
@@ -1228,7 +1233,8 @@ defmodule Hologram.DB.SchemaReconciler do
         "transaction_id" xid8 NOT NULL DEFAULT pg_current_xact_id(),
         "inserted_at" timestamptz NOT NULL DEFAULT now(),
         "actor_id" uuid,
-        "mutation_ref" jsonb,
+        "replica_id" uuid,
+        "write_batch_seq" bigint,
         "authority" "#{system_schema}"."oplog_authority_$enum" NOT NULL,
         "data_model_id" integer NOT NULL,
         "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
@@ -1237,7 +1243,9 @@ defmodule Hologram.DB.SchemaReconciler do
         "data" jsonb,
         "old" jsonb,
         "revisions" jsonb,
-        CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq")
+        CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq"),
+        CONSTRAINT "oplog_write_batch_$check"
+          CHECK (num_nulls("replica_id", "write_batch_seq") IN (0, 2))
       )
       """,
       """
@@ -1246,6 +1254,14 @@ defmodule Hologram.DB.SchemaReconciler do
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."transaction_id" IS
       'PostgreSQL''s ID of the transaction that wrote the row. It can repeat after a restore on another PostgreSQL server.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."replica_id" IS
+      'The replica whose write batch made the change, as in write_batch. Empty for a change made outside a batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."write_batch_seq" IS
+      'The batch''s number among its replica''s batches, which is seq in write_batch. Empty for a change made outside a batch.'
       """,
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost

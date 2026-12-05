@@ -1412,8 +1412,7 @@ defmodule Hologram.Mutation do
     %{replica_id: replica_id, seq: seq} = Ref.get()
     effects = Oplog.read_type_after(entity_type, last_serial, %{"relationship" => relationship})
 
-    for %{mutation_ref: %{"replica_id" => ^replica_id, "seq" => ^seq}, entity_id: id, op: op} <-
-          effects,
+    for %{entity_id: id, op: op, replica_id: ^replica_id, write_batch_seq: ^seq} <- effects,
         op in [:add_relationship, :delete_relationship],
         do: {entity_type, relationship, id}
   end

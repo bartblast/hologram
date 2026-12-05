@@ -41,6 +41,11 @@ defmodule Hologram.Sync.LiveTest do
 
   @place {100, 1_000, 1_700_000_000_000_000}
 
+  @replica_id_1 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
+  @replica_id_2 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e12"
+  @replica_id_3 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e13"
+  @replica_id_4 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e14"
+
   # Module17 is readable when public, or by the users holding a membership of it (Module18). A
   # membership is readable when its seat is full. Module19 is a label, which no rule admits.
   @synced [PolicyModule17, PolicyModule18, PolicyModule19]
@@ -77,12 +82,13 @@ defmodule Hologram.Sync.LiveTest do
       data: data,
       entity_id: entity_id,
       entity_type: entity_type,
-      mutation_ref: Keyword.get(opts, :mutation_ref),
       inserted_at: ~U[2026-11-24 00:00:00Z],
       old: Keyword.get(opts, :old),
       op: op,
+      replica_id: Keyword.get(opts, :replica_id),
       seq: Keyword.get(opts, :seq, 100),
-      transaction_id: Keyword.get(opts, :transaction_id, 1_000)
+      transaction_id: Keyword.get(opts, :transaction_id, 1_000),
+      write_batch_seq: Keyword.get(opts, :write_batch_seq)
     }
   end
 
@@ -91,9 +97,10 @@ defmodule Hologram.Sync.LiveTest do
       insert_oplog_row(%{
         entity_id: row.id,
         entity_type: row.__struct__,
-        mutation_ref: %{"replica_id" => replica_id, "seq" => seq},
         op: "update",
-        transaction_id: transaction_id
+        replica_id: replica_id,
+        transaction_id: transaction_id,
+        write_batch_seq: seq
       })
 
     entry.seq
@@ -466,13 +473,16 @@ defmodule Hologram.Sync.LiveTest do
 
       effects = [
         effect(:update, PolicyModule17, project.id, %{"name" => "a"},
-          mutation_ref: %{"replica_id" => "replica_a", "seq" => 3}
+          replica_id: @replica_id_1,
+          write_batch_seq: 3
         ),
         effect(:update, PolicyModule17, project.id, %{"name" => "b"},
-          mutation_ref: %{"replica_id" => "replica_a", "seq" => 7}
+          replica_id: @replica_id_1,
+          write_batch_seq: 7
         ),
         effect(:update, PolicyModule17, project.id, %{"name" => "c"},
-          mutation_ref: %{"replica_id" => "replica_b", "seq" => 2}
+          replica_id: @replica_id_2,
+          write_batch_seq: 2
         ),
         effect(:update, PolicyModule17, project.id, %{"name" => "d"})
       ]
@@ -480,7 +490,7 @@ defmodule Hologram.Sync.LiveTest do
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
       part = Map.fetch!(parts, nil)
 
-      assert part.own_seqs == %{"replica_a" => 7, "replica_b" => 2}
+      assert part.own_seqs == %{@replica_id_1 => 7, @replica_id_2 => 2}
     end
 
     test "names the rows each replica's batches created, per entity type", context do
@@ -490,13 +500,16 @@ defmodule Hologram.Sync.LiveTest do
 
       effects = [
         effect(:create, PolicyModule17, project_1.id, %{"name" => nil, "public" => false},
-          mutation_ref: %{"replica_id" => "replica_a", "seq" => 1}
+          replica_id: @replica_id_1,
+          write_batch_seq: 1
         ),
         effect(:create, PolicyModule19, label.id, %{"name" => nil},
-          mutation_ref: %{"replica_id" => "replica_a", "seq" => 2}
+          replica_id: @replica_id_1,
+          write_batch_seq: 2
         ),
         effect(:create, PolicyModule17, project_2.id, %{"name" => nil, "public" => false},
-          mutation_ref: %{"replica_id" => "replica_b", "seq" => 1}
+          replica_id: @replica_id_2,
+          write_batch_seq: 1
         )
       ]
 
@@ -507,11 +520,11 @@ defmodule Hologram.Sync.LiveTest do
                {replica_id, unpacked(creates)}
              end) ==
                %{
-                 "replica_a" => %{
+                 @replica_id_1 => %{
                    PolicyModule17 => ids([project_1]),
                    PolicyModule19 => ids([label])
                  },
-                 "replica_b" => %{PolicyModule17 => ids([project_2])}
+                 @replica_id_2 => %{PolicyModule17 => ids([project_2])}
                }
     end
 
@@ -519,12 +532,12 @@ defmodule Hologram.Sync.LiveTest do
          context do
       project = create!(PolicyModule17)
       label = create!(PolicyModule19)
-      ref = %{"replica_id" => "replica_a", "seq" => 1}
+      batch = [replica_id: @replica_id_1, write_batch_seq: 1]
 
       effects = [
-        effect(:update, PolicyModule17, project.id, %{"name" => "a"}, mutation_ref: ref),
-        effect(:delete, PolicyModule17, Entity.generate_id(), %{}, mutation_ref: ref),
-        effect(:create, PolicyModule19, label.id, %{"name" => nil}, mutation_ref: ref)
+        effect(:update, PolicyModule17, project.id, %{"name" => "a"}, batch),
+        effect(:delete, PolicyModule17, Entity.generate_id(), %{}, batch),
+        effect(:create, PolicyModule19, label.id, %{"name" => nil}, batch)
       ]
 
       synced = [PolicyModule17, PolicyModule18]
@@ -639,9 +652,9 @@ defmodule Hologram.Sync.LiveTest do
     test "gives each replica's highest batch with an entry above the place", context do
       project = create!(PolicyModule17, public: true)
 
-      place_seq = log_batch(project, 2_000, "replica_c", 5)
-      log_batch(project, 2_001, "replica_b", 3)
-      batch_seq = log_batch(project, 2_002, "replica_a", 8)
+      place_seq = log_batch(project, 2_000, @replica_id_3, 5)
+      log_batch(project, 2_001, @replica_id_2, 3)
+      batch_seq = log_batch(project, 2_002, @replica_id_1, 8)
 
       effects = [
         effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: batch_seq)
@@ -650,8 +663,8 @@ defmodule Hologram.Sync.LiveTest do
       place = {place_seq, 2_000, 1_700_000_000_000_000}
       parts = parts(effects, context.sessions, context.edges, @synced, place)
 
-      assert parts[nil].overtaking_seqs == %{"replica_a" => 8, "replica_b" => 3}
-      assert parts[context.alice].overtaking_seqs == %{"replica_a" => 8, "replica_b" => 3}
+      assert parts[nil].overtaking_seqs == %{@replica_id_1 => 8, @replica_id_2 => 3}
+      assert parts[context.alice].overtaking_seqs == %{@replica_id_1 => 8, @replica_id_2 => 3}
     end
 
     test "names the types a grant moved every row of, for its holder alone", context do
@@ -665,7 +678,7 @@ defmodule Hologram.Sync.LiveTest do
         RoleGrant
         |> Oplog.read_type_after(0, %{})
         |> Enum.drop(length(before))
-        |> Enum.map(&Map.put(&1, :mutation_ref, nil))
+        |> Enum.map(&Map.merge(&1, %{replica_id: nil, write_batch_seq: nil}))
 
       parts = parts(effects, context.sessions, edges, [PolicyModule1], @place)
 
@@ -815,16 +828,16 @@ defmodule Hologram.Sync.LiveTest do
     end
 
     test "counts a batch towards its replica's number whatever type its effect is of", context do
-      ref = %{"replica_id" => "replica_a", "seq" => 4}
+      batch = [replica_id: @replica_id_1, write_batch_seq: 4]
 
       effects = [
-        effect(:update, "MyApp.Unknown", Entity.generate_id(), %{}, mutation_ref: ref)
+        effect(:update, "MyApp.Unknown", Entity.generate_id(), %{}, batch)
       ]
 
       parts = parts(effects, context.sessions, context.edges, @synced, @place)
       part = Map.fetch!(parts, nil)
 
-      assert part.own_seqs == %{"replica_a" => 4}
+      assert part.own_seqs == %{@replica_id_1 => 4}
     end
 
     # Past 5,000 ids of one type (the recheck's chunk size in Hologram.Sync.Live) the recheck asks in
@@ -891,8 +904,8 @@ defmodule Hologram.Sync.LiveTest do
     test "gives each replica's highest batch with an entry above the given seq", context do
       project = create!(PolicyModule17, public: true)
 
-      first_seq = log_batch(project, 2_000, "replica_b", 3)
-      last_seq = log_batch(project, 2_001, "replica_a", 8)
+      first_seq = log_batch(project, 2_000, @replica_id_2, 3)
+      last_seq = log_batch(project, 2_001, @replica_id_1, 8)
 
       effects = [
         effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: last_seq)
@@ -900,7 +913,7 @@ defmodule Hologram.Sync.LiveTest do
 
       part = part(effects, context.alice, context.edges, @synced, @place, first_seq - 1)
 
-      assert part.overtaking_seqs == %{"replica_a" => 8, "replica_b" => 3}
+      assert part.overtaking_seqs == %{@replica_id_1 => 8, @replica_id_2 => 3}
     end
   end
 
@@ -1244,10 +1257,10 @@ defmodule Hologram.Sync.LiveTest do
          context do
       project = create!(PolicyModule17, public: true)
 
-      unsent_seq = log_batch(project, 2_000, "replica_b", 3)
-      log_batch(project, 2_001, "replica_c", 5)
-      batch_seq = log_batch(project, 2_002, "replica_a", 8)
-      log_batch(project, 2_003, "replica_d", 9)
+      unsent_seq = log_batch(project, 2_000, @replica_id_2, 3)
+      log_batch(project, 2_001, @replica_id_3, 5)
+      batch_seq = log_batch(project, 2_002, @replica_id_1, 8)
+      log_batch(project, 2_003, @replica_id_4, 9)
 
       effect =
         effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: batch_seq)
@@ -1257,7 +1270,7 @@ defmodule Hologram.Sync.LiveTest do
       route([effect], @place, {batch_seq, [{unsent_seq, unsent_seq}]})
 
       assert_received {:live, part}
-      assert part.overtaking_seqs == %{"replica_b" => 3, "replica_d" => 9}
+      assert part.overtaking_seqs == %{@replica_id_2 => 3, @replica_id_4 => 9}
     end
 
     # No client checks permissions, so no row carries a verdict, and a change only a verdict reads

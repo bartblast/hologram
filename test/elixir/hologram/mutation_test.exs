@@ -191,26 +191,37 @@ defmodule Hologram.MutationTest do
     }
   end
 
-  # Scoped to one batch by its own mutation_ref: the oplog is shared, and what these ask about is
+  # Scoped to one batch by its own replica: the oplog is shared, and what these ask about is
   # the effects of the batch under test rather than everything the table happens to hold.
   defp oplog_rows(replica_id) do
     statement = """
-    SELECT "op", "entity_type", "entity_id", "actor_id", "authority", "mutation_ref"
+    SELECT "op", "entity_type", "entity_id", "actor_id", "authority", "replica_id",
+           "write_batch_seq"
     FROM "hologram_system"."oplog"
-    WHERE "mutation_ref"->>'replica_id' = $1
+    WHERE "replica_id" = $1
     ORDER BY "seq"
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-    Enum.map(rows, fn [op, entity_type, entity_id, actor_id, authority, mutation_ref] ->
+    Enum.map(rows, fn [
+                        op,
+                        entity_type,
+                        entity_id,
+                        actor_id,
+                        authority,
+                        replica_id,
+                        write_batch_seq
+                      ] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
         authority: authority,
         entity_id: Codec.decode(entity_id, :id),
         entity_type: entity_type,
-        mutation_ref: mutation_ref,
-        op: op
+        op: op,
+        replica_id: Codec.decode(replica_id, :uuid),
+        write_batch_seq: write_batch_seq
       }
     end)
   end
@@ -461,7 +472,7 @@ defmodule Hologram.MutationTest do
 
       run(envelope([public_write(id)], replica_id: replica_id, seq: 7), server())
 
-      assert [%{entity_id: ^id, mutation_ref: %{"replica_id" => ^replica_id, "seq" => 7}}] =
+      assert [%{entity_id: ^id, replica_id: ^replica_id, write_batch_seq: 7}] =
                oplog_rows(replica_id)
     end
 
@@ -749,8 +760,21 @@ defmodule Hologram.MutationTest do
 
       run(batch, server())
 
-      assert [%{mutation_ref: mutation_ref}] = oplog_rows(batch["replica_id"])
-      assert mutation_ref == %{"replica_id" => batch["replica_id"], "seq" => 1}
+      statement = """
+      SELECT to_jsonb("oplog")::text FROM "hologram_system"."oplog" WHERE "replica_id" = $1
+      """
+
+      {:ok, %Postgrex.Result{rows: [[row]]}} =
+        Connection.query(statement, [Codec.encode(batch["replica_id"], :uuid)])
+
+      uuid =
+        batch["batch_id"]
+        |> Codec.encode(:id)
+        |> Codec.decode(:uuid)
+
+      assert row =~ batch["replica_id"]
+      refute row =~ batch["batch_id"]
+      refute row =~ uuid
     end
 
     test "applies each sequence number of one replica on its own" do
@@ -2094,11 +2118,10 @@ defmodule Hologram.MutationTest do
       assert row.user_id == user.id
 
       # The effect carries the batch's own reference, like any row's.
-      assert [%{entity_type: "Hologram.Auth.RoleGrant", entity_id: entity_id, mutation_ref: ref}] =
+      assert [%{entity_type: "Hologram.Auth.RoleGrant", entity_id: entity_id, write_batch_seq: 1}] =
                oplog_rows(replica_id)
 
       assert entity_id == write["id"]
-      assert ref["replica_id"] == replica_id
     end
 
     # The browser writes the creator's grants beside its own create, under the ids the server
@@ -3115,8 +3138,9 @@ defmodule Hologram.MutationTest do
                  authority: "rules",
                  entity_id: job.id,
                  entity_type: "Hologram.Test.Fixtures.Job.Module5",
-                 mutation_ref: %{"replica_id" => replica_id, "seq" => 7},
-                 op: "update"
+                 op: "update",
+                 replica_id: replica_id,
+                 write_batch_seq: 7
                }
              ]
     end

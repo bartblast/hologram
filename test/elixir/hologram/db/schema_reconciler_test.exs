@@ -1081,7 +1081,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["transaction_id", "xid8", true],
                ["inserted_at", "timestamp with time zone", true],
                ["actor_id", "uuid", false],
-               ["mutation_ref", "jsonb", false],
+               ["replica_id", "uuid", false],
+               ["write_batch_seq", "bigint", false],
                ["authority", ~s(hologram_system."oplog_authority_$enum"), true],
                ["data_model_id", "integer", true],
                ["op", ~s(hologram_system."oplog_op_$enum"), true],
@@ -1389,6 +1390,23 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
         assert postgres.code == :check_violation
         assert postgres.constraint == "write_batch_status_$check"
+      end
+    end
+
+    test "refuses an oplog row with only one of the replica and its batch's number" do
+      for {column, value} <- [{"replica_id", "gen_random_uuid()"}, {"write_batch_seq", "7"}] do
+        statement = """
+        INSERT INTO "hologram_system"."oplog"
+          ("authority", "data_model_id", "op", "entity_type", "entity_id", "#{column}")
+        VALUES (
+          'framework', 0, 'delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(),
+          #{value}
+        )
+        """
+
+        assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "oplog_write_batch_$check"
       end
     end
 

@@ -17,8 +17,9 @@ defmodule Hologram.Mutation.Record do
   # nowhere else on the server. So is a batch holding a value the server couldn't read, which never
   # had a transaction to roll back.
   #
-  # A landed batch's writes are not kept: the rows it wrote are in the oplog under mutation_ref,
-  # keyed by the same pair, so keeping them here would keep every write twice.
+  # A landed batch's writes are not kept: the rows it wrote are in the oplog under the same
+  # replica_id and number, which is write_batch_seq there, so keeping them here would keep every write
+  # twice.
   #
   # Only this module knows the columns. The rest of the code has the answer as the wire carries it:
   # "dropped" is overridden_values, "kept" is replacement_values, "left_out" is untranslated_values,
@@ -26,7 +27,7 @@ defmodule Hologram.Mutation.Record do
   # as NULL.
   #
   # The id of a batch recorded with no actor is the only proof that a resend of it is its sender's,
-  # so nothing else Hologram writes names it: not mutation_ref, a log line or an error.
+  # so nothing else Hologram writes names it: not the oplog, a log line or an error.
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
