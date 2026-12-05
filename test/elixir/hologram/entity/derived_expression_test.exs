@@ -1650,6 +1650,54 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       assert {:query, %{skip: 2, take: nil}} = module.__derived_definition__(:first)
     end
 
+    test "calls a macro written by another macro whose module imports it" do
+      Code.eval_string("""
+      defmodule Hologram.Entity.DerivedExpressionTest.BuilderMacros do
+        defmacro take(messages, limit) do
+          quote do
+            Hologram.Test.Fixtures.Entity.Derived.Module3.take(unquote(messages), unquote(limit))
+          end
+        end
+
+        defmacro latest(messages, limit) do
+          quote do
+            Hologram.Test.Fixtures.Entity.Derived.Module3.take(unquote(messages), unquote(limit))
+          end
+        end
+      end
+
+      defmodule Hologram.Entity.DerivedExpressionTest.QuotedBuilderMacroCall do
+        import Hologram.Entity.DerivedExpressionTest.BuilderMacros
+
+        defmacro message_fields do
+          quote do
+            derived(:first, [Hologram.Test.Fixtures.Entity.Module33], fn channel ->
+              take(channel.messages, 2)
+            end)
+
+            derived(:latest, [Hologram.Test.Fixtures.Entity.Module33], fn channel ->
+              latest(channel.messages, 2)
+            end)
+          end
+        end
+      end
+      """)
+
+      module =
+        define_module("""
+        defmodule Hologram.Entity.DerivedExpressionTest.InlineEntityFixture224 do
+          use Hologram.Entity
+          import Hologram.Entity.DerivedExpressionTest.QuotedBuilderMacroCall
+          relationship :channel, Hologram.Test.Fixtures.Entity.Module32, optional: true
+          message_fields()
+        end
+        """)
+
+      for name <- [:first, :latest] do
+        assert {:query, %{skip: 2, take: nil}} = module.__derived_definition__(name)
+      end
+    end
+
     test "raises on an imported function of Elixir's own named like a query stage" do
       env = %{env() | functions: [{Enum, [count: 1]}]}
 

@@ -839,7 +839,11 @@ defmodule Hologram.Entity.DerivedExpression do
           vocabulary_error!(described_use(ast), ast, state)
         end
 
-        elixir_position({{:., meta, [module, name]}, meta, args}, where, state)
+        # An import requires its module, but one from a macro's quote doesn't require it in this module,
+        # which a call to a macro through its module needs.
+        call_meta = Keyword.put(meta, :required, true)
+
+        elixir_position({{:., meta, [module, name]}, call_meta, args}, where, state)
 
       true ->
         own_builder_call(ast, where, state)
