@@ -1233,7 +1233,7 @@ defmodule Hologram.DBTest do
           error in Hologram.WriteError -> error
         end
 
-      assert error.reason == %{referenced_by: Module3, relationship: :c}
+      assert error.reason == {:referenced_by, %{entity_type: Module3, relationship: :c}}
       assert unnumbered(read(Module1, target.id)) == target
     end
 
@@ -1736,7 +1736,9 @@ defmodule Hologram.DBTest do
           {:ok, {refusal, unnumbered(read(Module1, target.id))}}
         end)
 
-      assert result == {:ok, {{:error, %{referenced_by: Module3, relationship: :c}}, target}}
+      assert result ==
+               {:ok,
+                {{:error, {:referenced_by, %{entity_type: Module3, relationship: :c}}}, target}}
     end
 
     test "rolls back and returns a value violation returned by the function" do

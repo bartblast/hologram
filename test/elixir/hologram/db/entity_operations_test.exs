@@ -1493,7 +1493,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       effects_before = oplog_effects()
 
-      assert {:error, %{referenced_by: _entity_type}} = delete(Module1, target_entity.id)
+      assert {:error, {:referenced_by, %{entity_type: _entity_type}}} =
+               delete(Module1, target_entity.id)
 
       assert oplog_effects() == effects_before
     end
@@ -1522,7 +1523,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       effects_before = oplog_effects()
 
-      assert {:error, %{referenced_by: Module5}} = delete(Module3, source_entity.id)
+      assert {:error, {:referenced_by, %{entity_type: Module5}}} =
+               delete(Module3, source_entity.id)
 
       assert oplog_effects() == effects_before
       assert count_edges(source_entity, target_entity) == 1
@@ -1537,7 +1539,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> create()
 
       assert delete(Module1, target_entity.id) ==
-               {:error, %{referenced_by: Module3, relationship: :c}}
+               {:error, {:referenced_by, %{entity_type: Module3, relationship: :c}}}
 
       assert unnumbered(get(Module1, target_entity.id)) == target_entity
       assert unnumbered(get(Module3, referencing_entity.id)) == referencing_entity
@@ -1559,7 +1561,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
 
       assert delete(Module2, target_entity.id) ==
-               {:error, %{referenced_by: Module3, relationship: :a}}
+               {:error, {:referenced_by, %{entity_type: Module3, relationship: :a}}}
 
       assert count_edges(source_entity, target_entity) == 1
     end
@@ -1576,7 +1578,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = insert_global_grant(user.id, Role.Module1)
 
       assert delete(Module14, user.id) ==
-               {:error, %{referenced_by: RoleGrant, relationship: :user}}
+               {:error, {:referenced_by, %{entity_type: RoleGrant, relationship: :user}}}
     end
 
     test "deleting a nonexistent id is a no-op" do

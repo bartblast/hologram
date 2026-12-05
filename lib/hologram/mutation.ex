@@ -79,6 +79,7 @@ defmodule Hologram.Mutation do
           | :taken_by_another_actor
           | :unknown_data_model
           | :unstorable_value
+          | {:referenced_by, %{entity_type: module, relationship: atom}}
           | {:untranslatable, String.t()}
           | %Hologram.AccessDeniedError{}
           | map

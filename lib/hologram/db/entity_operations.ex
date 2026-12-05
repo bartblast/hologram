@@ -156,7 +156,8 @@ defmodule Hologram.DB.EntityOperations do
   end
 
   @doc false
-  @spec delete(module, String.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
+  @spec delete(module, String.t()) ::
+          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity_type, id) do
     validate_id!(id)
 
@@ -717,7 +718,9 @@ defmodule Hologram.DB.EntityOperations do
       when code in [:foreign_key_violation, :restrict_violation] ->
         case Mapper.referencing_relationship(DB.mapping(), constraint) do
           {entity_type, relationship} ->
-            Connection.rollback(%{referenced_by: entity_type, relationship: relationship})
+            Connection.rollback(
+              {:referenced_by, %{entity_type: entity_type, relationship: relationship}}
+            )
 
           nil ->
             raise error

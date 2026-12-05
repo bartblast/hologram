@@ -97,7 +97,8 @@ defmodule Hologram.DB.Writer do
   end
 
   @doc false
-  @spec delete(struct) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
+  @spec delete(struct) ::
+          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity) do
     delete_row(entity, fn -> authority(entity) end)
   end
@@ -107,7 +108,8 @@ defmodule Hologram.DB.Writer do
   # With no session there is nothing to evaluate and the row is deleted raw, inside a transaction
   # of the verb's own, so a deadlock PostgreSQL resolves against it is rerun like any other.
   @doc false
-  @spec delete(module, String.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
+  @spec delete(module, String.t()) ::
+          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity_type, id) do
     authority = Authority.resolve(nil)
 

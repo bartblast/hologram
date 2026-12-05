@@ -3504,7 +3504,7 @@ defmodule Hologram.MutationTest do
         )
 
       assert run(envelope([write]), server()) ==
-               rejected(0, %{referenced_by: MutationModule3, relationship: :b})
+               rejected(0, {:referenced_by, %{entity_type: MutationModule3, relationship: :b}})
     end
 
     test "keeps a batch the evaluator refused, with what it carried and the answer it got" do

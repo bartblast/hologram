@@ -894,7 +894,9 @@ defmodule Hologram.DB.WriterTest do
       |> add_relationship(:secrets, target.id)
       |> update()
 
-      assert delete(target) == {:error, %{referenced_by: Module16, relationship: :secrets}}
+      assert delete(target) ==
+               {:error, {:referenced_by, %{entity_type: Module16, relationship: :secrets}}}
+
       assert count_edges(source, target) == 1
     end
 

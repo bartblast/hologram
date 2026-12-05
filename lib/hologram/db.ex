@@ -182,8 +182,8 @@ defmodule Hologram.DB do
   Deletes the entity of the given type with the given id together with its own outgoing
   to-many edges, in one transaction. An incoming reference from another entity - a
   to-one reference column or an edge pointing at this entity - restricts the delete,
-  returning {:error, %{referenced_by: entity_type, relationship: name}} naming the entity
-  type and relationship that still reference the row, with nothing deleted. PostgreSQL
+  returning {:error, {:referenced_by, %{entity_type: entity_type, relationship: name}}} naming
+  the entity type and relationship that still reference the row, with nothing deleted. PostgreSQL
   reports the first such reference only. This is the one translated constraint error - any
   other constraint violation raises. Deleting a nonexistent id is a no-op. Returns :ok.
 
@@ -208,7 +208,7 @@ defmodule Hologram.DB do
   instead, and the caller's transaction is the one to retry.
   """
   @spec delete(module, Entity.id()) ::
-          :ok | {:error, %{referenced_by: module, relationship: atom}}
+          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity_type, id) do
     Validator.validate_writable!(entity_type)
     Validator.validate_deletable!(entity_type)
@@ -220,8 +220,8 @@ defmodule Hologram.DB do
   Deletes the given entity struct together with its own outgoing to-many edges, in one
   transaction, and returns :ok. delete/2 for a struct in hand rather than a type and an id -
   an incoming reference restricts it the same way, returning
-  {:error, %{referenced_by: entity_type, relationship: name}}, and a struct whose id names no
-  row is a no-op.
+  {:error, {:referenced_by, %{entity_type: entity_type, relationship: name}}}, and a struct
+  whose id names no row is a no-op.
 
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
@@ -245,7 +245,8 @@ defmodule Hologram.DB do
   Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
   instead, and the caller's transaction is the one to retry.
   """
-  @spec delete(Entity.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
+  @spec delete(Entity.t()) ::
+          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
     Validator.validate_deletable!(entity.__struct__)
@@ -265,7 +266,8 @@ defmodule Hologram.DB do
       :ok ->
         :ok
 
-      {:error, %{referenced_by: referenced_by, relationship: relationship} = reason} ->
+      {:error,
+       {:referenced_by, %{entity_type: referenced_by, relationship: relationship}} = reason} ->
         raise WriteError,
           message:
             "cannot delete #{inspect(entity.__struct__)} #{inspect(entity.id)} - still " <>
@@ -286,7 +288,8 @@ defmodule Hologram.DB do
       :ok ->
         :ok
 
-      {:error, %{referenced_by: referenced_by, relationship: relationship} = reason} ->
+      {:error,
+       {:referenced_by, %{entity_type: referenced_by, relationship: relationship}} = reason} ->
         raise WriteError,
           message:
             "cannot delete #{inspect(entity_type)} #{inspect(id)} - still referenced by " <>

@@ -1037,7 +1037,9 @@ defmodule Hologram.AuthContentionTest do
     assert {:ok, :ok} = Task.await(holder)
 
     assert Task.await(gated) == :ok
-    assert Task.await(trusted) == {:error, %{referenced_by: Module40, relationship: :parent}}
+
+    assert Task.await(trusted) ==
+             {:error, {:referenced_by, %{entity_type: Module40, relationship: :parent}}}
 
     assert route(scratch, fn -> DB.read(Module40, entity.id) end).priority == 7
     assert route(scratch, fn -> DB.read(Module2, parent.id) end).public == true
