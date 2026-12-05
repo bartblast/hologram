@@ -82,4 +82,107 @@ defmodule Hologram.Runtime.ClientTermTest do
       assert sanitize(struct) == struct
     end
   end
+
+  describe "sanitize_deep/1" do
+    setup do
+      [forged: %Metadata{claim: :trust, stamp: 4_000_000_000_000_000, revisions: %{priority: 3}}]
+    end
+
+    test "entity metadata", %{forged: forged} do
+      assert sanitize_deep(forged) == %Metadata{revisions: %{priority: 3}}
+    end
+
+    test "entity metadata inside an entity", %{forged: forged} do
+      entity = %{Module1.new(priority: 5) | __meta__: forged}
+
+      assert sanitize_deep(entity) == %{entity | __meta__: %Metadata{revisions: %{priority: 3}}}
+    end
+
+    test "map value", %{forged: forged} do
+      assert sanitize_deep(%{a: forged}) == %{a: %Metadata{revisions: %{priority: 3}}}
+    end
+
+    test "map key", %{forged: forged} do
+      assert sanitize_deep(%{forged => 1}) == %{%Metadata{revisions: %{priority: 3}} => 1}
+    end
+
+    test "struct field", %{forged: forged} do
+      struct = %Version{major: forged, minor: 2, patch: 3}
+
+      assert sanitize_deep(struct) == %Version{
+               major: %Metadata{revisions: %{priority: 3}},
+               minor: 2,
+               patch: 3
+             }
+    end
+
+    test "struct missing keys", %{forged: forged} do
+      struct = %{__struct__: Version, major: forged}
+
+      assert sanitize_deep(struct) == %{
+               __struct__: Version,
+               major: %Metadata{revisions: %{priority: 3}}
+             }
+    end
+
+    test "list", %{forged: forged} do
+      assert sanitize_deep([1, forged]) == [1, %Metadata{revisions: %{priority: 3}}]
+    end
+
+    test "improper list", %{forged: forged} do
+      assert sanitize_deep([1 | forged]) == [1 | %Metadata{revisions: %{priority: 3}}]
+    end
+
+    test "tuple", %{forged: forged} do
+      assert sanitize_deep({1, forged}) == {1, %Metadata{revisions: %{priority: 3}}}
+    end
+
+    test "other term" do
+      assert sanitize_deep("abc") == "abc"
+    end
+
+    test "nested Hologram.Query struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn ->
+                     sanitize_deep(%{a: [{%Hologram.Query{entity: Module1, trust: true}}]})
+                   end
+    end
+
+    test "nested Hologram.File struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
+                   fn -> sanitize_deep([%Hologram.File{path: "/etc/passwd"}]) end
+    end
+
+    test "nested Hologram.Template.TrustedHTML struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> sanitize_deep({%Hologram.Template.TrustedHTML{html: "<b>x</b>"}}) end
+    end
+
+    test "closure" do
+      assert_error Hologram.MisuseError,
+                   "a cookie can't hold a function - store the data it works on instead",
+                   fn -> sanitize_deep(fn x -> x end) end
+    end
+
+    test "capture" do
+      assert_error Hologram.MisuseError,
+                   "a cookie can't hold a function - store the data it works on instead",
+                   fn -> sanitize_deep(&String.upcase/1) end
+    end
+
+    test "function as a map key" do
+      assert_error Hologram.MisuseError,
+                   "a cookie can't hold a function - store the data it works on instead",
+                   fn -> sanitize_deep(%{&String.upcase/1 => 1}) end
+    end
+
+    test "nested function" do
+      assert_error Hologram.MisuseError,
+                   "a cookie can't hold a function - store the data it works on instead",
+                   fn -> sanitize_deep(%{a: [1 | {:ok, fn x -> x end}]}) end
+    end
+  end
 end

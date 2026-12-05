@@ -52,4 +52,50 @@ defmodule Hologram.Runtime.ClientTerm do
   end
 
   def sanitize(map), do: map
+
+  @doc """
+  Returns the given term, decoded from a cookie a browser sent, fit for server code.
+
+  Walks maps (keys and values), structs, lists and tuples bottom-up and passes each map through
+  `sanitize/1`. A function anywhere in the term raises `Hologram.MisuseError`.
+  """
+  @spec sanitize_deep(any) :: any
+  def sanitize_deep(term)
+
+  # A cookie is decoded with :erlang.binary_to_term/2, which accepts functions, and server code can
+  # call a function it doesn't expect to be one, so a cookie can't hold any.
+  def sanitize_deep(term) when is_function(term) do
+    raise Hologram.MisuseError,
+      message: "a cookie can't hold a function - store the data it works on instead"
+  end
+
+  # Structs are walked as plain maps, through their pairs, since a forged one can miss keys or name
+  # a module whose protocols shouldn't run on it. Keys are walked as well as values - any term can
+  # key a map.
+  def sanitize_deep(term) when is_map(term) do
+    term
+    |> :maps.to_list()
+    |> Enum.map(fn {key, value} -> {sanitize_deep(key), sanitize_deep(value)} end)
+    |> :maps.from_list()
+    |> sanitize()
+  end
+
+  def sanitize_deep(term) when is_list(term), do: sanitize_deep_list(term)
+
+  def sanitize_deep(term) when is_tuple(term) do
+    term
+    |> Tuple.to_list()
+    |> Enum.map(&sanitize_deep/1)
+    |> List.to_tuple()
+  end
+
+  def sanitize_deep(term), do: term
+
+  # Walks the list cell by cell rather than through Enum, which raises on an improper list: one
+  # whose last tail is not an empty list.
+  defp sanitize_deep_list([head | tail]), do: [sanitize_deep(head) | sanitize_deep_list(tail)]
+
+  defp sanitize_deep_list([]), do: []
+
+  defp sanitize_deep_list(tail), do: sanitize_deep(tail)
 end

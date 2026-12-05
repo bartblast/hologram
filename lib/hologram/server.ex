@@ -2,6 +2,7 @@ defmodule Hologram.Server do
   alias Hologram.Component.Action
   alias Hologram.MisuseError
   alias Hologram.Router.Helpers, as: RouterHelpers
+  alias Hologram.Runtime.ClientTerm
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.PlugConnUtils
   alias Hologram.Runtime.Session
@@ -522,6 +523,10 @@ defmodule Hologram.Server do
     * `:same_site` - SameSite attribute (default: `:lax`)
     * `:secure` - Whether the cookie should only be sent over HTTPS (default: `true`)
 
+  The browser can change a cookie before sending it back, so a value holding a function, a
+  `%Hologram.Query{}`, a `%Hologram.File{}` or a `%Hologram.Template.TrustedHTML{}`, at any
+  depth, raises `Hologram.MisuseError`.
+
   ## Examples
 
       iex> server = %Hologram.Server{}
@@ -536,6 +541,11 @@ defmodule Hologram.Server do
   def put_cookie(server, key, value, opts \\ [])
 
   def put_cookie(server, key, value, opts) when is_binary(key) do
+    # The browser sends the value back on later requests, where decoding it refuses what a cookie
+    # can't hold. Refusing it here too raises where the app sets the cookie. The value is stored as
+    # given.
+    ClientTerm.sanitize_deep(value)
+
     new_cookies = Map.put(server.cookies, key, value)
 
     cookie_struct = struct!(Cookie, Keyword.put(opts, :value, value))

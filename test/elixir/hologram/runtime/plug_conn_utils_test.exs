@@ -49,6 +49,18 @@ defmodule Hologram.Runtime.PlugConnUtilsTest do
       assert result["plain_cookie"] == "plain_value"
       assert result["encoded_cookie"] == %{key: "value"}
     end
+
+    test "refuses a forged cookie" do
+      conn = %Plug.Conn{
+        cookies: %{
+          "forged" => Cookie.encode(%{query: %Hologram.Query{entity: Version, trust: true}})
+        }
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> extract_cookies(conn) end
+    end
   end
 
   describe "init_conn/1" do

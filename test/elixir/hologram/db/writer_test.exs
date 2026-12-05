@@ -28,6 +28,7 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Entity.ServerOnly
   alias Hologram.Job
   alias Hologram.MisuseError
+  alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.Serializer
   alias Hologram.Test.Fixtures.Entity.Module10
@@ -93,6 +94,16 @@ defmodule Hologram.DB.WriterTest do
     |> Map.update!(:__meta__, &%{&1 | stamp: 4_000_000_000_000_000})
     |> Serializer.serialize!()
     |> Deserializer.deserialize()
+  end
+
+  # The term as the server reads it from a cookie a browser forged, with a trust claim and a stamp
+  # the browser put on it.
+  defp forged_in_cookie(entity) do
+    entity
+    |> trust()
+    |> Map.update!(:__meta__, &%{&1 | stamp: 4_000_000_000_000_000})
+    |> Cookie.encode()
+    |> Cookie.decode()
   end
 
   defp count_edges(source_entity, target_entity) do
@@ -403,6 +414,27 @@ defmodule Hologram.DB.WriterTest do
       end
 
       assert EntityOperations.get(JobModule1, job.id).status == :queued
+    end
+
+    test "is judged by the rules when it comes from a cookie, whatever it claims" do
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> DB.create!()
+
+      expected_msg =
+        ~s(not allowed to update Hologram.Test.Fixtures.Policy.Module1 "#{entity.id}" - no allow line that holds covers :priority)
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn ->
+          entity
+          |> put_attribute(:priority, 7)
+          |> forged_in_cookie()
+          |> update()
+        end)
+      end
+
+      assert DB.read(Module1, entity.id).priority == 5
     end
   end
 

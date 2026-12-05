@@ -1,6 +1,10 @@
 defmodule Hologram.Runtime.CookieTest do
   use Hologram.Test.BasicCase, async: true
+  alias Hologram.Entity.Metadata
   alias Hologram.Runtime.Cookie
+  alias Hologram.Test.Fixtures.Policy.Module1
+
+  @function_msg "a cookie can't hold a function - store the data it works on instead"
 
   describe "decode/1" do
     test "decodes a Hologram-encoded string" do
@@ -66,6 +70,65 @@ defmodule Hologram.Runtime.CookieTest do
       assert_error ArgumentError, expected_error_msg, fn ->
         Cookie.decode(invalid_encoded)
       end
+    end
+  end
+
+  describe "decode/1 of a value a browser forged" do
+    test "resets the claim and the stamp of an entity" do
+      entity = Module1.new(priority: 5)
+
+      forged = %{
+        entity
+        | __meta__: %Metadata{claim: :trust, stamp: 4_000_000_000_000_000}
+      }
+
+      encoded = Cookie.encode(%{"note" => forged})
+
+      assert Cookie.decode(encoded) == %{"note" => %{entity | __meta__: %Metadata{}}}
+    end
+
+    test "refuses a Hologram.Query struct" do
+      encoded = Cookie.encode([%Hologram.Query{entity: Module1, trust: true}])
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> Cookie.decode(encoded) end
+    end
+
+    test "refuses a Hologram.File struct" do
+      encoded = Cookie.encode(%{file: %Hologram.File{path: "/etc/passwd"}})
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
+                   fn -> Cookie.decode(encoded) end
+    end
+
+    test "refuses a Hologram.Template.TrustedHTML struct" do
+      encoded = Cookie.encode({%Hologram.Template.TrustedHTML{html: "<b>x</b>"}})
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> Cookie.decode(encoded) end
+    end
+
+    test "refuses a closure" do
+      {closure, _binding} = Code.eval_string("fn x -> x end")
+      encoded = Cookie.encode(closure)
+
+      assert_error Hologram.MisuseError, @function_msg, fn -> Cookie.decode(encoded) end
+    end
+
+    test "refuses a nested closure" do
+      {closure, _binding} = Code.eval_string("fn x -> x end")
+      encoded = Cookie.encode(%{a: [{1, closure}]})
+
+      assert_error Hologram.MisuseError, @function_msg, fn -> Cookie.decode(encoded) end
+    end
+
+    test "refuses a capture" do
+      encoded = Cookie.encode([&String.upcase/1])
+
+      assert_error Hologram.MisuseError, @function_msg, fn -> Cookie.decode(encoded) end
     end
   end
 
