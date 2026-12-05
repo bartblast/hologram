@@ -331,7 +331,7 @@ function requirementDescription(reason) {
       return `must be in ${spelled}`;
 
     case "length":
-      return `must be exactly ${value.value} characters`;
+      return `must be exactly ${characters(value.value)}`;
 
     case "max":
       return `must be at most ${spelled}`;
@@ -340,13 +340,13 @@ function requirementDescription(reason) {
       return `must hold at most ${value.value} bytes (the most its unique index can carry)`;
 
     case "max_length":
-      return `must be at most ${value.value} characters`;
+      return `must be at most ${characters(value.value)}`;
 
     case "min":
       return `must be at least ${spelled}`;
 
     case "min_length":
-      return `must be at least ${value.value} characters`;
+      return `must be at least ${characters(value.value)}`;
 
     case "type":
       return `must be of type ${spelled}`;
@@ -354,6 +354,11 @@ function requirementDescription(reason) {
     default:
       return `must be one of ${spelled}`;
   }
+}
+
+// A length a requirement names, spelled out with its unit.
+function characters(count) {
+  return count === 1n ? "1 character" : `${count} characters`;
 }
 
 // A to-one relationship's reference field, which a violation describes as a reference rather than

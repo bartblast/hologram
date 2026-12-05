@@ -420,6 +420,10 @@ defmodule Hologram.Entity.ValidatorTest do
       assert requirement_description({:max_length, 5}) == "must be at most 5 characters"
       assert requirement_description({:format, ~r/a/}) == "must match ~r/a/"
 
+      assert requirement_description({:length, 1}) == "must be exactly 1 character"
+      assert requirement_description({:min_length, 1}) == "must be at least 1 character"
+      assert requirement_description({:max_length, 1}) == "must be at most 1 character"
+
       assert requirement_description({:max_bytes, 6}) ==
                "must hold at most 6 bytes (the most its unique index can carry)"
     end

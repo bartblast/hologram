@@ -978,7 +978,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "reads the rules as the op's own changes leave them" do
       op = update(:update_attribute, :code, optional: false, max_length: 1, backfill: "ab")
 
-      assert refusal(op) =~ "must be at most 1 characters"
+      assert refusal(op) =~ ~r/must be at most 1 character\b/
     end
 
     test "refuses a string past a unique index's byte bound" do

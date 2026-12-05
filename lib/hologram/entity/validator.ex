@@ -287,13 +287,14 @@ defmodule Hologram.Entity.Validator do
 
   def requirement_description({:in, range}), do: "must be in #{inspect(range)}"
 
-  def requirement_description({:length, length}), do: "must be exactly #{length} characters"
+  def requirement_description({:length, length}),
+    do: "must be exactly #{characters(length)}"
 
   def requirement_description({:min_length, min_length}),
-    do: "must be at least #{min_length} characters"
+    do: "must be at least #{characters(min_length)}"
 
   def requirement_description({:max_length, max_length}),
-    do: "must be at most #{max_length} characters"
+    do: "must be at most #{characters(max_length)}"
 
   def requirement_description({:format, format}), do: "must match #{inspect(format)}"
 
@@ -937,6 +938,10 @@ defmodule Hologram.Entity.Validator do
     {hops_before_start, hops_from_start} = Enum.split(cycle, start_index)
     hops_from_start ++ hops_before_start
   end
+
+  defp characters(1), do: "1 character"
+
+  defp characters(count), do: "#{count} characters"
 
   defp change_errors(name, nil, _type, opts) do
     if Keyword.get(opts, :optional) == true, do: [], else: [{name, :required}]
