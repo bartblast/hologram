@@ -172,8 +172,11 @@ defmodule Hologram.Migration.ExtractTest do
   defp log do
     {:ok, %{rows: rows}} =
       Connection.query(
-        ~s|SELECT "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", "data_model_digest", | <>
-          ~s|"actor_id", "authority", "mutation_ref" FROM "hologram_system"."oplog" ORDER BY "seq"|
+        ~s|SELECT "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", | <>
+          ~s|encode("digest", 'hex'), "actor_id", "authority", "mutation_ref" | <>
+          ~s|FROM "hologram_system"."oplog" | <>
+          ~s|LEFT JOIN "hologram_system"."data_model" ON "data_model"."id" = "data_model_id" | <>
+          ~s|ORDER BY "seq"|
       )
 
     for [

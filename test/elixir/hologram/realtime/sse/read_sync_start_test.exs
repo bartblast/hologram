@@ -8,6 +8,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   import Mox, only: [stub: 3]
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -56,7 +57,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   defp types_digest, do: Cursor.types_digest(@synced_types, [], false, Model.digest())
 
   defp seed do
-    %{data_model_digest: Model.digest(), entity_id: @entity_id}
+    %{data_model_id: ModelHistory.model_id(Model.digest()), entity_id: @entity_id}
     |> insert_oplog_row()
     |> Oplog.place()
   end

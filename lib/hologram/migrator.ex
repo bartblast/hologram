@@ -925,10 +925,6 @@ defmodule Hologram.Migrator do
     # get.
     Preflight.run!(render.tail, Introspection.schema(), mapping)
 
-    # The log names a row's type and fields by the model its digest names, so the entries of the
-    # rows this file made are read from them here, once every op has run.
-    RowCreate.log!(render.created_rows, mapping, Model.digest(render.post_model))
-
     # The model's row goes in under the locks of the file's DDL, unlike the reconciler's: no node
     # writes under the model of a pending file, since a node records its model before it serves, so
     # no writer holds the row.
@@ -938,6 +934,11 @@ defmodule Hologram.Migrator do
       context.hologram_version,
       render.post_model
     )
+
+    # The log names a row's type and fields by the model the file leaves, so the entries of the rows
+    # this file made are read from them here, once every op has run. They name that model by its ID, so
+    # they come after the record of it.
+    RowCreate.log!(render.created_rows, mapping, Model.digest(render.post_model))
 
     :applied
   end

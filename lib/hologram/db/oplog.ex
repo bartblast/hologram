@@ -23,29 +23,15 @@ defmodule Hologram.DB.Oplog do
 
   @channel "hologram_oplog"
 
-  @columns [
-    "seq",
-    "op",
-    "entity_type",
-    "entity_id",
-    "data",
-    "data_model_digest",
-    "actor_id",
-    "authority",
-    "revisions",
-    "old",
-    "mutation_ref"
-  ]
-
   @data_ops [:create, :delete, :update]
 
-  # PostgreSQL binds at most 65,535 parameters per statement, and each row takes one per column -
-  # so a write appending more effects than that allows, like the delete of a row with thousands of
-  # edges, goes in as several statements.
-  @max_rows_per_insert div(65_535, length(@columns))
+  # The rows go in as a few arrays, so the number of parameters doesn't grow with them. This only
+  # bounds how many rows one statement's message carries, for a write appending many effects, like the
+  # delete of a row with thousands of edges.
+  @max_rows_per_insert 5_000
 
   # The columns every read of effects ends with, after the seq, op, entity type, entity ID and data.
-  @event_tail ~s|"transaction_id", "data_model_digest", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
+  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
 
   @relationship_ops [:add_relationship, :delete_relationship]
 
@@ -74,11 +60,11 @@ defmodule Hologram.DB.Oplog do
   listening for them. Appending nothing does nothing. A large append goes in as several statements,
   all in the caller's transaction, and wakes the dispatchers once.
 
-  The model the rows are stamped with is recorded in the same transaction when it isn't yet (see
-  `Hologram.DB.ModelHistory`), so a row in the log always has its model beside it. A transaction
-  recording a model waits for one that is recording it already to end, and the two deadlock when the
-  first then needs a row the second holds, which is why the boot and the reconciliation record the
-  model ahead of the writes.
+  The rows name the model they were written under by its ID, and it's recorded in the same
+  transaction when it isn't yet (see `Hologram.DB.ModelHistory`), so a row in the log always has its
+  model beside it. A transaction recording a model waits for one that is recording it already to end,
+  and the two deadlock when the first then needs a row the second holds, which is why the boot and the
+  reconciliation record the model ahead of the writes.
 
   An effect names its `:op`, the `:entity_type` and `:entity_id` it happened to, and what the op
   carries: `:data` for `:create` (every attribute), `:update` (the changed ones) and `:delete`
@@ -120,20 +106,22 @@ defmodule Hologram.DB.Oplog do
 
   def append(effects) do
     {data_model_digest, model} = Model.identified()
-    actor_id = Codec.encode(Context.actor_entity_id(), :id)
-    authority = Authority.get()
-    mutation_ref = Ref.get()
+
+    written = %{
+      actor_id: Codec.encode(Context.actor_entity_id(), :id),
+      authority: Authority.get(),
+      data_model_digest: data_model_digest,
+      mutation_ref: Ref.get()
+    }
 
     effects
     |> Stream.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
-    |> insert_all(data_model_digest, actor_id, authority, mutation_ref)
-
-    if not notify(data_model_digest) do
+    |> insert_all(written, fn ->
       hologram_version = to_string(Application.spec(:hologram, :vsn))
       ModelHistory.record_model(data_model_digest, model, hologram_version)
-    end
+    end)
 
-    :ok
+    notify()
   end
 
   @doc """
@@ -144,17 +132,26 @@ defmodule Hologram.DB.Oplog do
   `:relationship` and its `:target_id`.
 
   The given data model digest is the one of the model the migration leaves, which the running model
-  can be past. The caller records that model in the same transaction. The entries carry no actor and
-  no batch of client writes, and their authority is the migration's.
+  can be past. The caller has recorded that model already, in the same transaction, and this raises
+  when it isn't recorded. The entries carry no actor and no batch of client writes, and their authority
+  is the migration's.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
   def append_encoded([], _data_model_digest), do: :ok
 
   def append_encoded(effects, data_model_digest) do
-    insert_all(effects, data_model_digest, nil, :migration, nil)
-    notify(data_model_digest)
+    written = %{
+      actor_id: nil,
+      authority: :migration,
+      data_model_digest: data_model_digest,
+      mutation_ref: nil
+    }
 
-    :ok
+    insert_all(effects, written, fn ->
+      raise "can't write a migration's oplog entries - data model #{data_model_digest} isn't recorded"
+    end)
+
+    notify()
   end
 
   @doc """
@@ -478,14 +475,23 @@ defmodule Hologram.DB.Oplog do
   Returns how many effects have a seq above the given one, counting no further than `limit`,
   and whether any of the ones counted was written under a model other than the given digest's - the
   two things a returning client's resume is decided by, in one statement, with none of the effects
-  read back.
+  read back. Every effect was written under another model when the given digest isn't recorded.
   """
   @spec count_after(non_neg_integer, pos_integer, String.t()) :: {non_neg_integer, boolean}
   def count_after(seq, limit, data_model_digest) do
     statement = """
-    SELECT count(*), coalesce(bool_or("data_model_digest" <> $3), false)
+    SELECT
+      count(*),
+      coalesce(
+        bool_or(
+          "data_model_id" IS DISTINCT FROM (
+            SELECT "id" FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $3
+          )
+        ),
+        false
+      )
     FROM (
-      SELECT "data_model_digest"
+      SELECT "data_model_id"
       FROM "#{Mapper.system_schema()}"."oplog"
       WHERE "seq" > $1
       ORDER BY "seq"
@@ -494,7 +500,11 @@ defmodule Hologram.DB.Oplog do
     """
 
     %Postgrex.Result{rows: [[count, other_model?]]} =
-      Connection.query!(statement, [seq, limit, data_model_digest])
+      Connection.query!(statement, [
+        seq,
+        limit,
+        ModelHistory.encode_digest(data_model_digest)
+      ])
 
     {count, other_model?}
   end
@@ -683,7 +693,7 @@ defmodule Hologram.DB.Oplog do
          entity_id,
          data,
          transaction_id,
-         data_model_digest,
+         data_model_id,
          actor_id,
          revisions,
          old,
@@ -693,7 +703,7 @@ defmodule Hologram.DB.Oplog do
     %{
       actor_id: Codec.decode(actor_id, :id),
       data: data,
-      data_model_digest: data_model_digest,
+      data_model_id: data_model_id,
       entity_id: Codec.decode(entity_id, :id),
       entity_type: entity_type(entity_type),
       inserted_at: inserted_at,
@@ -717,78 +727,90 @@ defmodule Hologram.DB.Oplog do
     {if(called?, do: serial, else: 0), run}
   end
 
-  # sobelow_skip ["SQL.Query"]
-  defp insert(effects, data_model_digest, actor_id, authority, mutation_ref) do
-    values =
-      Enum.flat_map(effects, &row(&1, data_model_digest, actor_id, authority, mutation_ref))
+  # Inserts the given effects, at most @max_rows_per_insert of them, and returns how many rows went in:
+  # all of them, or none when the model under the digest isn't recorded. With none inserted, no serial
+  # is taken.
+  #
+  # The model's ID is looked up by the insert itself, so it costs a write no round trip. It's asked of
+  # the database each time: a cached ID would outlive a rolled back transaction, or a database reset
+  # under a running node.
+  #
+  # The rows are sorted in a subquery the planner can't flatten because of its OFFSET 0, so the
+  # serials go out in the order of the effects.
+  defp insert(effects, written) do
+    system_schema = Mapper.system_schema()
 
-    column_list = Enum.map_join(@columns, ", ", &Mapper.quote_identifier/1)
-    row_list = row_placeholders(length(effects))
-
-    statement =
-      "INSERT INTO #{qualified_table()} (#{column_list}) VALUES #{row_list}"
-
-    {:ok, _result} = Connection.query(statement, values)
-  end
-
-  # Effects encoded by a stream are encoded a statement's worth at a time.
-  defp insert_all(effects, data_model_digest, actor_id, authority, mutation_ref) do
-    effects
-    |> Stream.chunk_every(@max_rows_per_insert)
-    |> Enum.each(&insert(&1, data_model_digest, actor_id, authority, mutation_ref))
-  end
-
-  # Wakes the dispatchers and returns whether the model under the given digest is recorded, in one
-  # statement, so that asking costs a write no round trip. Asked of the database each time: a cached
-  # yes would outlive a rolled back transaction, or a database reset under a running node.
-  defp notify(data_model_digest) do
     statement = """
+    INSERT INTO "#{system_schema}"."oplog" (
+      "seq", "actor_id", "mutation_ref", "authority", "data_model_id", "op", "entity_type",
+      "entity_id", "data", "old", "revisions"
+    )
     SELECT
-      pg_notify($1, ''),
-      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $2)
+      COALESCE("effect"."seq", #{next_seq_sql()}),
+      $2::uuid,
+      $3::jsonb,
+      $4::text::"#{system_schema}"."oplog_authority_$enum",
+      "effect"."data_model_id",
+      "effect"."op"::"#{system_schema}"."oplog_op_$enum",
+      "effect"."entity_type"::"#{system_schema}"."oplog_entity_type_$enum",
+      "effect"."entity_id",
+      "effect"."data",
+      "effect"."old",
+      "effect"."revisions"
+    FROM (
+      SELECT "given".*, "model"."id" AS "data_model_id"
+      FROM "#{system_schema}"."data_model" AS "model"
+      CROSS JOIN unnest(
+        $5::bigint[], $6::text[], $7::text[], $8::uuid[], $9::jsonb[], $10::jsonb[], $11::jsonb[]
+      ) WITH ORDINALITY AS "given" (
+        "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", "position"
+      )
+      WHERE "model"."digest" = $1
+      ORDER BY "given"."position"
+      OFFSET 0
+    ) AS "effect"
     """
 
-    {:ok, %Postgrex.Result{rows: [[_notified, recorded?]]}} =
-      Connection.query(statement, [@channel, ModelHistory.encode_digest(data_model_digest)])
-
-    recorded?
-  end
-
-  defp qualified_table do
-    "#{Mapper.quote_identifier(Mapper.system_schema())}.#{Mapper.quote_identifier("oplog")}"
-  end
-
-  defp row(
-         %{op: op, entity_type: entity_type, entity_id: entity_id} = effect,
-         data_model_digest,
-         actor_id,
-         authority,
-         mutation_ref
-       ) do
-    [
-      Map.get(effect, :seq),
-      Atom.to_string(op),
-      Codec.encode_enum_value(entity_type),
-      Codec.encode(entity_id, :id),
-      Map.get(effect, :data),
-      data_model_digest,
-      actor_id,
-      Atom.to_string(authority),
-      Map.get(effect, :revisions),
-      Map.get(effect, :old),
-      mutation_ref
+    params = [
+      ModelHistory.encode_digest(written.data_model_digest),
+      written.actor_id,
+      written.mutation_ref,
+      Atom.to_string(written.authority),
+      Enum.map(effects, &Map.get(&1, :seq)),
+      Enum.map(effects, &Atom.to_string(&1.op)),
+      Enum.map(effects, &Codec.encode_enum_value(&1.entity_type)),
+      Enum.map(effects, &Codec.encode(&1.entity_id, :id)),
+      Enum.map(effects, &Map.get(&1, :data)),
+      Enum.map(effects, &Map.get(&1, :old)),
+      Enum.map(effects, &Map.get(&1, :revisions))
     ]
+
+    {:ok, %Postgrex.Result{num_rows: inserted_count}} = Connection.query(statement, params)
+
+    inserted_count
   end
 
-  defp row_placeholders(count) do
-    column_count = length(@columns)
+  # Inserts the given effects a statement's worth at a time, so effects encoded by a stream are encoded
+  # that way too. When the model isn't recorded, calls the given function, which records it or raises,
+  # and inserts them again.
+  defp insert_all(effects, written, on_unrecorded_model) do
+    effects
+    |> Stream.chunk_every(@max_rows_per_insert)
+    |> Enum.each(fn chunk ->
+      count = length(chunk)
 
-    Enum.map_join(0..(count - 1), ", ", fn index ->
-      # The first column is the seq, which an effect without one takes from the sequence.
-      [seq_slot | slots] = Enum.map(1..column_count, &"$#{index * column_count + &1}")
-
-      "(COALESCE(#{seq_slot}::bigint, #{next_seq_sql()}), #{Enum.join(slots, ", ")})"
+      if insert(chunk, written) != count do
+        on_unrecorded_model.()
+        ^count = insert(chunk, written)
+      end
     end)
+  end
+
+  # Wakes the dispatchers.
+  defp notify do
+    {:ok, _result} = Connection.query("SELECT pg_notify($1, '')", [@channel])
+
+    :ok
   end
 
   defp read_entry(condition, seq) do

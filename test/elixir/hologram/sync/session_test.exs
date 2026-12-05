@@ -144,7 +144,7 @@ defmodule Hologram.Sync.SessionTest do
     %{
       actor_id: nil,
       data: data,
-      data_model_digest: "h",
+      data_model_id: 0,
       entity_id: entity_id,
       entity_type: type,
       inserted_at: @logged_at,

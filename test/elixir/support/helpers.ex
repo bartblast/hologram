@@ -295,13 +295,14 @@ defmodule Hologram.Test.Helpers do
   the entry (see `Hologram.DB.Oplog.place/1`).
 
   The values are keyed by column, and a column given none, or nil, takes its default. The entity type
-  can be a module or the label the log holds, and the entity ID is given as an entity holds it.
+  can be a module or the label the log holds, and the entity ID is given as an entity holds it. The
+  data model ID is 0 by default, which no recorded model has.
   """
   @spec insert_oplog_row(%{optional(atom) => term}) :: Oplog.log_entry()
   def insert_oplog_row(values \\ %{}) do
     defaults = %{
       authority: "framework",
-      data_model_digest: "seeded",
+      data_model_id: 0,
       entity_id: Entity.generate_id(),
       entity_type: "Hologram.Test.Fixtures.Entity.Module2",
       op: "delete"

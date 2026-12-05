@@ -10,7 +10,9 @@ defmodule Hologram.DB.OplogUnknownLabelTest do
   import Hologram.DB.Oplog
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
+  alias Hologram.Entity.Model
   alias Hologram.Test.Fixtures.Entity.Module2
 
   @entity_id "02y1zRviSAYGVwSyzxs4q7"
@@ -38,7 +40,10 @@ defmodule Hologram.DB.OplogUnknownLabelTest do
           op: :create
         }
 
-        assert append_encoded([effect], "abcd") == :ok
+        data_model_digest = Model.digest(Model.empty())
+        ModelHistory.record_model(data_model_digest, Model.empty(), "0.5.0")
+
+        assert append_encoded([effect], data_model_digest) == :ok
 
         assert {:ok, %{rows: [["MyApp.NeverCompiled", %{"state" => "live"}]]}} =
                  Connection.query(~s|SELECT "entity_type", "data" FROM "hologram_system"."oplog"|)

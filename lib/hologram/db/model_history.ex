@@ -1,10 +1,11 @@
 defmodule Hologram.DB.ModelHistory do
   @moduledoc false
 
-  # The data models the database has had: one row per model, under the digest the rows written by it
-  # carry as their data_model_digest, with the term that digest was made from as its definition. A row
-  # is never updated or deleted, so what a digest stands for stays readable after the code that
-  # declared it is gone.
+  # The data models the database has had: one row per model, with its digest and the term the digest
+  # was made from as its definition. The oplog names the model a row was written under by the model's
+  # ID, as its data_model_id, and the other tables by the digest, as their data_model_digest. A model's
+  # row is never updated or deleted, so what an ID or a digest stands for stays readable after the code
+  # that declared the model is gone.
   #
   # And the migrations that took it from one model to the next, as they were when they ran (see
   # `Hologram.Migrator.record_applied/4`).
@@ -116,6 +117,25 @@ defmodule Hologram.DB.ModelHistory do
   end
 
   @doc """
+  Returns the ID of the model recorded under the given digest, or nil when there is none.
+
+  Raises ArgumentError for a digest that isn't lowercase hex.
+  """
+  @spec model_id(String.t()) :: pos_integer | nil
+  def model_id(digest) do
+    statement = """
+    SELECT "id" FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $1
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement, [encode_digest(digest)])
+
+    case rows do
+      [] -> nil
+      [[id]] -> id
+    end
+  end
+
+  @doc """
   Records the given model under its digest, as `record_model/3`.
   """
   @spec record_model(%{atom => any}, String.t()) :: :ok
@@ -136,7 +156,7 @@ defmodule Hologram.DB.ModelHistory do
   """
   @spec record_model(String.t(), %{atom => any}, String.t()) :: :ok
   def record_model(digest, model, hologram_version) do
-    if not recorded?(digest) do
+    if model_id(digest) == nil do
       insert_model(digest, model, hologram_version)
     end
 
@@ -159,15 +179,5 @@ defmodule Hologram.DB.ModelHistory do
     ]
 
     {:ok, _result} = Connection.query(statement, params)
-  end
-
-  defp recorded?(digest) do
-    statement = """
-    SELECT EXISTS (SELECT FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $1)
-    """
-
-    {:ok, %{rows: [[recorded?]]}} = Connection.query(statement, [encode_digest(digest)])
-
-    recorded?
   end
 end

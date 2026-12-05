@@ -29,6 +29,7 @@ defmodule Hologram.Sync.Catchup do
   # the backwards search reaches every row it moved (see `Hologram.Sync.Search`), so the session
   # judges those rows as it judges a live batch's.
 
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity.Model
   alias Hologram.Sync.Cursor
@@ -168,10 +169,12 @@ defmodule Hologram.Sync.Catchup do
 
   # A gap spanning a deploy is refused whole rather than in part: the client's bundle reads rows of
   # one model, and half a replay would hand it rows of two.
-  defp check_model(effects) do
-    data_model_digest = Model.digest()
+  defp check_model([]), do: {:ok, []}
 
-    if Enum.all?(effects, &(&1.data_model_digest == data_model_digest)) do
+  defp check_model(effects) do
+    data_model_id = ModelHistory.model_id(Model.digest())
+
+    if Enum.all?(effects, &(&1.data_model_id == data_model_id)) do
       {:ok, effects}
     else
       {:full_resync, :data_model_digest}

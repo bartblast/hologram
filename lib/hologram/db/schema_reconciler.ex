@@ -1095,8 +1095,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # included. It only grows (see add_oplog_entity_types/1), since the rows of a type that was renamed
   # or deleted keep its old name.
   #
-  # No foreign key ties a data_model_digest to the data_model table: checking one locks the model's
-  # row, the same row for every write of the fleet.
+  # The oplog's data_model_id is the id of a data_model row. No foreign key ties it, or another table's
+  # data_model_digest, to the data_model table: checking one locks the model's row, the same row for
+  # every write of the fleet.
   #
   # A unique index on the constant true keeps its table at one row, since every row has the same
   # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
@@ -1229,7 +1230,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "actor_id" uuid,
         "mutation_ref" jsonb,
         "authority" "#{system_schema}"."oplog_authority_$enum" NOT NULL,
-        "data_model_digest" text NOT NULL,
+        "data_model_id" integer NOT NULL,
         "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
         "entity_type" "#{system_schema}"."oplog_entity_type_$enum" NOT NULL,
         "entity_id" uuid NOT NULL,

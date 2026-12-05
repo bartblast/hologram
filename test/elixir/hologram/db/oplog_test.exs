@@ -72,7 +72,7 @@ defmodule Hologram.DB.OplogTest do
 
   defp rows do
     statement = """
-    SELECT "op", "entity_type", "entity_id", "data", "data_model_digest", "mutation_ref", "actor_id",
+    SELECT "op", "entity_type", "entity_id", "data", "data_model_id", "mutation_ref", "actor_id",
            "authority", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
@@ -85,7 +85,7 @@ defmodule Hologram.DB.OplogTest do
                         entity_type,
                         entity_id,
                         data,
-                        data_model_digest,
+                        data_model_id,
                         mutation_ref,
                         actor_id,
                         authority,
@@ -96,7 +96,7 @@ defmodule Hologram.DB.OplogTest do
         actor_id: Codec.decode(actor_id, :id),
         authority: authority,
         data: data,
-        data_model_digest: data_model_digest,
+        data_model_id: data_model_id,
         entity_id: Codec.decode(entity_id, :id),
         entity_type: entity_type,
         mutation_ref: mutation_ref,
@@ -617,37 +617,54 @@ defmodule Hologram.DB.OplogTest do
   end
 
   describe "count_after/3" do
-    test "counts the effects written after the given seq" do
-      first_seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
-      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+    defp seed_of_model(data_model_id),
+      do: insert_oplog_row(%{data_model_id: data_model_id, entity_id: @entity_id}).seq
 
-      assert count_after(first_seq - 1, 10, "seeded") == {2, false}
-      assert count_after(first_seq, 10, "seeded") == {1, false}
+    defp seed_of_current_model do
+      Model.digest()
+      |> ModelHistory.model_id()
+      |> seed_of_model()
+    end
+
+    test "counts the effects written after the given seq" do
+      first_seq = seed_of_current_model()
+      seed_of_current_model()
+
+      assert count_after(first_seq - 1, 10, Model.digest()) == {2, false}
+      assert count_after(first_seq, 10, Model.digest()) == {1, false}
     end
 
     test "counts no further than the limit" do
-      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
-      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      seed_of_current_model()
+      seed_of_current_model()
 
-      assert count_after(0, 1, "seeded") == {1, false}
+      assert count_after(0, 1, Model.digest()) == {1, false}
     end
 
-    # Every row this suite seeds is written under the data model digest "seeded".
     test "answers whether an effect counted was written under another model" do
-      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed_of_current_model()
+      seed_of_model(0)
 
-      assert count_after(0, 10, "current") == {1, true}
+      assert count_after(0, 10, Model.digest()) == {2, true}
+    end
+
+    test "answers that every effect is of another model when the given one isn't recorded" do
+      seq = seed_of_current_model()
+      delete_model_row()
+
+      assert count_after(seq - 1, 10, Model.digest()) == {1, true}
+      assert count_after(seq, 10, Model.digest()) == {0, false}
     end
 
     test "answers nothing counted for a seq past every effect" do
-      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seq = seed_of_current_model()
 
-      assert count_after(seq, 10, "seeded") == {0, false}
+      assert count_after(seq, 10, Model.digest()) == {0, false}
     end
 
     test "raises the error of a pool that turns the read away" do
       assert_raise DBConnection.ConnectionError, fn ->
-        run_on_refusing_pool(fn -> count_after(0, 10, "seeded") end)
+        run_on_refusing_pool(fn -> count_after(0, 10, Model.digest()) end)
       end
     end
   end
@@ -811,7 +828,7 @@ defmodule Hologram.DB.OplogTest do
       assert event.op == :delete
       assert event.entity_type == Module2
       assert event.entity_id == @entity_id
-      assert event.data_model_digest == "seeded"
+      assert event.data_model_id == 0
     end
 
     test "returns the revisions the effect was stored with" do
@@ -939,12 +956,21 @@ defmodule Hologram.DB.OplogTest do
       )
     end
 
+    # A model other than the running one, since a migration can leave an earlier one.
+    defp record_migration_model do
+      data_model_digest = Model.digest(Model.empty())
+      ModelHistory.record_model(data_model_digest, Model.empty(), "0.5.0")
+
+      data_model_digest
+    end
+
     test "appends nothing for no effects" do
-      assert append_encoded([], "abcd") == :ok
+      assert append_encoded([], Model.digest(Model.empty())) == :ok
       assert rows() == []
     end
 
-    test "appends more effects than one statement can bind, in order" do
+    test "appends more effects than one statement takes, in order" do
+      data_model_digest = record_migration_model()
       effect = encoded_effect(%{})
 
       effects =
@@ -953,12 +979,14 @@ defmodule Hologram.DB.OplogTest do
         |> Enum.with_index(1)
         |> Enum.map(fn {seq, index} -> %{effect | data: %{"b" => index}, seq: seq} end)
 
-      assert append_encoded(effects, "abcd") == :ok
+      assert append_encoded(effects, data_model_digest) == :ok
       assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
       assert seqs() == Enum.map(effects, & &1.seq)
     end
 
     test "gives an effect without a serial its own" do
+      data_model_digest = record_migration_model()
+
       effect = %{
         op: :add_relationship,
         entity_type: Module2,
@@ -968,24 +996,46 @@ defmodule Hologram.DB.OplogTest do
 
       before_seq = next_seq()
 
-      assert append_encoded([effect], "abcd") == :ok
+      assert append_encoded([effect], data_model_digest) == :ok
       assert [%{data: data, old: nil, op: "add_relationship", revisions: nil}] = rows()
       assert data == %{"relationship" => "stops", "target_id" => "abc"}
       assert [seq] = seqs()
       assert seq > before_seq
     end
 
+    test "raises for a model that isn't recorded, and takes no serial" do
+      data_model_digest = Model.digest(Model.empty())
+
+      effect = %{
+        op: :add_relationship,
+        entity_type: Module2,
+        entity_id: @entity_id,
+        data: %{relationship: :stops, target_id: "abc"}
+      }
+
+      expected_msg =
+        "can't write a migration's oplog entries - data model #{data_model_digest} isn't recorded"
+
+      assert_raise RuntimeError, expected_msg, fn ->
+        append_encoded([effect], data_model_digest)
+      end
+
+      assert rows() == []
+      refute holds_serial_lock?()
+    end
+
     test "records the values as given" do
+      data_model_digest = record_migration_model()
       effect = encoded_effect(%{op: :update, old: %{"owner_id" => nil}})
 
-      assert append_encoded([effect], "abcd") == :ok
+      assert append_encoded([effect], data_model_digest) == :ok
 
       assert rows() == [
                %{
                  actor_id: nil,
                  authority: "migration",
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
-                 data_model_digest: "abcd",
+                 data_model_id: ModelHistory.model_id(data_model_digest),
                  entity_id: @entity_id,
                  entity_type: "Hologram.Test.Fixtures.Entity.Module2",
                  mutation_ref: nil,
@@ -1005,8 +1055,8 @@ defmodule Hologram.DB.OplogTest do
       assert rows() == []
     end
 
-    # PostgreSQL binds at most 65,535 parameters per statement, so this many rows can't go in as one.
-    test "appends more effects than one statement can bind, in order" do
+    # One statement takes 5,000.
+    test "appends more effects than one statement takes, in order" do
       effects =
         Enum.map(1..7_300, fn index ->
           %{op: :update, entity_type: Module2, entity_id: @entity_id, data: %{b: index}}
@@ -1018,6 +1068,24 @@ defmodule Hologram.DB.OplogTest do
 
       assert Enum.map(rows, & &1.data["b"]) == Enum.to_list(1..7_300)
       assert Enum.all?(rows, &(&1.authority == "trust"))
+    end
+
+    test "writes effects with and without a serial of their own in one append" do
+      [first, second] = next_seqs(2)
+
+      effects =
+        for {seq, index} <- Enum.with_index([second, nil, first, nil]) do
+          effect = %{op: :update, entity_type: Module2, entity_id: @entity_id, data: %{b: index}}
+
+          if seq, do: Map.put(effect, :seq, seq), else: effect
+        end
+
+      assert append(effects) == :ok
+
+      # The given serials stay with their effects, and the taken ones follow in the effects' order.
+      assert Enum.map(rows(), & &1.data["b"]) == [2, 0, 1, 3]
+      assert [^first, ^second, third, fourth] = seqs()
+      assert second < third and third < fourth
     end
 
     test "records an entity's attributes under the type's declared name" do
@@ -1090,8 +1158,9 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{data_model_digest: data_model_digest}] = rows()
-      assert data_model_digest == Model.digest()
+      assert [%{data_model_id: data_model_id}] = rows()
+      assert is_integer(data_model_id)
+      assert data_model_id == ModelHistory.model_id(Model.digest())
     end
 
     test "records the model the values were written under when it isn't recorded" do
@@ -1101,9 +1170,10 @@ defmodule Hologram.DB.OplogTest do
 
       assert append([effect]) == :ok
 
-      assert [%{data_model_digest: data_model_digest}] = rows()
+      assert [%{data_model_id: data_model_id}] = rows()
+      assert data_model_id == ModelHistory.model_id(Model.digest())
 
-      assert ModelHistory.fetch_model(data_model_digest) ==
+      assert ModelHistory.fetch_model(Model.digest()) ==
                {:ok,
                 %{
                   hologram_version: to_string(Application.spec(:hologram, :vsn)),

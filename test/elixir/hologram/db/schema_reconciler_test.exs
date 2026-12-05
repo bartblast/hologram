@@ -1083,7 +1083,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["actor_id", "uuid", false],
                ["mutation_ref", "jsonb", false],
                ["authority", ~s(hologram_system."oplog_authority_$enum"), true],
-               ["data_model_digest", "text", true],
+               ["data_model_id", "integer", true],
                ["op", ~s(hologram_system."oplog_op_$enum"), true],
                ["entity_type", ~s(hologram_system."oplog_entity_type_$enum"), true],
                ["entity_id", "uuid", true],
@@ -1167,8 +1167,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         # Written as literals, so it's the column that refuses them and not the encoding of a parameter.
         statement = """
         INSERT INTO "hologram_system"."oplog"
-          ("authority", "data_model_digest", "op", "entity_type", "entity_id")
-        VALUES ('#{authority}', 'seeded', '#{op}', '#{entity_type}', gen_random_uuid())
+          ("authority", "data_model_id", "op", "entity_type", "entity_id")
+        VALUES ('#{authority}', 0, '#{op}', '#{entity_type}', gen_random_uuid())
         """
 
         assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)

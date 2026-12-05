@@ -5,6 +5,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
   import Hologram.Sync.Catchup
 
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity.Model
   alias Hologram.Sync.Cursor
@@ -19,7 +20,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
   defp seed(transaction_id) do
     %{
-      data_model_digest: Model.digest(),
+      data_model_id: ModelHistory.model_id(Model.digest()),
       entity_id: @entity_id,
       transaction_id: transaction_id
     }

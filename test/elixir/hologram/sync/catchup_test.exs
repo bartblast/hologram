@@ -5,12 +5,16 @@ defmodule Hologram.Sync.CatchupTest do
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity.Model
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
 
   @entity_id "02y1zRviSAYGVwSyzxs4q7"
+  # No recorded model has it.
+  @other_model_id 0
+
   @policy_digest "0123456789abcdef0123456789abcdef"
   @types_digest "00112233445566778899aabbccddeeff"
   @other_sync_tokens_digest "ffeeddccbbaa99887766554433221100"
@@ -24,17 +28,26 @@ defmodule Hologram.Sync.CatchupTest do
     Cursor.encode(place, Oplog.sync_tokens_digest(), policy_digest, types_digest, rebuild_seq)
   end
 
+  defp current_model_id, do: ModelHistory.model_id(Model.digest())
+
+  defp delete_model_row do
+    {:ok, %Postgrex.Result{num_rows: 1}} =
+      Connection.query(~s|DELETE FROM "hologram_system"."data_model" WHERE "digest" = $1|, [
+        ModelHistory.encode_digest(Model.digest())
+      ])
+  end
+
   # One statement rather than thousands of round trips: the oversized-gap case needs more effects
   # than the cap allows, and seeding those one at a time would dominate the suite.
   defp seed_many(count) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "entity_type", "entity_id", "transaction_id", "data_model_digest", "authority")
+    INSERT INTO "hologram_system"."oplog" ("op", "entity_type", "entity_id", "transaction_id", "data_model_id", "authority")
     SELECT 'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2, 'framework'
     FROM generate_series(1, $3) AS i
     RETURNING "seq", "transaction_id", "inserted_at"
     """
 
-    params = [Codec.encode(@entity_id, :id), Model.digest(), count]
+    params = [Codec.encode(@entity_id, :id), current_model_id(), count]
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
@@ -64,9 +77,9 @@ defmodule Hologram.Sync.CatchupTest do
     :ok
   end
 
-  defp seed(transaction_id, data_model_digest \\ Model.digest()) do
+  defp seed(transaction_id, data_model_id \\ current_model_id()) do
     %{
-      data_model_digest: data_model_digest,
+      data_model_id: data_model_id,
       entity_id: @entity_id,
       transaction_id: transaction_id
     }
@@ -164,10 +177,17 @@ defmodule Hologram.Sync.CatchupTest do
 
     test "sends everything again when the gap spans a change of model" do
       place = seed(200)
-      seed(201, "written under another model")
+      seed(201, @other_model_id)
 
       assert check(cursor(place), @policy_digest, @types_digest, 0) ==
                {:full_resync, :data_model_digest}
+    end
+
+    test "lets a client that missed nothing resume when the current model isn't recorded" do
+      place = seed(200)
+      delete_model_row()
+
+      assert check(cursor(place), @policy_digest, @types_digest, 0) == :ok
     end
 
     test "sends everything again to a client behind the rebuild" do
@@ -370,7 +390,7 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again when the gap spans a change of model" do
       place = seed(200)
       seed(201)
-      seed(202, "written under another model")
+      seed(202, @other_model_id)
 
       # The gap is refused WHOLE, not up to the deploy: a replay stopping short would leave the
       # client holding rows of one model and a place that says it holds rows of both.
@@ -378,8 +398,24 @@ defmodule Hologram.Sync.CatchupTest do
                {:full_resync, :data_model_digest}
     end
 
+    test "sends everything again when the current model isn't recorded" do
+      place = seed(200)
+      seed(201)
+      delete_model_row()
+
+      assert gap(cursor(place), nil, @policy_digest, @types_digest, 0) ==
+               {:full_resync, :data_model_digest}
+    end
+
+    test "returns an empty gap when the current model isn't recorded" do
+      place = seed(200)
+      delete_model_row()
+
+      assert gap(cursor(place), nil, @policy_digest, @types_digest, 0) == {:ok, []}
+    end
+
     test "replays a gap whose effects were all written under the current model" do
-      seed(199, "written under another model")
+      seed(199, @other_model_id)
       place = seed(200)
       seed(201)
 
