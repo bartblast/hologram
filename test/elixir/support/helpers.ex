@@ -296,16 +296,21 @@ defmodule Hologram.Test.Helpers do
 
   The values are keyed by column, and a column given none, or nil, takes its default. The entity type
   can be a module or the label the log holds, and the entity ID is given as an entity holds it, as is
-  the replica ID, as text. The data model ID is 0 by default, which no recorded model has.
+  the replica ID, as text. The data model ID is 0 by default, which no recorded model has, and both
+  times are now.
   """
   @spec insert_oplog_row(%{optional(atom) => term}) :: Oplog.log_entry()
   def insert_oplog_row(values \\ %{}) do
+    now = DateTime.utc_now()
+
     defaults = %{
       authority: "framework",
       data_model_id: 0,
       entity_id: Entity.generate_id(),
       entity_type: "Hologram.Test.Fixtures.Entity.Module2",
-      op: "delete"
+      op: "delete",
+      server_written_at: now,
+      written_at: now
     }
 
     {columns, params} =
@@ -320,12 +325,12 @@ defmodule Hologram.Test.Helpers do
 
     insert_sql =
       ~s|INSERT INTO "hologram_system"."oplog" (#{column_list}) VALUES (#{placeholders}) | <>
-        ~s|RETURNING "seq", "transaction_id", "inserted_at"|
+        ~s|RETURNING "seq", "transaction_id", "server_written_at"|
 
-    {:ok, %Postgrex.Result{rows: [[seq, transaction_id, inserted_at]]}} =
+    {:ok, %Postgrex.Result{rows: [[seq, transaction_id, server_written_at]]}} =
       Connection.query(insert_sql, params)
 
-    %{inserted_at: inserted_at, seq: seq, transaction_id: transaction_id}
+    %{seq: seq, server_written_at: server_written_at, transaction_id: transaction_id}
   end
 
   @doc """

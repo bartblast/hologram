@@ -41,10 +41,10 @@ defmodule Hologram.Sync.CatchupTest do
   # than the cap allows, and seeding those one at a time would dominate the suite.
   defp seed_many(count) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "entity_type", "entity_id", "transaction_id", "data_model_id", "authority")
-    SELECT 'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2, 'framework'
+    INSERT INTO "hologram_system"."oplog" ("op", "entity_type", "entity_id", "transaction_id", "data_model_id", "authority", "written_at", "server_written_at")
+    SELECT 'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2, 'framework', now(), now()
     FROM generate_series(1, $3) AS i
-    RETURNING "seq", "transaction_id", "inserted_at"
+    RETURNING "seq", "transaction_id", "server_written_at"
     """
 
     params = [Codec.encode(@entity_id, :id), current_model_id(), count]
@@ -52,8 +52,12 @@ defmodule Hologram.Sync.CatchupTest do
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
     rows
-    |> Enum.map(fn [seq, transaction_id, inserted_at] ->
-      Oplog.place(%{inserted_at: inserted_at, seq: seq, transaction_id: transaction_id})
+    |> Enum.map(fn [seq, transaction_id, server_written_at] ->
+      Oplog.place(%{
+        seq: seq,
+        server_written_at: server_written_at,
+        transaction_id: transaction_id
+      })
     end)
     |> Enum.sort()
   end
@@ -70,7 +74,7 @@ defmodule Hologram.Sync.CatchupTest do
   end
 
   # What retention does to an entry the log has kept long enough.
-  defp prune({seq, _transaction_id, _inserted_at}) do
+  defp prune({seq, _transaction_id, _server_written_at}) do
     {:ok, _result} =
       Connection.query(~s|DELETE FROM "hologram_system"."oplog" WHERE "seq" = $1|, [seq])
 
@@ -157,10 +161,10 @@ defmodule Hologram.Sync.CatchupTest do
 
     # What a server that lost the commit of the client's entry leaves at its seq.
     test "sends everything again when another entry is at the client's seq" do
-      {seq, transaction_id, inserted_at} = seed(200)
+      {seq, transaction_id, server_written_at} = seed(200)
 
       assert check(
-               cursor({seq, transaction_id + 1, inserted_at}),
+               cursor({seq, transaction_id + 1, server_written_at}),
                @policy_digest,
                @types_digest,
                0
@@ -321,9 +325,10 @@ defmodule Hologram.Sync.CatchupTest do
     # Asked before the log is, so a client judged under other rules is not first told its place is
     # out of reach - both send everything again, but only one says why.
     test "sends everything again under other rules even when the log no longer holds the place" do
-      {seq, transaction_id, inserted_at} = seed(200)
+      {seq, transaction_id, server_written_at} = seed(200)
 
-      cursor = cursor({seq + 1, transaction_id, inserted_at}, "fedcba9876543210fedcba9876543210")
+      cursor =
+        cursor({seq + 1, transaction_id, server_written_at}, "fedcba9876543210fedcba9876543210")
 
       assert gap(cursor, nil, @policy_digest, @types_digest, 0) == {:full_resync, :policy_digest}
     end
@@ -355,10 +360,10 @@ defmodule Hologram.Sync.CatchupTest do
     # What a server that lost the commit of the client's entry leaves at its seq: the serials above
     # what it kept went to other saves, so the client's place says nothing of what it holds.
     test "sends everything again when another entry is at the client's seq" do
-      {seq, transaction_id, inserted_at} = seed(200)
+      {seq, transaction_id, server_written_at} = seed(200)
 
       assert gap(
-               cursor({seq, transaction_id, inserted_at + 1}),
+               cursor({seq, transaction_id, server_written_at + 1}),
                nil,
                @policy_digest,
                @types_digest,

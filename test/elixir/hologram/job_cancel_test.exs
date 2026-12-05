@@ -7,6 +7,8 @@ defmodule Hologram.JobCancelTest do
 
   alias Hologram.AccessDeniedError
   alias Hologram.DB
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Job
@@ -99,6 +101,23 @@ defmodule Hologram.JobCancelTest do
 
       assert %{ended_at: %DateTime{}, status: :cancelled} = row
       assert Map.take(row, Map.keys(@retry_wait)) == @retry_wait
+    end
+
+    test "records the server's time as both of the cancel's times" do
+      job = job_with(%{})
+
+      assert cancel(job) == :ok
+
+      {:ok, %{rows: [times]}} =
+        Connection.query(
+          ~s|SELECT "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+            ~s|WHERE "entity_id" = $1 ORDER BY "seq" DESC LIMIT 1|,
+          [Codec.encode(job.id, :id)]
+        )
+
+      now = reload(job).server_updated_at
+
+      assert times == [now, now]
     end
 
     test "keeps who the job runs as" do

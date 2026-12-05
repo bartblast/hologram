@@ -37,7 +37,9 @@ defmodule Hologram.DB.OplogUnknownLabelTest do
           entity_id: @entity_id,
           entity_type: MyApp.NeverCompiled,
           new_data: %{"state" => "live"},
-          op: :create
+          op: :create,
+          server_written_at: ~U[2026-01-15 10:30:00.123456Z],
+          written_at: ~U[2026-01-15 10:30:00.123456Z]
         }
 
         data_model_digest = Model.digest(Model.empty())

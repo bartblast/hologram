@@ -1068,8 +1068,12 @@ defmodule Hologram.DB.SchemaReconciler do
   #
   # The oplog is read in seq order, up to the serial every save at or below has ended at (see
   # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The
-  # transaction_id column, defaulted to the writing transaction's own id, and inserted_at tell an
-  # entry from a later one given the same seq after the server lost the first's commit.
+  # transaction_id column, defaulted to the writing transaction's own id, and server_written_at
+  # tell an entry from a later one given the same seq after the server lost the first's commit.
+  #
+  # The oplog's written_at and server_written_at have no default: the app server gives them, so
+  # server_written_at is the time the row itself got from the change. The writer's time is never moved
+  # to match the row's updated_at, which keeps the later time.
   #
   # The migration table's seq is the order the files ran in, which differs from version when an older
   # file is merged late. It only goes up, since files run one at a time under the migration lock, and
@@ -1230,7 +1234,8 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE TABLE "#{system_schema}"."oplog" (
         "seq" bigint NOT NULL DEFAULT "#{system_schema}"."next_oplog_seq"(),
         "transaction_id" xid8 NOT NULL DEFAULT pg_current_xact_id(),
-        "inserted_at" timestamptz NOT NULL DEFAULT now(),
+        "written_at" timestamptz NOT NULL,
+        "server_written_at" timestamptz NOT NULL,
         "actor_id" uuid,
         "replica_id" uuid,
         "write_batch_seq" bigint,
@@ -1252,6 +1257,14 @@ defmodule Hologram.DB.SchemaReconciler do
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."transaction_id" IS
       'PostgreSQL''s ID of the transaction that wrote the row. It can repeat after a restore on another PostgreSQL server.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."written_at" IS
+      'When the writer made the change. The browser''s time for a create or an update made there, also when it was offline, and the app server''s time for any other change, cancelling a job included.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."server_written_at" IS
+      'When the server made the change, by the app server''s clock.'
       """,
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."replica_id" IS

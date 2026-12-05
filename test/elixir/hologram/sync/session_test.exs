@@ -146,9 +146,9 @@ defmodule Hologram.Sync.SessionTest do
       data_model_id: 0,
       entity_id: entity_id,
       entity_type: type,
-      inserted_at: @logged_at,
       op: op,
       seq: seq,
+      server_written_at: @logged_at,
       transaction_id: @logged_transaction_id
     }
 
@@ -162,7 +162,12 @@ defmodule Hologram.Sync.SessionTest do
   defp at_seq(0), do: Oplog.place(nil)
 
   defp at_seq(seq),
-    do: Oplog.place(%{inserted_at: @logged_at, seq: seq, transaction_id: @logged_transaction_id})
+    do:
+      Oplog.place(%{
+        seq: seq,
+        server_written_at: @logged_at,
+        transaction_id: @logged_transaction_id
+      })
 
   defp cursor_at(seq, rebuild_seq \\ 0) do
     seq
@@ -369,8 +374,8 @@ defmodule Hologram.Sync.SessionTest do
     [live_effect(:create, Module2, routed.id, %{"a" => true, "c" => "routed"})]
     |> Enum.map(
       &Map.merge(&1, %{
-        inserted_at: @logged_at,
         seq: final_seq,
+        server_written_at: @logged_at,
         transaction_id: @logged_transaction_id
       })
     )
@@ -3115,8 +3120,8 @@ defmodule Hologram.Sync.SessionTest do
       effects
       |> Enum.map(fn effect ->
         effect
-        |> Map.put_new(:inserted_at, @logged_at)
         |> Map.put_new(:seq, seq)
+        |> Map.put_new(:server_written_at, @logged_at)
         |> Map.put_new(:transaction_id, @logged_transaction_id)
       end)
       |> Live.route(at_seq(seq))

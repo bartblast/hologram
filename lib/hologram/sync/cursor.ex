@@ -4,7 +4,7 @@ defmodule Hologram.Sync.Cursor do
   # Where a client got to in the oplog, under which digest of the sync tokens, under which rules,
   # with which entity types synced and after which rebuild of its local database, as a string it
   # stores and hands back, reading only the seq at its front and the rebuild it names. The place
-  # is an entry's seq, with its transaction and the time it was written, which tell it from
+  # is an entry's seq, with its transaction and the server's time of the change, which tell it from
   # another entry given the same seq after the server lost the first's commit. The digest of the
   # sync tokens tells the log the place is in from the one a dropped database was claimed again
   # with, whose serials start over. The rules ride along because a deploy can change them without
@@ -32,8 +32,8 @@ defmodule Hologram.Sync.Cursor do
   # would have answered "send everything again" raises instead, on a connection whose 200 has
   # already gone out.
 
-  # What the log's own columns hold: `transaction_id` is an xid8, `seq` a bigint, the time a
-  # timestamptz read as microseconds, which fits a bigint. A place beyond any is one no row could
+  # What the log's own columns hold: `transaction_id` is an xid8, `seq` a bigint, `server_written_at`
+  # a timestamptz read as microseconds, which fits a bigint. A place beyond any is one no row could
   # carry, so it is unreadable in the only sense that matters.
   alias Hologram.Commons.CryptographicUtils
   alias Hologram.DB.Codec
@@ -54,7 +54,7 @@ defmodule Hologram.Sync.Cursor do
   """
   @spec encode(Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer) :: String.t()
   def encode(
-        {seq, transaction_id, inserted_at},
+        {seq, transaction_id, server_written_at},
         sync_tokens_digest,
         policy_digest,
         types_digest,
@@ -62,7 +62,7 @@ defmodule Hologram.Sync.Cursor do
       )
       when is_binary(sync_tokens_digest) do
     cursor =
-      "#{seq}.#{transaction_id}.#{inserted_at}.#{sync_tokens_digest}.#{policy_digest}.#{types_digest}"
+      "#{seq}.#{transaction_id}.#{server_written_at}.#{sync_tokens_digest}.#{policy_digest}.#{types_digest}"
 
     if rebuild_seq == 0, do: cursor, else: "#{cursor}.#{rebuild_seq}"
   end
@@ -81,7 +81,7 @@ defmodule Hologram.Sync.Cursor do
     with [
            seq,
            transaction_id,
-           inserted_at,
+           server_written_at,
            sync_tokens_digest,
            policy_digest,
            types_digest | rest
@@ -89,14 +89,14 @@ defmodule Hologram.Sync.Cursor do
            String.split(cursor, "."),
          {seq, ""} <- Integer.parse(seq),
          {transaction_id, ""} <- Integer.parse(transaction_id),
-         {inserted_at, ""} <- Integer.parse(inserted_at),
+         {server_written_at, ""} <- Integer.parse(server_written_at),
          true <- in_range?(seq, @max_bigint) and in_range?(transaction_id, @max_transaction_id),
-         true <- in_range?(inserted_at, @max_bigint),
+         true <- in_range?(server_written_at, @max_bigint),
          true <- String.match?(sync_tokens_digest, ~r/\A[0-9a-f]{32}\z/),
          true <- hex?(policy_digest) and hex?(types_digest),
          {:ok, rebuild_seq} <- decode_rebuild_seq(rest) do
-      {:ok, {seq, transaction_id, inserted_at}, sync_tokens_digest, policy_digest, types_digest,
-       rebuild_seq}
+      {:ok, {seq, transaction_id, server_written_at}, sync_tokens_digest, policy_digest,
+       types_digest, rebuild_seq}
     else
       _unreadable -> :error
     end

@@ -107,6 +107,17 @@ defmodule Hologram.DB.EntityOperationsTest do
     end)
   end
 
+  # The times of the log's entries for the given row, in order, as {op, written_at, server_written_at}.
+  defp effect_times(id) do
+    statement =
+      ~s|SELECT "op", "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
+  end
+
   defp oplog_effects do
     statement = """
     SELECT "op", "entity_type", "entity_id", "new_data", "old_data"
@@ -247,6 +258,31 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert effect.entity_id == source_entity.id
       assert effect.new_data == %{"relationship" => "a", "target_id" => target_entity.id}
       assert effect.old_data == nil
+    end
+
+    test "records the server's time as both of the edge's times" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      stamp_before = Clock.stamp()
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+      stamp_after = Clock.stamp()
+
+      assert {"add_relationship", written_at, written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(written_at) in stamp_before..stamp_after
     end
 
     test "records nothing when the edge is already there" do
@@ -604,6 +640,33 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert reloaded_entity.server_created_at == created_entity.server_created_at
       assert reloaded_entity.server_updated_at == created_entity.server_created_at
       assert reloaded_entity.created_at == written_at
+    end
+
+    test "records the writer's time and the server's" do
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> Map.put(:__meta__, %Metadata{stamp: stamp_at(written_at)})
+        |> create()
+
+      assert effect_times(created_entity.id) == [
+               {"create", written_at, created_entity.server_created_at}
+             ]
+
+      assert DateTime.after?(created_entity.server_created_at, written_at)
+    end
+
+    test "records the server's time as both when its writer authored no stamp" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      now = created_entity.server_created_at
+
+      assert effect_times(created_entity.id) == [{"create", now, now}]
     end
 
     # The bounds are inclusive: Windows ticks its wall clock about every 16 ms, so a row created
@@ -1196,6 +1259,29 @@ defmodule Hologram.DB.EntityOperationsTest do
              ]
     end
 
+    # The writer made the grant with the create, and the server got it with the create. The grant row
+    # has only the server's time.
+    test "records the create's writer's time for the creator's grants" do
+      {:ok, user} =
+        %{email: "user_8@example.com"}
+        |> Module14.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      entity = %{PolicyModule1.new() | __meta__: %Metadata{stamp: stamp_at(written_at)}}
+
+      {:ok, resource} = Context.with_actor(user.id, fn -> create(entity) end)
+
+      for role <- [:maintainer, :owner] do
+        grant_id = RoleGrant.derive_id(user.id, PolicyModule1, resource.id, role)
+        grant = get(RoleGrant, grant_id)
+
+        assert effect_times(grant_id) == [{"create", written_at, grant.server_created_at}]
+        assert grant.created_at == grant.server_created_at
+        assert DateTime.after?(grant.created_at, written_at)
+      end
+    end
+
     test "records the creator's grants as such for a trusted create" do
       {:ok, user} =
         %{email: "user_7@example.com"}
@@ -1274,6 +1360,28 @@ defmodule Hologram.DB.EntityOperationsTest do
                List.last(oplog_effects())
 
       assert entity_id == grant.id
+    end
+
+    test "records the grant's own times, with its writer's" do
+      {:ok, user} =
+        %{email: "user_5@example.com"}
+        |> Module14.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      grant = %{
+        role_grant(user, :owner)
+        | __meta__: %Metadata{stamp: stamp_at(written_at)}
+      }
+
+      create_if_absent(grant)
+
+      stored = get(RoleGrant, grant.id)
+
+      assert stored.created_at == written_at
+      assert effect_times(grant.id) == [{"create", written_at, stored.server_created_at}]
+      assert DateTime.after?(stored.server_created_at, written_at)
     end
 
     test "records nothing when a conflicting row keeps the insert from happening" do
@@ -1403,6 +1511,39 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert Enum.take(recorded, 2) == edge_effects
       assert deletion.op == "delete"
       assert deletion.entity_id == source_entity.id
+    end
+
+    test "records one reading of the server's clock for the row and its edges" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      for _index <- 1..2 do
+        {:ok, target_entity} =
+          %{a: true, c: "some text"}
+          |> Module2.new()
+          |> create()
+
+        :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+      end
+
+      stamp_before = Clock.stamp()
+      assert delete(Module3, source_entity.id) == :ok
+      stamp_after = Clock.stamp()
+
+      assert [
+               {"delete_relationship", deleted_at, deleted_at},
+               {"delete_relationship", deleted_at, deleted_at},
+               {"delete", deleted_at, deleted_at}
+             ] =
+               source_entity.id
+               |> effect_times()
+               |> Enum.take(-3)
+
+      assert stamp_at(deleted_at) in stamp_before..stamp_after
     end
 
     test "records only the deletion for a row with no edges" do
@@ -1657,6 +1798,33 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert effect.entity_id == source_entity.id
       assert effect.new_data == nil
       assert effect.old_data == %{"relationship" => "a", "target_id" => target_entity.id}
+    end
+
+    test "records the server's time as both of the removed edge's times" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+
+      stamp_before = Clock.stamp()
+      :ok = delete_relationship(Module3, source_entity.id, :a, target_entity.id)
+      stamp_after = Clock.stamp()
+
+      assert {"delete_relationship", written_at, written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(written_at) in stamp_before..stamp_after
     end
 
     test "records nothing when the edge was not there" do
@@ -2125,6 +2293,48 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert stamp_at(reloaded_entity.server_updated_at) in stamp_before..stamp_after
       assert reloaded_entity.server_created_at == created_entity.server_created_at
+    end
+
+    test "records the writer's time and the server's" do
+      {:ok, created_entity} =
+        %{a: true, c: "before"}
+        |> Module2.new()
+        |> create()
+
+      # Older than the row, so its updated_at stays above what the writer's clock read.
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at))
+
+      stored = get(Module2, created_entity.id)
+
+      assert stored.updated_at == created_entity.updated_at
+
+      assert [_create, {"update", ^written_at, server_written_at}] =
+               effect_times(created_entity.id)
+
+      assert server_written_at == stored.server_updated_at
+      assert DateTime.after?(server_written_at, written_at)
+    end
+
+    # Server code has no writer's time, and the row's updated_at can be ahead of this node's clock.
+    test "records the server's time as both when its writer authored no stamp" do
+      {:ok, created_entity} =
+        %{a: true, c: "before"}
+        |> Module2.new()
+        |> create()
+
+      ahead_at = DateTime.add(created_entity.updated_at, 3, :hour)
+
+      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(ahead_at))
+      :ok = update(Module2, created_entity.id, a: false)
+
+      stored = get(Module2, created_entity.id)
+      now = stored.server_updated_at
+
+      assert stored.updated_at == ahead_at
+
+      assert [_create, _update, {"update", ^now, ^now}] = effect_times(created_entity.id)
     end
 
     test "records the changed fields alone" do

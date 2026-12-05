@@ -1079,7 +1079,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["seq", "bigint", true],
                ["transaction_id", "xid8", true],
-               ["inserted_at", "timestamp with time zone", true],
+               ["written_at", "timestamp with time zone", true],
+               ["server_written_at", "timestamp with time zone", true],
                ["actor_id", "uuid", false],
                ["replica_id", "uuid", false],
                ["write_batch_seq", "bigint", false],
@@ -1116,6 +1117,34 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                [
                  "old_data",
                  "What the change replaced or removed. All fields the app declared and the entity's four times for a delete, the old values of the changed references for an update that changed any, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity's ID is left out."
+               ]
+             ]
+    end
+
+    test "says in the database whose time each of the oplog's times is" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT attname, pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."oplog"'::regclass
+        AND attname IN ('written_at', 'server_written_at')
+      ORDER BY attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               [
+                 "written_at",
+                 "When the writer made the change. The browser's time for a create or an update made there, also when it was offline, and the app server's time for any other change, cancelling a job included."
+               ],
+               [
+                 "server_written_at",
+                 "When the server made the change, by the app server's clock."
                ]
              ]
     end
@@ -1194,8 +1223,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         # Written as literals, so it's the column that refuses them and not the encoding of a parameter.
         statement = """
         INSERT INTO "hologram_system"."oplog"
-          ("authority", "data_model_id", "op", "entity_type", "entity_id")
-        VALUES ('#{authority}', 0, '#{op}', '#{entity_type}', gen_random_uuid())
+          ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+           "entity_id")
+        VALUES (now(), now(), '#{authority}', 0, '#{op}', '#{entity_type}', gen_random_uuid())
         """
 
         assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
@@ -1423,9 +1453,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       for {column, value} <- [{"replica_id", "gen_random_uuid()"}, {"write_batch_seq", "7"}] do
         statement = """
         INSERT INTO "hologram_system"."oplog"
-          ("authority", "data_model_id", "op", "entity_type", "entity_id", "#{column}")
+          ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+           "entity_id", "#{column}")
         VALUES (
-          'framework', 0, 'delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(),
+          now(), now(), 'framework', 0, 'delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(),
           #{value}
         )
         """

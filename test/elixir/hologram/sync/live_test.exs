@@ -82,10 +82,10 @@ defmodule Hologram.Sync.LiveTest do
     effect = %{
       entity_id: entity_id,
       entity_type: entity_type,
-      inserted_at: ~U[2026-11-24 00:00:00Z],
       op: op,
       replica_id: Keyword.get(opts, :replica_id),
       seq: Keyword.get(opts, :seq, 100),
+      server_written_at: ~U[2026-11-24 00:00:00Z],
       transaction_id: Keyword.get(opts, :transaction_id, 1_000),
       write_batch_seq: Keyword.get(opts, :write_batch_seq)
     }

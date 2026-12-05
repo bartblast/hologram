@@ -173,7 +173,8 @@ defmodule Hologram.Migration.ExtractTest do
     {:ok, %{rows: rows}} =
       Connection.query(
         ~s|SELECT "seq", "op", "entity_type", "entity_id", "new_data", "old_data", | <>
-          ~s|encode("digest", 'hex'), "actor_id", "authority", "replica_id", "write_batch_seq" | <>
+          ~s|encode("digest", 'hex'), "actor_id", "authority", "replica_id", "write_batch_seq", | <>
+          ~s|"written_at", "server_written_at" | <>
           ~s|FROM "hologram_system"."oplog" | <>
           ~s|LEFT JOIN "hologram_system"."data_model" ON "data_model"."id" = "data_model_id" | <>
           ~s|ORDER BY "seq"|
@@ -190,7 +191,9 @@ defmodule Hologram.Migration.ExtractTest do
           actor_id,
           authority,
           replica_id,
-          write_batch_seq
+          write_batch_seq,
+          written_at,
+          server_written_at
         ] <- rows do
       %{
         actor_id: actor_id,
@@ -203,7 +206,9 @@ defmodule Hologram.Migration.ExtractTest do
         op: op,
         replica_id: replica_id,
         seq: seq,
-        write_batch_seq: write_batch_seq
+        server_written_at: server_written_at,
+        write_batch_seq: write_batch_seq,
+        written_at: written_at
       }
     end
   end
@@ -1124,8 +1129,11 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        [[address_id, address_seq]] = rows("my_app_address", ["id", "server_created_seq"], "id")
-        [[trip_id, trip_seq]] = rows("my_app_trip", ["id", "server_updated_seq"], "id")
+        [[address_id, address_seq, made_at]] =
+          rows("my_app_address", ["id", "server_created_seq", "server_created_at"], "id")
+
+        [[trip_id, trip_seq, ^made_at]] =
+          rows("my_app_trip", ["id", "server_updated_seq", "server_updated_at"], "id")
 
         digest = post_digest(context, ops)
 
@@ -1141,7 +1149,9 @@ defmodule Hologram.Migration.ExtractTest do
                    op: "create",
                    replica_id: nil,
                    seq: address_seq,
-                   write_batch_seq: nil
+                   server_written_at: made_at,
+                   write_batch_seq: nil,
+                   written_at: made_at
                  },
                  %{
                    actor_id: nil,
@@ -1154,7 +1164,9 @@ defmodule Hologram.Migration.ExtractTest do
                    op: "update",
                    replica_id: nil,
                    seq: trip_seq,
-                   write_batch_seq: nil
+                   server_written_at: made_at,
+                   write_batch_seq: nil,
+                   written_at: made_at
                  }
                ]
       end)
@@ -1284,6 +1296,20 @@ defmodule Hologram.Migration.ExtractTest do
                    |> Enum.sort()
         end
 
+        # Each create's entries have its own time.
+        for {ref, column} <- [{"address_id", "address_id"}, {"billing_id", "billing_id"}] do
+          {:ok, %{rows: [[made_at]]}} =
+            Connection.query(
+              ~s|SELECT DISTINCT a."server_created_at" FROM "hologram_data"."my_app_trip" t | <>
+                ~s|JOIN "hologram_data"."my_app_address" a ON a."id" = t."#{column}"|
+            )
+
+          assert for(
+                   %{new_data: %{^ref => _id}} = entry <- entries("update", "MyApp.Trip"),
+                   do: {entry.written_at, entry.server_written_at}
+                 ) == [{made_at, made_at}, {made_at, made_at}]
+        end
+
         # The second create's link is the row's last, and the first one's entry stays.
         last_seqs = for [seq] <- rows("my_app_trip", ["server_updated_seq"], "id"), do: seq
         billing = for %{new_data: %{"billing_id" => _id}} = entry <- log(), do: entry.seq
@@ -1374,7 +1400,11 @@ defmodule Hologram.Migration.ExtractTest do
         assert apply_file(context, ops) == :ok
         assert trip_rows() == trips
 
-        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
+        assert [%{entity_type: "MyApp.Address", op: "create"} = entry] = log()
+
+        # The source row has no time of this write, so the entry's is the row made's.
+        [[made_at]] = rows("my_app_address", ["server_created_at"], "id")
+        assert {entry.written_at, entry.server_written_at} == {made_at, made_at}
       end)
     end
 
@@ -1563,6 +1593,13 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [given] = entries("add_relationship", "MyApp.Address")
         assert {given.entity_id, given.new_data["target_id"]} == {address_id, id_text(trip_id)}
+
+        # A pair has no row with a time, so both have the time of the rows made with them.
+        [[made_at]] = rows("my_app_address", ["server_created_at"], "id")
+
+        for pair <- [link, given] do
+          assert {pair.written_at, pair.server_written_at} == {made_at, made_at}
+        end
       end)
     end
 

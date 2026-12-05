@@ -488,7 +488,7 @@ defmodule Hologram.Sync.DispatcherTest do
     # Both callbacks run in the dispatcher's process, so the loss signal reads the limit it last
     # published there.
     test "publishes nothing final once a loss is found" do
-      {seq, transaction_id, inserted_at} = seed(200, @entity_id)
+      {seq, transaction_id, server_written_at} = seed(200, @entity_id)
       test_pid = self()
       published = publishing()
 
@@ -501,7 +501,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher =
         start_dispatcher!(
-          cursor: {seq + 5, transaction_id, inserted_at},
+          cursor: {seq + 5, transaction_id, server_written_at},
           on_loss: on_loss,
           publish: publish
         )
@@ -792,10 +792,10 @@ defmodule Hologram.Sync.DispatcherTest do
     # the limit go to other saves, whose effects reading on from the place would pass by.
     test "stops the sessions and begins again at a final limit below its place" do
       place = seed(200, @entity_id)
-      {seq, transaction_id, inserted_at} = place
+      {seq, transaction_id, server_written_at} = place
       sync_tokens_digest = Oplog.sync_tokens_digest()
 
-      dispatcher = start_dispatcher!(cursor: {seq + 5, transaction_id, inserted_at})
+      dispatcher = start_dispatcher!(cursor: {seq + 5, transaction_id, server_written_at})
 
       assert_receive :lost, 1_000
 
@@ -888,14 +888,14 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "clears the read edge and changes the digest of the sync tokens before it stops the sessions" do
       place = seed(200, @entity_id)
-      {seq, transaction_id, inserted_at} = place
+      {seq, transaction_id, server_written_at} = place
       sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       test_pid = self()
 
       dispatcher =
         start_dispatcher!(
-          cursor: {seq + 5, transaction_id, inserted_at},
+          cursor: {seq + 5, transaction_id, server_written_at},
           on_loss: fn ->
             send(test_pid, {:lost, ReadEdge.get(read_edge), Oplog.sync_tokens_digest()})
           end,
@@ -967,7 +967,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "sends nothing in a round that found a loss and couldn't change the digest of the sync tokens" do
       place = seed(200, @entity_id)
-      {seq, transaction_id, inserted_at} = place
+      {seq, transaction_id, server_written_at} = place
       Enum.each(1..5, fn _index -> take_serial() end)
       seed(201, @entity_id)
 
@@ -978,7 +978,7 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher =
         start_dispatcher!(
           advance: sandbox_advance(high: seq),
-          cursor: {seq + 5, transaction_id, inserted_at},
+          cursor: {seq + 5, transaction_id, server_written_at},
           rotate_sync_tokens_digest: failing
         )
 
@@ -990,7 +990,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
     test "stops the sessions once the digest of the sync tokens changes, though the first try failed" do
       place = seed(200, @entity_id)
-      {seq, transaction_id, inserted_at} = place
+      {seq, transaction_id, server_written_at} = place
       sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       {:ok, tries} = Agent.start_link(fn -> 0 end)
@@ -1004,7 +1004,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher =
         start_dispatcher!(
-          cursor: {seq + 5, transaction_id, inserted_at},
+          cursor: {seq + 5, transaction_id, server_written_at},
           read_edge: read_edge,
           rotate_sync_tokens_digest: failing_once
         )

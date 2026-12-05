@@ -14,8 +14,8 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Sync.FinalLimit
 
-  @append ~s|INSERT INTO "hologram_system"."oplog" ("op", "entity_type", "entity_id", "data_model_id", "authority") | <>
-            ~s|VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(), 0, 'framework') | <>
+  @append ~s|INSERT INTO "hologram_system"."oplog" ("op", "entity_type", "entity_id", "data_model_id", "authority", "written_at", "server_written_at") | <>
+            ~s|VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(), 0, 'framework', now(), now()) | <>
             ~s|RETURNING "seq"|
 
   defp advance(scratch, state), do: route(scratch, fn -> FinalLimit.advance(state) end)

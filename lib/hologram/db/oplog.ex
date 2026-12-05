@@ -31,14 +31,14 @@ defmodule Hologram.DB.Oplog do
 
   # The columns every read of effects ends with, after the seq, op, entity type, entity ID, new data
   # and old data.
-  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "replica_id", "write_batch_seq", "inserted_at"|
+  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "replica_id", "write_batch_seq", "server_written_at"|
 
   # The ops that take something away, which is in old_data. The others' data is in new_data.
   @removal_ops [:delete, :delete_relationship]
 
   @type log_entry :: %{
-          inserted_at: DateTime.t(),
           seq: pos_integer,
+          server_written_at: DateTime.t(),
           transaction_id: non_neg_integer
         }
 
@@ -75,6 +75,12 @@ defmodule Hologram.DB.Oplog do
 
   A create says what a row became and a delete says what it was, so a row that is gone stays
   readable for as long as the log keeps its entry.
+
+  Every effect carries two times. `:written_at` is when the writer made the change, which for a create
+  or an update that brought the browser's time is that time, however long ago it was. It's never moved
+  to match the row's `updated_at`, which keeps the later time. `:server_written_at` is the app server's
+  time of the change, the one a create or an update gives the row. The two are equal for any other
+  change.
 
   An effect of a create or an update carries the `:seq` the statement writing the row took, so
   the row's number names its entry in the log. An edge or a delete has no row number to match and
@@ -237,8 +243,8 @@ defmodule Hologram.DB.Oplog do
   Returns the log's entry at the given seq, or nil when it holds none, with the server run it was
   read in (see `serials_in_flight/0`).
 
-  An entry is its seq, its transaction and the time it was written, which together tell it from a
-  later entry given the same seq after the server lost the commit of the first.
+  An entry is its seq, its transaction and the server's time of the change, which together tell it
+  from a later entry given the same seq after the server lost the commit of the first.
   """
   @spec entry_at(non_neg_integer) :: {log_entry | nil, String.t() | nil}
   def entry_at(seq) do
@@ -369,22 +375,23 @@ defmodule Hologram.DB.Oplog do
 
   @doc """
   Returns whether the log holds the entry the given place names (see `place/1`), the same seq with
-  the same transaction and time. The place before the log's first entry is always held. A place
-  the log holds another entry at is one whose commit the server lost.
+  the same transaction and server's time. The place before the log's first entry is always held. A
+  place the log holds another entry at is one whose commit the server lost.
   """
   @spec holds_place?(place) :: boolean
   def holds_place?({0, 0, 0}), do: true
 
-  def holds_place?({seq, _transaction_id, _inserted_at} = place) do
+  def holds_place?({seq, _transaction_id, _server_written_at} = place) do
     statement = """
-    SELECT "seq", "transaction_id", "inserted_at"
+    SELECT "seq", "transaction_id", "server_written_at"
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" = $1
     """
 
     case Connection.query!(statement, [seq]) do
-      %Postgrex.Result{rows: [[^seq, transaction_id, inserted_at]]} ->
-        place(%{inserted_at: inserted_at, seq: seq, transaction_id: transaction_id}) == place
+      %Postgrex.Result{rows: [[^seq, transaction_id, server_written_at]]} ->
+        place(%{seq: seq, server_written_at: server_written_at, transaction_id: transaction_id}) ==
+          place
 
       %Postgrex.Result{rows: []} ->
         false
@@ -392,15 +399,15 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Returns the place the given entry names: its seq, its transaction and the microsecond it was
-  written at, which together tell it from a later entry given the same seq after the server lost
-  the first's commit. No entry is the place before the log's first, `{0, 0, 0}`.
+  Returns the place the given entry names: its seq, its transaction and the microsecond of the
+  server's time of the change, which together tell it from a later entry given the same seq after the
+  server lost the first's commit. No entry is the place before the log's first, `{0, 0, 0}`.
   """
   @spec place(log_entry | nil) :: place
   def place(nil), do: {0, 0, 0}
 
-  def place(%{seq: seq, transaction_id: transaction_id, inserted_at: inserted_at}) do
-    {seq, transaction_id, DateTime.to_unix(inserted_at, :microsecond)}
+  def place(%{seq: seq, transaction_id: transaction_id, server_written_at: server_written_at}) do
+    {seq, transaction_id, DateTime.to_unix(server_written_at, :microsecond)}
   end
 
   @doc """
@@ -727,19 +734,19 @@ defmodule Hologram.DB.Oplog do
          actor_id,
          replica_id,
          write_batch_seq,
-         inserted_at
+         server_written_at
        ]) do
     %{
       actor_id: Codec.decode(actor_id, :id),
       data_model_id: data_model_id,
       entity_id: Codec.decode(entity_id, :id),
       entity_type: entity_type(entity_type),
-      inserted_at: inserted_at,
       new_data: new_data,
       old_data: old_data,
       op: operation(op),
       replica_id: Codec.decode(replica_id, :uuid),
       seq: seq,
+      server_written_at: server_written_at,
       transaction_id: transaction_id,
       write_batch_seq: write_batch_seq
     }
@@ -771,11 +778,13 @@ defmodule Hologram.DB.Oplog do
 
     statement = """
     INSERT INTO "#{system_schema}"."oplog" (
-      "seq", "actor_id", "replica_id", "write_batch_seq", "authority", "data_model_id", "op",
-      "entity_type", "entity_id", "new_data", "old_data"
+      "seq", "written_at", "server_written_at", "actor_id", "replica_id", "write_batch_seq",
+      "authority", "data_model_id", "op", "entity_type", "entity_id", "new_data", "old_data"
     )
     SELECT
       COALESCE("effect"."seq", #{next_seq_sql()}),
+      "effect"."written_at",
+      "effect"."server_written_at",
       $2::uuid,
       $3::uuid,
       $4::bigint,
@@ -790,9 +799,11 @@ defmodule Hologram.DB.Oplog do
       SELECT "given".*, "model"."id" AS "data_model_id"
       FROM "#{system_schema}"."data_model" AS "model"
       CROSS JOIN unnest(
-        $6::bigint[], $7::text[], $8::text[], $9::uuid[], $10::jsonb[], $11::jsonb[]
+        $6::bigint[], $7::timestamptz[], $8::timestamptz[], $9::text[], $10::text[], $11::uuid[],
+        $12::jsonb[], $13::jsonb[]
       ) WITH ORDINALITY AS "given" (
-        "seq", "op", "entity_type", "entity_id", "new_data", "old_data", "position"
+        "seq", "written_at", "server_written_at", "op", "entity_type", "entity_id", "new_data",
+        "old_data", "position"
       )
       WHERE "model"."digest" = $1
       ORDER BY "given"."position"
@@ -807,6 +818,8 @@ defmodule Hologram.DB.Oplog do
       written.write_batch_seq,
       Atom.to_string(written.authority),
       Enum.map(effects, &Map.get(&1, :seq)),
+      Enum.map(effects, &Codec.encode(&1.written_at, :datetime)),
+      Enum.map(effects, &Codec.encode(&1.server_written_at, :datetime)),
       Enum.map(effects, &Atom.to_string(&1.op)),
       Enum.map(effects, &Codec.encode_enum_value(&1.entity_type)),
       Enum.map(effects, &Codec.encode(&1.entity_id, :id)),
@@ -848,10 +861,10 @@ defmodule Hologram.DB.Oplog do
 
   defp read_entry(condition, seq) do
     statement = """
-    SELECT #{run_sql()}, "entry"."seq", "entry"."transaction_id", "entry"."inserted_at"
+    SELECT #{run_sql()}, "entry"."seq", "entry"."transaction_id", "entry"."server_written_at"
     FROM (SELECT 1) AS "one"
     LEFT JOIN LATERAL (
-      SELECT "seq", "transaction_id", "inserted_at"
+      SELECT "seq", "transaction_id", "server_written_at"
       FROM "#{Mapper.system_schema()}"."oplog"
       WHERE #{condition}
       ORDER BY "seq" DESC
@@ -863,8 +876,9 @@ defmodule Hologram.DB.Oplog do
       {:ok, %Postgrex.Result{rows: [[run, nil, nil, nil]]}} ->
         {nil, run}
 
-      {:ok, %Postgrex.Result{rows: [[run, entry_seq, transaction_id, inserted_at]]}} ->
-        {%{inserted_at: inserted_at, seq: entry_seq, transaction_id: transaction_id}, run}
+      {:ok, %Postgrex.Result{rows: [[run, entry_seq, transaction_id, server_written_at]]}} ->
+        {%{seq: entry_seq, server_written_at: server_written_at, transaction_id: transaction_id},
+         run}
 
       # Raised as it came, so the dispatcher can retry it on its next round.
       {:error, error} ->
