@@ -76,11 +76,11 @@ defmodule Hologram.DB.Oplog do
   A create says what a row became and a delete says what it was, so a row that is gone stays
   readable for as long as the log keeps its entry.
 
-  Every effect carries two times. `:written_at` is when the writer made the change, which for a create
-  or an update that brought the browser's time is that time, however long ago it was. It's never moved
-  to match the row's `updated_at`, which keeps the later time. `:server_written_at` is the app server's
-  time of the change, the one a create or an update gives the row. The two are equal for any other
-  change.
+  Every effect carries two times. `:written_at` is when the writer made the change, which for a change
+  that brought the browser's time is that time, however long ago it was. It's never moved to match the
+  row's `updated_at`, which keeps the later time. `:server_written_at` is the app server's time of the
+  change, the one a create or an update gives the row. The two are equal for a change that brought no
+  browser's time: one made by server code, or a job cancelled in a browser.
 
   An effect of a create or an update carries the `:seq` the statement writing the row took, so
   the row's number names its entry in the log. An edge or a delete has no row number to match and

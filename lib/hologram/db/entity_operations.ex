@@ -28,10 +28,13 @@ defmodule Hologram.DB.EntityOperations do
   alias Hologram.MisuseError
   alias Hologram.Policy
 
+  # The :stamp option gives the moment a writer elsewhere made the change, which only the log keeps: an
+  # edge has no revision and no times of its own. The :clock_stamp option gives the node's clock reading,
+  # as for an update. Without them the node's own clock answers for both of the log's times.
   @doc false
-  @spec add_relationship(module, String.t(), atom, String.t()) :: :ok
+  @spec add_relationship(module, String.t(), atom, String.t(), keyword) :: :ok
   # sobelow_skip ["SQL.Query"]
-  def add_relationship(entity_type, id, relationship_name, target_id) do
+  def add_relationship(entity_type, id, relationship_name, target_id, opts \\ []) do
     join_table = fetch_join_table!(entity_type, relationship_name)
     validate_id!(id)
     validate_id!(target_id)
@@ -43,7 +46,9 @@ defmodule Hologram.DB.EntityOperations do
     encoded_target_id = Codec.encode(target_id, :id)
 
     effect =
-      Map.merge(server_times(), %{
+      opts
+      |> effect_times()
+      |> Map.merge(%{
         op: :add_relationship,
         entity_type: entity_type,
         entity_id: id,
@@ -156,9 +161,11 @@ defmodule Hologram.DB.EntityOperations do
     struct!(entity_type, Map.put(fields, :__meta__, %Metadata{revisions: revisions}))
   end
 
+  # Takes the options of add_relationship/5. The edges that go with the row have its times in the log.
   @doc false
-  @spec delete(module, String.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
-  def delete(entity_type, id) do
+  @spec delete(module, String.t(), keyword) ::
+          :ok | {:error, %{referenced_by: module, relationship: atom}}
+  def delete(entity_type, id, opts \\ []) do
     validate_id!(id)
 
     %{table: table, join_tables: join_tables} = Map.fetch!(DB.mapping(), entity_type)
@@ -174,7 +181,7 @@ defmodule Hologram.DB.EntityOperations do
         # to-many has no edge to race, and the row's own delete takes the lock. The struct verb
         # and the batch already hold the row, so this takes the locks in the order they do.
         if join_tables == [] or lock_row?(table, encoded_id) do
-          delete_locked_row(entity_type, id, table, join_tables, encoded_id)
+          delete_locked_row(entity_type, id, table, join_tables, encoded_id, opts)
         end
 
         :ok
@@ -186,10 +193,11 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
+  # Takes the options of add_relationship/5.
   @doc false
-  @spec delete_relationship(module, String.t(), atom, String.t()) :: :ok
+  @spec delete_relationship(module, String.t(), atom, String.t(), keyword) :: :ok
   # sobelow_skip ["SQL.Query"]
-  def delete_relationship(entity_type, id, relationship_name, target_id) do
+  def delete_relationship(entity_type, id, relationship_name, target_id, opts \\ []) do
     join_table = fetch_join_table!(entity_type, relationship_name)
     validate_id!(id)
     validate_id!(target_id)
@@ -201,7 +209,9 @@ defmodule Hologram.DB.EntityOperations do
     encoded_target_id = Codec.encode(target_id, :id)
 
     effect =
-      Map.merge(server_times(), %{
+      opts
+      |> effect_times()
+      |> Map.merge(%{
         op: :delete_relationship,
         entity_type: entity_type,
         entity_id: id,
@@ -731,9 +741,9 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  defp delete_locked_row(entity_type, id, table, join_tables, encoded_id) do
+  defp delete_locked_row(entity_type, id, table, join_tables, encoded_id, opts) do
     # One reading of the clock, so the edges and the row went at the same time.
-    times = server_times()
+    times = effect_times(opts)
     edge_effects = delete_outgoing_edges(entity_type, id, join_tables, encoded_id)
 
     # Every edge the delete takes with it is recorded, ahead of the row. A reader learning the
@@ -1117,6 +1127,17 @@ defmodule Hologram.DB.EntityOperations do
     }
   end
 
+  # The times the log gives a delete and a relationship change. The row holds neither, so they're
+  # worked out from the options alone.
+  defp effect_times(opts) do
+    clock_stamp = opts[:clock_stamp] || Clock.stamp()
+
+    %{
+      server_written_at: written_at(clock_stamp),
+      written_at: written_at(opts[:stamp] || clock_stamp)
+    }
+  end
+
   # The fields of a row the app declared, server_only ones included, as the oplog records them. The
   # derived companions are left out, since they're derived from the values beside them.
   defp declared_data(entity) do
@@ -1479,13 +1500,6 @@ defmodule Hologram.DB.EntityOperations do
     end
 
     :ok
-  end
-
-  # The times the log gives a delete and a relationship change, both by this node's clock.
-  defp server_times do
-    now = written_at(Clock.stamp())
-
-    %{server_written_at: now, written_at: now}
   end
 
   defp sort_by_printed_key(entries) do

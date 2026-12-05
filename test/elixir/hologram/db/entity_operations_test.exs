@@ -181,7 +181,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     Enum.map(rows, fn [op, seq] -> {op, seq} end)
   end
 
-  describe "add_relationship/4" do
+  describe "add_relationship/5" do
     test "refuses a source id that isn't a canonical id" do
       expected_msg =
         ~s(invalid id "1" - entity ids are strings of 22 base62 characters)
@@ -283,6 +283,74 @@ defmodule Hologram.DB.EntityOperationsTest do
                |> List.last()
 
       assert stamp_at(written_at) in stamp_before..stamp_after
+    end
+
+    test "records the writer's time and the server's" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      stamp_before = Clock.stamp()
+
+      :ok =
+        add_relationship(Module3, source_entity.id, :a, target_entity.id,
+          stamp: stamp_at(written_at)
+        )
+
+      stamp_after = Clock.stamp()
+
+      assert {"add_relationship", ^written_at, server_written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(server_written_at) in stamp_before..stamp_after
+    end
+
+    test "records the clock reading the caller gives as the server's time" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      clock_at = ~U[2026-01-16 10:30:00.123456Z]
+
+      :ok =
+        add_relationship(Module3, source_entity.id, :a, target_entity.id,
+          clock_stamp: stamp_at(clock_at),
+          stamp: stamp_at(written_at)
+        )
+
+      :ok =
+        delete_relationship(Module3, source_entity.id, :a, target_entity.id,
+          clock_stamp: stamp_at(clock_at)
+        )
+
+      assert [
+               {"add_relationship", ^written_at, ^clock_at},
+               {"delete_relationship", ^clock_at, ^clock_at}
+             ] =
+               source_entity.id
+               |> effect_times()
+               |> Enum.take(-2)
     end
 
     test "records nothing when the edge is already there" do
@@ -1426,7 +1494,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
   end
 
-  describe "delete/2" do
+  describe "delete/3" do
     test "refuses an id that isn't a canonical id" do
       expected_msg =
         ~s(invalid id "1" - entity ids are strings of 22 base62 characters)
@@ -1544,6 +1612,38 @@ defmodule Hologram.DB.EntityOperationsTest do
                |> Enum.take(-3)
 
       assert stamp_at(deleted_at) in stamp_before..stamp_after
+    end
+
+    test "records the writer's time and the server's for the row and its edges" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      stamp_before = Clock.stamp()
+      assert delete(Module3, source_entity.id, stamp: stamp_at(written_at)) == :ok
+      stamp_after = Clock.stamp()
+
+      assert [
+               {"delete_relationship", ^written_at, server_written_at},
+               {"delete", ^written_at, server_written_at}
+             ] =
+               source_entity.id
+               |> effect_times()
+               |> Enum.take(-2)
+
+      assert stamp_at(server_written_at) in stamp_before..stamp_after
     end
 
     test "records only the deletion for a row with no edges" do
@@ -1721,7 +1821,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
   end
 
-  describe "delete_relationship/4" do
+  describe "delete_relationship/5" do
     test "refuses a source id that isn't a canonical id" do
       expected_msg =
         ~s(invalid id "1" - entity ids are strings of 22 base62 characters)
@@ -1825,6 +1925,40 @@ defmodule Hologram.DB.EntityOperationsTest do
                |> List.last()
 
       assert stamp_at(written_at) in stamp_before..stamp_after
+    end
+
+    test "records the writer's time and the server's" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      stamp_before = Clock.stamp()
+
+      :ok =
+        delete_relationship(Module3, source_entity.id, :a, target_entity.id,
+          stamp: stamp_at(written_at)
+        )
+
+      stamp_after = Clock.stamp()
+
+      assert {"delete_relationship", ^written_at, server_written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(server_written_at) in stamp_before..stamp_after
     end
 
     test "records nothing when the edge was not there" do

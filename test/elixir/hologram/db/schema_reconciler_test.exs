@@ -1140,7 +1140,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                [
                  "written_at",
-                 "When the writer made the change. The browser's time for a create or an update made there, also when it was offline, and the app server's time for any other change, cancelling a job included."
+                 "When the writer made the change. The browser's time for a change made there, also when it was offline, and the app server's time for any other change and for cancelling a job."
                ],
                [
                  "server_written_at",

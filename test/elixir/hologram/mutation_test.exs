@@ -226,6 +226,17 @@ defmodule Hologram.MutationTest do
     end)
   end
 
+  # The times of the log's entries for the given row, in order, as {op, written_at, server_written_at}.
+  defp effect_times(id) do
+    statement =
+      ~s|SELECT "op", "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
+  end
+
   defp grant_id(user_id, resource, role) do
     RoleGrant.derive_id(user_id, resource.__struct__, resource.id, role)
   end
@@ -1478,6 +1489,78 @@ defmodule Hologram.MutationTest do
       assert row.__meta__.revisions == before.__meta__.revisions
     end
 
+    test "logs the writer's time and the server's for a call that changes only edges" do
+      source = create_source()
+      added = create_target()
+      deleted = create_target()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, deleted.id)
+
+      before = EntityOperations.get(Module16, source.id)
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      add = edge_write("add_relationship", Module16, source.id, "secrets", added.id, stamp: stamp)
+
+      delete =
+        edge_write("delete_relationship", Module16, source.id, "secrets", deleted.id,
+          stamp: stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([add, same_call(delete)]), server())
+
+      times =
+        source.id
+        |> effect_times()
+        |> Enum.take(-2)
+
+      assert times
+             |> Enum.map(fn {op, written_at, _server_written_at} -> {op, written_at} end)
+             |> Enum.sort() == [
+               {"add_relationship", written_at},
+               {"delete_relationship", written_at}
+             ]
+
+      for {_op, _written_at, server_written_at} <- times do
+        assert DateTime.after?(server_written_at, written_at)
+      end
+
+      assert EntityOperations.get(Module16, source.id) == before
+    end
+
+    # The row is older still, so the value wins.
+    test "logs the writer's time and the server's for a call that puts a value and adds an edge" do
+      {:ok, ticket} =
+        EntityOperations.create(%{
+          MutationModule6.new(status: "open")
+          | __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)}
+        })
+
+      tag = create_tag("plain")
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      writes = [
+        update_write(MutationModule6, ticket.id, %{"status" => "closed"}, stamp: stamp),
+        "add_relationship"
+        |> edge_write(MutationModule6, ticket.id, "tags", tag.id, stamp: stamp)
+        |> same_call()
+      ]
+
+      assert run(envelope(writes), server()) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert [
+               _create,
+               {"update", ^written_at, updated_at},
+               {"add_relationship", ^written_at, added_at}
+             ] = effect_times(ticket.id)
+
+      assert DateTime.after?(updated_at, written_at)
+      assert DateTime.after?(added_at, written_at)
+    end
+
     # The server verb judges the whole call against the row it started from, so a status it closes
     # doesn't refuse the tag it adds.
     test "lands a call that puts a value its rule reads and adds an edge" do
@@ -1816,6 +1899,30 @@ defmodule Hologram.MutationTest do
 
       # The whole batch rolled back, including the write that had already landed.
       assert EntityOperations.get(MutationModule2, landing_id) == nil
+    end
+
+    # The row is older still, so the delete wins.
+    test "logs the writer's time and the server's for a delete" do
+      user = create_user("delete-times@example.com")
+
+      {:ok, row} =
+        EntityOperations.create(%{
+          MutationModule1.new(author_id: user.id)
+          | __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)}
+        })
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      write =
+        delete_write(MutationModule1, row.id,
+          based_on: based_on(row),
+          stamp: DateTime.to_unix(written_at, :microsecond)
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(user.id))
+
+      assert [_create, {"delete", ^written_at, server_written_at}] = effect_times(row.id)
+      assert DateTime.after?(server_written_at, written_at)
     end
 
     # A write claiming the operation a user holds was once evaluated against that operation's rules
@@ -2577,6 +2684,40 @@ defmodule Hologram.MutationTest do
                {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
 
       assert EntityOperations.get(RoleGrant, row.id) == nil
+    end
+
+    # The grant is older still, so the revocation wins.
+    test "logs the writer's time and the server's for a revocation" do
+      member = create_user("revocation-times-member@example.com")
+      target = create_user("revocation-times-target@example.com")
+      resource = create_shared()
+      grant_id = grant_id(target.id, resource, :member)
+
+      Auth.grant_role(member, :member, resource)
+
+      :created =
+        EntityOperations.create_if_absent(%RoleGrant{
+          __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)},
+          entity_id: resource.id,
+          entity_type: PolicyModule2,
+          id: grant_id,
+          role: :member,
+          user_id: target.id
+        })
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      write =
+        revocation_write(target.id, resource, :member,
+          based_on: based_on(EntityOperations.get(RoleGrant, grant_id)),
+          stamp: DateTime.to_unix(written_at, :microsecond)
+        )
+
+      assert run(envelope([write]), server(member.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert [_create, {"delete", ^written_at, server_written_at}] = effect_times(grant_id)
+      assert DateTime.after?(server_written_at, written_at)
     end
 
     test "lands a user's own revocation" do

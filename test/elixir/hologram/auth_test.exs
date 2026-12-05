@@ -6,6 +6,7 @@ defmodule Hologram.AuthTest do
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
+  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -181,7 +182,7 @@ defmodule Hologram.AuthTest do
     Enum.map(rows, fn [entity_type, entity_id] -> {entity_type, Codec.decode(entity_id, :id)} end)
   end
 
-  # The row apply_revocation_write/2 is handed - read back from the store by id, the way the applier
+  # The row apply_revocation_write/3 is handed - read back from the store by id, the way the applier
   # reads it, rather than built: a revocation is judged against the grant as it was made. Read raw,
   # because the store's own read policy would withhold it from a test running with no actor.
   defp held_grant(user_id) do
@@ -4575,7 +4576,7 @@ defmodule Hologram.AuthTest do
     end
   end
 
-  describe "apply_revocation_write/2" do
+  describe "apply_revocation_write/3" do
     # An editor may not revoke on Module1 - the rule names :owner - so this passes only because the
     # row is the actor's own, which is how a member leaves a resource.
     test "revokes the acting user's own row without asking the gate" do
@@ -4588,7 +4589,7 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      assert apply_revocation_write(grant, editor.id) == :ok
+      assert apply_revocation_write(grant, editor.id, Clock.stamp()) == :ok
       assert grant_rows(editor.id) == []
     end
 
@@ -4602,7 +4603,7 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      assert apply_revocation_write(grant, owner.id) == :ok
+      assert apply_revocation_write(grant, owner.id, Clock.stamp()) == :ok
       assert grant_rows(editor.id) == []
     end
 
@@ -4622,7 +4623,7 @@ defmodule Hologram.AuthTest do
           "Declare `allow {:revoke_role, :editor}, to: :editor` on Hologram.Test.Fixtures.Policy.Module1 if that is intended."
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
-        apply_revocation_write(grant, first_editor.id)
+        apply_revocation_write(grant, first_editor.id, Clock.stamp())
       end
     end
 
@@ -4638,7 +4639,7 @@ defmodule Hologram.AuthTest do
         "type-wide roles are revoked only by server code claiming trust: true or running outside a session"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
-        apply_revocation_write(grant, actor.id)
+        apply_revocation_write(grant, actor.id, Clock.stamp())
       end
     end
 
@@ -4653,7 +4654,7 @@ defmodule Hologram.AuthTest do
       expected_msg = "a role is revoked only by a signed-in user - nobody is signed in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
-        apply_revocation_write(grant, nil)
+        apply_revocation_write(grant, nil, Clock.stamp())
       end
     end
 
@@ -4667,7 +4668,9 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      Context.with_actor(owner.id, fn -> apply_revocation_write(grant, owner.id) end)
+      Context.with_actor(owner.id, fn ->
+        apply_revocation_write(grant, owner.id, Clock.stamp())
+      end)
 
       assert last_oplog_authority(editor.id) == {"delete", "rules", owner.id}
     end
@@ -4680,7 +4683,9 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(editor.id)
 
-      Context.with_actor(editor.id, fn -> apply_revocation_write(grant, editor.id) end)
+      Context.with_actor(editor.id, fn ->
+        apply_revocation_write(grant, editor.id, Clock.stamp())
+      end)
 
       assert last_oplog_authority(editor.id) == {"delete", "rules", editor.id}
     end

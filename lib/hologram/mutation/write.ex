@@ -136,7 +136,8 @@ defmodule Hologram.Mutation.Write do
   end
 
   # An edge's stamp stays off the metadata: the executor reads it as the revision of the row's
-  # columns and as its updated_at, and an edge changes neither.
+  # columns and as its updated_at, and an edge changes neither. The applier gives it to the writer
+  # beside the struct.
   def to_entity(write) do
     metadata = %Metadata{claim: :client, relationship_ops: Map.new([edge_op(write)])}
 

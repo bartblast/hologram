@@ -68,6 +68,17 @@ defmodule Hologram.DB.WriterTest do
     |> DB.create!()
   end
 
+  # The times of the log's entries for the given row, in order, as {op, written_at, server_written_at}.
+  defp effect_times(id) do
+    statement =
+      ~s|SELECT "op", "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
+  end
+
   defp server_only(name), do: %ServerOnly{__meta__: %{field: name}}
 
   defp with_past_updated_at(%entity_type{id: id}) do
@@ -1011,6 +1022,42 @@ defmodule Hologram.DB.WriterTest do
                {"delete", "trust", user.id}
              ]
     end
+
+    test "records the stamp the struct carries on the removed edges and the row" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, target.id)
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      assert delete(%{source | __meta__: %Metadata{stamp: stamp}}) == :ok
+
+      assert [
+               {"delete_relationship", ^written_at, server_written_at},
+               {"delete", ^written_at, server_written_at}
+             ] =
+               source.id
+               |> effect_times()
+               |> Enum.take(-2)
+
+      assert DateTime.after?(server_written_at, written_at)
+    end
+
+    test "records the server's time as both for a struct read from the database" do
+      entity = DB.create!(Module9.new())
+
+      assert Module9
+             |> EntityOperations.get(entity.id)
+             |> delete() == :ok
+
+      assert [_create, {"delete", deleted_at, deleted_at}] = effect_times(entity.id)
+    end
   end
 
   describe "delete/2" do
@@ -1098,7 +1145,7 @@ defmodule Hologram.DB.WriterTest do
     end
   end
 
-  describe "update/1" do
+  describe "update/2" do
     test "raises for a put of the placeholder to a server-only attribute" do
       entity =
         [token: "tok_1"]
@@ -1652,12 +1699,81 @@ defmodule Hologram.DB.WriterTest do
                {"delete_relationship", "rules", user.id}
              ]
     end
+
+    test "records the stamp the struct carries on the values and the edges" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      assert source
+             |> put_attribute(:name, "renamed")
+             |> add_relationship(:secrets, target.id)
+             |> Map.update!(:__meta__, &%{&1 | stamp: stamp})
+             |> update() == :ok
+
+      assert [
+               _create,
+               {"update", ^written_at, updated_at},
+               {"add_relationship", ^written_at, added_at}
+             ] = effect_times(source.id)
+
+      assert DateTime.after?(updated_at, written_at)
+      assert DateTime.after?(added_at, written_at)
+    end
+
+    test "records the server's time as both for the edges of a struct carrying no stamp" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      assert source
+             |> put_attribute(:name, "renamed")
+             |> add_relationship(:secrets, target.id)
+             |> update() == :ok
+
+      assert [
+               _create,
+               {"update", updated_at, updated_at},
+               {"add_relationship", added_at, added_at}
+             ] = effect_times(source.id)
+    end
+
+    test "records the :edge_stamp option on the edges and leaves the row as it was" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      before = EntityOperations.get(Module16, source.id)
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      assert source
+             |> add_relationship(:secrets, target.id)
+             |> update(edge_stamp: DateTime.to_unix(written_at, :microsecond)) == :ok
+
+      assert [_create, {"add_relationship", ^written_at, server_written_at}] =
+               effect_times(source.id)
+
+      assert DateTime.after?(server_written_at, written_at)
+      assert EntityOperations.get(Module16, source.id) == before
+    end
   end
 
   # Policy.Module38 lets anyone set the topic and the tags while a channel isn't archived, its owner
   # rename it and move it to a parent, anyone change all but :archived and :owner on a channel named
   # "open", and its owner change anything once it is archived.
-  describe "update/1 of the fields a line covers" do
+  describe "update/2 of the fields a line covers" do
     defp create_channel(values) do
       values
       |> Channel.new()
@@ -1867,7 +1983,7 @@ defmodule Hologram.DB.WriterTest do
     end
   end
 
-  describe "update/1 of rules reading the row after the change" do
+  describe "update/2 of rules reading the row after the change" do
     defp create_changed_task(values \\ %{}) do
       task =
         values
@@ -1998,6 +2114,31 @@ defmodule Hologram.DB.WriterTest do
 
       assert stored.trace == "x"
       assert stored.updated_at == task.updated_at
+    end
+
+    # The rule on the labels reads the row after the change, so the clock is read once, to judge the
+    # write, and the values and the edges are logged under that reading.
+    test "records one server time on the values and the edges" do
+      user = create_user("labeler_times@example.com")
+      task = create_changed_task()
+      label = create_changed_label(false)
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      changed =
+        task
+        |> put_attribute(:trace, "x")
+        |> add_relationship(:labels, label.id)
+        |> Map.update!(:__meta__, &%{&1 | stamp: DateTime.to_unix(written_at, :microsecond)})
+
+      assert as_user(user, fn -> update(changed) end) == :ok
+
+      assert [
+               _create,
+               {"update", ^written_at, server_written_at},
+               {"add_relationship", ^written_at, server_written_at}
+             ] = effect_times(task.id)
+
+      assert DateTime.after?(server_written_at, written_at)
     end
 
     test "leaves the timestamp a rule reads as stored when no value is admitted" do
