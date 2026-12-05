@@ -187,8 +187,10 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     release(holder)
 
     for batch <- [older, newer] do
-      assert {:ok, %{"dropped" => dropped, "status" => "confirmed"}} = Task.await(batch)
-      assert dropped == %{}
+      assert {:ok, %{"overridden_values" => overridden_values, "status" => "confirmed"}} =
+               Task.await(batch)
+
+      assert overridden_values == %{}
     end
 
     route(scratch, fn ->
@@ -218,7 +220,8 @@ defmodule Hologram.Mutation.OldModelContentionTest do
         wait_for_blocked_sessions(scratch_opts, 1)
         release(holder)
 
-        assert {:ok, %{"left_out" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+        assert {:ok,
+                %{"untranslated_values" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
                  Task.await(batch)
       end)
 
@@ -255,7 +258,8 @@ defmodule Hologram.Mutation.OldModelContentionTest do
         wait_for_blocked_sessions(scratch_opts, 1)
         release(holder)
 
-        assert {:ok, %{"left_out" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+        assert {:ok,
+                %{"untranslated_values" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
                  Task.await(batch)
       end)
 

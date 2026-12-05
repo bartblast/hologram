@@ -250,7 +250,7 @@ defmodule Hologram.Mutation do
         envelope.writes
         |> apply_writes()
         |> put_unmoved(references, last_serial)
-        |> put_left_out(translation)
+        |> put_untranslated_values(translation)
 
       Record.complete!(
         envelope.replica_id,
@@ -302,7 +302,7 @@ defmodule Hologram.Mutation do
         )
 
       answer ->
-        warn_left_out(translation)
+        warn_untranslated_values(translation)
 
         answer
     end
@@ -311,8 +311,8 @@ defmodule Hologram.Mutation do
   # Each clause answers what the write LOST - nothing, or the values a newer edit kept it from
   # setting - and what of the row to answer in their place: nothing, the columns it lost, the ones a
   # cancel is about, or the whole row. The answer itself is read off the row once the batch is done,
-  # for a user who may read it (readable_kept/2). A refusal never returns from here: it rolls the
-  # whole batch back.
+  # for a user who may read it (readable_replacement_values/2). A refusal never returns from here:
+  # it rolls the whole batch back.
   #
   # A grant is not the writer's to evaluate: it goes to the grant verb's own rules, under the
   # session's actor, and a denial there is the same rejection any denied write answers with. A
@@ -370,7 +370,7 @@ defmodule Hologram.Mutation do
 
     # A column whose stated value no rule could judge doesn't come back: what stands in it was
     # never shown to be this user's to read.
-    {lost_values(write, lost), kept_columns(lost -- unjudged)}
+    {lost_values(write, lost), replacement_columns(lost -- unjudged)}
   end
 
   # A revocation is judged against the grant as the store holds it, locked for the batch: the
@@ -453,12 +453,15 @@ defmodule Hologram.Mutation do
     verdicts =
       writes
       |> calls()
-      |> Enum.reduce(%{created: MapSet.new(), dropped: %{}, specs: %{}}, &collect_verdicts/2)
+      |> Enum.reduce(
+        %{created: MapSet.new(), overridden_values: %{}, specs: %{}},
+        &collect_verdicts/2
+      )
 
     %{
       "status" => "confirmed",
-      "dropped" => verdicts.dropped,
-      "kept" => readable_kept(verdicts.specs, writes)
+      "overridden_values" => verdicts.overridden_values,
+      "replacement_values" => readable_replacement_values(verdicts.specs, writes)
     }
   end
 
@@ -515,10 +518,10 @@ defmodule Hologram.Mutation do
       Enum.any?(based_on, fn {_name, revision} -> stamp <= revision end)
   end
 
-  # What each write LOST and what its answer is to say stands in its place (readable_kept/2), both
-  # keyed by the write's position. A call answers under its leading write's: the writes that follow
-  # it are edges, which have no merge and so lose nothing, and a refusal of the call names the write
-  # it starts at.
+  # What each write LOST and what its answer is to say stands in its place
+  # (readable_replacement_values/2), both keyed by the write's position. A call answers under its
+  # leading write's: the writes that follow it are edges, which have no merge and so lose nothing,
+  # and a refusal of the call names the write it starts at.
   #
   # The index is a string because the answer is stored as jsonb and sent as JSON, where an object's
   # keys are strings whatever they started as.
@@ -528,7 +531,7 @@ defmodule Hologram.Mutation do
 
     verdicts
     |> put_created(write)
-    |> put_verdict(:dropped, key, lost)
+    |> put_verdict(:overridden_values, key, lost)
     |> put_verdict(:specs, key, spec)
   rescue
     # A denial is the one refusal the executor RAISES rather than returns, because on the server it
@@ -561,12 +564,19 @@ defmodule Hologram.Mutation do
   # Any other row or columns come back as recorded, even from a row hidden from its user since: a
   # patch names no type or id to read it again by and a row no type, the writes a resend carries
   # are whatever its sender chose, and its user could read the row when the batch landed.
-  defp current_answer(%{"status" => "confirmed", "kept" => kept} = result, writes, actor_id) do
-    rejudged = Map.new(kept, fn {key, entry} -> {key, current_kept(entry, actor_id)} end)
+  defp current_answer(
+         %{"status" => "confirmed", "replacement_values" => replacement_values} = result,
+         writes,
+         actor_id
+       ) do
+    rejudged =
+      Map.new(replacement_values, fn {key, entry} ->
+        {key, current_replacement_entry(entry, actor_id)}
+      end)
 
-    remade = remade_grants(writes, kept, actor_id)
+    remade = remade_grants(writes, replacement_values, actor_id)
 
-    %{result | "kept" => Map.merge(remade, rejudged)}
+    %{result | "replacement_values" => Map.merge(remade, rejudged)}
   end
 
   defp current_answer(result, _writes, _actor_id), do: result
@@ -575,7 +585,7 @@ defmodule Hologram.Mutation do
   # of a confirmed batch, and the ones a resend carries are whatever its sender chose. Any entity
   # can have columns named like a grant's, and the derivation raises on ids that aren't entity
   # ids, so those are checked first, the way the envelope checks a grant write's.
-  defp current_kept(
+  defp current_replacement_entry(
          %{
            "id" => id,
            "entity_id" => entity_id,
@@ -596,7 +606,7 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp current_kept(entry, _actor_id), do: entry
+  defp current_replacement_entry(entry, _actor_id), do: entry
 
   # Two writes of a call naming one edge, its lead included, collapse to the later one, which is
   # where applying them in order would leave the edge too. Only a hand-made batch sends that: the
@@ -670,50 +680,6 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # The columns of an update's answer, or nothing when none are to come back.
-  defp kept_columns([]), do: nil
-
-  defp kept_columns(names), do: {:columns, names}
-
-  # What a row its user may read is answered with, and what one they may not is. Columns they may
-  # not read are left out, which has the browser keep what it holds in them. A whole row is said
-  # to be withheld instead, which has the browser leave the write's row as it holds it, for the sync
-  # to settle: answered with nothing, it would apply the write - take away a row the sync never
-  # said went, or file its own version of a grant no frame corrects.
-  defp kept_entry({:columns, names}, row, true), do: kept_values(row, names)
-
-  defp kept_entry({:columns, _names}, _row, false), do: nil
-
-  defp kept_entry(:row, row, true), do: stringify(WireData.row(row))
-
-  defp kept_entry(:row, _row, false), do: %{"$withheld" => true}
-
-  # What the row KEPT where this write lost, spelled the way a frame spells a patch - the values
-  # that stand once the batch is done and the revisions they carry.
-  #
-  # Sent because the answer can reach the client BEFORE the frame carrying those values does, and
-  # a client that knows only which of its own values lost has nothing to put in their place but
-  # the value the row held before either writer touched it. Naming the winner is what lets it move
-  # straight from what it wrote to what stands, with nothing in between.
-  #
-  # A cancel is answered the same way, with what it set or with what the job had ended as.
-  #
-  # Server-only columns cannot appear here: a client cannot write one, so none can lose, and neither
-  # column a cancel answers is one - and WireData would drop it in any case.
-  defp kept_values(%entity_type{} = row, names) do
-    values =
-      row
-      |> Map.from_struct()
-      |> Map.take(names)
-
-    revisions = Map.take(row.__meta__.revisions, names)
-
-    entity_type
-    |> WireData.patch(values)
-    |> Map.put(:"$revisions", revisions)
-    |> stringify()
-  end
-
   # A refusal took the batch back - its writes, its effects and its claim on the record - so what
   # is kept of it is written after the rollback, on its own statement: its writes as they arrived and
   # the answer it got, so that a change a browser made and then lost is somewhere, with the reason.
@@ -776,13 +742,13 @@ defmodule Hologram.Mutation do
   # A rewritten batch's confirmation in the batch's own terms. Each write's entries go under the
   # place it had in the batch as sent, merged when one write became several. A dropped value takes
   # the field name and value the write gave it, and one a fill gave that the write didn't send is
-  # answered by what it was made from (see `old_dropped/4`). What no current write could carry is
-  # dropped too, and so is what wrote nothing or was sent back unchanged, as the browser files as
-  # saved whatever isn't. A kept row goes through the lens the batch's model is served by, the way a
-  # frame would reach its tab - left out when there is none, or when the rewritten writes to say
-  # what type each row is are gone, as on a replay after a deploy since: answered with nothing in
-  # its place, the browser keeps what it holds. A withheld row names no field, so it is answered
-  # withheld either way, which keeps the browser off the write's row.
+  # answered by what it was made from (see `old_overridden_values/4`). What no current write could
+  # carry is dropped too, and so is what wrote nothing or was sent back unchanged, as the browser
+  # files as saved whatever isn't. A kept row goes through the lens the batch's model is served by,
+  # the way a frame would reach its tab - left out when there is none, or when the rewritten writes
+  # to say what type each row is are gone, as on a replay after a deploy since: answered with
+  # nothing in its place, the browser keeps what it holds. A withheld row names no field, so it is
+  # answered withheld either way, which keeps the browser off the write's row.
   defp old_answer(answer, nil), do: answer
 
   defp old_answer(%{"status" => "confirmed"} = answer, translation) do
@@ -792,32 +758,37 @@ defmodule Hologram.Mutation do
     moved_fields = Enum.group_by(moved, position, &elem(&1, 1))
 
     lost =
-      answer["dropped"]
+      answer["overridden_values"]
       |> Enum.group_by(position)
       |> Map.new(fn {position, lost} ->
-        {position, old_dropped(lost, position, Map.get(moved_fields, position, []), translation)}
+        {position,
+         old_overridden_values(lost, position, Map.get(moved_fields, position, []), translation)}
       end)
       |> Map.reject(fn {_position, values} -> values == %{} end)
 
     # Read off the answer, which a replay has from the record. Nothing of a create's is named: the
     # row's own frame replaces all of it.
-    left_out =
+    untranslated_values =
       answer
-      |> Map.get("left_out", %{})
+      |> Map.get("untranslated_values", %{})
       |> Map.reject(fn {position, _values} ->
         match?(%{"op" => "create"}, sent_write(translation.sent, position))
       end)
 
-    dropped =
+    overridden_values =
       Enum.reduce(
-        [left_out, translation.info.unwritten, unchanged_values(translation)],
+        [untranslated_values, translation.info.unwritten, unchanged_values(translation)],
         lost,
         fn unsaved, acc ->
           Map.merge(acc, unsaved, fn _position, named, more -> Map.merge(named, more) end)
         end
       )
 
-    %{answer | "dropped" => dropped, "kept" => old_kept(answer["kept"], translation)}
+    %{
+      answer
+      | "overridden_values" => overridden_values,
+        "replacement_values" => old_replacement_values(answer["replacement_values"], translation)
+    }
   end
 
   defp old_answer(answer, _translation), do: answer
@@ -836,7 +807,7 @@ defmodule Hologram.Mutation do
   # were sent under, or another made from them, in this row or another. The moved fields are what the other
   # rows the write's values moved to hold of it, where the links a reference became are lost or stand
   # together.
-  defp old_dropped(lost, position, moved_fields, %{info: info, sent: sent_writes}) do
+  defp old_overridden_values(lost, position, moved_fields, %{info: info, sent: sent_writes}) do
     names = Map.get(info.names, position, %{})
     filled = Map.get(info.filled, position, [])
     {moved, own} = Enum.split_with(lost, fn {key, _values} -> is_map_key(info.moved, key) end)
@@ -878,51 +849,62 @@ defmodule Hologram.Mutation do
     |> Enum.reject(&(&1 in still_held))
   end
 
-  defp old_kept(kept, _translation) when kept == %{}, do: %{}
+  defp old_replacement_values(replacement_values, _translation) when replacement_values == %{},
+    do: %{}
 
-  defp old_kept(kept, %{translated: %{}} = translation) do
+  defp old_replacement_values(replacement_values, %{translated: %{}} = translation) do
     case Lens.for_digest(translation.raw["data_model_digest"]) do
       {:ok, lens} ->
         positions = List.to_tuple(translation.info.positions)
         rewritten = List.to_tuple(translation.translated["writes"])
 
         Enum.reduce(
-          kept,
+          replacement_values,
           %{},
-          &put_old_kept(&1, &2, lens, translation, {positions, rewritten})
+          &put_old_replacement_entry(&1, &2, lens, translation, {positions, rewritten})
         )
 
       :error ->
-        old_withheld(kept, translation.info.positions)
+        old_withheld(replacement_values, translation.info.positions)
     end
   end
 
-  defp old_kept(kept, translation), do: old_withheld(kept, translation.info.positions)
+  defp old_replacement_values(replacement_values, translation),
+    do: old_withheld(replacement_values, translation.info.positions)
 
-  defp old_withheld(kept, positions) do
+  defp old_withheld(replacement_values, positions) do
     positions = List.to_tuple(positions)
 
-    for {key, %{"$withheld" => true} = entry} <- kept,
+    for {key, %{"$withheld" => true} = entry} <- replacement_values,
         into: %{},
         do: {position_key(positions, String.to_integer(key)), entry}
   end
 
-  defp put_old_kept({key, entry}, acc, lens, %{info: info, sent: sent}, {positions, rewritten}) do
+  defp put_old_replacement_entry(
+         {key, entry},
+         acc,
+         lens,
+         %{info: info, sent: sent},
+         {positions, rewritten}
+       ) do
     index = String.to_integer(key)
     position = position_key(positions, index)
 
     old_entry =
       case info.moved do
-        %{^key => fields} -> moved_kept_entry(lens, sent_write(sent, position), fields, entry)
-        _own -> old_kept_entry(lens, elem(rewritten, index)["type"], entry)
+        %{^key => fields} ->
+          moved_replacement_entry(lens, sent_write(sent, position), fields, entry)
+
+        _own ->
+          old_replacement_entry(lens, elem(rewritten, index)["type"], entry)
       end
 
     if old_entry == nil,
       do: acc,
-      else: Map.update(acc, position, old_entry, &merge_kept_entries(&1, old_entry))
+      else: Map.update(acc, position, old_entry, &merge_replacement_entries(&1, old_entry))
   end
 
-  defp merge_kept_entries(entry, other) do
+  defp merge_replacement_entries(entry, other) do
     Map.merge(entry, other, fn
       "$revisions", revisions, others -> Map.merge(revisions, others)
       _name, _value, value -> value
@@ -932,7 +914,7 @@ defmodule Hologram.Mutation do
   # What the row a write's value moved to holds in its place, as the tab is given it for the write's own
   # row: the path its value is read by leads to that row. Only the value kept is put at the path's end, so
   # one the tab is given from more than that is left out, and the browser keeps what it holds.
-  defp moved_kept_entry(lens, %{"type" => label}, fields, entry) do
+  defp moved_replacement_entry(lens, %{"type" => label}, fields, entry) do
     with entity_type when entity_type != nil <- Lens.current_type(lens, label) do
       computed = Lens.computed_fields(lens, entity_type)
       revisions = Map.get(entry, "$revisions", %{})
@@ -941,7 +923,9 @@ defmodule Hologram.Mutation do
         for {field, [name]} <- fields,
             is_map_key(entry, field),
             %{^name => {stand_in, type}} <- [computed],
-            {:ok, row} <- [kept_row(StandIn.reads(stand_in), entity_type, {field, entry[field]})],
+            {:ok, row} <- [
+              replacement_row(StandIn.reads(stand_in), entity_type, {field, entry[field]})
+            ],
             {:ok, value} <- [StandIn.value(stand_in, row)],
             do: {field, name, Codec.encode_wire(value, type)}
 
@@ -949,7 +933,7 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp moved_kept_entry(_lens, _malformed, _fields, _entry), do: nil
+  defp moved_replacement_entry(_lens, _malformed, _fields, _entry), do: nil
 
   defp given_entry([], _revisions), do: nil
 
@@ -966,7 +950,7 @@ defmodule Hologram.Mutation do
   end
 
   # A row holding the value of the field at the end of the only path read from it.
-  defp kept_row(reads, entity_type, {field, wire_value} = kept) do
+  defp replacement_row(reads, entity_type, {field, wire_value} = replacement) do
     case Map.to_list(reads) do
       [] ->
         with name when name != nil <- existing_atom(field),
@@ -981,7 +965,8 @@ defmodule Hologram.Mutation do
         end
 
       [{link, further}] when is_atom(link) ->
-        with {:ok, row} <- kept_row(further, Entity.related_type(entity_type, link), kept),
+        with {:ok, row} <-
+               replacement_row(further, Entity.related_type(entity_type, link), replacement),
              do: {:ok, %{link => row}}
 
       _several ->
@@ -989,9 +974,9 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp old_kept_entry(_lens, _label, %{"$withheld" => true} = entry), do: entry
+  defp old_replacement_entry(_lens, _label, %{"$withheld" => true} = entry), do: entry
 
-  defp old_kept_entry(lens, label, entry) do
+  defp old_replacement_entry(lens, label, entry) do
     delta = %{data: wire_atoms(entry), id: nil, op: :patch_entity, type: label}
 
     case Lens.message(lens, {:sync_deltas, nil, [delta], nil, nil}) do
@@ -1026,14 +1011,6 @@ defmodule Hologram.Mutation do
         refuse_unread(envelope, arrived, server_struct, refusal(index, violations, translation))
     end
   end
-
-  # What a rewritten batch carried that no current write can goes with its answer, so nothing it
-  # carried is lost. A refusal needs none: the writes it refused are kept as they arrived.
-  defp put_left_out(result, %{info: %{left_out: left_out}}) when left_out != %{} do
-    Map.put(result, "left_out", left_out)
-  end
-
-  defp put_left_out(result, _translation), do: result
 
   # The key an answer names a rewritten write's place in the batch as sent by.
   defp position_key(positions, index) when is_tuple(positions) do
@@ -1130,16 +1107,30 @@ defmodule Hologram.Mutation do
         Enum.any?(edges, &MapSet.member?(moved, {&1.entity_type, &1.relationship, &1.id}))
       end)
 
-    dropped =
-      for [edge | _rest] <- unmoved, reduce: result["dropped"] do
-        dropped ->
+    overridden_values =
+      for [edge | _rest] <- unmoved, reduce: result["overridden_values"] do
+        overridden_values ->
           values = %{Atom.to_string(edge.relationship) => edge.sent}
 
-          Map.update(dropped, Integer.to_string(edge.index), values, &Map.merge(&1, values))
+          Map.update(
+            overridden_values,
+            Integer.to_string(edge.index),
+            values,
+            &Map.merge(&1, values)
+          )
       end
 
-    %{result | "dropped" => dropped}
+    %{result | "overridden_values" => overridden_values}
   end
+
+  # What a rewritten batch carried that no current write can goes with its answer, so nothing it
+  # carried is lost. A refusal needs none: the writes it refused are kept as they arrived.
+  defp put_untranslated_values(result, %{info: %{untranslated_values: untranslated_values}})
+       when untranslated_values != %{} do
+    Map.put(result, "untranslated_values", untranslated_values)
+  end
+
+  defp put_untranslated_values(result, _translation), do: result
 
   # A write that lost nothing and a row that kept nothing are both spoken of by saying nothing -
   # an entry per write would make every answer carry a key for each of them.
@@ -1156,10 +1147,10 @@ defmodule Hologram.Mutation do
   # browser would take that live row away with no frame to bring it back, so a replay answers the
   # row. Read off the resend's writes, which its sender chose, so only a row they may read comes
   # back.
-  defp remade_grants(writes, kept, actor_id) do
+  defp remade_grants(writes, replacement_values, actor_id) do
     for {%Write{op: :delete, entity_type: RoleGrant, id: id}, index} <- Enum.with_index(writes),
         key = Integer.to_string(index),
-        not Map.has_key?(kept, key),
+        not Map.has_key?(replacement_values, key),
         row = readable_grant(id, actor_id),
         into: %{} do
       {key, row}
@@ -1178,7 +1169,7 @@ defmodule Hologram.Mutation do
   # only while the row was hidden never comes back either. Read where each row is still locked by
   # its write, so what the answer says is what the batch commits. Only a cancel that found no row
   # holds no lock: a job created under that id in between is answered as it stands.
-  defp readable_kept(specs, writes) do
+  defp readable_replacement_values(specs, writes) do
     actor_id = Context.actor_user_id()
 
     specs
@@ -1202,7 +1193,7 @@ defmodule Hologram.Mutation do
 
       row ->
         readable? = Auth.can?(actor_id, :read, row)
-        kept_entry(spec, without_later_moves(row, write, later_writes), readable?)
+        replacement_entry(spec, without_later_moves(row, write, later_writes), readable?)
     end
   end
 
@@ -1343,10 +1334,54 @@ defmodule Hologram.Mutation do
   @spec rejection(non_neg_integer | nil, rejection) :: map
   defp rejection(index, reason) do
     %{
-      "reason" => Serializer.serialize!(reason),
-      "status" => "rejected",
-      "write" => index
+      "rejection_reason" => Serializer.serialize!(reason),
+      "rejection_write_index" => index,
+      "status" => "rejected"
     }
+  end
+
+  # The columns of an update's answer, or nothing when none are to come back.
+  defp replacement_columns([]), do: nil
+
+  defp replacement_columns(names), do: {:columns, names}
+
+  # What a row its user may read is answered with, and what one they may not is. Columns they may
+  # not read are left out, which has the browser keep what it holds in them. A whole row is said
+  # to be withheld instead, which has the browser leave the write's row as it holds it, for the sync
+  # to settle: answered with nothing, it would apply the write - take away a row the sync never
+  # said went, or file its own version of a grant no frame corrects.
+  defp replacement_entry({:columns, names}, row, true), do: replacement_patch(row, names)
+
+  defp replacement_entry({:columns, _names}, _row, false), do: nil
+
+  defp replacement_entry(:row, row, true), do: stringify(WireData.row(row))
+
+  defp replacement_entry(:row, _row, false), do: %{"$withheld" => true}
+
+  # What the row KEPT where this write lost, spelled the way a frame spells a patch - the values
+  # that stand once the batch is done and the revisions they carry.
+  #
+  # Sent because the answer can reach the client BEFORE the frame carrying those values does, and
+  # a client that knows only which of its own values lost has nothing to put in their place but
+  # the value the row held before either writer touched it. Naming the winner is what lets it move
+  # straight from what it wrote to what stands, with nothing in between.
+  #
+  # A cancel is answered the same way, with what it set or with what the job had ended as.
+  #
+  # Server-only columns cannot appear here: a client cannot write one, so none can lose, and neither
+  # column a cancel answers is one - and WireData would drop it in any case.
+  defp replacement_patch(%entity_type{} = row, names) do
+    values =
+      row
+      |> Map.from_struct()
+      |> Map.take(names)
+
+    revisions = Map.take(row.__meta__.revisions, names)
+
+    entity_type
+    |> WireData.patch(values)
+    |> Map.put(:"$revisions", revisions)
+    |> stringify()
   end
 
   # A rewritten batch's recorded answer, given again to the user who earned it. The resend is
@@ -1363,13 +1398,13 @@ defmodule Hologram.Mutation do
       filled: recorded["filled"],
       holds: recorded["holds"],
       leads: %{},
-      left_out: %{},
       made: %{},
       made_for: %{},
       moved: recorded["moved"],
       names: recorded["names"],
       positions: recorded["positions"],
       unchanged: recorded["unchanged"],
+      untranslated_values: %{},
       unwritten: recorded["unwritten"]
     }
 
@@ -1434,22 +1469,22 @@ defmodule Hologram.Mutation do
           filled: %{},
           holds: %{},
           leads: %{},
-          left_out: %{},
           made: %{},
           made_for: %{},
           moved: %{},
           names: %{},
           positions: positions,
           unchanged: %{},
+          untranslated_values: %{},
           unwritten: %{}
         }
 
         remade =
           writes
           |> remade_grants(%{}, actor_id)
-          |> old_kept(new_translation(raw, info, translated))
+          |> old_replacement_values(new_translation(raw, info, translated))
 
-        %{rejudged | "kept" => Map.merge(remade, rejudged["kept"])}
+        %{rejudged | "replacement_values" => Map.merge(remade, rejudged["replacement_values"])}
 
       nil ->
         rejudged
@@ -1663,8 +1698,8 @@ defmodule Hologram.Mutation do
   end
 
   # The values are the user's, so the log names only where they were headed.
-  defp warn_left_out(%{info: info, sent: sent}) do
-    for {position, fields} <- info.left_out do
+  defp warn_untranslated_values(%{info: info, sent: sent}) do
+    for {position, fields} <- info.untranslated_values do
       type = sent_write(sent, position)["type"]
 
       {amounts, values} = Map.pop(fields, "$deltas", %{})

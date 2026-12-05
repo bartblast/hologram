@@ -28,7 +28,7 @@ defmodule Hologram.Mutation.DedupTest do
     env: "test"
   }
 
-  @confirmed %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+  @confirmed %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}
 
   defp batch(opts \\ []) do
     %{
@@ -81,7 +81,11 @@ defmodule Hologram.Mutation.DedupTest do
   end
 
   defp rejected(index, reason) do
-    %{"reason" => Serializer.serialize!(reason), "status" => "rejected", "write" => index}
+    %{
+      "rejection_reason" => Serializer.serialize!(reason),
+      "rejection_write_index" => index,
+      "status" => "rejected"
+    }
   end
 
   defp start_arrival(batch, scratch_opts, user_id \\ nil) do

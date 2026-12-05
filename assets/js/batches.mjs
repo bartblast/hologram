@@ -1006,9 +1006,9 @@ export default class Batches {
 
     // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
     // stays a plain JSON value until it reaches the one reader that needs the term itself.
-    batch.reason = Deserializer.deserialize(answer.reason);
+    batch.rejectionReason = Deserializer.deserialize(answer.rejection_reason);
 
-    batch.write = answer.write;
+    batch.rejectionWriteIndex = answer.rejection_write_index;
 
     Batches.rejected.push(batch);
   }
@@ -1038,7 +1038,7 @@ export default class Batches {
       return null;
     }
 
-    const reason = Deserializer.deserialize(answer.reason);
+    const reason = Deserializer.deserialize(answer.rejection_reason);
 
     return Type.isAtom(reason) ? reason.value : null;
   }
@@ -1056,10 +1056,10 @@ export default class Batches {
   // surface hands Elixir the term itself - this is the window that exists before it does.
   static rejectedSummaries() {
     return Batches.rejected.map((batch) => ({
-      reason: Interpreter.inspect(batch.reason),
+      rejectionReason: Interpreter.inspect(batch.rejectionReason),
+      rejectionWriteIndex: batch.rejectionWriteIndex,
       rows: Array.from(batch.rowKeys()),
       seq: batch.seq,
-      write: batch.write,
     }));
   }
 
@@ -1134,10 +1134,10 @@ export default class Batches {
     } else if (answer.status === "confirmed") {
       // No place and not everything marked is a client waiting for a fill or part way through one,
       // or a tab the server stopped, whose row then just stays unstored.
-      Overlay.promote(batch, answer.kept, {
-        dropped: answer.dropped,
+      Overlay.promote(batch, answer.replacement_values, {
         fillPending:
           SyncStream.syncCursor === null && !LocalDatabase.isAllSynced(),
+        overriddenValues: answer.overridden_values,
         syncTokensDigest: answer.sync_tokens_digest,
       });
     } else {

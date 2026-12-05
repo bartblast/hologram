@@ -151,9 +151,9 @@ describe("Batches", () => {
       SyncStream.stopReason = null;
     });
 
-    const confirmed = (dropped = {}, kept = {}) => ({
-      dropped,
-      kept,
+    const confirmed = (overriddenValues = {}, replacementValues = {}) => ({
+      overridden_values: overriddenValues,
+      replacement_values: replacementValues,
       status: "confirmed",
     });
 
@@ -723,7 +723,7 @@ describe("Batches", () => {
     // stream is what wakes the queue.
     describe("a batch refused because the bundle is behind the server", () => {
       const unknownDataModel = () => ({
-        reason: Serializer.serialize(Type.atom("unknown_data_model")),
+        rejection_reason: Serializer.serialize(Type.atom("unknown_data_model")),
         status: "rejected",
       });
 
@@ -1168,7 +1168,9 @@ describe("Batches", () => {
         sinon.stub(Logger, "debug");
 
         sendStub.callsFake(async () => ({
-          reason: Serializer.serialize(Type.atom("unknown_data_model")),
+          rejection_reason: Serializer.serialize(
+            Type.atom("unknown_data_model"),
+          ),
           status: "rejected",
         }));
 
@@ -2481,9 +2483,9 @@ describe("Batches", () => {
       sealed(creating("t1", "first"));
 
       sendStub.resolves({
-        reason: Serializer.serialize(Type.atom("nope")),
+        rejection_reason: Serializer.serialize(Type.atom("nope")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       await Batches.flush();
@@ -2492,8 +2494,11 @@ describe("Batches", () => {
       assert.deepStrictEqual(Batches.pending, []);
       assert.equal(Batches.rejected.length, 1);
       assert.equal(Batches.rejected[0].seq, 1);
-      assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
-      assert.equal(Batches.rejected[0].write, 0);
+      assert.deepStrictEqual(
+        Batches.rejected[0].rejectionReason,
+        Type.atom("nope"),
+      );
+      assert.equal(Batches.rejected[0].rejectionWriteIndex, 0);
       assert.equal(Batches.rejected[0].state, "rejected");
     });
 
@@ -2503,26 +2508,26 @@ describe("Batches", () => {
       sealed(creating("t1", "first"));
 
       sendStub.resolves({
-        reason: Serializer.serialize(
+        rejection_reason: Serializer.serialize(
           Type.map([[Type.atom("slug"), Type.list([Type.atom("unique")])]]),
         ),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       await Batches.flush();
 
       assert.deepStrictEqual(
-        Batches.rejected[0].reason,
+        Batches.rejected[0].rejectionReason,
         Type.map([[Type.atom("slug"), Type.list([Type.atom("unique")])]]),
       );
     });
 
     describe("a batch too big to be sent", () => {
       const tooLarge = () => ({
-        reason: Serializer.serialize(Type.atom("batch_too_large")),
+        rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
+        rejection_write_index: null,
         status: "rejected",
-        write: null,
       });
 
       let forgetting, posting;
@@ -2545,10 +2550,10 @@ describe("Batches", () => {
 
         assert.deepStrictEqual(Batches.rejectedSummaries(), [
           {
-            reason: ":batch_too_large",
+            rejectionReason: ":batch_too_large",
+            rejectionWriteIndex: null,
             rows: [`${TODO} t1`],
             seq: 1,
-            write: null,
           },
         ]);
       });
@@ -2668,9 +2673,9 @@ describe("Batches", () => {
       sealed(creating("t1", "first"));
 
       sendStub.resolves({
-        reason: Serializer.serialize(Type.atom("nope")),
+        rejection_reason: Serializer.serialize(Type.atom("nope")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       await Batches.flush();
@@ -2853,9 +2858,9 @@ describe("Batches", () => {
         sealed(creating("t1", "first"));
 
         sendStub.resolves({
-          reason: Serializer.serialize(Type.atom("nope")),
+          rejection_reason: Serializer.serialize(Type.atom("nope")),
+          rejection_write_index: 0,
           status: "rejected",
-          write: 0,
         });
 
         await Batches.flush();
@@ -3362,9 +3367,9 @@ describe("Batches", () => {
       const PAGE = {id: "r-page", token: "statement-page"};
 
       const seqTaken = () => ({
-        reason: Serializer.serialize(Type.atom("seq_taken")),
+        rejection_reason: Serializer.serialize(Type.atom("seq_taken")),
+        rejection_write_index: null,
         status: "rejected",
-        write: null,
       });
 
       let forgetting,
@@ -3940,7 +3945,11 @@ describe("Batches", () => {
 
       assert.isTrue(Batches.isSending());
 
-      answer({dropped: {}, kept: {}, status: "confirmed"});
+      answer({
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
       await flushing;
 
       assert.isFalse(Batches.isSending());
@@ -4082,7 +4091,11 @@ describe("Batches", () => {
       return Batches.pending.find((batch) => batch.seq === seq);
     };
 
-    const confirmed = {dropped: {}, kept: {}, status: "confirmed"};
+    const confirmed = {
+      overridden_values: {},
+      replacement_values: {},
+      status: "confirmed",
+    };
 
     beforeEach(() => {
       globalThis.Hologram.sync = {
@@ -4142,8 +4155,8 @@ describe("Batches", () => {
       Batches.landUnsent([TODO], 3);
 
       Batches.settle(3, {
-        dropped: {},
-        kept: {0: {id: "t1", title: "stored", $revisions: {}}},
+        overridden_values: {},
+        replacement_values: {0: {id: "t1", title: "stored", $revisions: {}}},
         status: "confirmed",
       });
 
@@ -4358,19 +4371,19 @@ describe("Batches", () => {
     it("reads a refusal back as something a person can read", () => {
       const batch = queued("t1");
 
-      batch.reason = Type.map([
+      batch.rejectionReason = Type.map([
         [Type.atom("slug"), Type.list([Type.atom("unique")])],
       ]);
 
-      batch.write = 0;
+      batch.rejectionWriteIndex = 0;
       Batches.rejected.push(batch);
 
       assert.deepStrictEqual(Batches.rejectedSummaries(), [
         {
-          reason: "%{slug: [:unique]}",
+          rejectionReason: "%{slug: [:unique]}",
+          rejectionWriteIndex: 0,
           rows: [`${TODO} t1`],
           seq: 1,
-          write: 0,
         },
       ]);
     });
@@ -4416,7 +4429,11 @@ describe("Batches", () => {
     it("promotes a confirmed batch into the base", () => {
       queued(3, "t1");
 
-      Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(3, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.deepStrictEqual(Batches.pending, []);
       assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "made elsewhere");
@@ -4426,21 +4443,28 @@ describe("Batches", () => {
       queued(3, "t1");
 
       Batches.settle(3, {
-        reason: Serializer.serialize(Type.atom("nope")),
+        rejection_reason: Serializer.serialize(Type.atom("nope")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       assert.deepStrictEqual(Batches.pending, []);
       assert.isNull(LocalDatabase.getRow(TODO, "t1"));
       assert.equal(Batches.rejected.length, 1);
-      assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
+      assert.deepStrictEqual(
+        Batches.rejected[0].rejectionReason,
+        Type.atom("nope"),
+      );
     });
 
     it("repaints for what the answer changed", () => {
       queued(3, "t1");
 
-      Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(3, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.isTrue(SyncStream.scheduleRender.called);
     });
@@ -4453,7 +4477,14 @@ describe("Batches", () => {
 
         Batches.settle(
           3,
-          Object.assign({dropped: {}, kept: {}, status: "confirmed"}, answer),
+          Object.assign(
+            {
+              overridden_values: {},
+              replacement_values: {},
+              status: "confirmed",
+            },
+            answer,
+          ),
         );
 
         return promoting.firstCall.args[2].syncTokensDigest;
@@ -4477,7 +4508,11 @@ describe("Batches", () => {
 
         queued(3, "t1");
 
-        Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(3, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         return promoting.firstCall.args[2].fillPending;
       };
@@ -4511,8 +4546,8 @@ describe("Batches", () => {
     // whether the base holds them can't be told.
     describe("an answer recorded for another replica", () => {
       const confirmed = {
-        dropped: {},
-        kept: {},
+        overridden_values: {},
+        replacement_values: {},
         other_replica: true,
         status: "confirmed",
       };
@@ -4579,7 +4614,9 @@ describe("Batches", () => {
 
         Batches.settle(3, {
           ...confirmed,
-          kept: {0: {title: "kept", $revisions: {title: STAMP + 1}}},
+          replacement_values: {
+            0: {title: "kept", $revisions: {title: STAMP + 1}},
+          },
         });
 
         assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "stored");
@@ -4602,14 +4639,17 @@ describe("Batches", () => {
 
         Batches.settle(3, {
           other_replica: true,
-          reason: Serializer.serialize(Type.atom("nope")),
+          rejection_reason: Serializer.serialize(Type.atom("nope")),
+          rejection_write_index: 0,
           status: "rejected",
-          write: 0,
         });
 
         assert.deepStrictEqual(Batches.pending, []);
         assert.isNull(LocalDatabase.getRow(TODO, "t1"));
-        assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
+        assert.deepStrictEqual(
+          Batches.rejected[0].rejectionReason,
+          Type.atom("nope"),
+        );
       });
 
       it("files no part of the row a later batch updates", () => {
@@ -4617,7 +4657,11 @@ describe("Batches", () => {
         adopted(4, update("t1", "renamed", STAMP + 1));
 
         Batches.settle(3, confirmed);
-        Batches.settle(4, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(4, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         assert.deepStrictEqual(Batches.pending, []);
         assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
@@ -4639,7 +4683,11 @@ describe("Batches", () => {
         putRow({id: "t1", title: "stored", votes: 1});
         adopted(3, move);
 
-        Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(3, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 2);
       });
@@ -4650,7 +4698,11 @@ describe("Batches", () => {
     it("passes over a number it does not hold", () => {
       const batch = queued(3, "t1");
 
-      Batches.settle(5, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(5, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.deepStrictEqual(Batches.pending, [batch]);
       assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
@@ -4661,7 +4713,11 @@ describe("Batches", () => {
 
       queued(5, "t2");
 
-      Batches.settle(5, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(5, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.deepStrictEqual(Batches.pending, [first]);
       assert.equal(LocalDatabase.baseRow(TODO, "t2").title, "made elsewhere");
@@ -4673,7 +4729,11 @@ describe("Batches", () => {
 
     it("answers what the server answers, to a batch sent under the given origin", async () => {
       const batch = new Batch();
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
       const sendStub = sinon.stub(Mutations, "send").resolves(answer);
 
       assert.equal(await Batches.answerFor(batch, origin), answer);
@@ -4714,7 +4774,11 @@ describe("Batches", () => {
       sinon.stub(Mutations, "send").callsFake(async () => {
         sending = Batches.isSending();
 
-        return {dropped: {}, kept: {}, status: "confirmed"};
+        return {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        };
       });
 
       await Batches.answerFor(new Batch(), origin);
@@ -4729,24 +4793,24 @@ describe("Batches", () => {
       const reason = Type.atom("entity_not_found");
 
       Batches.listRejected(batch, {
-        reason: Serializer.serialize(reason),
+        rejection_reason: Serializer.serialize(reason),
+        rejection_write_index: 2,
         status: "rejected",
-        write: 2,
       });
 
       assert.deepStrictEqual(Batches.rejected, [batch]);
       assert.equal(batch.state, "rejected");
-      assert.deepStrictEqual(batch.reason, reason);
-      assert.equal(batch.write, 2);
+      assert.deepStrictEqual(batch.rejectionReason, reason);
+      assert.equal(batch.rejectionWriteIndex, 2);
     });
   });
 
   describe("refusalAtom()", () => {
     it("is the atom a batch is refused with", () => {
       const answer = {
-        reason: Serializer.serialize(Type.atom("unknown_data_model")),
+        rejection_reason: Serializer.serialize(Type.atom("unknown_data_model")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       };
 
       assert.equal(Batches.refusalAtom(answer), "unknown_data_model");
@@ -4754,9 +4818,11 @@ describe("Batches", () => {
 
     it("is null where the reason is another term", () => {
       const answer = {
-        reason: Serializer.serialize(Type.bitstring("unknown_data_model")),
+        rejection_reason: Serializer.serialize(
+          Type.bitstring("unknown_data_model"),
+        ),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       };
 
       assert.isNull(Batches.refusalAtom(answer));
@@ -4764,16 +4830,20 @@ describe("Batches", () => {
 
     it("is null where nothing is refused", () => {
       assert.isNull(
-        Batches.refusalAtom({dropped: {}, kept: {}, status: "confirmed"}),
+        Batches.refusalAtom({
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        }),
       );
     });
   });
 
   describe("refusesPair()", () => {
     const rejected = (atom) => ({
-      reason: Serializer.serialize(Type.atom(atom)),
+      rejection_reason: Serializer.serialize(Type.atom(atom)),
+      rejection_write_index: 0,
       status: "rejected",
-      write: 0,
     });
 
     it("is true for a 403", () => {
@@ -4794,7 +4864,11 @@ describe("Batches", () => {
 
     it("is false where nothing is refused", () => {
       assert.isFalse(
-        Batches.refusesPair({dropped: {}, kept: {}, status: "confirmed"}),
+        Batches.refusesPair({
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        }),
       );
     });
   });
@@ -5620,7 +5694,11 @@ describe("Batches", () => {
 
       // Its send was out when the user changed, and its answer came after.
       it("doesn't put back one answered while away", () => {
-        Batches.settle(batch.seq, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(batch.seq, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         Batches.releaseForeign("u1");
 
@@ -5976,7 +6054,11 @@ describe("Batches", () => {
         sendStub.callsFake(async (batch) => {
           sent.push(`${Replica.id}:${batch.seq}`);
 
-          return {dropped: {}, kept: {}, status: "confirmed"};
+          return {
+            overridden_values: {},
+            replacement_values: {},
+            status: "confirmed",
+          };
         });
 
         const first = closeFiled().batch;
@@ -6355,7 +6437,11 @@ describe("Batches", () => {
     });
 
     describe("a batch already answered", () => {
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
 
       it("passes over a batch it held when the answer came", () => {
         Batches.adopt([stored(3, "t1")]);

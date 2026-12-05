@@ -61,13 +61,6 @@ export default class Batch {
   // batch that was kept is one nothing has answered.
   promoted = false;
 
-  // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
-  // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
-  // navigated away arrives when the component's page bundle is not even loaded, so the channel
-  // that can always reach app code is a handler in the runtime bundle, and that is step 10's to
-  // build beside the durable queue that makes it meaningful.
-  reason = null;
-
   // The write that put this batch's number down, which the sender waits on before shipping it. A
   // number is spent only once it is STORED: handed out and not written, the next page load hands
   // out the same one, and the server - which takes one batch per number - refuses that batch.
@@ -75,6 +68,17 @@ export default class Batch {
   // Already settled where there is nowhere to store, so the wait costs a browser without durable
   // storage nothing at all.
   recorded = Promise.resolve();
+
+  // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
+  // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
+  // navigated away arrives when the component's page bundle is not even loaded, so the channel
+  // that can always reach app code is a handler in the runtime bundle, and that is step 10's to
+  // build beside the durable queue that makes it meaningful.
+  rejectionReason = null;
+
+  // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
+  // batch, which is what one taken by another actor or a 413 gets.
+  rejectionWriteIndex = null;
 
   // Taken at seal rather than at open: a number is spent in the order batches SHIP, and an action
   // that writes nothing never spends one.
@@ -98,10 +102,6 @@ export default class Batch {
   // The cid of the component whose action opened it, so what the server says about these writes
   // can be delivered where they were made.
   target = null;
-
-  // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
-  // batch, which is what one taken by another actor or a 413 gets.
-  write = null;
 
   writes = [];
 

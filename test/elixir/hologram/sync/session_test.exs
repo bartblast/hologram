@@ -723,7 +723,7 @@ defmodule Hologram.Sync.SessionTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       gap = [logged(:update, Module2, moved.id, %{"c" => "moved"}, 301)]
@@ -2943,7 +2943,7 @@ defmodule Hologram.Sync.SessionTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       page_types(%{@page => [Module2]})
@@ -2966,7 +2966,7 @@ defmodule Hologram.Sync.SessionTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       page_types(%{@page => [Module2]})
@@ -2991,7 +2991,7 @@ defmodule Hologram.Sync.SessionTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       page_types(%{@page => [Module2]})

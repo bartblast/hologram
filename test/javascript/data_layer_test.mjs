@@ -6457,7 +6457,11 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.getRow(USER, "u2").points, 2);
 
       Tabs.receive({
-        answer: {dropped: {}, kept: {}, status: "confirmed"},
+        answer: {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        },
         kind: "answered",
         seq,
       });

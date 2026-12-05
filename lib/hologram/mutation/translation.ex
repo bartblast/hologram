@@ -56,7 +56,6 @@ defmodule Hologram.Mutation.Translation do
           leads: %{non_neg_integer => non_neg_integer},
           filled: %{String.t() => list(String.t())},
           holds: %{String.t() => %{String.t() => list(String.t())}},
-          left_out: %{String.t() => %{String.t() => any}},
           made: %{non_neg_integer => %{String.t() => String.t()}},
           made_for: %{
             non_neg_integer => %{
@@ -69,6 +68,7 @@ defmodule Hologram.Mutation.Translation do
           names: %{String.t() => %{String.t() => String.t()}},
           positions: list(non_neg_integer),
           unchanged: %{String.t() => list(String.t())},
+          untranslated_values: %{String.t() => %{String.t() => any}},
           unwritten: %{String.t() => %{String.t() => any}}
         }
 
@@ -100,17 +100,16 @@ defmodule Hologram.Mutation.Translation do
   - `moved` - per rewritten write updating the row a value moved to, or a link of that row, by its own
     index as a string, each of its fields, or the relationship, mapped to the fields the write it came of
     sent that it holds, spelled as it spelled them
-  - `left_out` - per write as it arrived, the fields and values it carried that no current write
-    can, spelled as it spelled them, its amounts under `"$deltas"`, and for a link added to a
-    relationship deleted since, the target under the relationship, or what the write set the
-    reference to under its field when the relationship was widened before. A nil a create sent is
-    not one
+  - `untranslated_values` - per write as it arrived, the fields and values it carried that no current
+    write can, spelled as it spelled them, its amounts under `"$deltas"`, and for a link added to a
+    relationship deleted since, the target under the relationship, or what the write set the reference to
+    under its field when the relationship was widened before. A nil a create sent is not one
   - `unchanged` - per update as it arrived, the fields it sent back as the tab was given them, spelled
     as it spelled them
   - `unwritten` - per write as it arrived, what it sent that loses no value but writes nothing either,
-    spelled as `left_out` spells it: a nil set over nil in a reference widened since, one in a
-    reference a row was made for, by the update or one before it, and the target of a link removed
-    from a relationship deleted since
+    spelled as `untranslated_values` spells it: a nil set over nil in a reference widened since, one in a
+    reference a row was made for, by the update or one before it, and the target of a link removed from a
+    relationship deleted since
 
   A value an update sends back unchanged is taken out before anything else, so it's neither cast nor
   checked, and nothing is filled for it (see `Hologram.Mutation.Translation.Unchanged`). A fill some
@@ -235,7 +234,6 @@ defmodule Hologram.Mutation.Translation do
           hidden: %{},
           holds: %{},
           later: steps,
-          left_out: %{},
           made: MapSet.new(),
           moves: moves(entries, steps, earlier_steps),
           originals: List.to_tuple(entries),
@@ -249,6 +247,7 @@ defmodule Hologram.Mutation.Translation do
           unchanged: unchanged,
           unfillable: %{},
           unfilled: %{},
+          untranslated_values: %{},
           unwritten: %{},
           widened: MapSet.new(),
           writes: Enum.with_index(entries)
@@ -285,13 +284,13 @@ defmodule Hologram.Mutation.Translation do
            filled: %{},
            holds: %{},
            leads: %{},
-           left_out: %{},
            made: %{},
            made_for: %{},
            moved: %{},
            names: %{},
            positions: [],
            unchanged: %{},
+           untranslated_values: %{},
            unwritten: %{}
          }}
     end
@@ -391,13 +390,13 @@ defmodule Hologram.Mutation.Translation do
       filled: filled_fields(walked),
       holds: held_fields(walked),
       leads: leads,
-      left_out: walked.left_out,
       made: made_names(walked),
       made_for: made_for(walked),
       moved: moved_names(walked),
       names: names,
       positions: Enum.map(walked.writes, fn {_entry, index} -> arrival(index) end),
       unchanged: walked.unchanged,
+      untranslated_values: walked.untranslated_values,
       unwritten: walked.unwritten
     }
   end
@@ -872,7 +871,7 @@ defmodule Hologram.Mutation.Translation do
         |> Enum.flat_map(&Map.values(Map.get(acc.holds, &1, %{})))
         |> Enum.reduce(MapSet.new(), &MapSet.union/2)
 
-      put_left_out(
+      put_untranslated_values(
         acc,
         index,
         Map.reject(values, fn {name, _value} -> name in held or {index, name} in shared end)
@@ -1014,7 +1013,7 @@ defmodule Hologram.Mutation.Translation do
   defp taken_from?(walked, index) do
     position = Integer.to_string(index)
 
-    Map.has_key?(walked.left_out, position) or Map.has_key?(walked.unchanged, position) or
+    Map.has_key?(walked.untranslated_values, position) or Map.has_key?(walked.unchanged, position) or
       Map.has_key?(walked.unwritten, position) or index in walked.widened or
       index in walked.relocated
   end
@@ -2844,7 +2843,7 @@ defmodule Hologram.Mutation.Translation do
     spelled = spelled(walked, label, field)
     original = original(walked, index)
 
-    left_out =
+    untranslated_values =
       Enum.reduce(["data", "deltas"], %{}, fn part, acc ->
         case Map.get(entry, part) do
           %{^field => value} -> put_sent(acc, part, spelled, sent(original, part, spelled, value))
@@ -2864,13 +2863,15 @@ defmodule Hologram.Mutation.Translation do
     # carry it holds nothing the write sent.
     read = Map.get(walked.read, index, MapSet.new())
 
-    {taken_read, reported} = Map.split_with(left_out, fn {name, _value} -> name in read end)
+    {taken_read, reported} =
+      Map.split_with(untranslated_values, fn {name, _value} -> name in read end)
+
     filled? = filled?(walked, index, field)
 
     walked =
       walked
       |> put_taken_read(index, if(filled?, do: %{}, else: taken_read))
-      |> put_left_out(index, reported)
+      |> put_untranslated_values(index, reported)
       |> forget_field(index, field)
 
     {{taken, index}, walked}
@@ -2897,10 +2898,11 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  defp put_sent(left_out, "data", spelled, sent), do: Map.put(left_out, spelled, sent)
+  defp put_sent(untranslated_values, "data", spelled, sent),
+    do: Map.put(untranslated_values, spelled, sent)
 
-  defp put_sent(left_out, "deltas", spelled, sent),
-    do: Map.put(left_out, "$deltas", %{spelled => sent})
+  defp put_sent(untranslated_values, "deltas", spelled, sent),
+    do: Map.put(untranslated_values, "$deltas", %{spelled => sent})
 
   defp spelled(walked, label, name) do
     walked.renamed
@@ -2947,7 +2949,7 @@ defmodule Hologram.Mutation.Translation do
         put_unwritten(walked, index, %{spelled => original["target_id"]})
 
       original["op"] in @edge_ops or spelled not in read ->
-        put_left_out(walked, index, target)
+        put_untranslated_values(walked, index, target)
 
       filled?(walked, index, {:links, name}) ->
         walked
@@ -3092,9 +3094,9 @@ defmodule Hologram.Mutation.Translation do
 
   # A nil a create sent is no value lost, as the row held none: a browser sends one for every field
   # it was given no value of. A write that came of another sent nothing.
-  defp put_left_out(walked, key, _values) when is_tuple(key), do: walked
+  defp put_untranslated_values(walked, key, _values) when is_tuple(key), do: walked
 
-  defp put_left_out(walked, index, values) do
+  defp put_untranslated_values(walked, index, values) do
     case elem(walked.originals, index) do
       %{"op" => "create"} ->
         put_values(walked, index, Map.reject(values, fn {_name, value} -> value == nil end))
@@ -3138,15 +3140,15 @@ defmodule Hologram.Mutation.Translation do
   defp put_values(walked, _index, values) when values == %{}, do: walked
 
   defp put_values(walked, index, values) do
-    left_out =
-      Map.update(walked.left_out, Integer.to_string(index), values, fn current ->
+    untranslated_values =
+      Map.update(walked.untranslated_values, Integer.to_string(index), values, fn current ->
         Map.merge(current, values, fn
           "$deltas", current_amounts, amounts -> Map.merge(current_amounts, amounts)
           _field, _current_value, value -> value
         end)
       end)
 
-    %{walked | left_out: left_out}
+    %{walked | untranslated_values: untranslated_values}
   end
 
   defp forget_renamed(walked, label, names) do

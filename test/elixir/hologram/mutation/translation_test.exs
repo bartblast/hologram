@@ -134,13 +134,13 @@ defmodule Hologram.Mutation.TranslationTest do
              filled: %{},
              holds: %{},
              leads: %{},
-             left_out: %{},
              made: %{},
              made_for: %{},
              moved: %{},
              names: %{"0" => %{"phase" => "stage"}},
              positions: [0],
              unchanged: %{},
+             untranslated_values: %{},
              unwritten: %{}
            }
   end
@@ -390,7 +390,10 @@ defmodule Hologram.Mutation.TranslationTest do
     assert translated["deltas"] == %{}
     assert translated["based_on"] == %{"stage" => 2}
 
-    assert info.left_out == %{"0" => %{"signed_by" => "ann", "$deltas" => %{"signed_by" => 1}}}
+    assert info.untranslated_values == %{
+             "0" => %{"signed_by" => "ann", "$deltas" => %{"signed_by" => 1}}
+           }
+
     assert info.names == %{}
   end
 
@@ -402,7 +405,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert translated["data"] == %{"stage" => "x"}
     assert translated["based_on"] == %{}
-    assert info.left_out == %{"0" => %{"board_id" => "7"}}
+    assert info.untranslated_values == %{"0" => %{"board_id" => "7"}}
   end
 
   test "drops an update left with nothing, and keeps the places of the writes after it" do
@@ -413,7 +416,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert translated["data"] == %{"stage" => "x"}
     assert info.positions == [1]
-    assert info.left_out == %{"0" => %{"signed_by" => "ann"}}
+    assert info.untranslated_values == %{"0" => %{"signed_by" => "ann"}}
   end
 
   test "drops an edge of a deleted to-many, leaving out the target a link would have added" do
@@ -424,7 +427,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [_update]}, info} = translate(batch(writes), steps([op]))
 
     assert info.positions == [2]
-    assert info.left_out == %{"0" => %{"tags" => "2"}}
+    assert info.untranslated_values == %{"0" => %{"tags" => "2"}}
     assert info.unwritten == %{"1" => %{"tags" => "2"}}
   end
 
@@ -479,10 +482,11 @@ defmodule Hologram.Mutation.TranslationTest do
     op = %{op: :delete_entity, entity: @old_task}
     cancel = %{"op" => "cancel", "type" => @old_task_label, "id" => "1"}
 
-    assert {:ok, %{"writes" => [_update]}, %{left_out: left_out, positions: [1]}} =
+    assert {:ok, %{"writes" => [_update]},
+            %{untranslated_values: untranslated_values, positions: [1]}} =
              translate(batch([cancel, update(%{"stage" => "x"})]), steps([op]))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "drops a delete of a deleted type and refuses any other write of it" do
@@ -586,7 +590,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert translated["data"] == %{"signed_by" => "ann"}
     assert info.positions == [0]
-    assert info.left_out == %{"0" => %{"stage" => "x"}, "1" => %{"stage" => "y"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "x"}, "1" => %{"stage" => "y"}}
   end
 
   test "takes the revision of an attribute made server-only since out of a delete" do
@@ -602,7 +606,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert translated == %{delete | "based_on" => %{"signed_by" => 4}}
     assert info.positions == [0]
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "takes the revision of an attribute made server-only since, all a write names of it, out of it" do
@@ -619,7 +623,7 @@ defmodule Hologram.Mutation.TranslationTest do
              %{create | "based_on" => %{"signed_by" => 4}}
            ]
 
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "leaves the revision of an attribute server-only already at the batch's point for the parse" do
@@ -632,10 +636,10 @@ defmodule Hologram.Mutation.TranslationTest do
     delete = row_delete(%{"stage" => 3})
     update = update(%{"state" => "open"}, based_on: %{"stage" => 3})
 
-    assert {:ok, %{"writes" => [^delete, ^update]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [^delete, ^update]}, %{untranslated_values: untranslated_values}} =
              translate(batch([delete, update]), later)
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "leaves a value of an attribute server-only already at the batch's point for the parse" do
@@ -647,10 +651,10 @@ defmodule Hologram.Mutation.TranslationTest do
 
     write = update(%{"stage" => "x"})
 
-    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [^write]}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), later)
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "refuses the first write the batch sent, whichever step refuses it" do
@@ -696,20 +700,20 @@ defmodule Hologram.Mutation.TranslationTest do
 
     write = update(%{"status" => "done"}, type: @job_label)
 
-    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [^write]}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps([%{op: :delete_role_grants}], point))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "leaves out a field of a type made a job since, which the framework now writes" do
     point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_status])
     write = update(%{"status" => "done"}, type: @job_label)
 
-    assert {:ok, %{"writes" => []}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => []}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps(@job_attributes, point))
 
-    assert left_out == %{"0" => %{"status" => "done"}}
+    assert untranslated_values == %{"0" => %{"status" => "done"}}
   end
 
   test "leaves a job's own actor reference from the batch's point for the parse" do
@@ -722,10 +726,10 @@ defmodule Hologram.Mutation.TranslationTest do
 
     write = update(%{"actor_id" => "8"}, type: @job_label)
 
-    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [^write]}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps([%{op: :delete_role_grants}], point))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "leaves the actor reference of a job with no user entity at the batch's point for the parse" do
@@ -737,20 +741,20 @@ defmodule Hologram.Mutation.TranslationTest do
 
     write = update(%{"actor_id" => "8"}, type: @job_label)
 
-    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [^write]}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps([@job_actor], point))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "leaves out a reference of a type made a job since, which the framework now writes" do
     point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_actor])
     write = update(%{"actor_id" => "8"}, type: @job_label)
 
-    assert {:ok, %{"writes" => []}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => []}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps([@job_status | @job_attributes], point))
 
-    assert left_out == %{"0" => %{"actor_id" => "8"}}
+    assert untranslated_values == %{"0" => %{"actor_id" => "8"}}
   end
 
   test "leaves out what a reference the framework now writes was, with the reference" do
@@ -764,12 +768,12 @@ defmodule Hologram.Mutation.TranslationTest do
     write =
       update(%{"actor_id" => "8", "label" => "a"}, type: @job_label, was: %{"actor_id" => "7"})
 
-    assert {:ok, %{"writes" => [updated]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [updated]}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps([@job_status | @job_attributes], point))
 
     assert updated["data"] == %{"label" => "a"}
     assert updated["was"] == %{}
-    assert left_out == %{"0" => %{"actor_id" => "8"}}
+    assert untranslated_values == %{"0" => %{"actor_id" => "8"}}
   end
 
   test "leaves out an attribute under the actor reference's name of a type made a job since" do
@@ -787,10 +791,10 @@ defmodule Hologram.Mutation.TranslationTest do
 
     write = update(%{"actor_id" => "8"}, type: @job_label)
 
-    assert {:ok, %{"writes" => []}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => []}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps(ops, point))
 
-    assert left_out == %{"0" => %{"actor_id" => "8"}}
+    assert untranslated_values == %{"0" => %{"actor_id" => "8"}}
   end
 
   test "keeps a reference of a job's own" do
@@ -805,10 +809,10 @@ defmodule Hologram.Mutation.TranslationTest do
 
     write = update(%{"parent_id" => "8"}, type: @job_label)
 
-    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [^write]}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps([%{op: :delete_role_grants}], point))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "takes the revision of a field the framework now writes out of a delete of a type made a job since" do
@@ -819,7 +823,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([delete]), steps(@job_attributes, point))
 
     assert translated == %{delete | "based_on" => %{}}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   defp retype(name, type, entity \\ Task),
@@ -854,7 +858,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch(writes), steps(ops))
 
     assert translated["data"] == %{"signed_by" => "bo"}
-    assert info.left_out == %{"1" => %{"stage" => "4x"}}
+    assert info.untranslated_values == %{"1" => %{"stage" => "4x"}}
   end
 
   test "refuses a value no cast took when a field added since under its old name is deleted" do
@@ -957,7 +961,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert created["data"] == %{"stage" => "a", "tier" => "basic"}
     assert updated == Enum.at(writes, 1)
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "fills an old create from its own values, as the model at the op names them" do
@@ -1133,7 +1137,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert split["based_on"] == %{}
     assert split["stamp"] == 5
     assert untouched["data"] == %{"signed_by" => "ann"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "merges an old update of the fields deleted since into the field filled from them" do
@@ -1150,7 +1154,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [merged]}, info} = translate(batch(writes), steps(ops))
 
     assert merged["data"] == %{"credit" => "draft by ann"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   # A fill reads a row at rest, which is why it needs the database.
@@ -1167,7 +1171,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => []}, info} =
              translate(batch([update(%{"stage" => "draft"})]), steps(ops))
 
-    assert info.left_out == %{"0" => %{"stage" => "draft"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "draft"}}
   end
 
   @label_type "Hologram.Test.Fixtures.Policy.Module60"
@@ -1480,7 +1484,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert created["data"] == %{"credit" => "final by ann"}
     assert updated["data"] == %{"credit" => "final by ann"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "counts the rows of the batch pointing at the row an old create makes" do
@@ -1586,7 +1590,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"stage" => "a"})]), steps(ops))
 
     assert created["data"] == %{"stage" => "a"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "answers the value an old create sent under a name a filled field took since" do
@@ -1600,7 +1604,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"stage" => "draft"})]), steps(ops))
 
     assert created["data"] == %{"stage" => "x"}
-    assert info.left_out == %{"0" => %{"stage" => "draft"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "draft"}}
   end
 
   test "refuses an old create whose Elixir fn backfill returns what the field can't hold" do
@@ -1619,7 +1623,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => []}, info} =
              translate(batch([update(%{"stage" => "many"})]), steps(ops))
 
-    assert info.left_out == %{"0" => %{"stage" => "many"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "many"}}
   end
 
   # The steps as one chunk of their file.
@@ -1777,7 +1781,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([write]), steps(ops, model))
 
     assert created["data"] == %{"stage" => "a"}
-    assert info.left_out == %{"0" => %{"board_id" => "9"}}
+    assert info.untranslated_values == %{"0" => %{"board_id" => "9"}}
   end
 
   test "fills an old create holding no reference whose fill reads a field through it gone since" do
@@ -1810,7 +1814,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [created]}, info} = translate(batch([write]), steps(ops))
 
     assert created["data"] == %{"signed_by" => "ann"}
-    assert info.left_out == %{"0" => %{"stage" => "many"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "many"}}
   end
 
   test "refuses an old create whose fill raises only for a member required then and now" do
@@ -1852,7 +1856,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([update(%{"board_id" => "9"})]), steps(ops))
 
     assert link == link("boards", "9")
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   # The fixture has no server-only attribute, so each is made one by the model alone.
@@ -1869,7 +1873,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"stage" => "a"})]), steps(ops))
 
     assert created["data"] == %{"note" => "a!?", "stage" => "a"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "says which fields a fill gave an old write and what each of its fields holds of it" do
@@ -1971,7 +1975,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [created]}, info} = translate(batch(writes), steps(ops))
 
     assert created["data"] == %{}
-    assert info.left_out == %{"0" => %{"stage" => "a"}, "1" => %{"stage" => "b"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "a"}, "1" => %{"stage" => "b"}}
   end
 
   test "fills a server-only field of an old update for the later fills, and takes it from the write" do
@@ -1986,7 +1990,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([update(%{"stage" => "a"})]), steps(ops))
 
     assert updated["data"] == %{"note" => "a!a"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "takes a filled field made server-only since, under the name it has now" do
@@ -2000,7 +2004,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"stage" => "a"})]), steps(ops))
 
     assert created["data"] == %{"stage" => "a"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "fills a field an old update has a value of one made server-only since for" do
@@ -2013,7 +2017,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([update(%{"stage" => "a"})]), steps(ops))
 
     assert updated["data"] == %{"note" => "a!"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "fills a field an old update has a value of one the framework now writes for" do
@@ -2030,7 +2034,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([write]), steps([note | @job_attributes], point))
 
     assert updated["data"] == %{"note" => "done!"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "leaves out what an old update carried once every field filled from it is gone" do
@@ -2054,7 +2058,7 @@ defmodule Hologram.Mutation.TranslationTest do
       assert {:ok, %{"writes" => []}, info} =
                translate(batch([update(%{"stage" => "a"})]), steps(ops))
 
-      assert info.left_out == %{"0" => %{"stage" => "a"}}
+      assert info.untranslated_values == %{"0" => %{"stage" => "a"}}
     end
   end
 
@@ -2072,7 +2076,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([update(%{"stage" => "a"})]), steps(ops))
 
     assert updated["data"] == %{"body" => "a"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "lands an old create whose server-only fill no cast takes or raises" do
@@ -2103,7 +2107,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"stage" => "abc"})]), steps(server_only_size))
 
     assert created["data"] == %{"title" => "abc"}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
 
     sent_stage = [
       retype(:stage, :integer),
@@ -2117,7 +2121,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([write]), steps(sent_stage))
 
     assert created["data"] == %{"signed_by" => "ann", "title" => "ann"}
-    assert info.left_out == %{"0" => %{"stage" => "abc"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "abc"}}
   end
 
   @size_or_zero {:coalesce, [name: [:size], value: 0]}
@@ -2166,7 +2170,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [created]}, info} = translate(batch([write]), steps(ops))
 
     assert created["data"] == %{}
-    assert info.left_out == %{"0" => %{"stage" => "abc"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "abc"}}
   end
 
   test "fills from a field added since under the name of one holding a value no cast took" do
@@ -2341,7 +2345,7 @@ defmodule Hologram.Mutation.TranslationTest do
              )
 
     assert created["data"] == %{}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "takes a filled reference the framework writes since" do
@@ -2355,7 +2359,7 @@ defmodule Hologram.Mutation.TranslationTest do
              )
 
     assert created["data"] == %{}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "fills a reference of a type made a job since that is the app's own" do
@@ -2444,7 +2448,6 @@ defmodule Hologram.Mutation.TranslationTest do
              filled: %{},
              holds: %{},
              leads: %{},
-             left_out: %{},
              made: %{},
              made_for: %{},
              moved: %{},
@@ -2454,6 +2457,7 @@ defmodule Hologram.Mutation.TranslationTest do
              },
              positions: [0, 0, 1],
              unchanged: %{},
+             untranslated_values: %{},
              unwritten: %{}
            }
   end
@@ -2472,7 +2476,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert link == joined_link("board", "7")
     assert follower == Enum.at(writes, 1)
     assert info.positions == [0, 0, 1]
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "turns an old update setting only a to-one widened since into the link alone" do
@@ -2489,7 +2493,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert follower == Enum.at(writes, 2)
     assert info.positions == [0, 1, 2]
     assert info.leads == %{}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "keeps the update of a link whose amounts still move" do
@@ -2510,7 +2514,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert link == link("board", "7")
     assert info.positions == [0]
-    assert info.left_out == %{"0" => %{"stage" => "a"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "a"}}
   end
 
   test "turns an old update setting only two to-ones widened since into the links of one call" do
@@ -2540,7 +2544,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert updated["data"] == %{"stage" => "b"}
     assert info.positions == [0, 1]
 
-    assert info.left_out == %{"1" => %{"board_id" => nil}, "2" => %{"board_id" => nil}}
+    assert info.untranslated_values == %{"1" => %{"board_id" => nil}, "2" => %{"board_id" => nil}}
   end
 
   test "leaves out no nil an old create sent of a deleted or withheld field" do
@@ -2567,7 +2571,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert created["data"] == %{}
     assert updated["data"] == %{"state" => "open"}
 
-    assert info.left_out == %{
+    assert info.untranslated_values == %{
              "1" => %{"signed_by" => "ann"},
              "2" => %{"signed_by" => nil, "stage" => nil}
            }
@@ -2597,7 +2601,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"stage" => nil})]), steps(ops, model))
 
     assert created["data"] == %{}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   defp removal(relationship, target_id),
@@ -2632,13 +2636,13 @@ defmodule Hologram.Mutation.TranslationTest do
              filled: %{},
              holds: %{},
              leads: %{},
-             left_out: %{},
              made: %{},
              made_for: %{},
              moved: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
              positions: [0, 0, 0, 1],
              unchanged: %{},
+             untranslated_values: %{},
              unwritten: %{}
            }
   end
@@ -2670,7 +2674,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert updated["data"] == %{"stage" => "a"}
     assert removal_2 == joined_removal("board", "8")
     assert info.leads == %{}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
     assert info.positions == [0, 1, 2, 2]
   end
 
@@ -2704,7 +2708,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert link_1 == link("board", "7")
     assert link_2 == link("board", "7")
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
     assert info.positions == [0, 1]
     assert info.unwritten == %{"2" => %{"board_id" => nil}}
   end
@@ -2724,7 +2728,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert {:ok, %{"writes" => []}, info} = translate(batch(writes), steps(ops))
 
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
     assert info.unwritten == %{"0" => %{"board_id" => nil}, "1" => %{"tags" => "7"}}
   end
 
@@ -2797,7 +2801,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert updated["data"] == %{"stage" => "a"}
     assert updated["was"] == %{}
-    assert info.left_out == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
+    assert info.untranslated_values == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
   end
 
   test "leaves out what an old update set a to-one widened and deleted since to, not what it was" do
@@ -2812,7 +2816,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [updated]}, info} = translate(batch(writes), steps(ops))
 
     assert updated["data"] == %{"stage" => "a"}
-    assert info.left_out == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
+    assert info.untranslated_values == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
   end
 
   test "leaves out no nil of a to-one widened and deleted since that a fill read" do
@@ -2834,7 +2838,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [updated]}, info} = translate(batch([write]), steps(ops))
 
     assert updated["data"] == %{"owner_id" => nil}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "leaves out a reference only read by fills of links gone since" do
@@ -2860,12 +2864,12 @@ defmodule Hologram.Mutation.TranslationTest do
                translate(batch([create(%{"board_id" => "9", "stage" => "a"})]), steps(ops))
 
       assert created["data"] == %{"stage" => "a"}
-      assert info.left_out == %{"0" => %{"board_id" => "9"}}
+      assert info.untranslated_values == %{"0" => %{"board_id" => "9"}}
 
       assert {:ok, %{"writes" => []}, info} =
                translate(batch([update(%{"board_id" => "9"})]), steps(ops))
 
-      assert info.left_out == %{"0" => %{"board_id" => "9"}}
+      assert info.untranslated_values == %{"0" => %{"board_id" => "9"}}
     end
 
     # The nil an update cleared the reference with goes the same way.
@@ -2873,7 +2877,7 @@ defmodule Hologram.Mutation.TranslationTest do
     gone_ops = [copy, widen(:board), delete.(:board), delete.(:copy)]
 
     assert {:ok, %{"writes" => []}, info} = translate(batch([write]), steps(gone_ops))
-    assert info.left_out == %{"0" => %{"board_id" => nil}}
+    assert info.untranslated_values == %{"0" => %{"board_id" => nil}}
 
     # One the links of a widened relationship still hold isn't left out.
     kept_ops = [copy, widen(:board), delete.(:board), widen(:copy)]
@@ -2882,7 +2886,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"board_id" => "9"})]), steps(kept_ops))
 
     assert link == link("copy", "9")
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "links an old update's nil filled since to what it was filled with, off its previous target" do
@@ -2900,7 +2904,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert link == link("board", "9")
     assert removal == joined_removal("board", "7")
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "refuses an old update moving a to-one widened since of a type deleted since" do
@@ -3011,7 +3015,7 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([write]), steps([widen(:board)]))
 
     assert deleted["based_on"] == %{"stage" => 3}
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "names the reference field for a relationship renamed before and after it was widened" do
@@ -3042,7 +3046,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert created["data"] == %{"stage" => "a"}
     assert info.names == %{}
 
-    assert info.left_out == %{"0" => %{"board_id" => "7"}, "1" => %{"board_id" => "8"}}
+    assert info.untranslated_values == %{"0" => %{"board_id" => "7"}, "1" => %{"board_id" => "8"}}
   end
 
   test "links an old create to what a to-one added and widened since was filled with" do
@@ -3069,7 +3073,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [_created]}, info} =
              translate(batch(writes), steps([add_owner, widen(:owner), delete_owner]))
 
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "relabels the link of an old write whose type is renamed after a widen" do
@@ -3183,7 +3187,7 @@ defmodule Hologram.Mutation.TranslationTest do
       assert Validator.attribute_value_valid?(place_id, :id)
 
       assert info.filled == %{"1" => ["place_id"]}
-      assert info.left_out == %{}
+      assert info.untranslated_values == %{}
       assert info.made == %{1 => %{"street" => "stage"}}
       assert info.positions == [0, 1, 1]
     end
@@ -3192,12 +3196,12 @@ defmodule Hologram.Mutation.TranslationTest do
   test "makes the row of an old create whose moved fields the file keeps" do
     ops = [add_place([], street: {:name, [:stage]})]
 
-    assert {:ok, %{"writes" => [place, task]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [place, task]}, %{untranslated_values: untranslated_values}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
 
     assert place["data"] == %{"street" => "Main"}
     assert task["data"] == %{"place_id" => place["id"], "stage" => "Main"}
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "makes the same row each time a batch is translated, and another for any other write" do
@@ -3233,11 +3237,11 @@ defmodule Hologram.Mutation.TranslationTest do
     model = place_model([modify_label(:city, default: "Oslo")])
 
     for data <- [%{}, %{"stage" => nil}] do
-      assert {:ok, %{"writes" => [task]}, %{left_out: left_out}} =
+      assert {:ok, %{"writes" => [task]}, %{untranslated_values: untranslated_values}} =
                translate(batch([create(data)]), steps(move_stage(), model))
 
       assert task == create(%{})
-      assert left_out == %{}
+      assert untranslated_values == %{}
 
       # A required one always makes one.
       assert {:ok, %{"writes" => [place, required]}, _info} =
@@ -3249,7 +3253,7 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "makes no row of an old update" do
-    assert {:ok, %{"writes" => []}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+    assert {:ok, %{"writes" => []}, %{untranslated_values: %{"0" => %{"stage" => "Main"}}}} =
              translate(
                batch([update(%{"stage" => "Main"})]),
                steps(move_stage(), place_model())
@@ -3271,11 +3275,11 @@ defmodule Hologram.Mutation.TranslationTest do
     ]
 
     for {ops, model} <- cases do
-      assert {:ok, %{"writes" => [task]}, %{left_out: left_out, made: made}} =
+      assert {:ok, %{"writes" => [task]}, %{untranslated_values: untranslated_values, made: made}} =
                translate(batch([create]), steps(ops, model))
 
       assert task == create(%{})
-      assert left_out == %{"0" => %{"stage" => "Main"}}
+      assert untranslated_values == %{"0" => %{"stage" => "Main"}}
       assert made == %{}
 
       [%{opts: opts} = add | rest] = ops
@@ -3286,10 +3290,10 @@ defmodule Hologram.Mutation.TranslationTest do
     end
 
     # One a later file fills is whole.
-    assert {:ok, %{"writes" => [place, _task]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [place, _task]}, %{untranslated_values: untranslated_values}} =
              translate(batch([create]), steps(move_stage_then([required]), place_model()))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     assert place["data"] == %{"city" => "none", "street" => "Main"}
   end
@@ -3302,19 +3306,20 @@ defmodule Hologram.Mutation.TranslationTest do
     ops = fn opts -> [add_place(opts, given)] end
     model = place_model()
 
-    assert {:ok, %{"writes" => [^create]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [^create]}, %{untranslated_values: untranslated_values}} =
              translate(batch([create]), steps(ops.(optional: true), model))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     board = create_label(%{"street" => "Main"}, missing_id)
     gone = delete_entry(@label_type, missing_id)
     pointing = create(%{"board_id" => missing_id})
 
-    assert {:ok, %{"writes" => [_board, ^pointing, _gone]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [_board, ^pointing, _gone]},
+            %{untranslated_values: untranslated_values}} =
              translate(batch([board, pointing, gone]), steps(ops.(optional: true), model))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
   end
 
   test "makes no row of an old create the batch deletes, unless its to-one is required" do
@@ -3343,7 +3348,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert place["data"] == %{"street" => "Main", "task_id" => "1"}
     assert link == link("tags", "7")
 
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
     assert info.made == %{1 => %{"street" => "stage"}}
     assert info.positions == [0, 0, 1]
   end
@@ -3356,10 +3361,11 @@ defmodule Hologram.Mutation.TranslationTest do
 
     # The created row's reference is the one set later, when it can be.
     for opts <- [[], [optional: true]] do
-      assert {:ok, %{"writes" => [task, place, set]}, %{left_out: left_out, positions: [0, 0, 0]}} =
+      assert {:ok, %{"writes" => [task, place, set]},
+              %{untranslated_values: untranslated_values, positions: [0, 0, 0]}} =
                translate(writes, steps(move_stage([optional: true], given), model.(opts)))
 
-      assert left_out == %{}
+      assert untranslated_values == %{}
 
       assert task == create(%{})
       assert place["data"] == %{"street" => "Main", "task_id" => "1"}
@@ -3373,10 +3379,10 @@ defmodule Hologram.Mutation.TranslationTest do
              }
     end
 
-    assert {:ok, %{"writes" => [place, task, set]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [place, task, set]}, %{untranslated_values: untranslated_values}} =
              translate(writes, steps(move_stage([], given), model.(optional: true)))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     assert place["data"] == %{"street" => "Main"}
     assert task == create(%{"place_id" => place["id"]})
@@ -3450,10 +3456,10 @@ defmodule Hologram.Mutation.TranslationTest do
     for data <- [%{}, %{"place_id" => nil}] do
       write = create(Map.put(data, "stage", "Main"))
 
-      assert {:ok, %{"writes" => [place, task]}, %{left_out: left_out}} =
+      assert {:ok, %{"writes" => [place, task]}, %{untranslated_values: untranslated_values}} =
                translate(batch([write]), steps)
 
-      assert left_out == %{}
+      assert untranslated_values == %{}
 
       assert place["data"] == %{"street" => "Main"}
       assert task == create(%{"place_id" => place["id"]})
@@ -3462,7 +3468,7 @@ defmodule Hologram.Mutation.TranslationTest do
     # One pointing at a place makes none, and what it sent has nowhere to go.
     write = create(%{"place_id" => "7", "stage" => "Main"})
 
-    assert {:ok, %{"writes" => [task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+    assert {:ok, %{"writes" => [task]}, %{untranslated_values: %{"0" => %{"stage" => "Main"}}}} =
              translate(batch([write]), steps)
 
     assert task == create(%{"place_id" => "7"})
@@ -3492,10 +3498,11 @@ defmodule Hologram.Mutation.TranslationTest do
           %{op: :delete_attribute, entity: Label, name: :city}
         ]
 
-    assert {:ok, %{"writes" => [place, task]}, %{left_out: left_out, made: made}} =
+    assert {:ok, %{"writes" => [place, task]},
+            %{untranslated_values: untranslated_values, made: made}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     assert place["data"] == %{"road" => "Main", "sign" => "To Main"}
     assert task["data"] == %{"spot_id" => place["id"]}
@@ -3524,9 +3531,9 @@ defmodule Hologram.Mutation.TranslationTest do
     assert %{"data" => %{"stage" => "Main"}, "type" => @old_task_label} = area
     assert place["data"] == %{"area_id" => area["id"]}
     assert task["data"] == %{"place_id" => place["id"]}
-    assert %{left_out: left_out, positions: [0, 0, 0]} = info
+    assert %{untranslated_values: untranslated_values, positions: [0, 0, 0]} = info
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     assert info.made == %{0 => %{"stage" => "stage"}, 1 => %{}}
 
@@ -3543,21 +3550,21 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert {:ok, %{"writes" => [place, _task]}, info} = partial.(optional: true)
     assert place["data"] == %{}
-    assert info.left_out == %{"0" => %{"stage" => "Main"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "Main"}}
 
     assert {:ok, %{"writes" => [task]}, info} = partial.([])
     assert task == create(%{})
-    assert info.left_out == %{"0" => %{"stage" => "Main"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "Main"}}
   end
 
   test "leaves out no value of an old create moved to another row and back" do
     back = add(:phase, :string, backfill: computed({:name, [:place, :street]}), optional: true)
     ops = move_stage_then([back, delete_relationship(:place)])
 
-    assert {:ok, %{"writes" => [_place, task]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [_place, task]}, %{untranslated_values: untranslated_values}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     assert task["data"] == %{"phase" => "Main"}
   end
@@ -3565,7 +3572,8 @@ defmodule Hologram.Mutation.TranslationTest do
   test "leaves out a value of an old create once the field it moved to is gone" do
     ops = move_stage_then([%{op: :delete_attribute, entity: Label, name: :street}])
 
-    assert {:ok, %{"writes" => [_place, _task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+    assert {:ok, %{"writes" => [_place, _task]},
+            %{untranslated_values: %{"0" => %{"stage" => "Main"}}}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
 
     # And once the type is, a row of which refuses nothing.
@@ -3573,7 +3581,7 @@ defmodule Hologram.Mutation.TranslationTest do
     given = [stage: {:name, [:stage]}]
     undone = [%{add_place([], given) | type: @old_task}, delete(:stage) | gone]
 
-    assert {:ok, %{"writes" => [task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+    assert {:ok, %{"writes" => [task]}, %{untranslated_values: %{"0" => %{"stage" => "Main"}}}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(undone))
 
     assert task == create(%{})
@@ -3582,11 +3590,11 @@ defmodule Hologram.Mutation.TranslationTest do
   test "leaves out a value of an old create whose field in the row made for it turned server-only" do
     ops = move_stage_then([modify_label(:street, server_only: true)])
 
-    assert {:ok, %{"writes" => [place, _task]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [place, _task]}, %{untranslated_values: untranslated_values}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
 
     assert place["data"] == %{}
-    assert left_out == %{"0" => %{"stage" => "Main"}}
+    assert untranslated_values == %{"0" => %{"stage" => "Main"}}
   end
 
   test "refuses a value of a row made for an old create no cast takes, under the field it came from" do
@@ -3600,10 +3608,11 @@ defmodule Hologram.Mutation.TranslationTest do
   test "links an old create to the row made for it once the to-one is widened" do
     ops = move_stage_then([widen(:place)])
 
-    assert {:ok, %{"writes" => [place, task, link]}, %{left_out: left_out, positions: [0, 0, 0]}} =
+    assert {:ok, %{"writes" => [place, task, link]},
+            %{untranslated_values: untranslated_values, positions: [0, 0, 0]}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     assert place["data"] == %{"street" => "Main"}
     assert task == create(%{})
@@ -3612,7 +3621,7 @@ defmodule Hologram.Mutation.TranslationTest do
     # The link goes with a row that isn't made.
     partial = move_stage_then([widen(:place), modify_label(:city, optional: false)])
 
-    assert {:ok, %{"writes" => [^task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+    assert {:ok, %{"writes" => [^task]}, %{untranslated_values: %{"0" => %{"stage" => "Main"}}}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(partial, place_model()))
   end
 
@@ -3638,11 +3647,12 @@ defmodule Hologram.Mutation.TranslationTest do
     for data <- [%{}, %{"place_id" => nil}] do
       writes = [create(Map.put(data, "stage", "Main")), update]
 
-      assert {:ok, %{"writes" => [task, ^update]}, %{left_out: left_out, made: made}} =
+      assert {:ok, %{"writes" => [task, ^update]},
+              %{untranslated_values: untranslated_values, made: made}} =
                translate(batch(writes), steps)
 
       assert task == create(%{"place_id" => "7"})
-      assert left_out == %{"0" => %{"stage" => "Main"}}
+      assert untranslated_values == %{"0" => %{"stage" => "Main"}}
       assert made == %{}
     end
 
@@ -3702,7 +3712,7 @@ defmodule Hologram.Mutation.TranslationTest do
              )
 
     assert task == create(%{})
-    assert info.left_out == %{"0" => %{"stage" => "Main"}}
+    assert info.untranslated_values == %{"0" => %{"stage" => "Main"}}
     assert info.made == %{}
   end
 
@@ -4082,11 +4092,11 @@ defmodule Hologram.Mutation.TranslationTest do
       gone
     ]
 
-    assert {:ok, %{"writes" => writes}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => writes}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps(ops, place_model()))
 
     assert %{"phase" => "Home"} = List.last(writes)["data"]
-    assert left_out == %{"0" => %{"signed_by" => "Work"}}
+    assert untranslated_values == %{"0" => %{"signed_by" => "Work"}}
   end
 
   test "makes the row of an old create a later write points at another by a unique to-one" do
@@ -4142,7 +4152,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert task["data"]["phase"] == "Main"
     assert info.holds["0"]["phase"] == ["signed_by"]
-    assert info.left_out == %{"0" => %{"city" => "Oslo"}}
+    assert info.untranslated_values == %{"0" => %{"city" => "Oslo"}}
   end
 
   test "leaves out no value read back for an old create whose row the batch makes again" do
@@ -4161,10 +4171,10 @@ defmodule Hologram.Mutation.TranslationTest do
       create(%{"stage" => "Work"})
     ]
 
-    assert {:ok, %{"writes" => translated}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => translated}, %{untranslated_values: untranslated_values}} =
              translate(batch(writes), steps(ops, place_model()))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     phases = for %{"data" => %{"phase" => phase}} <- translated, do: phase
 
@@ -4195,10 +4205,10 @@ defmodule Hologram.Mutation.TranslationTest do
     tags = delete_relationship(:tags)
     ops = move_stage_then([area, skip, board, tags | gone])
 
-    assert {:ok, %{"writes" => [area, task]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [area, task]}, %{untranslated_values: untranslated_values}} =
              translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     assert %{"data" => %{"stage" => "Main"}, "type" => @old_task_label} = area
     assert task == create(%{"area_id" => area["id"]})
@@ -4217,10 +4227,10 @@ defmodule Hologram.Mutation.TranslationTest do
     ops = move_stage_then([delete_relationship(:place) | again])
     write = create(%{"signed_by" => "Ada", "stage" => "Main"})
 
-    assert {:ok, %{"writes" => writes}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => writes}, %{untranslated_values: untranslated_values}} =
              translate(batch([write]), steps(ops, place_model()))
 
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     streets = for %{"type" => @label_type, "data" => data} = row <- writes, do: {row["id"], data}
     ids = Map.new(streets, fn {id, %{"street" => street}} -> {street, id} end)
@@ -4253,7 +4263,7 @@ defmodule Hologram.Mutation.TranslationTest do
                })
 
       assert info.unchanged == unchanged
-      assert info.left_out == %{}
+      assert info.untranslated_values == %{}
     end
 
     test "drops an update left with nothing, and opens the call of the edge after it" do
@@ -4273,11 +4283,12 @@ defmodule Hologram.Mutation.TranslationTest do
 
       write = update(%{"signed_by" => "n/a", "stage" => "a", "state" => "open"})
 
-      assert {:ok, %{"writes" => [%{"data" => data}]}, %{left_out: left_out}} =
+      assert {:ok, %{"writes" => [%{"data" => data}]},
+              %{untranslated_values: untranslated_values}} =
                translate(batch([write]), steps(ops), nil, %{"0" => ["signed_by", "stage"]})
 
       assert data == %{"state" => "open"}
-      assert left_out == %{}
+      assert untranslated_values == %{}
     end
 
     test "passes over what is no update's value" do
@@ -4345,7 +4356,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert rest == update(%{"signed_by" => "Ada"}, based_on: %{"signed_by" => 2})
 
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
     assert info.made == %{2 => %{"road" => "stage"}}
     assert info.moved == %{"2" => %{"road" => ["stage"]}}
     assert info.positions == [0, 1, 2, 2]
@@ -4407,7 +4418,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [_place, _task, _update]}, info} =
              translate_moved(writes.("12"), drop)
 
-    assert info.left_out["3"] == %{"stage" => "12"}
+    assert info.untranslated_values["3"] == %{"stage" => "12"}
 
     # One server-only now is none an old tab may set.
     hide = [delete_moved_stage(), modify_label(:street, server_only: true)]
@@ -4415,7 +4426,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [_place, _task, _update]}, info} =
              translate_moved(writes.("12"), hide)
 
-    assert info.left_out["3"] == %{"stage" => "12"}
+    assert info.untranslated_values["3"] == %{"stage" => "12"}
   end
 
   test "links the row an old update's reference moved to when the to-one it's in is widened" do
@@ -4448,7 +4459,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert %{"op" => "delete_relationship", "same_call" => true} = removal
     assert removal["target_id"] == former_id
 
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
     assert info.made == %{2 => %{"home" => "board_id"}, 3 => %{"home" => "board_id"}}
     assert info.moved == %{"2" => %{"home" => ["board_id"]}, "3" => %{"home" => ["board_id"]}}
     assert info.positions == [0, 1, 2, 2]
@@ -4473,14 +4484,14 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [_place, _task]}, info} =
              translate_moved(writes, [delete_grade], Enum.concat(moved, [new_value.(Task)]))
 
-    assert info.left_out == %{"2" => %{"grade" => "top"}}
+    assert info.untranslated_values == %{"2" => %{"grade" => "top"}}
 
     both = moved ++ [new_value.(Task), new_value.(Label)]
 
     assert {:ok, %{"writes" => [_place, _task, %{"data" => %{"grade" => "top"}}]}, info} =
              translate_moved(writes, [delete_grade], both)
 
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "copies an enum value to the row made for an old update as the row's own enum calls it now" do
@@ -4575,7 +4586,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [_task, %{"data" => %{"grade" => nil}}, _update]}, info} =
              translate_moved(writes, ops, unshared)
 
-    assert info.left_out == %{"1" => %{"grade" => "odd"}}
+    assert info.untranslated_values == %{"1" => %{"grade" => "odd"}}
 
     # A field server-only now is none a write may name, with a nil either.
     hide = [delete_moved_stage(), modify_label(:grade, server_only: true)]
@@ -4605,15 +4616,16 @@ defmodule Hologram.Mutation.TranslationTest do
       translate_moved(writes, [delete_moved_stage()], moved)
     end
 
-    assert {:ok, %{"writes" => [_task, place, _link]}, %{left_out: left_out}} =
+    assert {:ok, %{"writes" => [_task, place, _link]},
+            %{untranslated_values: untranslated_values}} =
              translate_graded.(default: :low)
 
     assert %{"op" => "create", "data" => %{"street" => "Side"} = data} = place
     refute Map.has_key?(data, "grade")
-    assert left_out == %{}
+    assert untranslated_values == %{}
 
     # Without a default there's nothing to make the row with.
-    assert {:ok, %{"writes" => [_task]}, %{left_out: %{"1" => %{"stage" => "Side"}}}} =
+    assert {:ok, %{"writes" => [_task]}, %{untranslated_values: %{"1" => %{"stage" => "Side"}}}} =
              translate_graded.([])
   end
 
@@ -4641,7 +4653,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [_place, _task]}, info} =
              translate_moved(writes, [delete_moved_stage()], [add_place, tighten])
 
-    assert info.left_out == %{"2" => %{"stage" => "Side"}}
+    assert info.untranslated_values == %{"2" => %{"stage" => "Side"}}
   end
 
   test "leaves out a later old update's value with the field of the row made for an earlier one" do
@@ -4654,16 +4666,16 @@ defmodule Hologram.Mutation.TranslationTest do
              translated.([%{op: :rename_attribute, entity: Label, from: :street, to: :road}])
 
     assert %{"op" => "create", "data" => %{"road" => "Side"}} = place
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
     assert info.made == %{1 => %{"road" => "stage"}}
 
-    left_out = %{"1" => %{"stage" => "Main"}, "2" => %{"stage" => "Side"}}
+    untranslated_values = %{"1" => %{"stage" => "Main"}, "2" => %{"stage" => "Side"}}
 
     for op <- [
           %{op: :delete_attribute, entity: Label, name: :street},
           modify_label(:street, server_only: true)
         ] do
-      assert {:ok, _translated, %{left_out: ^left_out}} = translated.([op])
+      assert {:ok, _translated, %{untranslated_values: ^untranslated_values}} = translated.([op])
     end
 
     # What another row is made from that field holds it too.
@@ -4681,7 +4693,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert {:ok, %{"writes" => writes}, info} = translated.(deeper)
     assert Enum.any?(writes, &match?(%{"op" => "create", "data" => %{"city" => "Side"}}, &1))
-    assert info.left_out == %{}
+    assert info.untranslated_values == %{}
   end
 
   test "keeps a later old update's value with what was filled from the row made before the value moved" do
@@ -4715,14 +4727,14 @@ defmodule Hologram.Mutation.TranslationTest do
                translate_moved(writes, [place, fill, delete_moved_stage(), delete_street], [])
 
       assert Enum.any?(writes, &match?(%{"op" => "create", "data" => %{^field => "Side"}}, &1))
-      assert info.left_out == %{}
+      assert info.untranslated_values == %{}
     end
 
     # Nothing made from it is left.
-    assert {:ok, _translated, %{left_out: left_out}} =
+    assert {:ok, _translated, %{untranslated_values: untranslated_values}} =
              translate_moved(writes, [place, delete_moved_stage(), delete_street], [])
 
-    assert left_out == %{"1" => %{"stage" => "Main"}, "2" => %{"stage" => "Side"}}
+    assert untranslated_values == %{"1" => %{"stage" => "Main"}, "2" => %{"stage" => "Side"}}
   end
 
   test "knows a later old update's value in the row made for an earlier one however it's spelled" do
@@ -4746,11 +4758,12 @@ defmodule Hologram.Mutation.TranslationTest do
         update(%{"rate" => later}, id: id)
       ]
 
-      assert {:ok, %{"writes" => [_task, place, _link]}, %{left_out: left_out}} =
+      assert {:ok, %{"writes" => [_task, place, _link]},
+              %{untranslated_values: untranslated_values}} =
                translate(batch(writes), steps(ops, point), nil, %{}, fn -> steps(moved, model) end)
 
       assert %{"op" => "create", "data" => %{"price" => 2.0, "street" => "Main"}} = place
-      assert left_out == %{}
+      assert untranslated_values == %{}
     end
   end
 
@@ -4784,13 +4797,13 @@ defmodule Hologram.Mutation.TranslationTest do
                 filled: %{},
                 holds: %{},
                 leads: %{},
-                left_out: %{},
                 made: %{},
                 made_for: %{},
                 moved: %{},
                 names: %{},
                 positions: [],
                 unchanged: %{},
+                untranslated_values: %{},
                 unwritten: %{}
               }}
 

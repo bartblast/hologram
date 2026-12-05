@@ -53,12 +53,14 @@ export default class Mutations {
 
   // Answers what became of a batch sent to the server, in one of three shapes:
   //
-  //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
-  //                                          kept the ones standing in their place, with the
-  //                                          digest of the sync tokens their numbers were taken
-  //                                          under as sync_tokens_digest, when it is known
-  //   {status: "rejected", write, reason}  - refused; reason is a serialized term
-  //   {status: "failed", httpStatus}       - no verdict at all, so the batch is still pending
+  //   {status: "confirmed", overridden_values, replacement_values}
+  //     - applied; overridden_values names the values that LOST and replacement_values the ones
+  //       standing in their place, with the digest of the sync tokens their numbers were taken under
+  //       as sync_tokens_digest, when it is known
+  //   {status: "rejected", rejection_reason, rejection_write_index}
+  //     - refused; rejection_reason is a serialized term
+  //   {status: "failed", httpStatus}
+  //     - no verdict at all, so the batch is still pending
   //
   // A confirmation is handed back exactly as it arrived. Both of its maps are keyed by the
   // write's position as a string, and their values are wire spellings - the same shape a frame
@@ -130,9 +132,9 @@ export default class Mutations {
 
       if (response.status === 413) {
         return {
-          reason: Serializer.serialize(Type.atom("batch_too_large")),
+          rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
+          rejection_write_index: null,
           status: "rejected",
-          write: null,
         };
       }
 

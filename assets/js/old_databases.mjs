@@ -134,7 +134,7 @@ export default class OldDatabases {
 
       console.warn(
         "Hologram: a write queued before an update was refused",
-        Interpreter.inspect(batch.reason),
+        Interpreter.inspect(batch.rejectionReason),
       );
     }
 

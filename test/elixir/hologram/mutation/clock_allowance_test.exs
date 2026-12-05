@@ -33,9 +33,9 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
   defp clock_rejection do
     {:ok,
      %{
-       "reason" => Serializer.serialize!(:invalid_stamp),
-       "status" => "rejected",
-       "write" => 0
+       "rejection_reason" => Serializer.serialize!(:invalid_stamp),
+       "rejection_write_index" => 0,
+       "status" => "rejected"
      }}
   end
 
@@ -107,9 +107,9 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       assert run(batch, %Server{user_id: other.id}, @behind) ==
                {:ok,
                 %{
-                  "reason" => Serializer.serialize!(:taken_by_another_actor),
-                  "status" => "rejected",
-                  "write" => nil
+                  "rejection_reason" => Serializer.serialize!(:taken_by_another_actor),
+                  "rejection_write_index" => nil,
+                  "status" => "rejected"
                 }}
     end
 

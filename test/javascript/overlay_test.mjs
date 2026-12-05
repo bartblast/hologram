@@ -1189,7 +1189,7 @@ describe("Overlay", () => {
     describe("a cancel of a job", () => {
       const endedAt = "2026-01-01T00:00:05.000000Z";
 
-      const kept = (status, revision) => ({
+      const replacementEntry = (status, revision) => ({
         ended_at: endedAt,
         status,
         $revisions: {ended_at: revision, status: revision},
@@ -1206,7 +1206,7 @@ describe("Overlay", () => {
 
           const batch = pushed(cancelWrite());
 
-          Overlay.promote(batch, {0: kept(status, 20)});
+          Overlay.promote(batch, {0: replacementEntry(status, 20)});
 
           assert.deepEqual(
             LocalDatabase.baseRow(JOB, "j1"),
@@ -1257,7 +1257,7 @@ describe("Overlay", () => {
 
         const batch = pushed(cancelWrite());
 
-        Overlay.promote(batch, {0: kept("cancelled", 20)});
+        Overlay.promote(batch, {0: replacementEntry("cancelled", 20)});
 
         assert.deepEqual(LocalDatabase.baseRow(JOB, "j1"), row);
       });
@@ -1265,7 +1265,7 @@ describe("Overlay", () => {
       it("files nothing for a job the base no longer holds", () => {
         const batch = pushed(cancelWrite());
 
-        Overlay.promote(batch, {0: kept("cancelled", 20)});
+        Overlay.promote(batch, {0: replacementEntry("cancelled", 20)});
 
         assert.deepStrictEqual(Object.keys(LocalDatabase.baseTable(JOB)), []);
       });
@@ -1276,7 +1276,7 @@ describe("Overlay", () => {
           cancelWrite(),
         );
 
-        Overlay.promote(batch, {1: kept("cancelled", stamp + 1)});
+        Overlay.promote(batch, {1: replacementEntry("cancelled", stamp + 1)});
 
         const row = LocalDatabase.baseRow(JOB, "j1");
 
@@ -1311,7 +1311,11 @@ describe("Overlay", () => {
         {id: "t1", op: "delete", stamp, type: TODO},
       );
 
-      Overlay.promote(batch, {}, {dropped: {0: {done: null, title: null}}});
+      Overlay.promote(
+        batch,
+        {},
+        {overriddenValues: {0: {done: null, title: null}}},
+      );
 
       assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
       assert.isFalse(Overlay.names(TODO, "t1"));
@@ -1396,9 +1400,11 @@ describe("Overlay", () => {
 
       // A role grant made twice is answered with the stored row, which the answer files itself.
       it("leaves a create the answer filed whole for its marker", () => {
-        const kept = {0: base({$revisions: {}, title: "stored"})};
+        const replacementValues = {0: base({$revisions: {}, title: "stored"})};
 
-        Overlay.promote(sealedCreate(3), kept, {fillPending: true});
+        Overlay.promote(sealedCreate(3), replacementValues, {
+          fillPending: true,
+        });
 
         assert.deepEqual(LocalDatabase.carriedEntries(), [[TODO, "t1"]]);
       });
@@ -1485,7 +1491,7 @@ describe("Overlay", () => {
 
       const batch = pushed(updateWrite({data: {title: "refused"}}));
 
-      Overlay.promote(batch, {}, {dropped: {0: {title: "refused"}}});
+      Overlay.promote(batch, {}, {overriddenValues: {0: {title: "refused"}}});
 
       assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "stored");
     });
@@ -1495,7 +1501,7 @@ describe("Overlay", () => {
 
       const batch = pushed(updateWrite({data: {title: "refused", votes: 2}}));
 
-      Overlay.promote(batch, {}, {dropped: {0: {title: "refused"}}});
+      Overlay.promote(batch, {}, {overriddenValues: {0: {title: "refused"}}});
 
       const row = LocalDatabase.baseRow(TODO, "t1");
 
@@ -1508,7 +1514,11 @@ describe("Overlay", () => {
 
       const batch = pushed(updateWrite({deltas: {score: 5, votes: 2}}));
 
-      Overlay.promote(batch, {}, {dropped: {0: {$deltas: {score: 5}}}});
+      Overlay.promote(
+        batch,
+        {},
+        {overriddenValues: {0: {$deltas: {score: 5}}}},
+      );
 
       const row = LocalDatabase.baseRow(TODO, "t1");
 
@@ -1523,7 +1533,7 @@ describe("Overlay", () => {
         updateWrite({data: {title: "refused"}, deltas: {votes: 2}}),
       );
 
-      Overlay.promote(batch, {}, {dropped: {0: {title: "refused"}}});
+      Overlay.promote(batch, {}, {overriddenValues: {0: {title: "refused"}}});
 
       const row = LocalDatabase.baseRow(TODO, "t1");
 
@@ -1539,7 +1549,11 @@ describe("Overlay", () => {
 
       const batch = pushed(updateWrite({data: {constructor: "refused"}}));
 
-      Overlay.promote(batch, {}, {dropped: {0: {constructor: "refused"}}});
+      Overlay.promote(
+        batch,
+        {},
+        {overriddenValues: {0: {constructor: "refused"}}},
+      );
 
       assert.equal(LocalDatabase.baseRow(TODO, "t1").constructor, "stored");
     });
@@ -1567,7 +1581,7 @@ describe("Overlay", () => {
             $revisions: {constructor: Number.MAX_SAFE_INTEGER},
           },
         },
-        {dropped: {0: {constructor: "lost"}}},
+        {overriddenValues: {0: {constructor: "lost"}}},
       );
 
       assert.equal(LocalDatabase.baseRow(TODO, "t1").constructor, "winner");
@@ -1586,7 +1600,7 @@ describe("Overlay", () => {
       Overlay.promote(
         batch,
         {0: {votes: 18, $revisions: {votes: stamp}}},
-        {dropped: {0: {votes: 9}}},
+        {overriddenValues: {0: {votes: 9}}},
       );
 
       assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 20);
@@ -1600,7 +1614,7 @@ describe("Overlay", () => {
       Overlay.promote(
         batch,
         {0: {title: "winner", $revisions: {title: Number.MAX_SAFE_INTEGER}}},
-        {dropped: {0: {title: "lost"}}},
+        {overriddenValues: {0: {title: "lost"}}},
       );
 
       assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "winner");
@@ -1719,7 +1733,7 @@ describe("Overlay", () => {
         Overlay.promote(
           batch,
           {},
-          {dropped: {0: {labels: "l1"}, 2: {labels: "l3"}}},
+          {overriddenValues: {0: {labels: "l1"}, 2: {labels: "l3"}}},
         );
 
         assert.deepStrictEqual(
@@ -1861,7 +1875,7 @@ describe("Overlay", () => {
     });
 
     describe("the numbers of a create's kept row", () => {
-      const kept = {
+      const replacementValues = {
         0: {
           created_at: "2026-02-02T00:00:00.000000Z",
           done: true,
@@ -1886,7 +1900,7 @@ describe("Overlay", () => {
         LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(100);
 
-        Overlay.promote(pushed(createWrite()), kept, {
+        Overlay.promote(pushed(createWrite()), replacementValues, {
           syncTokensDigest: "digest-1",
         });
 
@@ -1901,7 +1915,7 @@ describe("Overlay", () => {
         LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(100);
 
-        Overlay.promote(pushed(createWrite()), kept, {
+        Overlay.promote(pushed(createWrite()), replacementValues, {
           syncTokensDigest: "digest-2",
         });
 
@@ -1917,7 +1931,7 @@ describe("Overlay", () => {
         LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.raiseFinal(200);
 
-        Overlay.promote(pushed(createWrite()), kept);
+        Overlay.promote(pushed(createWrite()), replacementValues);
 
         assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "Theirs");
         assert.deepStrictEqual(numbers(), [null, null]);
@@ -1926,7 +1940,7 @@ describe("Overlay", () => {
       it("drops them when the answer names a digest and none is held", () => {
         LocalDatabase.raiseFinal(200);
 
-        Overlay.promote(pushed(createWrite()), kept, {
+        Overlay.promote(pushed(createWrite()), replacementValues, {
           syncTokensDigest: "digest-1",
         });
 
@@ -1937,14 +1951,14 @@ describe("Overlay", () => {
       it("lands them when the answer names no digest and none is held", () => {
         LocalDatabase.raiseFinal(200);
 
-        Overlay.promote(pushed(createWrite()), kept);
+        Overlay.promote(pushed(createWrite()), replacementValues);
 
         assert.deepStrictEqual(numbers(), [70, 170]);
       });
     });
 
     // The frame-first order: the row is already in the base, and the answer's whole row goes
-    // through the same per-column absorb any kept does.
+    // through the same per-column absorb any entry does.
     it("still absorbs a create's kept columns into a base row that exists", () => {
       LocalDatabase.putRow(TODO, base({title: "Frame"}));
 
@@ -1962,16 +1976,16 @@ describe("Overlay", () => {
       assert.equal(row.$revisions.title, 11);
     });
 
-    // An update's kept names columns, never a row - with nothing in the base to put them on,
+    // An update's entry names columns, never a row - with nothing in the base to put them on,
     // there is nothing to do, and no row appears.
-    it("leaves an update's kept alone when the base holds no row", () => {
+    it("leaves an update's entry alone when the base holds no row", () => {
       const batch = pushed(updateWrite({data: {title: "Mine"}}));
 
       Overlay.promote(batch, {
         0: {title: "Theirs", $revisions: {title: stamp + 1}},
       });
 
-      // The whole table, not the one id: a kept with no id that was wrongly filed lands under
+      // The whole table, not the one id: an entry with no id that was wrongly filed lands under
       // the key "undefined", where a read of "t1" would never see it.
       assert.deepStrictEqual(Object.keys(LocalDatabase.baseTable(TODO)), []);
     });

@@ -2189,7 +2189,11 @@ describe("Tabs", () => {
 
     it("settles the answer a message carries", () => {
       const settling = sinon.stub(Batches, "settle");
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
 
       Tabs.receive({answer, kind: "answered", seq: 3});
 
@@ -2197,7 +2201,11 @@ describe("Tabs", () => {
     });
 
     describe("an answer to a batch this tab holds", () => {
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
 
       let forgetting;
 
@@ -3434,7 +3442,11 @@ describe("Tabs", () => {
 
           const promoting = sinon.spy(Overlay, "promote");
 
-          Batches.settle(7, {dropped: {}, kept: {}, status: "confirmed"});
+          Batches.settle(7, {
+            overridden_values: {},
+            replacement_values: {},
+            status: "confirmed",
+          });
 
           // The stored rows already say 2, so the count alone would pass with the batch lost.
           sinon.assert.calledOnce(promoting);
@@ -6079,7 +6091,11 @@ describe("Tabs", () => {
     // is there settles nothing - leaving it folded for ever, since nothing answers it twice.
     it("holds an answer until the tab is ready", async () => {
       const answer = {
-        answer: {dropped: {}, kept: {}, status: "confirmed"},
+        answer: {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        },
         kind: "answered",
         seq: 3,
       };
@@ -6445,7 +6461,11 @@ describe("Tabs", () => {
       });
 
       other.postMessage({
-        answer: {dropped: {}, kept: {}, status: "confirmed"},
+        answer: {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        },
         kind: "answered",
         seq: 1,
       });

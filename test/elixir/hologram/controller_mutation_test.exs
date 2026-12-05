@@ -213,8 +213,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "confirmed",
-               "dropped" => %{},
-               "kept" => %{}
+               "overridden_values" => %{},
+               "replacement_values" => %{}
              }
 
       assert EntityOperations.get(MutationModule2, id) != nil
@@ -289,8 +289,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "confirmed",
-               "dropped" => %{},
-               "kept" => %{}
+               "overridden_values" => %{},
+               "replacement_values" => %{}
              }
 
       assert EntityOperations.get(MutationModule2, id) != nil
@@ -367,8 +367,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "rejected",
-               "write" => 0,
-               "reason" => Serializer.serialize!(%{slug: [:required]})
+               "rejection_write_index" => 0,
+               "rejection_reason" => Serializer.serialize!(%{slug: [:required]})
              }
     end
 
@@ -399,8 +399,8 @@ defmodule Hologram.ControllerMutationTest do
       # of them would answer alike with no replay at all.
       assert Jason.decode!(first.resp_body) == %{
                "status" => "rejected",
-               "write" => 0,
-               "reason" => Serializer.serialize!(:entity_not_found)
+               "rejection_write_index" => 0,
+               "rejection_reason" => Serializer.serialize!(:entity_not_found)
              }
 
       assert EntityOperations.get(MutationModule1, id).priority == 5
@@ -467,8 +467,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "rejected",
-               "write" => nil,
-               "reason" => Serializer.serialize!(:unknown_data_model)
+               "rejection_write_index" => nil,
+               "rejection_reason" => Serializer.serialize!(:unknown_data_model)
              }
     end
 

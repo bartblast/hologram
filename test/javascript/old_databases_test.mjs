@@ -173,12 +173,16 @@ describe("OldDatabases", () => {
     globalThis.Hologram.sync = originalSync;
   });
 
-  const confirmed = () => ({dropped: {}, kept: {}, status: "confirmed"});
+  const confirmed = () => ({
+    overridden_values: {},
+    replacement_values: {},
+    status: "confirmed",
+  });
 
   const refused = (reason) => ({
-    reason: Serializer.serialize(Type.atom(reason)),
+    rejection_reason: Serializer.serialize(Type.atom(reason)),
+    rejection_write_index: 0,
     status: "rejected",
-    write: 0,
   });
 
   const settled = (request) =>
@@ -803,9 +807,12 @@ describe("OldDatabases", () => {
 
       assert.equal(batch.id, "b1");
       assert.equal(batch.dataModelDigest, "a1");
-      assert.deepStrictEqual(batch.reason, Type.atom("entity_not_found"));
+      assert.deepStrictEqual(
+        batch.rejectionReason,
+        Type.atom("entity_not_found"),
+      );
       assert.equal(batch.state, "rejected");
-      assert.equal(batch.write, 0);
+      assert.equal(batch.rejectionWriteIndex, 0);
 
       sinon.assert.calledOnceWithExactly(
         warnStub,

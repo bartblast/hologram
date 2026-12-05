@@ -157,9 +157,9 @@ export default class Overlay {
   // with nothing shown in between. Without it the only thing left to show is the value the row
   // held before either writer touched it, which is a value nobody wrote.
   //
-  // A column named in `dropped` that the server sent no value back for is left as the base holds
-  // it: the value lost, and the server doesn't say what stands there to someone whose rule couldn't
-  // judge it, or who may not read the row, so the winner's frame is what brings it.
+  // A column named in `overriddenValues` that the server sent no value back for is left as the base
+  // holds it: the value lost, and the server doesn't say what stands there to someone whose rule
+  // couldn't judge it, or who may not read the row, so the winner's frame is what brings it.
   //
   // Given `fillPending`, a whole fill is on its way, so a create filed here is one nothing has
   // vouched for yet (see LocalDatabase.markPromoted). Past its type's marker it is a batch the fill
@@ -171,8 +171,8 @@ export default class Overlay {
   // row it answers with were taken under, or null when it named none.
   static promote(
     batch,
-    kept,
-    {dropped, fillPending = false, syncTokensDigest = null} = {},
+    replacementValues,
+    {fillPending = false, overriddenValues, syncTokensDigest = null} = {},
   ) {
     batch.writes.forEach((write, index) => {
       // A write whose frame has already arrived is in the base as the server resolved it, so
@@ -187,12 +187,12 @@ export default class Overlay {
       // Optional because a batch can be answered by a node that predates the key - a rolling
       // deploy serves this bundle from one node and answers from another - and an answer that
       // names nothing kept is one this client simply cannot show early.
-      const keptEntry = kept?.[String(index)];
+      const replacementEntry = replacementValues?.[String(index)];
 
       // A row the server doesn't show this user: one they may not read, or a resent batch's grant
       // revoked or hidden from them since. Applying the write would file its own version of a row
       // no frame ever corrects, or take away a row the sync never said went.
-      if (keptEntry?.$withheld === true) {
+      if (replacementEntry?.$withheld === true) {
         return;
       }
 
@@ -201,7 +201,7 @@ export default class Overlay {
         write.op === "create" &&
         LocalDatabase.baseRow(write.type, write.id) === null;
 
-      Overlay.#absorb(write, keptEntry, syncTokensDigest);
+      Overlay.#absorb(write, replacementEntry, syncTokensDigest);
 
       // A delete answered with a whole row leaves that row standing: the server dropped it, or a
       // resent revocation's grant was made again since. Its stamp can't be weighed against that
@@ -209,8 +209,8 @@ export default class Overlay {
       // the clock that wrote them ran behind this one.
       if (
         write.op === "delete" &&
-        keptEntry !== undefined &&
-        "id" in keptEntry
+        replacementEntry !== undefined &&
+        "id" in replacementEntry
       ) {
         return;
       }
@@ -223,18 +223,18 @@ export default class Overlay {
         return;
       }
 
-      const droppedEntry = dropped?.[String(index)];
+      const overriddenEntry = overriddenValues?.[String(index)];
 
       // An edge the server had nowhere to put. Only an edge write has a relationship.
       if (
         write.relationship !== undefined &&
-        Object.hasOwn(droppedEntry ?? {}, write.relationship)
+        Object.hasOwn(overriddenEntry ?? {}, write.relationship)
       ) {
         return;
       }
 
       Overlay.#promoteWrite(
-        Overlay.#withoutUnanswered(write, droppedEntry, keptEntry),
+        Overlay.#withoutUnanswered(write, overriddenEntry, replacementEntry),
       );
 
       if (awaitsMarker) {
@@ -310,12 +310,12 @@ export default class Overlay {
   //
   // A row the base no longer holds is passed over: the client has been told to let it go, and
   // filing it again would put back a row the server says is not this client's to have.
-  static #absorb(write, kept, syncTokensDigest) {
-    if (!kept) {
+  static #absorb(write, replacementEntry, syncTokensDigest) {
+    if (!replacementEntry) {
       return;
     }
 
-    const revisions = kept["$revisions"] ?? {};
+    const revisions = replacementEntry["$revisions"] ?? {};
 
     // The clock's receive rule, the same one a frame's revisions go through: everything that
     // arrives lifts the clock past it, so a stamp this client authors next is above it.
@@ -326,7 +326,7 @@ export default class Overlay {
     const base = LocalDatabase.baseRow(write.type, write.id);
 
     // A create the server answered with a whole row - it carries an id, which the per-column
-    // kept of an update never does - is a create the server did not perform because the row was
+    // entry of an update never does - is a create the server did not perform because the row was
     // already there: a role grant made twice. The base holds nothing under the id yet (the row's
     // own frame went out when it was first made, to whoever could see it then), and promoting
     // would file this client's guess of it with no frame ever coming to correct it, since the
@@ -334,12 +334,16 @@ export default class Overlay {
     // computed by #promoteWrite, which re-files whatever the base holds under the id next. Its
     // numbers are the server's, held back as a frame's are until they are final, or left out when
     // they were taken under another digest of the sync tokens than the one held.
-    if (base === null && write.op === "create" && "id" in kept) {
+    if (base === null && write.op === "create" && "id" in replacementEntry) {
       LocalDatabase.putRow(
         write.type,
         Model.readIntegers(
           write.type,
-          LocalDatabase.holdAnsweredNumbers(write.type, kept, syncTokensDigest),
+          LocalDatabase.holdAnsweredNumbers(
+            write.type,
+            replacementEntry,
+            syncTokensDigest,
+          ),
         ),
       );
 
@@ -353,7 +357,7 @@ export default class Overlay {
     const absorbed = Object.assign({}, base);
     absorbed["$revisions"] = Object.assign({}, base["$revisions"] ?? {});
 
-    const columns = Object.entries(kept).filter(
+    const columns = Object.entries(replacementEntry).filter(
       ([field]) => field !== "$revisions",
     );
 
@@ -751,10 +755,10 @@ export default class Overlay {
   }
 
   // The write without the columns it lost and got no value back for, and without the amounts the
-  // server had no counter for, which `dropped` names under $deltas.
-  static #withoutUnanswered(write, dropped, kept) {
-    const unanswered = Object.keys(dropped ?? {}).filter(
-      (field) => !Object.hasOwn(kept ?? {}, field),
+  // server had no counter for, which `overriddenEntry` names under $deltas.
+  static #withoutUnanswered(write, overriddenEntry, replacementEntry) {
+    const unanswered = Object.keys(overriddenEntry ?? {}).filter(
+      (field) => !Object.hasOwn(replacementEntry ?? {}, field),
     );
 
     if (unanswered.length === 0) {
@@ -769,7 +773,7 @@ export default class Overlay {
 
     const deltas = Object.fromEntries(
       Object.entries(write.deltas ?? {}).filter(
-        ([field]) => !Object.hasOwn(dropped.$deltas ?? {}, field),
+        ([field]) => !Object.hasOwn(overriddenEntry.$deltas ?? {}, field),
       ),
     );
 
