@@ -1242,7 +1242,6 @@ defmodule Hologram.DB.SchemaReconciler do
         "entity_id" uuid NOT NULL,
         "data" jsonb,
         "old" jsonb,
-        "revisions" jsonb,
         CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq"),
         CONSTRAINT "oplog_write_batch_$check"
           CHECK (num_nulls("replica_id", "write_batch_seq") IN (0, 2))

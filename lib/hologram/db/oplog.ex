@@ -31,7 +31,7 @@ defmodule Hologram.DB.Oplog do
   @max_rows_per_insert 5_000
 
   # The columns every read of effects ends with, after the seq, op, entity type, entity ID and data.
-  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "revisions", "old", "replica_id", "write_batch_seq", "inserted_at"|
+  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "old", "replica_id", "write_batch_seq", "inserted_at"|
 
   @relationship_ops [:add_relationship, :delete_relationship]
 
@@ -74,10 +74,7 @@ defmodule Hologram.DB.Oplog do
   A create says what a row became and a delete says what it was, so a row that is gone stays
   readable for as long as the log keeps its entry.
 
-  An effect of a create or an update carries the `:revisions` it set - the stamp per column, keyed
-  by field - which is stored beside it. An edge or a delete carries none.
-
-  An effect of a create or an update also carries the `:seq` the statement writing the row took, so
+  An effect of a create or an update carries the `:seq` the statement writing the row took, so
   the row's number names its entry in the log. An edge or a delete has no row number to match and
   takes a serial here.
 
@@ -614,9 +611,9 @@ defmodule Hologram.DB.Oplog do
   themselves.
 
   An op or entity type this node does not know stays the label it was written with, and data keys
-  stay strings, as do the keys of the revisions and the old references, because a peer running a
-  newer build can write names this node has never heard of - names that match nothing here, which
-  is exactly what they should do.
+  stay strings, as do the keys of the old references, because a peer running a newer build can
+  write names this node has never heard of - names that match nothing here, which is exactly what
+  they should do.
   """
   @spec read_unsent(non_neg_integer, list({pos_integer, pos_integer})) :: list(map)
   def read_unsent(sent_through, unsent) do
@@ -698,7 +695,6 @@ defmodule Hologram.DB.Oplog do
          transaction_id,
          data_model_id,
          actor_id,
-         revisions,
          old,
          replica_id,
          write_batch_seq,
@@ -714,7 +710,6 @@ defmodule Hologram.DB.Oplog do
       old: old,
       op: operation(op),
       replica_id: Codec.decode(replica_id, :uuid),
-      revisions: revisions,
       seq: seq,
       transaction_id: transaction_id,
       write_batch_seq: write_batch_seq
@@ -748,7 +743,7 @@ defmodule Hologram.DB.Oplog do
     statement = """
     INSERT INTO "#{system_schema}"."oplog" (
       "seq", "actor_id", "replica_id", "write_batch_seq", "authority", "data_model_id", "op",
-      "entity_type", "entity_id", "data", "old", "revisions"
+      "entity_type", "entity_id", "data", "old"
     )
     SELECT
       COALESCE("effect"."seq", #{next_seq_sql()}),
@@ -761,15 +756,14 @@ defmodule Hologram.DB.Oplog do
       "effect"."entity_type"::"#{system_schema}"."oplog_entity_type_$enum",
       "effect"."entity_id",
       "effect"."data",
-      "effect"."old",
-      "effect"."revisions"
+      "effect"."old"
     FROM (
       SELECT "given".*, "model"."id" AS "data_model_id"
       FROM "#{system_schema}"."data_model" AS "model"
       CROSS JOIN unnest(
-        $6::bigint[], $7::text[], $8::text[], $9::uuid[], $10::jsonb[], $11::jsonb[], $12::jsonb[]
+        $6::bigint[], $7::text[], $8::text[], $9::uuid[], $10::jsonb[], $11::jsonb[]
       ) WITH ORDINALITY AS "given" (
-        "seq", "op", "entity_type", "entity_id", "data", "old", "revisions", "position"
+        "seq", "op", "entity_type", "entity_id", "data", "old", "position"
       )
       WHERE "model"."digest" = $1
       ORDER BY "given"."position"
@@ -788,8 +782,7 @@ defmodule Hologram.DB.Oplog do
       Enum.map(effects, &Codec.encode_enum_value(&1.entity_type)),
       Enum.map(effects, &Codec.encode(&1.entity_id, :id)),
       Enum.map(effects, &Map.get(&1, :data)),
-      Enum.map(effects, &Map.get(&1, :old)),
-      Enum.map(effects, &Map.get(&1, :revisions))
+      Enum.map(effects, &Map.get(&1, :old))
     ]
 
     {:ok, %Postgrex.Result{num_rows: inserted_count}} = Connection.query(statement, params)

@@ -391,7 +391,6 @@ defmodule Hologram.DB.EntityOperations do
           returning_list =
             Enum.join(
               [
-                ~s|"$revisions"|,
                 ~s|"server_updated_seq"|,
                 ~s|"updated_at"|
                 | Enum.map(delta_columns, &Mapper.quote_identifier(&1.name))
@@ -421,7 +420,7 @@ defmodule Hologram.DB.EntityOperations do
             changed_values ++ [stamp, encoded_written_at, encoded_server_updated_at, encoded_id]
 
           # The timestamps travel with the changes, since a client holding the row holds both too:
-          # every update moves server_updated_at, and run_update!/8 adds the updated_at the
+          # every update moves server_updated_at, and run_update!/7 adds the updated_at the
           # statement left. The derived companions do not - they are derived from the values beside
           # them, and a reader recomputes them rather than being told.
           data = Map.put(changes_map, :server_updated_at, server_updated_at)
@@ -431,7 +430,7 @@ defmodule Hologram.DB.EntityOperations do
           Connection.transaction(fn ->
             old = prepare_update!(entity_type, id, changes_map, reference_fields)
 
-            run_update!(statement, params, entity_type, id, data, old, set_columns, delta_columns)
+            run_update!(statement, params, entity_type, id, data, old, delta_columns)
           end)
 
         {:error, violations} ->
@@ -1074,22 +1073,19 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  # What the entity now is, as the oplog records it, with the revisions the write set, under the
-  # serial the row's numbers hold.
+  # What the entity now is, as the oplog records it, under the serial the row's numbers hold.
   defp create_effect(entity, seq) do
     %{
       op: :create,
       entity_type: entity.__struct__,
       entity_id: entity.id,
       data: effect_data(entity),
-      revisions: entity.__meta__.revisions,
       seq: seq
     }
   end
 
   # A delete says what the row WAS, the way a create says what it became - so a row that is gone
-  # stays readable for as long as the log keeps its entry. No revisions: the stamps went with
-  # the row, and a deletion sets no column.
+  # stays readable for as long as the log keeps its entry.
   defp delete_effect(entity) do
     %{
       op: :delete,
@@ -1138,16 +1134,9 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  defp run_update!(statement, params, entity_type, id, data, old, set_columns, delta_columns) do
+  defp run_update!(statement, params, entity_type, id, data, old, delta_columns) do
     case Connection.query(statement, params) do
-      # The stored map comes back rather than the stamp that was sent: a column already at or past
-      # the stamp has its own revision raised by one, so what the row now holds is the only true
-      # answer.
-      {:ok,
-       %Postgrex.Result{
-         num_rows: 1,
-         rows: [[stored_revisions, seq, updated_at | returned_values]]
-       }} ->
+      {:ok, %Postgrex.Result{num_rows: 1, rows: [[seq, updated_at | returned_values]]}} ->
         results =
           delta_columns
           |> Enum.zip(returned_values)
@@ -1172,7 +1161,6 @@ defmodule Hologram.DB.EntityOperations do
                 entity_id: id,
                 data: stored_data,
                 old: old,
-                revisions: Map.new(set_columns, &{field_name(&1), stored_revisions[&1.name]}),
                 seq: seq
               }
             ])

@@ -1089,8 +1089,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["entity_type", ~s(hologram_system."oplog_entity_type_$enum"), true],
                ["entity_id", "uuid", true],
                ["data", "jsonb", false],
-               ["old", "jsonb", false],
-               ["revisions", "jsonb", false]
+               ["old", "jsonb", false]
              ]
     end
 

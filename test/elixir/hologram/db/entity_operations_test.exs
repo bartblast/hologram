@@ -108,21 +108,20 @@ defmodule Hologram.DB.EntityOperationsTest do
 
   defp oplog_effects do
     statement = """
-    SELECT "op", "entity_type", "entity_id", "data", "revisions", "old"
+    SELECT "op", "entity_type", "entity_id", "data", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
     """
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [op, entity_type, entity_id, data, revisions, old] ->
+    Enum.map(rows, fn [op, entity_type, entity_id, data, old] ->
       %{
         data: data,
         entity_id: Codec.decode(entity_id, :id),
         entity_type: entity_type,
         old: old,
-        op: op,
-        revisions: revisions
+        op: op
       }
     end)
   end
@@ -554,8 +553,6 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert created_entity.__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
       assert get(Module2, created_entity.id).__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
-
-      assert [%{revisions: %{"a" => 5_000, "b" => 7, "c" => 5_000}}] = oplog_effects()
     end
 
     test "lists only the given revisions that differ from the stamp" do
@@ -641,18 +638,6 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert created_entity.__meta__.claim == nil
       assert created_entity.__meta__.stamp == nil
-    end
-
-    test "records the revisions on the effect" do
-      {:ok, created_entity} =
-        %{a: true, c: "abc"}
-        |> Module2.new()
-        |> create()
-
-      stamp = created_entity.__meta__.revisions.a
-
-      assert [effect] = oplog_effects()
-      assert effect.revisions == %{"a" => stamp, "b" => stamp, "c" => stamp}
     end
 
     test "reloads with the revisions it answered" do
@@ -1418,8 +1403,7 @@ defmodule Hologram.DB.EntityOperationsTest do
             entity_id: source_entity.id,
             entity_type: "Hologram.Test.Fixtures.Entity.Module3",
             old: nil,
-            op: "delete_relationship",
-            revisions: nil
+            op: "delete_relationship"
           }
         end)
 
@@ -2240,20 +2224,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert revisions.c == created_entity.__meta__.revisions.c
     end
 
-    test "records the revisions of the touched columns on the effect" do
-      {:ok, created_entity} =
-        %{a: true, c: "abc"}
-        |> Module2.new()
-        |> create()
-
-      :ok = update(Module2, created_entity.id, a: false)
-
-      revisions = get(Module2, created_entity.id).__meta__.revisions
-
-      assert %{revisions: effect_revisions} = List.last(oplog_effects())
-      assert effect_revisions == %{"a" => revisions.a}
-    end
-
     test "stamps every column of one update alike" do
       {:ok, created_entity} =
         %{a: true, c: "abc"}
@@ -2350,7 +2320,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = update(Module2, created_entity.id, [a: false], stamp: created_revision - 5)
 
       assert stored_revisions(Module2, created_entity.id) == %{"a" => created_revision + 1}
-      assert List.last(oplog_effects()).revisions == %{"a" => created_revision + 1}
     end
 
     test "stores a stamp above created_at for a column not listed" do
@@ -2415,7 +2384,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert update_effect.op == "update"
       assert update_effect.data["count"] == 8
       assert Map.has_key?(update_effect.data, "updated_at")
-      assert Map.keys(update_effect.revisions) == ["count"]
     end
 
     test "keeps updated_at when an older move lands late" do

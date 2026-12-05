@@ -150,7 +150,6 @@ defmodule Hologram.Sync.SessionTest do
       inserted_at: @logged_at,
       old: nil,
       op: op,
-      revisions: nil,
       seq: seq,
       transaction_id: @logged_transaction_id
     })

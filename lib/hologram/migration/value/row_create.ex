@@ -276,9 +276,7 @@ defmodule Hologram.Migration.Value.RowCreate do
     }
   end
 
-  defp log_effect([_source_id, id, seq, stored, created_at | values], read) do
-    revisions = Revisions.effective(read.columns, stored, created_at)
-
+  defp log_effect([_source_id, id, seq | values], read) do
     %{
       op: read.op,
       entity_type: read.entity_type,
@@ -288,7 +286,6 @@ defmodule Hologram.Migration.Value.RowCreate do
         |> Enum.zip(values)
         |> Map.new(fn {column, value} -> {field_name(column), json(value, column)} end),
       old: read.old,
-      revisions: Map.new(revisions, fn {column, revision} -> {field_name(column), revision} end),
       seq: seq
     }
   end
@@ -445,8 +442,7 @@ defmodule Hologram.Migration.Value.RowCreate do
   defp read_sql(table, id, seq, columns) do
     selected = Enum.map_join(columns, ", ", &~s("$t".#{Mapper.quote_identifier(&1.name)}))
 
-    ~s|SELECT "$w"."source_id" AS "$source_id", #{id}, #{seq}, "$t"."$revisions", | <>
-      ~s|"$t"."created_at", #{selected} FROM #{page_sql()} | <>
+    ~s|SELECT "$w"."source_id" AS "$source_id", #{id}, #{seq}, #{selected} FROM #{page_sql()} | <>
       ~s|JOIN #{qualified(table)} AS "$t" ON "$t"."id" = #{id} ORDER BY "$w"."source_id"|
   end
 
