@@ -273,12 +273,16 @@ function alternativesHold(
   return result;
 }
 
-// A clause is a triple, a disjunction, a quantifier, or the marker the build sends for a predicate
-// reading a server-only attribute, which is UNKNOWN: no client holds the value it compares, and the
-// server's verdict on the operation answers the rule (see operationHolds/6).
+// A clause is a triple, a disjunction, a quantifier, signed_in(), or the marker the build sends for
+// a predicate reading a server-only attribute, which is UNKNOWN: no client holds the value it
+// compares, and the server's verdict on the operation answers the rule (see operationHolds/6).
 function clauseHolds(entityType, entity, clause, actorUserId, outer) {
   if (Array.isArray(clause)) {
     return predicateHolds(entityType, entity, clause, actorUserId, outer);
+  }
+
+  if (Object.hasOwn(clause, "signedIn")) {
+    return actorUserId !== null;
   }
 
   if (Object.hasOwn(clause, "or")) {
@@ -634,11 +638,15 @@ function rowUnderChange(type, id, change) {
 }
 
 // Whether the given clauses name the acting user anywhere - inside a disjunction's alternatives
-// and a quantifier's condition included.
+// and a quantifier's condition included. signed_in() names it as user_id() does.
 function namesActor(clauses) {
   return clauses.some((clause) => {
     if (Array.isArray(clause)) {
       return isActorValue(clause[2]);
+    }
+
+    if (Object.hasOwn(clause, "signedIn")) {
+      return true;
     }
 
     if (Object.hasOwn(clause, "or")) {
@@ -731,7 +739,7 @@ function operandValue(entityType, entity, value, actorUserId, outer) {
 }
 
 // A clause is a triple array, a disjunction object holding alternatives that are clause lists
-// themselves, a quantifier object, or a server-only marker (see clauseHolds/5) - every clause has
+// themselves, a quantifier object, signed_in(), or a server-only marker (see clauseHolds/5) - every clause has
 // to hold, a disjunction holds when one of its alternatives does. False when a clause does not
 // hold, UNKNOWN when none fails but one may, true when all hold. The outer rows are the rows above
 // the entity inside a quantifier, nearest first, each with its type - none at the top of a rule.

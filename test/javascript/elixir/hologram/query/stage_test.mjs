@@ -2777,6 +2777,38 @@ describe("Elixir_Hologram_Query_Stage", () => {
         "[id: {:in, [{:actor}]}]",
       );
     });
+
+    // signed_in() never lowers in a filter, but a runtime filter can hold its leaf where a pair
+    // check doesn't look.
+    describe("signed_in()", () => {
+      const signedIn = Type.tuple([Type.atom("signed_in")]);
+
+      it("raises on it in an alternative", () => {
+        const alternatives = Type.list([
+          Type.list([signedIn]),
+          predicates([["done", Type.boolean(true)]]),
+        ]);
+
+        assertActorRefused(
+          task,
+          predicates([["or", alternatives]]),
+          "[or: [[{:signed_in}], [done: true]]]",
+        );
+      });
+
+      it("raises on it in a quantifier's condition", () => {
+        const condition = Type.tuple([
+          Type.list([Type.atom("messages")]),
+          Type.list([signedIn]),
+        ]);
+
+        assertActorRefused(
+          Type.alias(CHANNEL),
+          predicates([["any", condition]]),
+          "[any: {[:messages], [{:signed_in}]}]",
+        );
+      });
+    });
   });
 
   describe("filter/2 - derived fields", () => {

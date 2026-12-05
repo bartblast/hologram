@@ -1487,6 +1487,60 @@ describe("Elixir_Hologram_Auth", () => {
       assert.deepStrictEqual(reads(rules, entity), Type.boolean(false));
     });
 
+    it("grants signed_in() to a user and denies it to a visitor", () => {
+      const rules = [rule({predicates: [{signedIn: true}]})];
+
+      assert.deepStrictEqual(
+        reads(rules, document(), Type.bitstring(ALICE)),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(reads(rules, document()), Type.boolean(false));
+    });
+
+    // The rule is asked for the given user, not the session's.
+    it("grants signed_in() asked about another user", () => {
+      LocalDatabase.actorKey = ALICE;
+      LocalDatabase.actorEntityId = ALICE;
+
+      try {
+        assert.deepStrictEqual(
+          reads(
+            [rule({predicates: [{signedIn: true}]})],
+            document(),
+            Type.bitstring(BOB),
+          ),
+          Type.boolean(true),
+        );
+      } finally {
+        LocalDatabase.actorKey = null;
+        LocalDatabase.actorEntityId = null;
+      }
+    });
+
+    it("passes a visitor to the alternative beside signed_in()", () => {
+      const rules = [
+        rule({
+          predicates: [{or: [[["public", "==", true]], [{signedIn: true}]]}],
+        }),
+      ];
+
+      assert.deepStrictEqual(
+        reads(rules, document({public: true})),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(
+        reads(rules, document({public: false})),
+        Type.boolean(false),
+      );
+
+      assert.deepStrictEqual(
+        reads(rules, document({public: false}), Type.bitstring(ALICE)),
+        Type.boolean(true),
+      );
+    });
+
     it("grants when one of the rule's grant references is held", () => {
       const rules = [
         rule({
@@ -2283,6 +2337,25 @@ describe("Elixir_Hologram_Auth", () => {
       putDocument({public: true});
 
       assert.deepStrictEqual(folderReads([all]), Type.boolean(false));
+    });
+
+    // signed_in() is false for every document a visitor's none asks about, but the none names the
+    // actor, so it grants a visitor nothing.
+    it("grants a visitor nothing on a none holding signed_in()", () => {
+      const none = {
+        filter: [{signedIn: true}],
+        quantifier: "none",
+        source: ["documents"],
+      };
+
+      putDocument({});
+
+      assert.deepStrictEqual(folderReads([none]), Type.boolean(false));
+
+      assert.deepStrictEqual(
+        folderReads([none], Type.bitstring(ALICE)),
+        Type.boolean(false),
+      );
     });
 
     // The none grants nothing, so the alternative decides.
