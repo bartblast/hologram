@@ -28,6 +28,8 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Entity.ServerOnly
   alias Hologram.Job
   alias Hologram.MisuseError
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.Serializer
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15
@@ -81,6 +83,16 @@ defmodule Hologram.DB.WriterTest do
       )
 
     EntityOperations.get(entity_type, id)
+  end
+
+  # The term as the server reads it after a browser sent it, with a trust claim and a stamp the
+  # browser put on it. The stamp is far past anything this node's clock would answer.
+  defp forged_by_browser(entity) do
+    entity
+    |> trust()
+    |> Map.update!(:__meta__, &%{&1 | stamp: 4_000_000_000_000_000})
+    |> Serializer.serialize!()
+    |> Deserializer.deserialize()
   end
 
   defp count_edges(source_entity, target_entity) do
@@ -313,6 +325,84 @@ defmodule Hologram.DB.WriterTest do
 
       assert as_user(nil, fn -> delete(trusted_entity) end) == :ok
       assert DB.read(Module1, entity.id) == nil
+    end
+  end
+
+  describe "a struct a browser sent" do
+    test "is judged by the rules on a create, whatever it claims" do
+      entity = Module2.new(public: true)
+
+      expected_msg =
+        ~s(not allowed to create Hologram.Test.Fixtures.Policy.Module2 "#{entity.id}")
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn -> create(forged_by_browser(entity)) end)
+      end
+
+      assert DB.read(Module2, entity.id) == nil
+    end
+
+    test "is judged by the rules on an update, whatever it claims" do
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> DB.create!()
+
+      expected_msg =
+        ~s(not allowed to update Hologram.Test.Fixtures.Policy.Module1 "#{entity.id}" - no allow line that holds covers :priority)
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn ->
+          entity
+          |> put_attribute(:priority, 7)
+          |> forged_by_browser()
+          |> update()
+        end)
+      end
+
+      assert DB.read(Module1, entity.id).priority == 5
+    end
+
+    test "lands a change the rules allow, under a revision of its own rather than the sent stamp" do
+      entity = DB.create!(Module9.new())
+
+      sent_entity =
+        entity
+        |> put_attribute(:archived, true)
+        |> forged_by_browser()
+
+      assert as_user(nil, fn -> update(sent_entity) end) == :ok
+
+      row = EntityOperations.get(Module9, entity.id)
+
+      assert row.archived == true
+      assert row.__meta__.revisions.archived < 4_000_000_000_000_000
+    end
+
+    test "is judged by the rules on a delete, whatever it claims" do
+      entity = DB.create!(Module1.new())
+
+      expected_msg =
+        ~s(not allowed to delete Hologram.Test.Fixtures.Policy.Module1 "#{entity.id}")
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn -> delete(forged_by_browser(entity)) end)
+      end
+
+      assert DB.read(Module1, entity.id) != nil
+    end
+
+    test "is judged by the rules on a cancel, whatever it claims" do
+      user = create_user("forged-cancel@example.com")
+      job = Job.create!(JobModule1)
+
+      expected_msg = "not allowed to cancel #{inspect(JobModule1)} #{inspect(job.id)}"
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(user, fn -> cancel(forged_by_browser(job)) end)
+      end
+
+      assert EntityOperations.get(JobModule1, job.id).status == :queued
     end
   end
 
