@@ -109,7 +109,7 @@ defmodule HologramSyncTests.Consistency.Writer do
     {:ok, %{rows: [[min_seq, max_seq]]}} =
       Connection.query(
         ~s|SELECT min("seq"), max("seq") FROM "hologram_system"."oplog" | <>
-          ~s|WHERE "tx" = pg_current_xact_id()|,
+          ~s|WHERE "transaction_id" = pg_current_xact_id()|,
         []
       )
 

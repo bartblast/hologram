@@ -2446,7 +2446,10 @@ defmodule HologramFeatureTests.Helpers do
     read_edge = ReadEdge.get(ReadEdge)
 
     cond do
-      match?({{seq, _tx, _inserted_at}, _sync_tokens_digest} when seq >= newest_seq, read_edge) ->
+      match?(
+        {{seq, _transaction_id, _server_written_at}, _sync_tokens_digest} when seq >= newest_seq,
+        read_edge
+      ) ->
         :ok
 
       timed_out?(start_time) ->
