@@ -279,7 +279,7 @@ defmodule Hologram.JobActorTest do
       refute Auth.can?(nil, :read, job)
     end
 
-    test "on signed_in() grants a user's create and refuses a visitor's", %{alice: alice} do
+    test "on logged_in() grants a user's create and refuses a visitor's", %{alice: alice} do
       assert {:ok, %{actor_id: actor_id}} = as_user(alice, fn -> Job.create(Module8) end)
       assert actor_id == alice.id
 
@@ -288,7 +288,7 @@ defmodule Hologram.JobActorTest do
                    fn -> as_user(nil, fn -> Job.create(Module8) end) end
     end
 
-    test "on signed_in() gives every user the jobs and a visitor none", %{alice: alice, bob: bob} do
+    test "on logged_in() gives every user the jobs and a visitor none", %{alice: alice, bob: bob} do
       job = as_user(alice, fn -> Job.create!(Module8) end)
 
       assert as_user(bob, fn -> sorted_ids(Module8) end) == [job.id]

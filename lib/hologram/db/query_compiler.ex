@@ -447,8 +447,8 @@ defmodule Hologram.DB.QueryCompiler do
 
   defp anonymous_clause({_name, _operator, {:actor}}), do: :never
 
-  # A visitor is no user, so asking whether one is signed in is never true for them.
-  defp anonymous_clause({:signed_in}), do: :never
+  # A visitor is no user, so asking whether one is logged in is never true for them.
+  defp anonymous_clause({:logged_in}), do: :never
 
   defp anonymous_clause(triple), do: {:ok, [triple]}
 
@@ -698,8 +698,8 @@ defmodule Hologram.DB.QueryCompiler do
 
   # A statement that isn't anonymous is always for a user - the bound one, or each one a recheck
   # reads off a row of its own - and a visitor's folds the clause away first (see
-  # anonymous_clause/1), so asking whether a user is signed in is true wherever it renders.
-  defp condition({:signed_in}, _scope, reversed_params), do: {"TRUE", reversed_params}
+  # anonymous_clause/1), so asking whether a user is logged in is true wherever it renders.
+  defp condition({:logged_in}, _scope, reversed_params), do: {"TRUE", reversed_params}
 
   # A disjunction renders the way a policy's rules do, as an OR group of its alternatives, each a
   # conjunction - so a rule whose condition holds one nests one level deeper.

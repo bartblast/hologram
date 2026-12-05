@@ -85,8 +85,8 @@ defmodule Hologram.Query do
   @type predicates :: list({name | Placeholder.t(), any})
 
   # A clause of a policy condition: a filter's, a check on a related row, or whether a user is
-  # signed in - which also stands in a policy condition's quantifiers.
-  @type policy_clause :: clause | new_row_check | signed_in | {:or, list(list(policy_clause))}
+  # logged in - which also stands in a policy condition's quantifiers.
+  @type policy_clause :: clause | new_row_check | logged_in | {:or, list(list(policy_clause))}
 
   # An enum attribute ordered by the given lists of its values rather than by its declared order, the
   # values of one list as one. Only in the terms built for a browser with an older model, whose
@@ -94,9 +94,9 @@ defmodule Hologram.Query do
   @type ranked :: {:ranked, atom, list(list(atom))}
 
   # The data form a policy condition is given in: a filter's, with a check on a related row keyed
-  # by what it asks and paired with the chain to that row, and signed_in() standing as its clause.
+  # by what it asks and paired with the chain to that row, and logged_in() standing as its clause.
   @type policy_predicates ::
-          list({name | Placeholder.t() | {:can | :has_role, atom}, any} | signed_in)
+          list({name | Placeholder.t() | {:can | :has_role, atom}, any} | logged_in)
 
   # The operand is a literal, a placeholder, the acting user ({:actor}) - in a policy condition only
   # - or an attribute_operand.
@@ -111,7 +111,7 @@ defmodule Hologram.Query do
 
   # Holds when the condition is checked for a user, and not for a visitor. It reads no row, so the
   # data form and the clause are one.
-  @type signed_in :: {:signed_in}
+  @type logged_in :: {:logged_in}
 
   @type source :: list(atom) | {:outer, pos_integer, list(atom)}
 

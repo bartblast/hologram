@@ -1487,8 +1487,8 @@ describe("Elixir_Hologram_Auth", () => {
       assert.deepStrictEqual(reads(rules, entity), Type.boolean(false));
     });
 
-    it("grants signed_in() to a user and denies it to a visitor", () => {
-      const rules = [rule({predicates: [{signedIn: true}]})];
+    it("grants logged_in() to a user and denies it to a visitor", () => {
+      const rules = [rule({predicates: [{loggedIn: true}]})];
 
       assert.deepStrictEqual(
         reads(rules, document(), Type.bitstring(ALICE)),
@@ -1499,14 +1499,14 @@ describe("Elixir_Hologram_Auth", () => {
     });
 
     // The rule is asked for the given user, not the session's.
-    it("grants signed_in() asked about another user", () => {
+    it("grants logged_in() asked about another user", () => {
       LocalDatabase.actorKey = ALICE;
       LocalDatabase.actorEntityId = ALICE;
 
       try {
         assert.deepStrictEqual(
           reads(
-            [rule({predicates: [{signedIn: true}]})],
+            [rule({predicates: [{loggedIn: true}]})],
             document(),
             Type.bitstring(BOB),
           ),
@@ -1518,10 +1518,10 @@ describe("Elixir_Hologram_Auth", () => {
       }
     });
 
-    it("passes a visitor to the alternative beside signed_in()", () => {
+    it("passes a visitor to the alternative beside logged_in()", () => {
       const rules = [
         rule({
-          predicates: [{or: [[["public", "==", true]], [{signedIn: true}]]}],
+          predicates: [{or: [[["public", "==", true]], [{loggedIn: true}]]}],
         }),
       ];
 
@@ -2339,11 +2339,11 @@ describe("Elixir_Hologram_Auth", () => {
       assert.deepStrictEqual(folderReads([all]), Type.boolean(false));
     });
 
-    // signed_in() is false for every document a visitor's none asks about, but the none names the
+    // logged_in() is false for every document a visitor's none asks about, but the none names the
     // actor, so it grants a visitor nothing.
-    it("grants a visitor nothing on a none holding signed_in()", () => {
+    it("grants a visitor nothing on a none holding logged_in()", () => {
       const none = {
-        filter: [{signedIn: true}],
+        filter: [{loggedIn: true}],
         quantifier: "none",
         source: ["documents"],
       };

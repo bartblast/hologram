@@ -605,14 +605,14 @@ function inspectName(name) {
     : Interpreter.inspect(name);
 }
 
-// The {:actor} leaf user_id() lowers to in a policy condition, or the {:signed_in} one
-// signed_in() lowers to.
+// The {:actor} leaf user_id() lowers to in a policy condition, or the {:logged_in} one
+// logged_in() lowers to.
 function isActorLeaf(value) {
   return (
     Type.isTuple(value) &&
     value.data.length === 1 &&
     Type.isAtom(value.data[0]) &&
-    (value.data[0].value === "actor" || value.data[0].value === "signed_in")
+    (value.data[0].value === "actor" || value.data[0].value === "logged_in")
   );
 }
 

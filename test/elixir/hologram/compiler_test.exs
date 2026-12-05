@@ -3780,7 +3780,7 @@ defmodule Hologram.CompilerTest do
              )
     end
 
-    test "bakes signed_in() as a clause of its own" do
+    test "bakes logged_in() as a clause of its own" do
       entity_types = MapSet.new([Hologram.Test.Fixtures.Policy.Module69, RoleGrant])
 
       sync_constants = %{
@@ -3792,7 +3792,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"read":[{"predicates":[{"or":[[["public","==",true]],[{"signedIn":true}]]}],"to":null,"via":null}]/
+               ~s/"read":[{"predicates":[{"or":[[["public","==",true]],[{"loggedIn":true}]]}],"to":null,"via":null}]/
              )
     end
 

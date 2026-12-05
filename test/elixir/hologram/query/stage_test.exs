@@ -1508,12 +1508,12 @@ defmodule Hologram.Query.StageTest do
       end
     end
 
-    # signed_in() never lowers in a filter, and filterable_predicates? refuses its entry first.
-    test "raises on signed_in() as predicates that are not name and value pairs" do
+    # logged_in() never lowers in a filter, and filterable_predicates? refuses its entry first.
+    test "raises on logged_in() as predicates that are not name and value pairs" do
       expected_msg =
-        "filter predicates must be a list of name and value pairs - a name being an attribute or a path - got: [{:signed_in}]"
+        "filter predicates must be a list of name and value pairs - a name being an attribute or a path - got: [{:logged_in}]"
 
-      assert_error MisuseError, expected_msg, fn -> filter(Module3, [{:signed_in}]) end
+      assert_error MisuseError, expected_msg, fn -> filter(Module3, [{:logged_in}]) end
     end
   end
 
@@ -3996,9 +3996,9 @@ defmodule Hologram.Query.StageTest do
       assert names_actor?([{:any, {[:messages], [{:author_id, :==, {:actor}}]}}])
     end
 
-    test "holds for signed_in() alone and in an alternative" do
-      assert names_actor?([{:signed_in}])
-      assert names_actor?([{:or, [[{:a, :==, 1}], [{:signed_in}]]}])
+    test "holds for logged_in() alone and in an alternative" do
+      assert names_actor?([{:logged_in}])
+      assert names_actor?([{:or, [[{:a, :==, 1}], [{:logged_in}]]}])
     end
 
     test "fails for clauses naming no actor" do
@@ -4728,9 +4728,9 @@ defmodule Hologram.Query.StageTest do
       assert predicate_triples!(Module3, [{[:b, :id], {:actor}}]) == [{[:b, :id], :==, {:actor}}]
     end
 
-    test "builds a signed_in() triple" do
-      assert predicate_triples!(Module3, [{:signed_in}, {:c_id, {:!=, nil}}]) == [
-               {:signed_in},
+    test "builds a logged_in() triple" do
+      assert predicate_triples!(Module3, [{:logged_in}, {:c_id, {:!=, nil}}]) == [
+               {:logged_in},
                {:c_id, :!=, nil}
              ]
     end

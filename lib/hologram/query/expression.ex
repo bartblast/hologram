@@ -25,7 +25,7 @@ defmodule Hologram.Query.Expression do
     row: "the entity",
     runtime: "a condition built at runtime goes whole into when: ^predicates",
     shapes:
-      "a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), signed_in(), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
+      "a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), logged_in(), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
     subject: "a condition",
     user_value: "user_id()"
   }
@@ -126,8 +126,8 @@ defmodule Hologram.Query.Expression do
   `{name, {operator, term}}` entry for the default loose match and to a
   `{name, {operator, term, mode: :exact}}` entry for an exact one, the operator `:starts_with` or
   `:contains`. A quantifier - `any`, `none` or `all` over a relationship's rows - lowers as it does
-  in a filter (see `predicates/2`), and its condition may name `user_id()` too. `signed_in()` -
-  whether the rule is checked for a user - lowers to `{:signed_in}`, an entry of its own standing
+  in a filter (see `predicates/2`), and its condition may name `user_id()` too. `logged_in()` -
+  whether the rule is checked for a user - lowers to `{:logged_in}`, an entry of its own standing
   where a pair does: alone, as a side of `and`, in an alternative and in a quantifier's condition.
 
   With `new_row?` true, for an update line, `new(name)` reads the name on the row after the change,
@@ -144,9 +144,9 @@ defmodule Hologram.Query.Expression do
   right side of a comparison or a search whose first name no variable of the surrounding code holds
   (naming the field it reads without the pin, and `user_id()` for `^user_id`), on a search with
   an option other than `mode: :loose` or `mode: :exact` or with a pinned option, on
-  `String.starts_with?/2` and `String.contains?/2` (naming the search operator), on `signed_in`
-  with arguments or without parentheses, on `signed_in?()`, on a comparison with `signed_in()` on
-  either side, on `user_id() != nil` and `nil != user_id()` (naming `signed_in()`), and on anything
+  `String.starts_with?/2` and `String.contains?/2` (naming the search operator), on `logged_in`
+  with arguments or without parentheses, on `logged_in?()`, on a comparison with `logged_in()` on
+  either side, on `user_id() != nil` and `nil != user_id()` (naming `logged_in()`), and on anything
   else.
   """
   @spec condition(Macro.t(), Macro.Env.t(), boolean) :: Macro.t()
@@ -417,7 +417,7 @@ defmodule Hologram.Query.Expression do
   whose first name no variable of the surrounding code holds (naming the field it reads without the
   pin - the queried row's, or the bound row's through the name a quantifier around it binds), on a
   search the way `condition/3` refuses one, on `user_id()`, which only a policy condition names,
-  on `signed_in()`, which only a policy condition asks, and on anything else.
+  on `logged_in()`, which only a policy condition asks, and on anything else.
   """
   @spec predicates(Macro.t(), Macro.Env.t()) :: Macro.t()
   def predicates(ast, env) do
@@ -1484,7 +1484,7 @@ defmodule Hologram.Query.Expression do
 
   defp predicate_list!({operator, _meta, [left, right]} = ast, names, env)
        when operator in @comparison_operators do
-    validate_no_signed_in_comparison!(ast, names, env)
+    validate_no_logged_in_comparison!(ast, names, env)
     attribute = attribute!(left, names, env)
     operand = comparison_operand!(right, names, env)
     validate_distinct_sides!(ast, attribute, operand, names, env)
@@ -1511,45 +1511,45 @@ defmodule Hologram.Query.Expression do
     string_function_error!(ast, Map.fetch!(@string_functions, function), args, names, env)
   end
 
-  # Whether a user is signed in is a question about the acting user, which only a policy condition
+  # Whether a user is logged in is a question about the acting user, which only a policy condition
   # asks - a filter means the same rows whoever asks, and the read rules are what decide what a
   # visitor reads.
-  defp predicate_list!({:signed_in, _meta, args} = ast, %{kind: :filter}, env)
+  defp predicate_list!({:logged_in, _meta, args} = ast, %{kind: :filter}, env)
        when is_list(args) do
     compile_error!(
-      "a filter can't ask whether a user is signed in - only a policy condition can, got: #{Macro.to_string(ast)} - the read rules decide what a visitor reads",
+      "a filter can't ask whether a user is logged in - only a policy condition can, got: #{Macro.to_string(ast)} - the read rules decide what a visitor reads",
       ast,
       env
     )
   end
 
-  defp predicate_list!({:signed_in, _meta, []}, %{kind: :condition}, _env),
-    do: [Macro.escape({:signed_in})]
+  defp predicate_list!({:logged_in, _meta, []}, %{kind: :condition}, _env),
+    do: [Macro.escape({:logged_in})]
 
-  defp predicate_list!({:signed_in, _meta, args} = ast, %{kind: :condition}, env)
+  defp predicate_list!({:logged_in, _meta, args} = ast, %{kind: :condition}, env)
        when is_list(args) do
     compile_error!(
-      "signed_in takes no arguments, got: #{Macro.to_string(ast)} - write signed_in()",
+      "logged_in takes no arguments, got: #{Macro.to_string(ast)} - write logged_in()",
       ast,
       env
     )
   end
 
   # The rule words take no question mark, like can and has_role.
-  defp predicate_list!({:signed_in?, _meta, args} = ast, %{kind: :condition}, env)
+  defp predicate_list!({:logged_in?, _meta, args} = ast, %{kind: :condition}, env)
        when is_list(args) do
     compile_error!(
-      "signed_in? isn't available in a condition - write signed_in(), got: #{Macro.to_string(ast)}",
+      "logged_in? isn't available in a condition - write logged_in(), got: #{Macro.to_string(ast)}",
       ast,
       env
     )
   end
 
-  # A paren-less signed_in standing as a whole clause is the call missing its parens, as a
+  # A paren-less logged_in standing as a whole clause is the call missing its parens, as a
   # paren-less user_id is - on a comparison's left side it stays an attribute name.
-  defp predicate_list!({:signed_in, _meta, context} = ast, %{kind: :condition}, env)
+  defp predicate_list!({:logged_in, _meta, context} = ast, %{kind: :condition}, env)
        when is_atom(context) do
-    compile_error!("paren-less signed_in - did you mean signed_in()?", ast, env)
+    compile_error!("paren-less logged_in - did you mean logged_in()?", ast, env)
   end
 
   defp predicate_list!({word, _meta, args} = ast, %{kind: :condition} = names, env)
@@ -2056,24 +2056,24 @@ defmodule Hologram.Query.Expression do
     end
   end
 
-  # signed_in() is a condition of its own, never a side of a comparison, and user_id() != nil is how
-  # asking whether a user is signed in is likely written - each refused in a condition with the
+  # logged_in() is a condition of its own, never a side of a comparison, and user_id() != nil is how
+  # asking whether a user is logged in is likely written - each refused in a condition with the
   # condition to write. A filter asks about no user, so it gets neither hint.
-  defp validate_no_signed_in_comparison!(
+  defp validate_no_logged_in_comparison!(
          {operator, _meta, [left, right]},
          %{kind: :condition} = names,
          env
        ) do
-    signed_in_fix = " - signed_in() is a condition of its own, write it without a comparison"
-    user_id_fix = " - to ask whether a user is signed in, write signed_in()"
+    logged_in_fix = " - logged_in() is a condition of its own, write it without a comparison"
+    user_id_fix = " - to ask whether a user is logged in, write logged_in()"
 
     cond do
-      signed_in_call?(left) ->
-        attribute!(left, names, env, signed_in_fix)
+      logged_in_call?(left) ->
+        attribute!(left, names, env, logged_in_fix)
 
-      signed_in_call?(right) ->
+      logged_in_call?(right) ->
         compile_error!(
-          "a comparison operand is #{names.operand}, got: #{Macro.to_string(right)}#{signed_in_fix}",
+          "a comparison operand is #{names.operand}, got: #{Macro.to_string(right)}#{logged_in_fix}",
           right,
           env
         )
@@ -2086,7 +2086,7 @@ defmodule Hologram.Query.Expression do
     end
   end
 
-  defp validate_no_signed_in_comparison!(_ast, _names, _env), do: :ok
+  defp validate_no_logged_in_comparison!(_ast, _names, _env), do: :ok
 
   defp user_id_not_nil?(:!=, {:user_id, _meta, []}, nil), do: true
 
@@ -2094,9 +2094,9 @@ defmodule Hologram.Query.Expression do
 
   defp user_id_not_nil?(_operator, _left, _right), do: false
 
-  defp signed_in_call?({:signed_in, _meta, args}) when is_list(args), do: true
+  defp logged_in_call?({:logged_in, _meta, args}) when is_list(args), do: true
 
-  defp signed_in_call?(_ast), do: false
+  defp logged_in_call?(_ast), do: false
 
   defp value!({:^, _meta, [expr]}, _description, _names, _env), do: expr
 

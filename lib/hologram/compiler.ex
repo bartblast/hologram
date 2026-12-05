@@ -6321,7 +6321,7 @@ defmodule Hologram.Compiler do
   end
 
   # Whether the rule is checked for a user - an object like a disjunction, which reads no row.
-  defp render_policy_clause(_types, {:signed_in}), do: render_json_object([{"signedIn", "true"}])
+  defp render_policy_clause(_types, {:logged_in}), do: render_json_object([{"loggedIn", "true"}])
 
   # An operation asked of the row the row after the change leads to, spelled as a delegation is.
   defp render_policy_clause(_types, {:can, {operation, chain}}) do

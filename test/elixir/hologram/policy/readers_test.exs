@@ -194,8 +194,8 @@ defmodule Hologram.Policy.ReadersTest do
       assert classify(Module5) == [{:unlisted, rule([{:owner_id, :!=, {:actor}}])}]
     end
 
-    test "a signed_in() rule is unlisted" do
-      assert classify(PolicyModule68) == [{:unlisted, rule([{:signed_in}])}]
+    test "a logged_in() rule is unlisted" do
+      assert classify(PolicyModule68) == [{:unlisted, rule([{:logged_in}])}]
     end
 
     test "the acting user named only inside a none is unlisted" do

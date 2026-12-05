@@ -735,7 +735,7 @@ defmodule Hologram.DB.IndexPlan do
       {quantifier, {source, inner}} when quantifier in [:all, :any, :none] ->
         quantifier_needs(quantifier, source, inner, entity_type, top?, context)
 
-      {:signed_in} ->
+      {:logged_in} ->
         []
 
       {name, _operator, operand} ->

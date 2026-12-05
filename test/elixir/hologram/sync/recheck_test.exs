@@ -24,8 +24,8 @@ defmodule Hologram.Sync.RecheckTest do
   alias Hologram.Test.Fixtures.Policy.Module49, as: PolicyModule49
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
   alias Hologram.Test.Fixtures.Policy.Module6, as: PolicyModule6
-  alias Hologram.Test.Fixtures.Policy.Module68, as: SignedInNote
-  alias Hologram.Test.Fixtures.Policy.Module69, as: SignedInOrPublicNote
+  alias Hologram.Test.Fixtures.Policy.Module68, as: LoggedInNote
+  alias Hologram.Test.Fixtures.Policy.Module69, as: LoggedInOrPublicNote
   alias Hologram.Test.Fixtures.Policy.Module8, as: PolicyModule8
   alias Hologram.Test.Fixtures.Policy.Readers.Module1
   alias Hologram.Test.Fixtures.Policy.Readers.Module10
@@ -445,21 +445,21 @@ defmodule Hologram.Sync.RecheckTest do
       assert readers_of(readable, authored) == MapSet.new([context.alice])
     end
 
-    test "names every given user and no anonymous one as the readers of a signed_in() rule",
+    test "names every given user and no anonymous one as the readers of a logged_in() rule",
          context do
-      note = create(SignedInNote)
+      note = create(LoggedInNote)
 
-      readable = assert_answers_as_can(SignedInNote, [note], context.users)
+      readable = assert_answers_as_can(LoggedInNote, [note], context.users)
 
       assert readers_of(readable, note) == MapSet.new([context.alice, context.bob, context.carol])
     end
 
-    test "admits anonymous users to the rows an alternative of signed_in() admits", context do
-      public_note = create(SignedInOrPublicNote, %{public: true})
-      private_note = create(SignedInOrPublicNote)
+    test "admits anonymous users to the rows an alternative of logged_in() admits", context do
+      public_note = create(LoggedInOrPublicNote, %{public: true})
+      private_note = create(LoggedInOrPublicNote)
 
       readable =
-        assert_answers_as_can(SignedInOrPublicNote, [public_note, private_note], context.users)
+        assert_answers_as_can(LoggedInOrPublicNote, [public_note, private_note], context.users)
 
       assert readers_of(readable, public_note) == :all
 

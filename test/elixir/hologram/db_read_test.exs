@@ -24,8 +24,8 @@ defmodule Hologram.DBReadTest do
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyModule3
   alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyModule33
   alias Hologram.Test.Fixtures.Policy.Module6, as: PolicyModule6
-  alias Hologram.Test.Fixtures.Policy.Module68, as: SignedInNote
-  alias Hologram.Test.Fixtures.Policy.Module69, as: SignedInOrPublicNote
+  alias Hologram.Test.Fixtures.Policy.Module68, as: LoggedInNote
+  alias Hologram.Test.Fixtures.Policy.Module69, as: LoggedInOrPublicNote
 
   defp create_module_2_entity(values) do
     values
@@ -121,37 +121,37 @@ defmodule Hologram.DBReadTest do
       assert count == 1
     end
 
-    test "reads the rows of a signed_in() rule as a user and none as a visitor" do
-      user = create_user("db_read_signed_in@example.com")
-      entity = DB.create!(SignedInNote.new())
+    test "reads the rows of a logged_in() rule as a user and none as a visitor" do
+      user = create_user("db_read_logged_in@example.com")
+      entity = DB.create!(LoggedInNote.new())
 
       ids =
         as_user(user, fn ->
-          SignedInNote
+          LoggedInNote
           |> DB.read()
           |> Enum.map(& &1.id)
         end)
 
       assert ids == [entity.id]
-      assert as_user(nil, fn -> DB.read(SignedInNote) end) == []
+      assert as_user(nil, fn -> DB.read(LoggedInNote) end) == []
     end
 
-    test "reads the rows an alternative of signed_in() holds for as a visitor" do
-      user = create_user("db_read_signed_in_or_public@example.com")
+    test "reads the rows an alternative of logged_in() holds for as a visitor" do
+      user = create_user("db_read_logged_in_or_public@example.com")
 
       private_entity =
         %{public: false}
-        |> SignedInOrPublicNote.new()
+        |> LoggedInOrPublicNote.new()
         |> DB.create!()
 
       public_entity =
         %{public: true}
-        |> SignedInOrPublicNote.new()
+        |> LoggedInOrPublicNote.new()
         |> DB.create!()
 
       user_ids =
         as_user(user, fn ->
-          SignedInOrPublicNote
+          LoggedInOrPublicNote
           |> DB.read()
           |> Enum.map(& &1.id)
           |> Enum.sort()
@@ -159,7 +159,7 @@ defmodule Hologram.DBReadTest do
 
       visitor_ids =
         as_user(nil, fn ->
-          SignedInOrPublicNote
+          LoggedInOrPublicNote
           |> DB.read()
           |> Enum.map(& &1.id)
         end)

@@ -108,7 +108,7 @@ defmodule Hologram.Entity.Derived.Validator do
 
         [{set_owner_type, set_name} | clause_names(inner, [related_type | scope])]
 
-      {:signed_in} ->
+      {:logged_in} ->
         []
 
       {name, _operator, operand} ->

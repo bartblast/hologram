@@ -605,30 +605,30 @@ defmodule Hologram.Policy.ValidatorTest do
       end
     end
 
-    test "rejects signed_in() without a user entity designation" do
+    test "rejects logged_in() without a user entity designation" do
       defmodule InlinePolicyFixture207 do
         use Hologram.Entity
 
         attribute :public, :boolean, default: false
 
-        allow :read, when: public == true or signed_in()
+        allow :read, when: public == true or logged_in()
       end
 
       expected_msg =
-        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture207 - it names signed_in(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
+        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture207 - it names logged_in(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_model!([InlinePolicyFixture207], [])
       end
     end
 
-    test "names user_id() for a line also asking signed_in() without a user entity designation" do
+    test "names user_id() for a line also asking logged_in() without a user entity designation" do
       defmodule InlinePolicyFixture208 do
         use Hologram.Entity
 
         attribute :author_id, :id
 
-        allow :read, when: signed_in() and author_id == user_id()
+        allow :read, when: logged_in() and author_id == user_id()
       end
 
       expected_msg =
@@ -639,15 +639,15 @@ defmodule Hologram.Policy.ValidatorTest do
       end
     end
 
-    test "accepts signed_in() on read and update lines" do
+    test "accepts logged_in() on read and update lines" do
       defmodule InlinePolicyFixture209 do
         use Hologram.Entity
 
         attribute :public, :boolean, default: false
         attribute :title, :string, optional: true
 
-        allow :read, when: public == true or signed_in()
-        allow :update, when: signed_in() and new(title) != nil
+        allow :read, when: public == true or logged_in()
+        allow :update, when: logged_in() and new(title) != nil
       end
 
       assert validate_model!([Module14, InlinePolicyFixture209], []) == :ok
@@ -4193,20 +4193,20 @@ defmodule Hologram.Policy.ValidatorTest do
       end
     end
 
-    test "rejects signed_in() the gate cannot honor" do
-      defmodule SignedInGateFixture do
+    test "rejects logged_in() the gate cannot honor" do
+      defmodule LoggedInGateFixture do
         use Hologram.Entity
 
         role :owner
 
-        allow :grant_role, to: :owner, when: signed_in()
+        allow :grant_role, to: :owner, when: logged_in()
       end
 
       expected_msg =
-        "invalid predicate signed_in() for allow :grant_role in Hologram.Policy.ValidatorTest.SignedInGateFixture - :grant_role is checked without loading the row, so it takes own role names and global role modules only"
+        "invalid predicate logged_in() for allow :grant_role in Hologram.Policy.ValidatorTest.LoggedInGateFixture - :grant_role is checked without loading the row, so it takes own role names and global role modules only"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        validate_model!([Module14, SignedInGateFixture], [])
+        validate_model!([Module14, LoggedInGateFixture], [])
       end
     end
 

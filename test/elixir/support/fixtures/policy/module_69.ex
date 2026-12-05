@@ -4,5 +4,5 @@ defmodule Hologram.Test.Fixtures.Policy.Module69 do
 
   attribute :public, :boolean, default: false
 
-  allow :read, when: public == true or signed_in()
+  allow :read, when: public == true or logged_in()
 end

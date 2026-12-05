@@ -100,7 +100,7 @@ defmodule Hologram.Policy.Validator do
   end
 
   # Where the first line of the given entity type whose condition names the acting user lives,
-  # described as it was written, and the word it names them with - signed_in() when that is the only
+  # described as it was written, and the word it names them with - logged_in() when that is the only
   # one - or nil when none names them.
   defp actor_line_where(entity_type) do
     entity_type.__policies__()
@@ -118,12 +118,12 @@ defmodule Hologram.Policy.Validator do
     cond do
       not Stage.names_actor?(clauses) -> nil
       names_user_id?(clauses) -> {line_where(entity_type, policy, source), "user_id()"}
-      true -> {line_where(entity_type, policy, source), "signed_in()"}
+      true -> {line_where(entity_type, policy, source), "logged_in()"}
     end
   end
 
   # Whether the given clauses compare with the acting user's id anywhere, rather than only ask
-  # whether a user is signed in.
+  # whether a user is logged in.
   defp names_user_id?(clauses) do
     Enum.any?(clauses, fn
       {:or, alternatives} ->
@@ -333,12 +333,12 @@ defmodule Hologram.Policy.Validator do
   end
 
   # The name a gate line's condition names first, read off the data form - an attribute or a path,
-  # or {:signed_in} - and a disjunction names what its first alternative does, since or names no
+  # or {:logged_in} - and a disjunction names what its first alternative does, since or names no
   # attribute. The condition was validated before the gate is judged, so an or: entry holding a list
   # is a disjunction here.
   defp first_predicate_name([]), do: nil
 
-  defp first_predicate_name([{:signed_in} | _later_predicates]), do: {:signed_in}
+  defp first_predicate_name([{:logged_in} | _later_predicates]), do: {:logged_in}
 
   defp first_predicate_name([
          {:or, [first_alternative | _later_alternatives]} | _later_predicates
@@ -380,7 +380,7 @@ defmodule Hologram.Policy.Validator do
     end
   end
 
-  defp predicate_spelling({:signed_in}), do: "signed_in()"
+  defp predicate_spelling({:logged_in}), do: "logged_in()"
 
   defp predicate_spelling(name), do: Stage.inspect_name(name)
 
@@ -476,7 +476,7 @@ defmodule Hologram.Policy.Validator do
       {:or, alternatives} -> Enum.flat_map(alternatives, &new_row_names/1)
       {check, {_asked, _chain}} when check in [:can, :has_role] -> []
       {quantifier, {_source, _inner}} when quantifier in [:all, :any, :none] -> []
-      {:signed_in} -> []
+      {:logged_in} -> []
       {{:outer, 1, name}, _operator, {:attribute, other}} -> [name | compared_name(other)]
       {name, _operator, {:attribute, other}} -> new_row_name(name) ++ new_row_name(other)
       {name, _operator, _value} -> new_row_name(name)

@@ -53,11 +53,11 @@ defmodule Hologram.Entity.DerivedTest do
       end
     end
 
-    test "raises on signed_in()" do
+    test "raises on logged_in()" do
       expected_msg =
-        "a derived field's condition can't name the acting user - only a policy condition can, got: [{:signed_in}] - a derived value is the same whoever reads it"
+        "a derived field's condition can't name the acting user - only a policy condition can, got: [{:logged_in}] - a derived value is the same whoever reads it"
 
-      assert_error MisuseError, expected_msg, fn -> condition(Module34, [{:signed_in}]) end
+      assert_error MisuseError, expected_msg, fn -> condition(Module34, [{:logged_in}]) end
     end
   end
 
