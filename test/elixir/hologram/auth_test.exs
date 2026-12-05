@@ -1,12 +1,15 @@
 defmodule Hologram.AuthTest do
   use Hologram.Test.FixtureDatabaseCase, async: true
 
+  import ExUnit.CaptureLog
   import Hologram.Auth
 
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
+  alias Hologram.DatabaseError
   alias Hologram.DB
   alias Hologram.DB.Codec
+  alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Oplog
@@ -64,6 +67,15 @@ defmodule Hologram.AuthTest do
   alias Hologram.Test.Fixtures.Policy.Readers.Module28, as: ReadersModule28
   alias Hologram.Test.Fixtures.Policy.Readers.Module5, as: ReadersModule5
   alias Hologram.Test.Fixtures.Role
+  alias Hologram.Test.TCPProxy
+
+  # Whether the session with the given backend pid waits for a lock the test's own session holds.
+  defp blocked_by_sandbox?(pid) do
+    statement = "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))"
+    {:ok, %Postgrex.Result{rows: [[blocked?]]}} = Connection.query(statement, [pid])
+
+    blocked?
+  end
 
   # Built at runtime, so the compiler's type checker doesn't flag a deliberately bad option list.
   defp computed_opts(opts) do
@@ -1187,6 +1199,28 @@ defmodule Hologram.AuthTest do
         can?("02wSyz8E9khZO7aC2RayBN", {:grant_role, :editr}, %Module1{public: true})
       end
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> can?(user_id, {:grant_role, :editor}, Module1.new()) end)
+    end
+
+    test "raises DatabaseError with the server's code and whole text" do
+      error =
+        assert_raise DatabaseError, fn ->
+          DB.transaction(fn ->
+            {:error, _error} = Connection.query("SELECT 1 / 0")
+            can?(Entity.generate_id(), {:grant_role, :editor}, Module1.new())
+          end)
+        end
+
+      assert error.code == :in_failed_sql_transaction
+
+      assert error.message =~
+               "ERROR 25P02 (in_failed_sql_transaction) current transaction is aborted, " <>
+                 "commands ignored until end of transaction block"
+    end
   end
 
   # A row not stored yet that references its own id leads to itself, the row a create inserts.
@@ -1295,6 +1329,12 @@ defmodule Hologram.AuthTest do
       |> entity_type.new()
       |> DB.create!()
       |> Entity.strip_server_only()
+    end
+
+    test "raises DatabaseError when the pool turns away the checkout for the stored values" do
+      row = create_stripped(ReadersModule18, reviewed: true)
+
+      assert_checkout_refused(fn -> can?(nil, :read, row) end)
     end
   end
 
@@ -2518,6 +2558,13 @@ defmodule Hologram.AuthTest do
         can?(nil, {:grant_role, :admin}, task, count: 1)
       end
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      task = create_values_task()
+      user = create_task_admin(task)
+
+      assert_checkout_refused(fn -> can?(user, :update, task, status: :approved) end)
+    end
   end
 
   describe "can?/4 for a rule reading the timestamp a write moves" do
@@ -2845,6 +2892,52 @@ defmodule Hologram.AuthTest do
       grant_role(user, Role.Module1)
       assert last_oplog_authority(user.id) == {"create", "server", nil}
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> grant_role(user_id, Role.Module1) end)
+    end
+
+    # The grant runs on a connection of its own, since only a real outermost transaction answers a lost
+    # connection with an error tuple. The sandbox holds the same grant uncommitted, so the insert waits
+    # for it, and the connection is closed during that wait.
+    test "raises DatabaseError when the connection is lost during the insert" do
+      user = create_user("user_171@example.com")
+
+      grant_role(user, Role.Module1)
+
+      proxy = start_supervised!(TCPProxy)
+      TCPProxy.open(proxy)
+
+      opts = Config.connection_opts(pool_size: 1, port: TCPProxy.port(proxy))
+
+      # The driver logs the lost connection.
+      capture_log(fn ->
+        connection =
+          start_supervised!(Supervisor.child_spec({Postgrex, opts}, id: :proxied_connection))
+
+        %Postgrex.Result{rows: [[pid]]} =
+          Postgrex.query!(connection, "SELECT pg_backend_pid()", [])
+
+        task =
+          Task.async(fn ->
+            Connection.with_connection(connection, fn ->
+              assert_raise DatabaseError, fn -> grant_role(user, Role.Module1) end
+            end)
+          end)
+
+        wait_until(fn -> blocked_by_sandbox?(pid) end)
+        TCPProxy.close_all(proxy)
+
+        error = Task.await(task)
+
+        assert error.code == nil
+        assert error.message =~ "closed"
+
+        stop_supervised!(:proxied_connection)
+      end)
+    end
   end
 
   describe "grant_role/4" do
@@ -3059,6 +3152,18 @@ defmodule Hologram.AuthTest do
 
       grant_role(user, Role.Module1, :global, trust: true)
       assert last_oplog_authority(user.id) == {"create", "server", nil}
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> grant_role(user_id, :owner, Module1.new(), trust: true) end)
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away for a global role" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> grant_role(user_id, Role.Module1, :global, trust: true) end)
     end
   end
 
@@ -3411,6 +3516,12 @@ defmodule Hologram.AuthTest do
 
       grant_role(user, Role.Module1, :global)
       assert last_oplog_authority(user.id) == {"create", "server", nil}
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> grant_role(user_id, :owner, Module1.new()) end)
     end
   end
 
@@ -3822,6 +3933,12 @@ defmodule Hologram.AuthTest do
         has_role?(nil, Hologram.Test.Fixtures.Entity.Module1)
       end
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> has_role?(user_id, Role.Module1) end)
+    end
   end
 
   describe "has_role?/3" do
@@ -3987,6 +4104,12 @@ defmodule Hologram.AuthTest do
         has_role?(nil, :publisher, resource)
       end
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> has_role?(user_id, :owner, Module1.new()) end)
+    end
   end
 
   describe "revoke_role/2" do
@@ -4063,6 +4186,12 @@ defmodule Hologram.AuthTest do
 
       revoke_role(user, Role.Module1)
       assert last_oplog_authority(user.id) == {"delete", "server", nil}
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> revoke_role(user_id, Role.Module1) end)
     end
   end
 
@@ -4261,6 +4390,18 @@ defmodule Hologram.AuthTest do
 
       revoke_role(user, Role.Module1, :global, trust: true)
       assert last_oplog_authority(user.id) == {"delete", "server", nil}
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> revoke_role(user_id, :owner, Module1.new(), trust: true) end)
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away for a global role" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> revoke_role(user_id, Role.Module1, :global, trust: true) end)
     end
   end
 
@@ -4572,6 +4713,28 @@ defmodule Hologram.AuthTest do
 
       revoke_role(user, Role.Module1, :global)
       assert last_oplog_authority(user.id) == {"delete", "server", nil}
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      user_id = Entity.generate_id()
+
+      assert_checkout_refused(fn -> revoke_role(user_id, :owner, Module1.new()) end)
+    end
+
+    test "raises DatabaseError with the server's code and whole text" do
+      error =
+        assert_raise DatabaseError, fn ->
+          DB.transaction(fn ->
+            {:error, _error} = Connection.query("SELECT 1 / 0")
+            revoke_role(Entity.generate_id(), :owner, Module1.new())
+          end)
+        end
+
+      assert error.code == :in_failed_sql_transaction
+
+      assert error.message =~
+               "ERROR 25P02 (in_failed_sql_transaction) current transaction is aborted, " <>
+                 "commands ignored until end of transaction block"
     end
   end
 

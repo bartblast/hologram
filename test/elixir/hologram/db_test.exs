@@ -49,14 +49,6 @@ defmodule Hologram.DBTest do
 
   @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
-  # Runs the function on a pool that turns every checkout away.
-  defp assert_checkout_refused(fun) do
-    error = assert_raise DatabaseError, fn -> run_on_refusing_pool(fun) end
-
-    assert error.code == nil
-    assert error.message =~ "connection not available"
-  end
-
   defp assert_user_delete_refused(user, fun) do
     assert_error MisuseError, Validator.user_delete_message(Module14), fn -> fun.() end
 
@@ -1851,7 +1843,9 @@ defmodule Hologram.DBTest do
             end)
           end
 
-        assert error.code == nil
+        # The driver has the server cancel the statement as it closes the connection, and the server's
+        # answer can arrive first.
+        assert error.code in [nil, :query_canceled]
       end)
 
       assert read(Module1, entity.id) == nil
