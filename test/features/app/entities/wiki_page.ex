@@ -4,7 +4,7 @@ defmodule HologramFeatureTests.Entities.WikiPage do
   attribute :public, :boolean, default: false
   attribute :title, :string
 
-  # A visitor reads only the public pages, and any signed-in user reads and updates every page.
-  allow :read, when: public == true or signed_in()
-  allow :update, when: signed_in()
+  # A visitor reads only the public pages, and any logged-in user reads and updates every page.
+  allow :read, when: public == true or logged_in()
+  allow :update, when: logged_in()
 end

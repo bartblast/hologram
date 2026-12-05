@@ -1,12 +1,12 @@
-defmodule HologramFeatureTests.SignedInRulePage do
+defmodule HologramFeatureTests.LoggedInRulePage do
   use Hologram.Page
   use Hologram.DB
 
-  alias HologramFeatureTests.Components.SignedInRule.WikiPages
+  alias HologramFeatureTests.Components.LoggedInRule.WikiPages
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Entities.WikiPage
 
-  route "/signed-in-rule"
+  route "/logged-in-rule"
 
   layout HologramFeatureTests.Components.DefaultLayout
 

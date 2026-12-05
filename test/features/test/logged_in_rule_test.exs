@@ -1,12 +1,12 @@
-defmodule HologramFeatureTests.SignedInRuleTest do
+defmodule HologramFeatureTests.LoggedInRuleTest do
   # async: false - each test truncates the shared tables.
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.WikiPage
-  alias HologramFeatureTests.SignedInRulePage
+  alias HologramFeatureTests.LoggedInRulePage
 
-  # A visitor reads only the public wiki pages and updates none, and a signed-in user reads and
+  # A visitor reads only the public wiki pages and updates none, and a logged-in user reads and
   # updates every one.
   #
   # Other tables reference the user table, so every table truncates with it.
@@ -25,7 +25,7 @@ defmodule HologramFeatureTests.SignedInRuleTest do
     |> DB.create!()
   end
 
-  # The reload mounts the page for the signed-in user, so the browser's database is filled with
+  # The reload mounts the page for the logged-in user, so the browser's database is filled with
   # what that user reads.
   defp log_in(session) do
     session
@@ -42,7 +42,7 @@ defmodule HologramFeatureTests.SignedInRuleTest do
     session: session
   } do
     session
-    |> visit(SignedInRulePage)
+    |> visit(LoggedInRulePage)
     |> await_local_fill()
     |> mark_this_page_load()
 
@@ -55,11 +55,11 @@ defmodule HologramFeatureTests.SignedInRuleTest do
     |> assert_same_page_load()
   end
 
-  feature "shows a signed-in user every wiki page and lets them update each", %{
+  feature "shows a logged-in user every wiki page and lets them update each", %{
     session: session
   } do
     session
-    |> visit(SignedInRulePage)
+    |> visit(LoggedInRulePage)
     |> log_in()
     |> await_local_fill()
     |> mark_this_page_load()
@@ -76,7 +76,7 @@ defmodule HologramFeatureTests.SignedInRuleTest do
     session: session
   } do
     session
-    |> visit(SignedInRulePage)
+    |> visit(LoggedInRulePage)
     |> await_local_fill()
     |> mark_this_page_load()
 
@@ -90,11 +90,11 @@ defmodule HologramFeatureTests.SignedInRuleTest do
     |> assert_same_page_load()
   end
 
-  feature "answers a signed-in user's update check on the server the way the browser does", %{
+  feature "answers a logged-in user's update check on the server the way the browser does", %{
     session: session
   } do
     session
-    |> visit(SignedInRulePage)
+    |> visit(LoggedInRulePage)
     |> log_in()
     |> await_local_fill()
     |> mark_this_page_load()

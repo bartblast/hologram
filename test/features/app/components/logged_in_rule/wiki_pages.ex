@@ -1,4 +1,4 @@
-defmodule HologramFeatureTests.Components.SignedInRule.WikiPages do
+defmodule HologramFeatureTests.Components.LoggedInRule.WikiPages do
   use Hologram.Component
   use Hologram.DB
 
@@ -10,7 +10,7 @@ defmodule HologramFeatureTests.Components.SignedInRule.WikiPages do
   derived :wiki_pages, [WikiPage], &wiki_pages_query/0
 
   # Checked while rendering, so the check ships to the browser and is answered there from the
-  # signed_in() rule the build carries.
+  # logged_in() rule the build carries.
   def template do
     ~HOLO"""
     <p>
