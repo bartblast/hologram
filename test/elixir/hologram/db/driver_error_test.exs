@@ -87,14 +87,9 @@ defmodule Hologram.DB.DriverErrorTest do
       }
 
       expected_msg =
-        """
-        ERROR 23505 (unique_violation) duplicate key value violates unique constraint "my_table_pkey"
-
-            table: my_table
-            constraint: my_table_pkey
-
-        Key (id)=(1) already exists.\
-        """
+        ~s|ERROR 23505 (unique_violation) duplicate key value violates unique constraint "my_table_pkey"| <>
+          "\n\n    table: my_table\n    constraint: my_table_pkey" <>
+          "\n\nKey (id)=(1) already exists."
 
       assert to_database_error(error) ==
                %DatabaseError{code: :unique_violation, message: expected_msg}
