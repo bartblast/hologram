@@ -579,7 +579,9 @@ defmodule Hologram.DB do
   function's result decides whether the transaction commits, so a refused write the function
   goes past doesn't undo the writes around it. In the browser only the server judges the value a
   counter move lands on, so a move past a bound still answers :ok, as update/1 says. An exception
-  rolls the transaction back and re-raises. A write verb called inside it is not run again when
+  rolls the transaction back and re-raises. On the server the transaction runs under PostgreSQL's
+  read committed level, whatever the server, the database or the role sets as its default. A write
+  verb called inside it is not run again when
   PostgreSQL aborts the transaction as a deadlock victim - it raises Hologram.DatabaseError with the
   code :deadlock_detected, and this transaction is the one to retry.
 
@@ -809,11 +811,18 @@ defmodule Hologram.DB do
   where the server's own settings could cost a float digits and give an early datetime an offset
   that can't be parsed, and an SQL read would convert by them.
 
-  Best effort: a server refusing either - one compatible with PostgreSQL that lacks a setting - is
-  warned about (see Hologram.DB.Config.warn_keepalives_refused/1 and
-  Hologram.DB.Config.warn_conversions_refused/1) and the connection used as it is. Raising would
-  leave the pool without a connection it could use, for good. They are sent as two statements, so
-  that refusing one leaves the other in place.
+  And read committed as the default isolation level (see
+  Hologram.DB.Config.isolation_statement/0), whatever the server, the database or the role sets. A
+  write that waited for a lock reads what the writes it waited for left, which a stricter level
+  reads from an older snapshot - a write resting on a set of rows would miss a row that entered it
+  meanwhile.
+
+  Best effort: a server refusing any of them - one compatible with PostgreSQL that lacks a setting,
+  or a statement cancelled twice - is warned about (see
+  Hologram.DB.Config.warn_keepalives_refused/1, Hologram.DB.Config.warn_conversions_refused/1 and
+  Hologram.DB.Config.warn_isolation_refused/1) and the connection used as it is. Raising would
+  leave the pool without a connection it could use, for good. They are sent as three statements, so
+  that refusing one leaves the others in place.
   """
   @spec apply_session_settings(DBConnection.conn()) :: :ok
   def apply_session_settings(connection) do
@@ -829,6 +838,13 @@ defmodule Hologram.DB do
       Config.conversion_statement(),
       [false],
       &Config.warn_conversions_refused/1
+    )
+
+    apply_settings(
+      connection,
+      Config.isolation_statement(),
+      [],
+      &Config.warn_isolation_refused/1
     )
   end
 
@@ -1058,8 +1074,8 @@ defmodule Hologram.DB do
   in dev, schema reconciliation runs as a one-shot boot step right after the pool is up,
   and outside dev and test the migration applier runs there instead.
   The given opts override the resolved connection options - the test helper's ownership pool
-  among them, and :after_connect, which replaces the session settings, the keepalives and the
-  conversion settings alike, rather than adding to them (see apply_session_settings/1). The
+  among them, and :after_connect, which replaces the session settings, the keepalives, the
+  conversion settings and the isolation level alike, rather than adding to them (see apply_session_settings/1). The
   database is a VM-wide singleton - starting while an instance is already running yields
   :ignore instead of failing the caller's supervision tree.
   """

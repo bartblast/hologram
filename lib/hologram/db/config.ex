@@ -28,6 +28,8 @@ defmodule Hologram.DB.Config do
 
   @first_statement_timeout_ms :timer.seconds(150)
 
+  @isolation_statement "SELECT set_config('default_transaction_isolation', 'read committed', false)"
+
   @keepalive_statement """
   SELECT
     set_config('tcp_keepalives_idle', '30', false),
@@ -165,6 +167,22 @@ defmodule Hologram.DB.Config do
 
     opts
   end
+
+  @doc """
+  Returns the statement that sets read committed as the isolation level of every transaction the
+  session it runs in opens from then on, and of every statement it runs outside one.
+
+  The data layer's writes take a lock, wait for the writes holding it, then read what those writes
+  left: a write resting on a set of rows reads the rows that entered it while it waited (see
+  Hologram.DB.SetLock), and a second write to one row updates what the first one wrote. A stricter
+  level reads from a snapshot taken before the wait, so it misses those rows, or fails with a
+  serialization error. The setting wins over what the role, the database or the server sets, and a
+  transaction that sets its own level keeps it (see Hologram.DB.Connection.snapshot/1).
+
+  Run as a statement rather than sent as a startup parameter, as conversion_statement/0 says.
+  """
+  @spec isolation_statement() :: String.t()
+  def isolation_statement, do: @isolation_statement
 
   @doc """
   Returns the statement that sets the server keepalives and user timeout of the session it runs
@@ -336,6 +354,19 @@ defmodule Hologram.DB.Config do
   def warn_conversions_refused(error) do
     Logger.warning(
       "the database refused the session's conversion settings, dates, datetimes and floats the server converts follow its own time zone, date style and float digits: #{Exception.message(error)}"
+    )
+  end
+
+  @doc """
+  Logs that the database refused the isolation setting (see isolation_statement/0) with the given
+  error, and returns :ok.
+
+  What a pool connection does: raising would leave the pool without a connection it could use.
+  """
+  @spec warn_isolation_refused(Exception.t()) :: :ok
+  def warn_isolation_refused(error) do
+    Logger.warning(
+      "the database refused the session's isolation setting, transactions run under its default isolation level, which can let a write past an access rule resting on a set of rows: #{Exception.message(error)}"
     )
   end
 

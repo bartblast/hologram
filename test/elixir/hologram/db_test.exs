@@ -490,6 +490,7 @@ defmodule Hologram.DBTest do
 
       assert log =~ "the database refused the session's keepalive settings"
       assert log =~ "the database refused the session's conversion settings"
+      assert log =~ "the database refused the session's isolation setting"
     end
   end
 
