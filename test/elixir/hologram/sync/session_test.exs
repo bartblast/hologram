@@ -7039,16 +7039,34 @@ defmodule Hologram.Sync.SessionTest do
       use Hologram.Component
       use Hologram.DB
 
+      prop :offset, :integer
       prop :order_id, :string
+      prop :status, :atom
       prop :title, :string
 
       derived :by_parent, [LazyOrder], fn order_id ->
         filter(LazyOrder, parent_id != ^order_id)
       end
 
+      derived :by_status, [LazyOrder], fn -> sort(LazyOrder, status) end
       derived :count, :integer, fn -> count(LazyOrder) end
+
+      derived :count_from, :integer, fn status ->
+        LazyOrder
+        |> filter(status >= ^status)
+        |> count()
+      end
+
       derived :first, LazyOrder, fn -> one(sort(LazyOrder, title)) end
       derived :page, [LazyOrder], fn -> take(sort(LazyOrder, title), 2) end
+
+      derived :page_by_status, [LazyOrder], fn offset ->
+        LazyOrder
+        |> sort(status)
+        |> skip(^offset)
+        |> take(2)
+      end
+
       derived :sent, [LazyOrder], fn -> filter(LazyOrder, status == :sent) end
       derived :titled, [LazyOrder], fn title -> filter(LazyOrder, title == ^title) end
 
@@ -7057,6 +7075,8 @@ defmodule Hologram.Sync.SessionTest do
         |> filter(title == ^title)
         |> include(parent)
       end
+
+      derived :with_status, [LazyOrder], fn status -> filter(LazyOrder, status == ^status) end
 
       @impl Component
       def template do
@@ -7672,6 +7692,146 @@ defmodule Hologram.Sync.SessionTest do
       key = page_key()
       ask_old(session, key, "page")
       assert_receive {:sync_query, {:refused, ^key, :limit}}, 1_000
+    end
+
+    # The tab's statuses were paid and draft, in that order, and the sent orders are paid ones for it.
+    defp start_reordered_session! do
+      entry = %{
+        attributes: [{:status, :enum, values: [:paid, :draft]}, {:title, :string, []}],
+        relationships: [{:parent, LazyOrder, [optional: true]}],
+        roles: [],
+        uniques: []
+      }
+
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity_type: LazyOrder,
+          attribute: :status,
+          value: :sent,
+          opts: [old_clients_get: :paid]
+        },
+        %{
+          op: :reorder_enum_values,
+          entity_type: LazyOrder,
+          attribute: :status,
+          values: [:draft, :paid, :sent]
+        }
+      ]
+
+      {:ok, lens} = Lens.build(%{Model.empty() | entity_types: %{LazyOrder => entry}}, ops)
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | data_model_digest: Model.digest()}
+
+      start_lazy_session!(lens: resolved, synced_types: [LazyOrder])
+    end
+
+    # The ids of the given orders as the tab sorts them: the ones it has as paid first, then by id.
+    defp ids_by_status(orders) do
+      orders
+      |> Enum.sort_by(&{&1.status == :draft, &1.id})
+      |> Enum.map(& &1.id)
+    end
+
+    test "answers a query by a value another one goes out as with the rows of both" do
+      paid = create_order("a", :paid)
+      sent = create_order("b", :sent)
+      create_order("c", :draft)
+      session = start_old_session!(sent_opts: [old_clients_get: :paid])
+      key = old_key(filter: [{:status, :==, :paid}])
+
+      ask_old(session, key, "with_status", [:paid])
+
+      assert {^key, ids, deltas} = await_ready()
+      assert Enum.sort(ids) == Enum.sort([paid.id, sent.id])
+      assert Enum.map(deltas, & &1.data.status) == ["paid", "paid"]
+      assert held_orders(session) == Enum.sort(ids)
+    end
+
+    test "reads a query by a value another one goes out as again after a write" do
+      order = create_order("a", :draft)
+      id = order.id
+      session = start_old_session!(sent_opts: [old_clients_get: :paid])
+      key = old_key(filter: [{:status, :==, :paid}])
+
+      ask_old(session, key, "with_status", [:paid])
+      assert {^key, [], []} = await_ready()
+
+      route_status(order, :sent)
+      assert {^key, [^id], deltas} = await_ready()
+      assert [%{data: %{status: "paid"}, id: ^id}] = deltas
+
+      # It still answers, so a word of the query would only say the same.
+      route_status(order, :paid)
+      await_live(session)
+      assert held_orders(session) == [id]
+
+      flush_messages()
+      route_status(order, :draft)
+      assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
+    end
+
+    test "pages through the rows in the tab's order, missing and repeating none" do
+      orders =
+        for {status, index} <- Enum.with_index([:draft, :sent, :paid, :sent, :draft, :paid]) do
+          create_order("#{index}", status)
+        end
+
+      session = start_reordered_session!()
+
+      ids =
+        Enum.flat_map([0, 2, 4], fn offset ->
+          key =
+            old_key(entity: LazyOrder, skip: offset, sort: [status: :asc, id: :asc], take: 2)
+
+          ask_old(session, key, "page_by_status", [offset])
+          assert {^key, ids, _deltas} = await_ready()
+
+          ids
+        end)
+
+      assert ids == ids_by_status(orders)
+    end
+
+    test "counts the rows from a value on in the tab's order" do
+      for {status, index} <- Enum.with_index([:draft, :sent, :paid, :sent]) do
+        create_order("#{index}", status)
+      end
+
+      session = start_reordered_session!()
+
+      for {status, count} <- [draft: 1, paid: 4] do
+        key =
+          old_key(
+            cardinality: :count,
+            entity: LazyOrder,
+            filter: [{:status, :>=, status}],
+            sort: []
+          )
+
+        ask_old(session, key, "count_from", [status])
+        assert_receive {:sync_query, {:count, ^key, ^count, nil}}, 1_000
+      end
+    end
+
+    test "reads a set sorted in the tab's order again after a write" do
+      orders = for title <- ["a", "b", "c"], do: create_order(title, :draft)
+
+      # Ids made in one millisecond are in no order, and the row has to be last for the write to move it.
+      last = Enum.max_by(orders, & &1.id)
+      others = List.delete(orders, last)
+
+      session = start_reordered_session!()
+      key = old_key(entity: LazyOrder, sort: [status: :asc, id: :asc])
+
+      ask_old(session, key, "by_status")
+      assert {^key, ids, _deltas} = await_ready()
+      assert ids == ids_by_status(orders)
+      flush_messages()
+
+      route_status(last, :sent)
+      assert {^key, ids, _deltas} = await_ready()
+      assert ids == ids_by_status([%{last | status: :sent} | others])
+      assert hd(ids) == last.id
     end
 
     test "refuses a query naming something new since" do
