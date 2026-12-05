@@ -12,8 +12,8 @@ defmodule Hologram.DB.Mapper do
   # Bytes of the digest a shortened identifier carries - each spells as two hex characters.
   @digest_bytes 4
 
-  # PostgreSQL truncates an enum label past 63 bytes silently, and a truncated label no longer
-  # decodes to the value it was stored for.
+  # PostgreSQL refuses an enum label past 63 bytes with an error that doesn't say what the label is
+  # for, so the labels derived here are checked first.
   @max_enum_label_bytes 63
 
   # PostgreSQL truncates identifiers to 63 bytes - derived identifiers must never rely on that.
@@ -116,6 +116,10 @@ defmodule Hologram.DB.Mapper do
   """
   @spec derive_from_model!(%{atom => any}) :: %{module => %{atom => any}}
   def derive_from_model!(model) do
+    model.entity_types
+    |> Map.keys()
+    |> validate_enum_labels!("entity type", "oplog")
+
     entities = put_role_grant(model)
 
     entities
@@ -740,8 +744,7 @@ defmodule Hologram.DB.Mapper do
     entity_types = Map.keys(model.entity_types)
     global_role_modules = Keyword.keys(model.roles)
 
-    validate_grant_labels!(entity_types, "entity type")
-    validate_grant_labels!(global_role_modules, "global role")
+    validate_enum_labels!(global_role_modules, "global role", "role grant store")
 
     entity_type_values = Enum.sort_by(entity_types, &Codec.encode(&1, :enum))
 
@@ -983,11 +986,11 @@ defmodule Hologram.DB.Mapper do
     :ok
   end
 
-  # The grant store's two enums take their values from the MODEL rather than from a declaration,
-  # so Hologram.Entity.Validator never meets them: it checks the labels an entity declares - its
-  # enum values and its role names - and these two sets are derived from the app's entity type
-  # modules and its global role modules. Nothing else asks whether either fits.
-  defp validate_grant_labels!(values, description) do
+  # The oplog's entity type enum and the grant store's two enums take labels from the MODEL rather
+  # than from a declaration, so Hologram.Entity.Validator never meets them: it checks the labels an
+  # entity declares - its enum values and its role names - and these are the names of the app's
+  # entity type modules and of its global role modules. Nothing else asks whether either fits.
+  defp validate_enum_labels!(values, description, store) do
     Enum.each(values, fn value ->
       label = Codec.encode(value, :enum)
       label_size = byte_size(label)
@@ -995,7 +998,7 @@ defmodule Hologram.DB.Mapper do
       if label_size > @max_enum_label_bytes do
         raise Hologram.CompileError,
           message:
-            "#{description} #{inspect(value)} is too long to store in the role grant store " <>
+            "#{description} #{inspect(value)} is too long to store in the #{store} " <>
               "(#{label_size} bytes, limit #{@max_enum_label_bytes}) - shorten the module name"
       end
     end)

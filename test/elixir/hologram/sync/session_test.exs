@@ -83,7 +83,7 @@ defmodule Hologram.Sync.SessionTest do
   setup :set_mox_global
 
   @logged_at ~U[2026-11-24 00:00:00Z]
-  @logged_tx 900
+  @logged_transaction_id 900
   @made_up_seqs_below 1_000_000
   @max_memory 10 * 1024 * 1024
   @other_page MyApp.SettingsPage
@@ -121,8 +121,8 @@ defmodule Hologram.Sync.SessionTest do
   defp move_serials_past_made_up_seqs do
     statement = """
     SELECT setval(
-      '"hologram_system"."oplog_seq_seq"',
-      GREATEST((SELECT "last_value" FROM "hologram_system"."oplog_seq_seq"), $1)
+      '"hologram_system"."oplog_seq_$seq"',
+      GREATEST((SELECT "last_value" FROM "hologram_system"."oplog_seq_$seq"), $1)
     )
     """
 
@@ -140,28 +140,34 @@ defmodule Hologram.Sync.SessionTest do
   # One entry of what a returning client missed, in the shape the log reports it once the catch-up
   # has filled in its payload - at the given seq, since each chunk of the gap claims the place of its
   # last effect.
-  defp logged(op, type, entity_id, data, seq, mutation_ref \\ nil) do
-    %{
+  defp logged(op, type, entity_id, data, seq, batch \\ ref(nil, nil)) do
+    effect = %{
       actor_id: nil,
-      data: data,
-      data_model_digest: "h",
+      data_model_id: 0,
       entity_id: entity_id,
-      inserted_at: @logged_at,
-      mutation_ref: mutation_ref,
-      old: nil,
+      entity_type: type,
       op: op,
-      revisions: nil,
       seq: seq,
-      tx: @logged_tx,
-      type: type
+      server_written_at: @logged_at,
+      transaction_id: @logged_transaction_id
     }
+
+    batch
+    |> Map.merge(effect)
+    |> put_effect_data(data)
   end
 
   # The place of an entry the test logged at the given seq (see `Hologram.DB.Oplog.place/1`), and
   # the place before the first entry at seq 0.
   defp at_seq(0), do: Oplog.place(nil)
 
-  defp at_seq(seq), do: Oplog.place(%{inserted_at: @logged_at, seq: seq, tx: @logged_tx})
+  defp at_seq(seq),
+    do:
+      Oplog.place(%{
+        seq: seq,
+        server_written_at: @logged_at,
+        transaction_id: @logged_transaction_id
+      })
 
   defp cursor_at(seq, rebuild_seq \\ 0) do
     seq
@@ -366,7 +372,13 @@ defmodule Hologram.Sync.SessionTest do
     routed = create("routed")
 
     [live_effect(:create, Module2, routed.id, %{"a" => true, "c" => "routed"})]
-    |> Enum.map(&Map.merge(&1, %{inserted_at: @logged_at, seq: final_seq, tx: @logged_tx}))
+    |> Enum.map(
+      &Map.merge(&1, %{
+        seq: final_seq,
+        server_written_at: @logged_at,
+        transaction_id: @logged_transaction_id
+      })
+    )
     |> Live.route(at_seq(edge_seq), nil, final_seq)
 
     assert_receive {:sync_deltas, _cursor, [%{id: routed_id}], _seq, ^final_seq}
@@ -613,6 +625,37 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_deltas, _cursor, deltas, _seq, _final_seq}
       assert deltas == [Frame.unsync_entity(hidden.id, PolicyModule1)]
+    end
+
+    # Read without its payloads, as a returning client's gap is, so the grants name the rows only
+    # once the session has read them back.
+    test "follows the grants of a gap read without its payloads", %{user: user} do
+      opened = DB.create!(PolicyModule1.new())
+      hidden = DB.create!(PolicyModule1.new())
+      Auth.grant_role(user, :viewer, hidden)
+
+      left_at = Oplog.last_serial()
+
+      Auth.grant_role(user, :viewer, opened)
+      Auth.revoke_role(user, :viewer, hidden)
+
+      gap = Oplog.read_after(left_at, 10)
+
+      assert Enum.map(gap, &{&1.op, &1.new_data, &1.old_data}) == [
+               {:create, nil, nil},
+               {:delete, nil, nil}
+             ]
+
+      start_session!(
+        actor_user_id: user.id,
+        gap: gap,
+        read_ids: held_ids(%{PolicyModule1 => [hidden.id]})
+      )
+
+      deltas = await_fill()
+
+      assert Enum.any?(deltas, &(&1.op == :put_entity and &1.id == opened.id))
+      assert Frame.unsync_entity(hidden.id, PolicyModule1) in deltas
     end
 
     test "tells a client that missed nothing that it holds everything, and nothing else" do
@@ -1297,7 +1340,7 @@ defmodule Hologram.Sync.SessionTest do
 
       moved = %{
         live_effect(:update, PolicyModule5, child.id, %{"parent_id" => other_parent.id})
-        | old: %{"parent_id" => parent.id}
+        | old_data: %{"parent_id" => parent.id}
       }
 
       route([moved], 302)
@@ -1457,14 +1500,8 @@ defmodule Hologram.Sync.SessionTest do
     # A grant's delete written to the log, where the session asks whether the gap took a grant of
     # its user's away - an entry of the gap naming it, at its place.
     defp logged_grant_delete(grant) do
-      statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "data_model_digest", "authority")
-      VALUES ('delete', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
-      RETURNING "seq"
-      """
-
-      {:ok, %Postgrex.Result{rows: [[seq]]}} =
-        Connection.query(statement, [Codec.encode(grant["id"], :id), grant])
+      %{seq: seq} =
+        insert_oplog_row(%{entity_id: grant["id"], entity_type: RoleGrant, old_data: grant})
 
       logged(:delete, RoleGrant, grant["id"], grant, seq)
     end
@@ -3083,22 +3120,17 @@ defmodule Hologram.Sync.SessionTest do
       effects
       |> Enum.map(fn effect ->
         effect
-        |> Map.put_new(:inserted_at, @logged_at)
         |> Map.put_new(:seq, seq)
-        |> Map.put_new(:tx, @logged_tx)
+        |> Map.put_new(:server_written_at, @logged_at)
+        |> Map.put_new(:transaction_id, @logged_transaction_id)
       end)
       |> Live.route(at_seq(seq))
     end
 
-    defp live_effect(op, type, entity_id, data, mutation_ref \\ nil) do
-      %{
-        data: data,
-        entity_id: entity_id,
-        mutation_ref: mutation_ref,
-        old: nil,
-        op: op,
-        type: type
-      }
+    defp live_effect(op, type, entity_id, data, batch \\ ref(nil, nil)) do
+      batch
+      |> Map.merge(%{entity_id: entity_id, entity_type: type, op: op})
+      |> put_effect_data(data)
     end
 
     # Waits, inside the session, until the test has routed the batch it is about to send.
@@ -3345,7 +3377,7 @@ defmodule Hologram.Sync.SessionTest do
       RoleGrant
       |> Oplog.read_type_after(0, %{})
       |> Enum.drop(length(before))
-      |> Enum.map(&Map.put(&1, :mutation_ref, nil))
+      |> Enum.map(&Map.merge(&1, ref(nil, nil)))
       |> route()
 
       assert_receive {:sync_deltas, _cursor, [%{id: id, op: :put_entity}], _applied_seq,
@@ -3359,7 +3391,7 @@ defmodule Hologram.Sync.SessionTest do
       RoleGrant
       |> Oplog.read_type_after(0, %{})
       |> Enum.drop(length(granted))
-      |> Enum.map(&Map.put(&1, :mutation_ref, nil))
+      |> Enum.map(&Map.merge(&1, ref(nil, nil)))
       |> route()
 
       assert_receive {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], _applied_seq,
@@ -3778,7 +3810,7 @@ defmodule Hologram.Sync.SessionTest do
       RoleGrant
       |> Oplog.read_type_after(0, %{})
       |> Enum.drop(length(before))
-      |> Enum.map(&Map.merge(&1, %{mutation_ref: nil, seq: 1}))
+      |> Enum.map(&Map.merge(&1, %{replica_id: nil, seq: 1, write_batch_seq: nil}))
       |> route(1)
 
       assert_receive {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq}
@@ -6768,7 +6800,7 @@ defmodule Hologram.Sync.SessionTest do
 
       data = %{"trip_id" => other_trip.id}
       effect = live_effect(:update, RelatedItem, item.id, data)
-      moved = %{effect | old: %{"trip_id" => trip.id}}
+      moved = %{effect | old_data: %{"trip_id" => trip.id}}
 
       counts =
         session
@@ -8049,8 +8081,8 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, 209}
       assert_receive {:sync_synced, :all, cursor, 209}
 
-      assert {:ok, {200, _tx, _at}, _sync_tokens_digest, _policy_digest, _types_digest,
-              _rebuild_seq} =
+      assert {:ok, {200, _transaction_id, _at}, _sync_tokens_digest, _policy_digest,
+              _types_digest, _rebuild_seq} =
                Cursor.decode(cursor)
 
       assert_told_from_edge(200, 209)
@@ -9047,8 +9079,8 @@ defmodule Hologram.Sync.SessionTest do
       end
     end
 
-    defp route_created(row, mutation_ref \\ nil) do
-      route([live_effect(:create, LazyModule, row.id, %{"name" => row.name}, mutation_ref)])
+    defp route_created(row, batch \\ ref(nil, nil)) do
+      route([live_effect(:create, LazyModule, row.id, %{"name" => row.name}, batch)])
     end
 
     defp rename(row, name) do
@@ -9743,27 +9775,21 @@ defmodule Hologram.Sync.SessionTest do
   # seq - one above a batch's is what overtook it. Logged by hand at a seq of the test's choosing, so
   # it can stand where the test needs it among the effects the test makes up.
   defp overtake(row, log_seq, batch_seq) do
-    statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "data_model_digest", "authority", "mutation_ref")
-    VALUES ($1, 'update', $2, $3, 'h', 'framework', $4)
-    """
-
-    params = [
-      log_seq,
-      Codec.encode_enum_value(row.__struct__),
-      Codec.encode(row.id, :id),
-      %{"replica_id" => @replica_id, "seq" => batch_seq}
-    ]
-
-    {:ok, _result} = Connection.query(statement, params)
+    insert_oplog_row(%{
+      entity_id: row.id,
+      entity_type: row.__struct__,
+      op: "update",
+      replica_id: @replica_id,
+      seq: log_seq,
+      write_batch_seq: batch_seq
+    })
 
     :ok
   end
 
-  # The batch a write belonged to, as the log spells it - string keys, since it comes back out of
-  # a jsonb column.
+  # The batch a write belonged to, as an effect of the log names it, with nils for a write outside one.
   defp ref(replica_id, seq) do
-    %{"replica_id" => replica_id, "seq" => seq}
+    %{replica_id: replica_id, write_batch_seq: seq}
   end
 
   defp verdict_label(name) do

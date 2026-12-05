@@ -191,28 +191,50 @@ defmodule Hologram.MutationTest do
     }
   end
 
-  # Scoped to one batch by its own mutation_ref: the oplog is shared, and what these ask about is
+  # Scoped to one batch by its own replica: the oplog is shared, and what these ask about is
   # the effects of the batch under test rather than everything the table happens to hold.
   defp oplog_rows(replica_id) do
     statement = """
-    SELECT "op", "type", "entity_id", "actor_id", "authority", "mutation_ref"
+    SELECT "op", "entity_type", "entity_id", "actor_id", "authority", "replica_id",
+           "write_batch_seq"
     FROM "hologram_system"."oplog"
-    WHERE "mutation_ref"->>'replica_id' = $1
+    WHERE "replica_id" = $1
     ORDER BY "seq"
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-    Enum.map(rows, fn [op, type, entity_id, actor_id, authority, mutation_ref] ->
+    Enum.map(rows, fn [
+                        op,
+                        entity_type,
+                        entity_id,
+                        actor_id,
+                        authority,
+                        replica_id,
+                        write_batch_seq
+                      ] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
         authority: authority,
         entity_id: Codec.decode(entity_id, :id),
-        mutation_ref: mutation_ref,
+        entity_type: entity_type,
         op: op,
-        type: type
+        replica_id: Codec.decode(replica_id, :uuid),
+        write_batch_seq: write_batch_seq
       }
     end)
+  end
+
+  # The times of the log's entries for the given row, in order, as {op, written_at, server_written_at}.
+  defp effect_times(id) do
+    statement =
+      ~s|SELECT "op", "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
   end
 
   defp grant_id(user_id, resource, role) do
@@ -467,7 +489,7 @@ defmodule Hologram.MutationTest do
 
       run(envelope([public_write(id)], replica_id: replica_id, seq: 7), server())
 
-      assert [%{entity_id: ^id, mutation_ref: %{"replica_id" => ^replica_id, "seq" => 7}}] =
+      assert [%{entity_id: ^id, replica_id: ^replica_id, write_batch_seq: 7}] =
                oplog_rows(replica_id)
     end
 
@@ -511,7 +533,7 @@ defmodule Hologram.MutationTest do
       rows =
         replica_id
         |> oplog_rows()
-        |> Enum.reject(&(&1.type == "Hologram.Auth.RoleGrant"))
+        |> Enum.reject(&(&1.entity_type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
                {"create", created_id, "rules", user.id},
@@ -575,7 +597,7 @@ defmodule Hologram.MutationTest do
       grants =
         replica_id
         |> oplog_rows()
-        |> Enum.filter(&(&1.type == "Hologram.Auth.RoleGrant"))
+        |> Enum.filter(&(&1.entity_type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(grants, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
                {"create", grant_id, "creator_grant", user.id},
@@ -775,8 +797,21 @@ defmodule Hologram.MutationTest do
 
       run(batch, server())
 
-      assert [%{mutation_ref: mutation_ref}] = oplog_rows(batch["replica_id"])
-      assert mutation_ref == %{"replica_id" => batch["replica_id"], "seq" => 1}
+      statement = """
+      SELECT to_jsonb("oplog")::text FROM "hologram_system"."oplog" WHERE "replica_id" = $1
+      """
+
+      {:ok, %Postgrex.Result{rows: [[row]]}} =
+        Connection.query(statement, [Codec.encode(batch["replica_id"], :uuid)])
+
+      uuid =
+        batch["batch_id"]
+        |> Codec.encode(:id)
+        |> Codec.decode(:uuid)
+
+      assert row =~ batch["replica_id"]
+      refute row =~ batch["batch_id"]
+      refute row =~ uuid
     end
 
     test "applies each sequence number of one replica on its own" do
@@ -1532,6 +1567,83 @@ defmodule Hologram.MutationTest do
       assert row.__meta__.revisions == before.__meta__.revisions
     end
 
+    test "logs the writer's time and the server's for a call that changes only edges" do
+      source = create_source()
+      added = create_target()
+      deleted = create_target()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, deleted.id)
+
+      before = EntityOperations.get(Module16, source.id)
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      add = edge_write("add_relationship", Module16, source.id, "secrets", added.id, stamp: stamp)
+
+      delete =
+        edge_write("delete_relationship", Module16, source.id, "secrets", deleted.id,
+          stamp: stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([add, same_call(delete)]), server())
+
+      times =
+        source.id
+        |> effect_times()
+        |> Enum.take(-2)
+
+      assert times
+             |> Enum.map(fn {op, written_at, _server_written_at} -> {op, written_at} end)
+             |> Enum.sort() == [
+               {"add_relationship", written_at},
+               {"delete_relationship", written_at}
+             ]
+
+      for {_op, _written_at, server_written_at} <- times do
+        assert DateTime.after?(server_written_at, written_at)
+      end
+
+      assert EntityOperations.get(Module16, source.id) == before
+    end
+
+    # The row is older still, so the value wins.
+    test "logs the writer's time and the server's for a call that puts a value and adds an edge" do
+      {:ok, ticket} =
+        EntityOperations.create(%{
+          MutationModule6.new(status: "open")
+          | __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)}
+        })
+
+      tag = create_tag("plain")
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      writes = [
+        update_write(MutationModule6, ticket.id, %{"status" => "closed"}, stamp: stamp),
+        "add_relationship"
+        |> edge_write(MutationModule6, ticket.id, "tags", tag.id, stamp: stamp)
+        |> same_call()
+      ]
+
+      assert run(envelope(writes), server()) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
+
+      assert [
+               _create,
+               {"update", ^written_at, updated_at},
+               {"add_relationship", ^written_at, added_at}
+             ] = effect_times(ticket.id)
+
+      assert DateTime.after?(updated_at, written_at)
+      assert DateTime.after?(added_at, written_at)
+    end
+
     # The server verb judges the whole call against the row it started from, so a status it closes
     # doesn't refuse the tag it adds.
     test "lands a call that puts a value its rule reads and adds an edge" do
@@ -1904,6 +2016,30 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(MutationModule2, landing_id) == nil
     end
 
+    # The row is older still, so the delete wins.
+    test "logs the writer's time and the server's for a delete" do
+      user = create_user("delete-times@example.com")
+
+      {:ok, row} =
+        EntityOperations.create(%{
+          MutationModule1.new(author_id: user.id)
+          | __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)}
+        })
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      write =
+        delete_write(MutationModule1, row.id,
+          base_revisions: base_revisions(row),
+          stamp: DateTime.to_unix(written_at, :microsecond)
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(user.id))
+
+      assert [_create, {"delete", ^written_at, server_written_at}] = effect_times(row.id)
+      assert DateTime.after?(server_written_at, written_at)
+    end
+
     # A write claiming the operation a user holds was once evaluated against that operation's rules
     # alone, so a reader could delete a row it may only read (#1633). A claim is refused now, and a
     # write is judged by what it does.
@@ -2259,11 +2395,10 @@ defmodule Hologram.MutationTest do
       assert row.user_id == user.id
 
       # The effect carries the batch's own reference, like any row's.
-      assert [%{type: "Hologram.Auth.RoleGrant", entity_id: entity_id, mutation_ref: ref}] =
+      assert [%{entity_type: "Hologram.Auth.RoleGrant", entity_id: entity_id, write_batch_seq: 1}] =
                oplog_rows(replica_id)
 
       assert entity_id == write["entity_id"]
-      assert ref["replica_id"] == replica_id
     end
 
     # The browser writes the creator's grants beside its own create, under the ids the server
@@ -2740,6 +2875,45 @@ defmodule Hologram.MutationTest do
                 }}
 
       assert EntityOperations.get(RoleGrant, row.id) == nil
+    end
+
+    # The grant is older still, so the revocation wins.
+    test "logs the writer's time and the server's for a revocation" do
+      member = create_user("revocation-times-member@example.com")
+      target = create_user("revocation-times-target@example.com")
+      resource = create_shared()
+      grant_id = grant_id(target.id, resource, :member)
+
+      Auth.grant_role(member, :member, resource)
+
+      :created =
+        EntityOperations.create_if_absent(%RoleGrant{
+          __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)},
+          entity_id: resource.id,
+          entity_type: PolicyModule2,
+          id: grant_id,
+          role: :member,
+          user_id: target.id
+        })
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      write =
+        revocation_write(target.id, resource, :member,
+          base_revisions: base_revisions(EntityOperations.get(RoleGrant, grant_id)),
+          stamp: DateTime.to_unix(written_at, :microsecond)
+        )
+
+      assert run(envelope([write]), server(member.id)) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
+
+      assert [_create, {"delete", ^written_at, server_written_at}] = effect_times(grant_id)
+      assert DateTime.after?(server_written_at, written_at)
     end
 
     test "lands a user's own revocation" do
@@ -3386,9 +3560,10 @@ defmodule Hologram.MutationTest do
                  actor_id: user.id,
                  authority: "rules",
                  entity_id: job.id,
-                 mutation_ref: %{"replica_id" => replica_id, "seq" => 7},
+                 entity_type: "Hologram.Test.Fixtures.Job.Module5",
                  op: "update",
-                 type: "Hologram.Test.Fixtures.Job.Module5"
+                 replica_id: replica_id,
+                 write_batch_seq: 7
                }
              ]
     end

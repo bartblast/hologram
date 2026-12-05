@@ -260,7 +260,8 @@ defmodule Hologram.Sync.Dispatcher do
     end
   end
 
-  defp below?({seq, _tx, _at}, {cursor_seq, _cursor_tx, _cursor_at}), do: seq < cursor_seq
+  defp below?({seq, _transaction_id, _at}, {cursor_seq, _cursor_transaction_id, _cursor_at}),
+    do: seq < cursor_seq
 
   defp below?(_place, _cursor), do: false
 
@@ -348,7 +349,10 @@ defmodule Hologram.Sync.Dispatcher do
     end
   end
 
-  defp max_place({seq, _tx, _at} = place, {other_seq, _other_tx, _other_at})
+  defp max_place(
+         {seq, _transaction_id, _at} = place,
+         {other_seq, _other_transaction_id, _other_at}
+       )
        when seq >= other_seq,
        do: place
 
@@ -360,7 +364,7 @@ defmodule Hologram.Sync.Dispatcher do
   defp move_to(state, place) do
     if state.read_edge, do: ReadEdge.put(state.read_edge, {place, state.sync_tokens_digest})
 
-    {seq, _tx, _at} = place
+    {seq, _transaction_id, _at} = place
 
     %{publish_above(state, seq) | cursor: place}
   end
@@ -414,7 +418,7 @@ defmodule Hologram.Sync.Dispatcher do
   # before it is in the list (see `Hologram.Sync.Session`). Published before the round is read, so
   # a round skipped below keeps it noted.
   defp read_to(
-         %{cursor: {cursor_seq, _tx, _at}} = state,
+         %{cursor: {cursor_seq, _transaction_id, _at}} = state,
          {limit_seq, _limit_tx, _limit_at} = limit_place
        ) do
     final_seq = max(limit_seq, cursor_seq)
@@ -424,7 +428,11 @@ defmodule Hologram.Sync.Dispatcher do
     |> hand_on(limit_place, final_seq)
   end
 
-  defp hand_on(%{cursor: {cursor_seq, _tx, _at} = cursor} = state, limit_place, final_seq) do
+  defp hand_on(
+         %{cursor: {cursor_seq, _transaction_id, _at} = cursor} = state,
+         limit_place,
+         final_seq
+       ) do
     {limit_seq, _limit_tx, _limit_at} = limit_place
     sent_through = max(state.sent_through || cursor_seq, cursor_seq)
 
@@ -506,7 +514,7 @@ defmodule Hologram.Sync.Dispatcher do
   # publishing it and before putting its place leaves above the place.
   defp publish_resumed(%{cursor: nil} = state), do: publish_none(state)
 
-  defp publish_resumed(%{cursor: {seq, _tx, _at}} = state) do
+  defp publish_resumed(%{cursor: {seq, _transaction_id, _at}} = state) do
     publish(state, max(seq, state.published.()), state.sync_tokens_digest)
   end
 

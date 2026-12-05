@@ -28,10 +28,13 @@ defmodule Hologram.DB.EntityOperations do
   alias Hologram.MisuseError
   alias Hologram.Policy
 
+  # The :stamp option gives the moment a writer elsewhere made the change, which only the log keeps: an
+  # edge has no revision and no times of its own. The :clock_stamp option gives the node's clock reading,
+  # as for an update. Without them the node's own clock answers for both of the log's times.
   @doc false
-  @spec add_relationship(module, String.t(), atom, String.t()) :: :ok
+  @spec add_relationship(module, String.t(), atom, String.t(), keyword) :: :ok
   # sobelow_skip ["SQL.Query"]
-  def add_relationship(entity_type, id, relationship_name, target_id) do
+  def add_relationship(entity_type, id, relationship_name, target_id, opts \\ []) do
     join_table = fetch_join_table!(entity_type, relationship_name)
     validate_id!(id)
     validate_id!(target_id)
@@ -42,13 +45,16 @@ defmodule Hologram.DB.EntityOperations do
     encoded_id = Codec.encode(id, :id)
     encoded_target_id = Codec.encode(target_id, :id)
 
-    effect = %{
-      op: :add_relationship,
-      entity_type: entity_type,
-      entity_id: id,
-      relationship: relationship_name,
-      target_id: target_id
-    }
+    effect =
+      opts
+      |> effect_times()
+      |> Map.merge(%{
+        op: :add_relationship,
+        entity_type: entity_type,
+        entity_id: id,
+        relationship: relationship_name,
+        target_id: target_id
+      })
 
     {:ok, :ok} =
       Connection.transaction(fn ->
@@ -87,7 +93,7 @@ defmodule Hologram.DB.EntityOperations do
             # The grants ride in the create's own transaction rather than opening one each -
             # a row never exists without its creator's roles, and a nested transaction per
             # grant would be a savepoint per grant once transactions nest.
-            insert_creator_grants(entity)
+            insert_creator_grants(stamped_entity)
 
             stamped_entity
           end)
@@ -155,9 +161,11 @@ defmodule Hologram.DB.EntityOperations do
     struct!(entity_type, Map.put(fields, :__meta__, %Metadata{revisions: revisions}))
   end
 
+  # Takes the options of add_relationship/5. The edges that go with the row have its times in the log.
   @doc false
-  @spec delete(module, String.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
-  def delete(entity_type, id) do
+  @spec delete(module, String.t(), keyword) ::
+          :ok | {:error, %{referenced_by: module, relationship: atom}}
+  def delete(entity_type, id, opts \\ []) do
     validate_id!(id)
 
     %{table: table, join_tables: join_tables} = Map.fetch!(DB.mapping(), entity_type)
@@ -173,7 +181,7 @@ defmodule Hologram.DB.EntityOperations do
         # to-many has no edge to race, and the row's own delete takes the lock. The struct verb
         # and the batch already hold the row, so this takes the locks in the order they do.
         if join_tables == [] or lock_row?(table, encoded_id) do
-          delete_locked_row(entity_type, id, table, join_tables, encoded_id)
+          delete_locked_row(entity_type, id, table, join_tables, encoded_id, opts)
         end
 
         :ok
@@ -185,10 +193,11 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
+  # Takes the options of add_relationship/5.
   @doc false
-  @spec delete_relationship(module, String.t(), atom, String.t()) :: :ok
+  @spec delete_relationship(module, String.t(), atom, String.t(), keyword) :: :ok
   # sobelow_skip ["SQL.Query"]
-  def delete_relationship(entity_type, id, relationship_name, target_id) do
+  def delete_relationship(entity_type, id, relationship_name, target_id, opts \\ []) do
     join_table = fetch_join_table!(entity_type, relationship_name)
     validate_id!(id)
     validate_id!(target_id)
@@ -199,13 +208,16 @@ defmodule Hologram.DB.EntityOperations do
     encoded_id = Codec.encode(id, :id)
     encoded_target_id = Codec.encode(target_id, :id)
 
-    effect = %{
-      op: :delete_relationship,
-      entity_type: entity_type,
-      entity_id: id,
-      relationship: relationship_name,
-      target_id: target_id
-    }
+    effect =
+      opts
+      |> effect_times()
+      |> Map.merge(%{
+        op: :delete_relationship,
+        entity_type: entity_type,
+        entity_id: id,
+        relationship: relationship_name,
+        target_id: target_id
+      })
 
     {:ok, :ok} =
       Connection.transaction(fn ->
@@ -384,16 +396,13 @@ defmodule Hologram.DB.EntityOperations do
           reference_fields = reference_fields(sorted_changes, columns_by_field)
 
           # A moved column comes back: the value the statement left is the only one the
-          # declarations can be judged on, and what the effect records. So does updated_at, which
-          # the statement keeps when it is later than the write's.
+          # declarations can be judged on, and what the effect records.
           delta_columns = Enum.map(delta_entries, fn {column, _amount} -> column end)
 
           returning_list =
             Enum.join(
               [
-                ~s|"$revisions"|,
-                ~s|"server_updated_seq"|,
-                ~s|"updated_at"|
+                ~s|"server_updated_seq"|
                 | Enum.map(delta_columns, &Mapper.quote_identifier(&1.name))
               ],
               ", "
@@ -420,18 +429,22 @@ defmodule Hologram.DB.EntityOperations do
           params =
             changed_values ++ [stamp, encoded_written_at, encoded_server_updated_at, encoded_id]
 
-          # The timestamps travel with the changes, since a client holding the row holds both too:
-          # every update moves server_updated_at, and run_update!/8 adds the updated_at the
-          # statement left. The derived companions do not - they are derived from the values beside
-          # them, and a reader recomputes them rather than being told.
-          data = Map.put(changes_map, :server_updated_at, server_updated_at)
-
           # The transaction's reason is whatever refused the write, the way create/1's is - a
           # refusal rolls the update back rather than raising.
           Connection.transaction(fn ->
-            old = prepare_update!(entity_type, id, changes_map, reference_fields)
+            old_data = prepare_update!(entity_type, id, changes_map, reference_fields)
 
-            run_update!(statement, params, entity_type, id, data, old, set_columns, delta_columns)
+            effect = %{
+              op: :update,
+              entity_type: entity_type,
+              entity_id: id,
+              new_data: changes_map,
+              old_data: old_data,
+              server_written_at: server_updated_at,
+              written_at: written_at
+            }
+
+            run_update!(statement, params, effect, delta_columns)
           end)
 
         {:error, violations} ->
@@ -728,7 +741,9 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  defp delete_locked_row(entity_type, id, table, join_tables, encoded_id) do
+  defp delete_locked_row(entity_type, id, table, join_tables, encoded_id, opts) do
+    # One reading of the clock, so the edges and the row went at the same time.
+    times = effect_times(opts)
     edge_effects = delete_outgoing_edges(entity_type, id, join_tables, encoded_id)
 
     # Every edge the delete takes with it is recorded, ahead of the row. A reader learning the
@@ -742,6 +757,7 @@ defmodule Hologram.DB.EntityOperations do
       entity ->
         edge_effects
         |> Enum.concat([delete_effect(entity)])
+        |> Enum.map(&Map.merge(&1, times))
         |> Oplog.append()
     end
   end
@@ -965,13 +981,18 @@ defmodule Hologram.DB.EntityOperations do
   end
 
   # The grants rest on the granted_to: :creator declaration, whatever let the create itself through.
-  defp insert_creator_grants(entity) do
-    grants = creator_grants(entity)
+  # They are part of what the writer did then, so their effects have the create's written_at.
+  defp insert_creator_grants(stamped_entity) do
+    grants = creator_grants(stamped_entity)
 
-    Authority.with_authority(:creator_grant, fn -> Enum.each(grants, &insert_if_absent/1) end)
+    Authority.with_authority(:creator_grant, fn ->
+      Enum.each(grants, &insert_if_absent(&1, stamped_entity.created_at))
+    end)
   end
 
-  defp insert_if_absent(entity) do
+  # A written_at given is the effect's alone, in place of the row's created_at. The row's own times
+  # stay as they are.
+  defp insert_if_absent(entity, written_at \\ nil) do
     # The framework writes its own grants through this path, so an invalid one is a broken
     # invariant rather than something a caller can answer - it raises where create/1 returns.
     validate_entity!(entity.__struct__, entity)
@@ -982,7 +1003,9 @@ defmodule Hologram.DB.EntityOperations do
     # nothing - an effect recorded for it would be a change clients never saw happen.
     case result.rows do
       [[seq]] ->
-        Oplog.append([create_effect(stamped_entity, seq)])
+        effect = create_effect(stamped_entity, seq)
+
+        Oplog.append([%{effect | written_at: written_at || effect.written_at}])
 
         :created
 
@@ -1074,37 +1097,53 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  # What the entity now is, as the oplog records it, with the revisions the write set, under the
-  # serial the row's numbers hold.
+  # What the entity now is, as the oplog records it, under the serial the row's numbers hold.
   defp create_effect(entity, seq) do
     %{
       op: :create,
       entity_type: entity.__struct__,
       entity_id: entity.id,
-      data: effect_data(entity),
-      revisions: entity.__meta__.revisions,
-      seq: seq
+      new_data: declared_data(entity),
+      seq: seq,
+      server_written_at: entity.server_created_at,
+      written_at: entity.created_at
     }
   end
 
   # A delete says what the row WAS, the way a create says what it became - so a row that is gone
-  # stays readable for as long as the log keeps its entry. No revisions: the stamps went with
-  # the row, and a deletion sets no column.
+  # stays readable for as long as the log keeps its entry. Its four times are kept too,
+  # as it last held them.
   defp delete_effect(entity) do
     %{
       op: :delete,
       entity_type: entity.__struct__,
       entity_id: entity.id,
-      data: effect_data(entity)
+      old_data:
+        entity
+        |> declared_data()
+        |> Map.merge(
+          Map.take(entity, [:created_at, :server_created_at, :server_updated_at, :updated_at])
+        )
     }
   end
 
-  # What a row held, as the oplog records it: every column it carries except the derived
-  # companions, which are derived from the values beside them rather than written.
-  defp effect_data(entity) do
+  # The times the log gives a delete and a relationship change. The row holds neither, so they're
+  # worked out from the options alone.
+  defp effect_times(opts) do
+    clock_stamp = opts[:clock_stamp] || Clock.stamp()
+
+    %{
+      server_written_at: written_at(clock_stamp),
+      written_at: written_at(opts[:stamp] || clock_stamp)
+    }
+  end
+
+  # The fields of a row the app declared, server_only ones included, as the oplog records them. The
+  # derived companions are left out, since they're derived from the values beside them.
+  defp declared_data(entity) do
     entity.__struct__
     |> persisted_columns()
-    |> Enum.reject(&(&1.source == :revisions or Mapper.sequence?(&1)))
+    |> Enum.filter(&Revisions.settable?/1)
     |> Map.new(fn column ->
       name = field_name(column)
 
@@ -1138,16 +1177,11 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  defp run_update!(statement, params, entity_type, id, data, old, set_columns, delta_columns) do
+  # The given effect's new data is the changed fields alone, and the moved columns' values are added
+  # here. The derived companions are left out, since they're derived from the values beside them.
+  defp run_update!(statement, params, effect, delta_columns) do
     case Connection.query(statement, params) do
-      # The stored map comes back rather than the stamp that was sent: a column already at or past
-      # the stamp has its own revision raised by one, so what the row now holds is the only true
-      # answer.
-      {:ok,
-       %Postgrex.Result{
-         num_rows: 1,
-         rows: [[stored_revisions, seq, updated_at | returned_values]]
-       }} ->
+      {:ok, %Postgrex.Result{num_rows: 1, rows: [[seq | returned_values]]}} ->
         results =
           delta_columns
           |> Enum.zip(returned_values)
@@ -1158,31 +1192,18 @@ defmodule Hologram.DB.EntityOperations do
         # A moved column is judged on the value the statement LEFT, which only the statement can
         # answer - a refused result rolls the statement back with the same field-keyed map a
         # refused create gets, and nothing is recorded.
-        case Entity.validate(entity_type, results) do
+        case Entity.validate(effect.entity_type, results) do
           :ok ->
-            stored_data =
-              data
-              |> Map.merge(results)
-              |> Map.put(:updated_at, Codec.decode(updated_at, :datetime))
+            new_data = Map.merge(effect.new_data, results)
 
-            Oplog.append([
-              %{
-                op: :update,
-                entity_type: entity_type,
-                entity_id: id,
-                data: stored_data,
-                old: old,
-                revisions: Map.new(set_columns, &{field_name(&1), stored_revisions[&1.name]}),
-                seq: seq
-              }
-            ])
+            Oplog.append([Map.merge(effect, %{new_data: new_data, seq: seq})])
 
           {:error, violations} ->
             Connection.rollback(violations)
         end
 
       {:ok, %Postgrex.Result{num_rows: 0}} ->
-        raise_missing_row!(entity_type, id)
+        raise_missing_row!(effect.entity_type, effect.entity_id)
 
       # The writer explains nothing, the way insert/2 does not - update/3's merge point turns
       # what refused the write into an answer or re-raises it.

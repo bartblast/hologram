@@ -17,7 +17,7 @@ defmodule Hologram.DB.Writer do
   #
   # A rule reading the row after the change (new()) is judged on that row: the stored one with what
   # the write states applied. A batch's write is judged twice, on what it states before the merge
-  # and on what the merge lets through when it reaches update/1, since a client picks its stamp and
+  # and on what the merge lets through when it reaches update/2, since a client picks its stamp and
   # can make one value lose on purpose. A value that can't be on the row - it fails its declaration
   # or names a row that doesn't exist - reads as the stored one, and the executor answers it with
   # its violations.
@@ -117,15 +117,17 @@ defmodule Hologram.DB.Writer do
       delete_row(entity, fn -> authority end)
     else
       {:ok, applied} =
-        Connection.retry_on_deadlock(fn -> delete_as(entity_type, id, authority) end)
+        Connection.retry_on_deadlock(fn -> delete_as(entity_type, id, [], authority) end)
 
       applied
     end
   end
 
+  # The edges are logged under the struct's stamp, as the fields are. The :edge_stamp option gives the
+  # one of a call with edges alone, whose struct carries none.
   @doc false
-  @spec update(struct) :: :ok | {:error, %{atom => list(atom | {atom, any})}}
-  def update(entity) do
+  @spec update(struct, keyword) :: :ok | {:error, %{atom => list(atom | {atom, any})}}
+  def update(entity, opts \\ []) do
     %Metadata{attribute_ops: attribute_ops, relationship_ops: relationship_ops, stamp: stamp} =
       entity.__meta__
 
@@ -167,11 +169,9 @@ defmodule Hologram.DB.Writer do
           apply_update(
             entity_type,
             entity.id,
-            attribute_changes,
-            attribute_deltas,
-            relationship_ops,
-            stamp,
-            judged.clock_stamp
+            change,
+            stamp_opts(stamp, judged.clock_stamp),
+            stamp_opts(opts[:edge_stamp] || stamp, judged.clock_stamp)
           )
         end)
         |> refuse_unjudged_targets!(row, judged)
@@ -180,7 +180,7 @@ defmodule Hologram.DB.Writer do
     applied
   end
 
-  # The type-indexed twin of update/1: no struct, so no recorded changes and no claim - the
+  # The type-indexed twin of update/2: no struct, so no recorded changes and no claim - the
   # changes are given outright and judged by the fields they name. With no session the row is
   # updated raw, inside a transaction of the verb's own, so a deadlock PostgreSQL resolves against
   # it is rerun like any other.
@@ -285,44 +285,29 @@ defmodule Hologram.DB.Writer do
 
   defp actor_kind(_job, _actor_id), do: :user
 
-  defp apply_relationship_op(:add, entity_type, id, relationship_name, target_id) do
-    EntityOperations.add_relationship(entity_type, id, relationship_name, target_id)
+  defp apply_relationship_op(:add, entity_type, id, relationship_name, target_id, opts) do
+    EntityOperations.add_relationship(entity_type, id, relationship_name, target_id, opts)
   end
 
-  defp apply_relationship_op(:delete, entity_type, id, relationship_name, target_id) do
-    EntityOperations.delete_relationship(entity_type, id, relationship_name, target_id)
+  defp apply_relationship_op(:delete, entity_type, id, relationship_name, target_id, opts) do
+    EntityOperations.delete_relationship(entity_type, id, relationship_name, target_id, opts)
   end
 
   # Sorted by key, so a struct carrying several edge changes applies them in one order rather
   # than the map's.
-  defp apply_relationship_ops(entity_type, id, relationship_ops) do
+  defp apply_relationship_ops(entity_type, id, relationship_ops, opts) do
     relationship_ops
     |> Enum.sort()
     |> Enum.each(fn {{relationship_name, target_id}, op} ->
-      apply_relationship_op(op, entity_type, id, relationship_name, target_id)
+      apply_relationship_op(op, entity_type, id, relationship_name, target_id, opts)
     end)
   end
 
   # The attribute changes go first and the edges follow, all inside one transaction: a refused
   # value leaves the edges unapplied, and an edge that raises takes the values with it.
-  defp apply_update(
-         entity_type,
-         id,
-         attribute_changes,
-         attribute_deltas,
-         relationship_ops,
-         stamp,
-         clock_stamp
-       ) do
-    case update_attributes(
-           entity_type,
-           id,
-           attribute_changes,
-           attribute_deltas,
-           stamp,
-           clock_stamp
-         ) do
-      :ok -> apply_relationship_ops(entity_type, id, relationship_ops)
+  defp apply_update(entity_type, id, change, attribute_opts, edge_opts) do
+    case update_attributes(entity_type, id, change.values, change.deltas, attribute_opts) do
+      :ok -> apply_relationship_ops(entity_type, id, change.edges, edge_opts)
       {:error, violations} -> {:error, violations}
     end
   end
@@ -371,8 +356,8 @@ defmodule Hologram.DB.Writer do
   # evaluated. No claim and no session is the trusted tier, and writes raw.
   defp authority(%{__meta__: %Metadata{claim: claim}}), do: Authority.resolve(claim)
 
-  defp delete_as(entity_type, id, authority) do
-    Authority.with_authority(authority, fn -> EntityOperations.delete(entity_type, id) end)
+  defp delete_as(entity_type, id, opts, authority) do
+    Authority.with_authority(authority, fn -> EntityOperations.delete(entity_type, id, opts) end)
   end
 
   # The authority is a function, called once the row is found and locked.
@@ -392,7 +377,7 @@ defmodule Hologram.DB.Writer do
 
             evaluate!(authority, :delete, row)
 
-            delete_as(entity_type, entity.id, authority)
+            delete_as(entity_type, entity.id, stamp_opts(entity.__meta__.stamp, nil), authority)
         end
       end)
 
@@ -575,6 +560,12 @@ defmodule Hologram.DB.Writer do
 
   defp clock_opts(clock_stamp), do: [clock_stamp: clock_stamp]
 
+  # An absent stamp is left absent rather than passed as nil: the option's presence is what says a
+  # write was authored elsewhere, and a nil under the key would reach an update's statement.
+  defp stamp_opts(nil, clock_stamp), do: clock_opts(clock_stamp)
+
+  defp stamp_opts(stamp, clock_stamp), do: [{:stamp, stamp} | clock_opts(clock_stamp)]
+
   # The executor takes values and amounts apart: a put sets its column, an increment moves it.
   defp split_attribute_ops(attribute_ops) do
     Enum.reduce(attribute_ops, {%{}, %{}}, fn
@@ -629,16 +620,12 @@ defmodule Hologram.DB.Writer do
     end)
   end
 
-  defp update_attributes(_entity_type, _id, attribute_changes, attribute_deltas, _stamp, _clock)
+  defp update_attributes(_entity_type, _id, attribute_changes, attribute_deltas, _stamp_opts)
        when map_size(attribute_changes) == 0 and map_size(attribute_deltas) == 0,
        do: :ok
 
-  defp update_attributes(entity_type, id, attribute_changes, attribute_deltas, stamp, clock) do
-    # An absent stamp is left absent rather than passed as nil: the option's presence is what
-    # says a revision was authored elsewhere, and a nil under the key would reach the statement.
-    # Deltas travel the same way: present only when the struct recorded some.
-    stamp_opts = if stamp, do: [{:stamp, stamp} | clock_opts(clock)], else: clock_opts(clock)
-
+  defp update_attributes(entity_type, id, attribute_changes, attribute_deltas, stamp_opts) do
+    # Deltas travel the way a stamp does: present only when the struct recorded some.
     opts =
       if attribute_deltas == %{}, do: stamp_opts, else: [{:deltas, attribute_deltas} | stamp_opts]
 
