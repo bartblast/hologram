@@ -1098,7 +1098,7 @@ defmodule Hologram.Sync.DispatcherTest do
         call = Agent.get_and_update(calls, &{&1 + 1, &1 + 1})
         send(test_pid, {:dispatched, call, effects, place})
 
-        if call == 1, do: raise(Hologram.StaleModelError)
+        if call == 1, do: raise(Hologram.StaleDataModelError)
       end
 
       dispatcher = start_dispatcher!(cursor: {0, 0, 0}, handler: handler)

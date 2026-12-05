@@ -35,7 +35,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
   alias Hologram.Test.Fixtures.Entity.Module58
-  alias Hologram.Test.Fixtures.Entity.Module64
+  alias Hologram.Test.Fixtures.Entity.Module65
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyModule17
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyModule19
@@ -532,16 +532,16 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     test "records the insert as an effect carrying every field the app declared" do
-      {:ok, parent} = create(Module64.new(secret: "a", status: :draft, title: "parent"))
+      {:ok, parent} = create(Module65.new(secret: "a", status: :draft, title: "parent"))
 
       {:ok, created_entity} =
         %{parent_id: parent.id, secret: "b", status: :paid, title: "child"}
-        |> Module64.new()
+        |> Module65.new()
         |> create()
 
       assert [_parent_effect, effect] = oplog_effects()
       assert effect.op == "create"
-      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module64"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module65"
       assert effect.entity_id == created_entity.id
 
       assert effect.new_data == %{
@@ -1663,27 +1663,27 @@ defmodule Hologram.DB.EntityOperationsTest do
 
     # A delete says what the row WAS, so the row stays readable in the log after it is gone.
     test "records the deletion, with the fields the app declared and the times of the row" do
-      {:ok, parent} = create(Module64.new(secret: "a", status: :draft, title: "parent"))
+      {:ok, parent} = create(Module65.new(secret: "a", status: :draft, title: "parent"))
 
       {:ok, created_entity} =
         %{parent_id: parent.id, secret: "b", status: :paid, title: "child"}
-        |> Module64.new()
+        |> Module65.new()
         |> create()
 
       written_at = DateTime.add(created_entity.updated_at, 1, :hour)
       clock_at = DateTime.add(created_entity.updated_at, 2, :hour)
 
       :ok =
-        update(Module64, created_entity.id, [status: :sent],
+        update(Module65, created_entity.id, [status: :sent],
           clock_stamp: stamp_at(clock_at),
           stamp: stamp_at(written_at)
         )
 
-      delete(Module64, created_entity.id)
+      delete(Module65, created_entity.id)
 
       assert effect = List.last(oplog_effects())
       assert effect.op == "delete"
-      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module64"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module65"
       assert effect.entity_id == created_entity.id
 
       assert effect.new_data == nil
@@ -2472,17 +2472,17 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     test "records the changed fields alone" do
-      {:ok, parent} = create(Module64.new(secret: "a", status: :draft, title: "parent"))
+      {:ok, parent} = create(Module65.new(secret: "a", status: :draft, title: "parent"))
 
       {:ok, created_entity} =
         %{note: "before", secret: "b", status: :draft, title: "child"}
-        |> Module64.new()
+        |> Module65.new()
         |> create()
 
       changes = %{note: nil, parent_id: parent.id, secret: "c", status: :paid}
-      update(Module64, created_entity.id, changes)
+      update(Module65, created_entity.id, changes)
 
-      assert %{op: "update", entity_type: "Hologram.Test.Fixtures.Entity.Module64"} =
+      assert %{op: "update", entity_type: "Hologram.Test.Fixtures.Entity.Module65"} =
                effect = List.last(oplog_effects())
 
       assert effect.entity_id == created_entity.id

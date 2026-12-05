@@ -7,6 +7,7 @@ defmodule HologramFeatureTests.Components.Queries.Component19 do
   prop :query, :string
 
   derived :exact_tickets, [Ticket], fn query -> exact_tickets_query(query) end
+  derived :runtime_exact_tickets, [Ticket], fn query -> runtime_exact_tickets_query(query) end
   derived :tickets, [Ticket], fn query -> tickets_query(query) end
 
   def template do
@@ -16,6 +17,9 @@ defmodule HologramFeatureTests.Components.Queries.Component19 do
     </p>
     <p>
       Exact search: <strong id="exact_search"><code>{titles(@exact_tickets)}</code></strong>
+    </p>
+    <p>
+      Runtime exact search: <strong id="runtime_exact_search"><code>{titles(@runtime_exact_tickets)}</code></strong>
     </p>
     """
   end
@@ -28,6 +32,13 @@ defmodule HologramFeatureTests.Components.Queries.Component19 do
   defp exact_tickets_query(query) do
     Ticket
     |> filter(starts_with(title, ^query, mode: :exact))
+    |> sort(title)
+  end
+
+  # The same search with its filter built at run time.
+  defp runtime_exact_tickets_query(query) do
+    Ticket
+    |> filter(^[title: {:starts_with, query, mode: :exact}])
     |> sort(title)
   end
 

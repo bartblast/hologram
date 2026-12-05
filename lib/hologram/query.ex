@@ -70,7 +70,7 @@ defmodule Hologram.Query do
           | :starts_with
           | :starts_with_exact
 
-  @type ordering :: {atom | placeholder, :asc | :desc | placeholder}
+  @type ordering :: {atom | placeholder | ranked, :asc | :desc | placeholder}
 
   # Two or more names: the to-one relationships followed from the queried type, in order, and an
   # attribute of the row they lead to.
@@ -86,6 +86,11 @@ defmodule Hologram.Query do
 
   # A clause of a policy condition: a filter's, or a check on a related row.
   @type policy_clause :: clause | new_row_check | {:or, list(list(policy_clause))}
+
+  # An enum attribute ordered by the given lists of its values rather than by its declared order, the
+  # values of one list as one. Only in the terms built for a browser with an older model, whose
+  # labels can each stand for several values - no stage builds one.
+  @type ranked :: {:ranked, atom, list(list(atom))}
 
   # The data form a policy condition is given in: a filter's, with a check on a related row keyed
   # by what it asks and paired with the chain to that row.
@@ -240,8 +245,9 @@ defmodule Hologram.Query do
       `{:attribute, name}` tuples naming another attribute of the row, bare or as the operand of
       a comparison operator (`[due_on: {:<, {:attribute, :starts_on}}]`), where a path is the
       list of its names, as a key or inside an attribute tuple (`[{[:project, :archived], false}]`),
-      and where a search is an operator tuple of `:starts_with`, `:contains`, `:starts_with_exact`
-      or `:contains_exact` (`[username: {:starts_with, query}]`), and where an `or:` entry
+      and where a search is an operator tuple of `:starts_with` or `:contains`
+      (`[username: {:starts_with, query}]`), with `mode: :exact` after the term for an exact one
+      (`[code: {:starts_with, query, mode: :exact}]`), and where an `or:` entry
       holding two or more predicate lists is a disjunction, any one of
       which has to hold (`[status: :todo, or: [[owner_id: id], [shared: true]]]`), and where an
       `any:`, `none:` or `all:` entry pairing a list of relationships with a predicate list about
@@ -382,10 +388,10 @@ defmodule Hologram.Query do
   `{:outer, levels, name}` reaches past the queried row, when a disjunction holds fewer than two
   predicate lists or one of them is empty or not such a list, when a comparison names an attribute
   with itself or two attributes that do not compare, when a search names an attribute that isn't a
-  string or its term isn't a string, when a value doesn't fit the type of the attribute it's
-  compared with, or when a value is invalid for its operator - a pinned keyword value holding a
-  list, a tuple or a range is refused as an equality operand, since membership and comparisons are
-  written as expressions.
+  string or its term isn't a string, when a pinned search takes options other than `mode: :loose` or
+  `mode: :exact`, when a value doesn't fit the type of the attribute it's compared with, or when a
+  value is invalid for its operator - a pinned keyword value holding a list, a tuple or a range is
+  refused as an equality operand, since membership and comparisons are written as expressions.
   """
   defmacro filter(query, predicates) do
     lowered = Expression.predicates(predicates, __CALLER__)

@@ -11,6 +11,8 @@ defmodule Hologram.DB.InstanceTest do
 
   @ended_msg "the test this process was started for or worked for has ended, and its database with it. Wait for the process in the test, or start it with start_supervised!/1, so that it ends with the test."
 
+  @unbound_msg "this request belongs to no test, so it has no database to use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other browser or client needs async: false. A test that calls the app's endpoint itself, like a controller test, needs Hologram.Test.DatabaseCase."
+
   @unowned_msg "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.claim_process/1, and in a test with async: false it uses it without that."
 
   # Has the test process own a new instance and print through its relay, as a lease does.
@@ -499,6 +501,33 @@ defmodule Hologram.DB.InstanceTest do
       Store.refuse_unowned()
 
       assert in_unowned(&current!/0) == {:raised, @unowned_msg}
+    end
+
+    test "raises in a process bound to none, and in one it started, while such processes are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      result =
+        in_unowned(fn ->
+          Store.put_bound(self(), Process.group_leader(), nil)
+
+          {run(&current!/0), in_task(fn -> run(&current!/0) end)}
+        end)
+
+      assert result == {{:raised, @unbound_msg}, {:raised, @unbound_msg}}
+    end
+
+    test "returns the default instance in a process bound to none while such processes aren't refused" do
+      start_supervised!(Store)
+
+      result =
+        in_unowned(fn ->
+          Store.put_bound(self(), Process.group_leader(), nil)
+
+          {current!(), in_task(&current!/0)}
+        end)
+
+      assert result == {default(), default()}
     end
 
     test "returns the shared instance in a process of no test while such processes are refused" do

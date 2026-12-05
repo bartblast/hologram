@@ -285,7 +285,7 @@ export default class Sse {
 
       const {
         actorEntityId,
-        actorUserId,
+        actorKey,
         handshakeId,
         heartbeatIntervalMs,
         identityTag,
@@ -305,7 +305,7 @@ export default class Sse {
       const opens =
         Hologram.dataLayer?.takeHandshake({
           actorEntityId,
-          actorUserId,
+          actorKey,
           identityTag,
           replica: sessionReplica,
         }) ?? true;

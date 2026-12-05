@@ -1,9 +1,9 @@
 defmodule Mix.Tasks.Holo.Gen.Migration do
-  @shortdoc "Generates the migration for uncovered model changes"
+  @shortdoc "Generates the migration for uncovered data model changes"
 
   @moduledoc """
-  Generates the migration expressing the model changes the migration history does not
-  cover yet.
+  Generates the migration expressing the data model changes the migration history does
+  not cover yet.
 
       $ mix holo.gen.migration
 
@@ -14,7 +14,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   with the project's formatter.
 
   The task's behavior follows the state of the migration history: nothing to do when
-  the history already produces the model, a new file when it does not, and a refusal
+  the history already produces the data model, a new file when it does not, and a refusal
   while a draft still holds unanswered questions - those are answered by editing the
   draft, writing the ops that express what happened and deleting the resolve! line. A draft
   compiles only in dev and test builds - any other build refuses it, so it is answered
@@ -24,8 +24,8 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   delete the unmerged ones and run the task again to get a single consolidated file.
 
   A resolve!-free run ends in shadow verification: the full history is applied to a
-  scratch database and must produce the model's schema. Passing it is what finalizes
-  a resolved draft - there is no separate finalization step or marker.
+  scratch database and must produce the data model's schema. Passing it is what
+  finalizes a resolved draft - there is no separate finalization step or marker.
   """
 
   use Mix.Task
@@ -90,7 +90,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   end
 
   defp report(:nothing_to_do) do
-    print("The migration history already produces the model - nothing to generate.")
+    print("The migration history already produces the data model - nothing to generate.")
     print("Verified - migration finalized.")
   end
 

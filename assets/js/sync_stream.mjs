@@ -233,7 +233,7 @@ export default class SyncStream {
 
       const moved = Hologram.dataLayer?.followIdentity({
         actorEntityId: frame.actor_entity_id,
-        actorUserId: frame.actor_user_id,
+        actorKey: frame.actor_key,
         identityTag: frame.identity_tag,
         syncTokensDigest: frame.sync_tokens_digest,
         userRow: frame.user_row,

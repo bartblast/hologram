@@ -53,8 +53,8 @@ defmodule HologramFeatureTests.MutationsTest do
   defp confirmed_answer do
     %{
       "status" => "confirmed",
-      "dropped" => %{},
-      "kept" => %{},
+      "overridden_values" => %{},
+      "replacement_values" => %{},
       "sync_tokens_digest" => Oplog.sync_tokens_digest()
     }
   end
@@ -69,9 +69,9 @@ defmodule HologramFeatureTests.MutationsTest do
   defp create_restock_write(item_id, amount) do
     %{
       "op" => "create",
-      "type" => inspect(RestockItem),
-      "id" => Entity.generate_id(),
-      "data" => %{"amount" => amount, "item_id" => item_id},
+      "entity_type" => inspect(RestockItem),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"amount" => amount, "item_id" => item_id},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -93,9 +93,9 @@ defmodule HologramFeatureTests.MutationsTest do
   defp create_hold_run_write(label) do
     %{
       "op" => "create",
-      "type" => inspect(HoldRun),
-      "id" => Entity.generate_id(),
-      "data" => %{"label" => label},
+      "entity_type" => inspect(HoldRun),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"label" => label},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -103,9 +103,9 @@ defmodule HologramFeatureTests.MutationsTest do
   defp create_kill_run_write(label) do
     %{
       "op" => "create",
-      "type" => inspect(KillRun),
-      "id" => Entity.generate_id(),
-      "data" => %{"label" => label},
+      "entity_type" => inspect(KillRun),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"label" => label},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -113,9 +113,9 @@ defmodule HologramFeatureTests.MutationsTest do
   defp create_flaky_run_write(label, succeeds_on) do
     %{
       "op" => "create",
-      "type" => inspect(FlakyRun),
-      "id" => Entity.generate_id(),
-      "data" => %{"label" => label, "succeeds_on" => succeeds_on},
+      "entity_type" => inspect(FlakyRun),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"label" => label, "succeeds_on" => succeeds_on},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -123,9 +123,9 @@ defmodule HologramFeatureTests.MutationsTest do
   defp create_slow_run_write(label) do
     %{
       "op" => "create",
-      "type" => inspect(SlowRun),
-      "id" => Entity.generate_id(),
-      "data" => %{"label" => label},
+      "entity_type" => inspect(SlowRun),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"label" => label},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -133,9 +133,9 @@ defmodule HologramFeatureTests.MutationsTest do
   defp delete_user_write(id) do
     %{
       "op" => "delete",
-      "type" => inspect(User),
-      "id" => id,
-      "based_on" => %{},
+      "entity_type" => inspect(User),
+      "entity_id" => id,
+      "base_revisions" => %{},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -154,9 +154,9 @@ defmodule HologramFeatureTests.MutationsTest do
   defp create_note_write(author_id, body) do
     %{
       "op" => "create",
-      "type" => inspect(Note),
-      "id" => Entity.generate_id(),
-      "data" => %{"body" => body, "author_id" => author_id},
+      "entity_type" => inspect(Note),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"body" => body, "author_id" => author_id},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -198,14 +198,14 @@ defmodule HologramFeatureTests.MutationsTest do
     script_result(session, "return globalThis.Hologram.replicaToken;")
   end
 
-  # A move carries no data and no based_on: a delta is never merged, so there is no revision for it
-  # to be based on, and a wall-clock stamp is enough.
+  # A move carries no new_data and no base_revisions: an increment is never merged, so there is no
+  # revision for it to be based on, and a wall-clock stamp is enough.
   defp move_stock_write(id, amount) do
     %{
       "op" => "update",
-      "type" => inspect(Item),
-      "id" => id,
-      "deltas" => %{"stock" => amount},
+      "entity_type" => inspect(Item),
+      "entity_id" => id,
+      "attribute_ops" => %{"stock" => %{"increment" => amount}},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -213,10 +213,10 @@ defmodule HologramFeatureTests.MutationsTest do
   defp pin_note_write(id) do
     %{
       "op" => "update",
-      "type" => inspect(Note),
-      "id" => id,
-      "data" => %{"pinned" => true},
-      "based_on" => %{},
+      "entity_type" => inspect(Note),
+      "entity_id" => id,
+      "new_data" => %{"pinned" => true},
+      "base_revisions" => %{},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -247,7 +247,7 @@ defmodule HologramFeatureTests.MutationsTest do
     globalThis.__batchIds[#{seq}] ??= #{Jason.encode!(Entity.generate_id())};
 
     const payload = {
-      actor_user_id: #{Jason.encode!(session_owner())},
+      actor_key: #{Jason.encode!(session_actor_key())},
       batch_id: globalThis.__batchIds[#{seq}],
       instance_id: globalThis.Hologram.instanceId,
       replica_id: #{replica_id_js},
@@ -294,10 +294,10 @@ defmodule HologramFeatureTests.MutationsTest do
 
   # Whose batch this is, as the page of the session's user names it. A hand-built batch has to say
   # so too, since the server refuses one made for anyone else.
-  defp session_owner do
+  defp session_actor_key do
     case session_user() do
       nil -> nil
-      user -> Auth.owner_key(user.id)
+      user -> Auth.actor_key(user.id)
     end
   end
 
@@ -337,8 +337,8 @@ defmodule HologramFeatureTests.MutationsTest do
     response = await_response(session)
 
     assert response["status"] == "rejected"
-    assert response["write"] == 0
-    assert response["reason"] =~ "not allowed to create"
+    assert response["rejection_write_index"] == 0
+    assert response["rejection_reason"] =~ "not allowed to create"
 
     assert DB.read(Note) == []
   end
@@ -352,8 +352,8 @@ defmodule HologramFeatureTests.MutationsTest do
     response = await_response(session)
 
     assert response["status"] == "rejected"
-    assert response["write"] == 0
-    assert response["reason"] =~ Validator.user_delete_message(User)
+    assert response["rejection_write_index"] == 0
+    assert response["rejection_reason"] =~ Validator.user_delete_message(User)
 
     assert session_user() == user
   end
@@ -389,8 +389,8 @@ defmodule HologramFeatureTests.MutationsTest do
     response = await_response(session)
 
     assert response["status"] == "rejected"
-    assert response["write"] == nil
-    assert response["reason"] == Serializer.serialize!(:stale_build)
+    assert response["rejection_write_index"] == nil
+    assert response["rejection_reason"] == Serializer.serialize!(:unknown_data_model)
 
     assert DB.read(Note) == []
     assert Model.digest() != "0123456789abcdef0123456789abcdef"
@@ -420,8 +420,8 @@ defmodule HologramFeatureTests.MutationsTest do
 
     # What the browser was told is what the table holds.
     assert row.status == response["status"]
-    assert row.rejection_write_index == response["write"]
-    assert row.rejection_reason == response["reason"]
+    assert row.rejection_write_index == response["rejection_write_index"]
+    assert row.rejection_reason == response["rejection_reason"]
 
     assert row.rejected_writes == writes
 
@@ -438,12 +438,12 @@ defmodule HologramFeatureTests.MutationsTest do
     first = await_response(session)
 
     assert first["status"] == "rejected"
-    assert first["reason"] == Serializer.serialize!(:not_found)
+    assert first["rejection_reason"] == Serializer.serialize!(:entity_not_found)
 
     # The world changes between the two posts: the row the write names now exists, so a second
     # evaluation would answer something else - a denial, since a row created from the test process
-    # has no acting user to grant its creator role. An answer that still says :not_found is one
-    # the record replayed.
+    # has no acting user to grant its creator role. An answer that still says :entity_not_found is
+    # one the record replayed.
     %{id: id, body: "late", author_id: session_user().id}
     |> Note.new()
     |> DB.create!()
@@ -542,9 +542,9 @@ defmodule HologramFeatureTests.MutationsTest do
     response = await_response(session)
 
     assert response["status"] == "rejected"
-    assert response["write"] == 0
+    assert response["rejection_write_index"] == 0
 
-    assert response["reason"] == Serializer.serialize!(%{stock: [{:min, 0}]})
+    assert response["rejection_reason"] == Serializer.serialize!(%{stock: [{:min, 0}]})
 
     assert [%Item{stock: 1}] = DB.read(Item)
   end

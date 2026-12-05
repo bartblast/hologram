@@ -13,7 +13,7 @@ defmodule Hologram.Sync.RulesTest do
 
   @cache_key {Rules, :rendered}
 
-  @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+  @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
   # A small model stood in for the suite's, whose derived fields only a compile resolves.
   defp put_small_model do
@@ -61,7 +61,7 @@ defmodule Hologram.Sync.RulesTest do
       :persistent_term.put(@cache_key, "cached rules")
       Model.hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> rendered() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> rendered() end
     end
   end
 

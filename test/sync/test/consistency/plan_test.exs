@@ -4,7 +4,6 @@ defmodule HologramSyncTests.Consistency.PlanTest do
 
   import HologramSyncTests.Helpers
 
-  alias Hologram.DB
   alias HologramSyncTests.Consistency.History
   alias HologramSyncTests.Consistency.Model
   alias HologramSyncTests.Consistency.Plan
@@ -133,14 +132,9 @@ defmodule HologramSyncTests.Consistency.PlanTest do
              message: "add_relationship takes an entity struct, got: nil"
            })
 
-    assert Plan.conflict?(%Postgrex.Error{postgres: %{code: :deadlock_detected}})
+    assert Plan.conflict?(%Hologram.DatabaseError{code: :deadlock_detected})
 
-    refute Plan.conflict?(%Postgrex.Error{
-             postgres: %{
-               code: :foreign_key_violation,
-               constraint: "#{DB.join_table_name(Card, :tags)}_source_id_$fk"
-             }
-           })
+    refute Plan.conflict?(%Hologram.DatabaseError{code: :foreign_key_violation})
 
     refute Plan.conflict?(%Hologram.MisuseError{
              message: "cannot update HologramSyncTests.Entities.Board - no entity with id \"b\""
@@ -148,7 +142,7 @@ defmodule HologramSyncTests.Consistency.PlanTest do
 
     refute Plan.conflict?(%Hologram.WriteError{message: "cannot create Card"})
 
-    refute Plan.conflict?(%DBConnection.ConnectionError{message: "connection is closed"})
+    refute Plan.conflict?(%Hologram.DatabaseError{code: nil, message: "connection is closed"})
     refute Plan.conflict?(%Hologram.MisuseError{message: "update takes recorded changes"})
     refute Plan.conflict?(%RuntimeError{message: "boom"})
   end

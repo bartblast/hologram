@@ -27,7 +27,7 @@ defmodule Hologram.Policy.EdgesTest do
 
   @index_without_verdicts_key {Hologram.Policy.Edges, :index_without_verdicts}
 
-  @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+  @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
   describe "derive/1" do
     # A derived field has no column - the rows and attributes its definition reads are what a change
@@ -339,7 +339,7 @@ defmodule Hologram.Policy.EdgesTest do
       relationship :project, EdgeProject, optional: true
       relationship :user, Module14, optional: true
 
-      derived :full, :string, fn first, last -> first <> last end
+      derived :full, :string, fn first, last -> query(first <> last) end
 
       allow :read
     end
@@ -828,8 +828,8 @@ defmodule Hologram.Policy.EdgesTest do
       index(false)
       Model.hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> index() end
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> index(false) end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> index() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> index(false) end
     end
 
     # A dev VM whose compile refused a via cycle has the cycle's modules loaded and named by the
@@ -868,7 +868,7 @@ defmodule Hologram.Policy.EdgesTest do
 
       result = Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill)
 
-      assert result == {:ok, %Hologram.StaleModelError{message: @stale_model_msg}}
+      assert result == {:ok, %Hologram.StaleDataModelError{message: @stale_data_model_msg}}
     end
   end
 
@@ -932,7 +932,7 @@ defmodule Hologram.Policy.EdgesTest do
       index(true, @paths_by_type)
       Model.hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn ->
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn ->
         index(true, @paths_by_type)
       end
     end

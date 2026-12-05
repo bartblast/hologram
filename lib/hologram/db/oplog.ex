@@ -847,7 +847,7 @@ defmodule Hologram.DB.Oplog do
       Enum.map(effects, &Map.get(&1, :old_data))
     ]
 
-    {:ok, %Postgrex.Result{num_rows: inserted_count}} = Connection.query(statement, params)
+    %Postgrex.Result{num_rows: inserted_count} = Connection.query!(statement, params)
 
     inserted_count
   end
@@ -870,7 +870,7 @@ defmodule Hologram.DB.Oplog do
 
   # Wakes the dispatchers.
   defp notify do
-    {:ok, _result} = Connection.query("SELECT pg_notify($1, '')", [@channel])
+    Connection.query!("SELECT pg_notify($1, '')", [@channel])
 
     :ok
   end

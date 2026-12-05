@@ -15,13 +15,13 @@ defmodule HologramClusterTests.OldBatchTest do
   alias HologramClusterTests.HTTPClient
 
   # The point before the file that deletes Item's `memo`.
-  @memo_version "20260820120000"
+  @memo_version "20260820120000000"
 
   # The point before the file that renames Item's `parent` to `container`.
-  @old_version "20260901120000"
+  @old_version "20260901120000000"
 
   # The point before the file that reshapes Trip and says what the tabs of this point get instead.
-  @trip_version "20261203130000"
+  @trip_version "20261203130000000"
 
   setup do
     reset_migrations_database!()
@@ -54,7 +54,7 @@ defmodule HologramClusterTests.OldBatchTest do
     %{boot_data: boot_data, cookie: cookie} = load_tab(peer)
 
     batch = %{
-      "actor_user_id" => nil,
+      "actor_key" => nil,
       "batch_id" => Entity.generate_id(),
       "data_model_digest" => recorded_digest(version),
       "instance_id" => boot_data["instanceId"],
@@ -136,13 +136,13 @@ defmodule HologramClusterTests.OldBatchTest do
 
   defp stored_trip(peer, id), do: rpc(peer, EntityOperations, :get, [Trip, id])
 
-  defp update_parent(id, parent_id, based_on_revision, stamp) do
+  defp update_parent(id, parent_id, base_revision, stamp) do
     %{
       "op" => "update",
-      "type" => inspect(Item),
-      "id" => id,
-      "data" => %{"parent_id" => parent_id},
-      "based_on" => %{"parent_id" => based_on_revision},
+      "entity_type" => inspect(Item),
+      "entity_id" => id,
+      "new_data" => %{"parent_id" => parent_id},
+      "base_revisions" => %{"parent_id" => base_revision},
       "stamp" => stamp
     }
   end
@@ -157,19 +157,19 @@ defmodule HologramClusterTests.OldBatchTest do
       "title" => max(trip_revisions.area, trip_revisions.name)
     }
 
-    based_on = Map.take(revisions, Map.keys(data))
+    base_revisions = Map.take(revisions, Map.keys(data))
 
     highest =
-      based_on
+      base_revisions
       |> Map.values()
       |> Enum.max()
 
     %{
       "op" => "update",
-      "type" => inspect(Trip),
-      "id" => trip.id,
-      "data" => data,
-      "based_on" => based_on,
+      "entity_type" => inspect(Trip),
+      "entity_id" => trip.id,
+      "new_data" => data,
+      "base_revisions" => base_revisions,
       "stamp" => max(stamp(), highest + 1)
     }
   end
@@ -182,24 +182,24 @@ defmodule HologramClusterTests.OldBatchTest do
 
     box = %{
       "op" => "create",
-      "type" => inspect(Item),
-      "id" => box_id,
-      "data" => %{"parent_id" => nil, "slug" => "box", "title" => "Box"},
+      "entity_type" => inspect(Item),
+      "entity_id" => box_id,
+      "new_data" => %{"parent_id" => nil, "slug" => "box", "title" => "Box"},
       "stamp" => stamp()
     }
 
     toy = %{
       "op" => "create",
-      "type" => inspect(Item),
-      "id" => toy_id,
-      "data" => %{"parent_id" => box_id, "slug" => "toy", "title" => "Toy"},
+      "entity_type" => inspect(Item),
+      "entity_id" => toy_id,
+      "new_data" => %{"parent_id" => box_id, "slug" => "toy", "title" => "Toy"},
       "stamp" => stamp()
     }
 
     assert post_old_batch(peer, [box, toy]) == %{
              "status" => "confirmed",
-             "dropped" => %{},
-             "kept" => %{}
+             "overridden_values" => %{},
+             "replacement_values" => %{}
            }
 
     assert %Item{container_id: ^box_id, slug: "toy", title: "Toy"} = stored_item(peer, toy_id)
@@ -214,8 +214,8 @@ defmodule HologramClusterTests.OldBatchTest do
 
     assert post_old_batch(peer, [update]) == %{
              "status" => "confirmed",
-             "dropped" => %{},
-             "kept" => %{}
+             "overridden_values" => %{},
+             "replacement_values" => %{}
            }
 
     assert stored_item(peer, toy_id).container_id == other_box_id
@@ -231,12 +231,12 @@ defmodule HologramClusterTests.OldBatchTest do
     answer = post_old_batch(peer, [update])
 
     assert answer["status"] == "confirmed"
-    assert answer["dropped"] == %{"0" => %{"parent_id" => other_box_id}}
+    assert answer["overridden_values"] == %{"0" => %{"parent_id" => other_box_id}}
 
     # The row standing in its place is spelled as the tab's model has it.
-    assert answer["kept"]["0"]["parent_id"] == box_id
-    assert answer["kept"]["0"]["$revisions"] == %{"parent_id" => revision}
-    refute Map.has_key?(answer["kept"]["0"], "container_id")
+    assert answer["replacement_values"]["0"]["parent_id"] == box_id
+    assert answer["replacement_values"]["0"]["$revisions"] == %{"parent_id" => revision}
+    refute Map.has_key?(answer["replacement_values"]["0"], "container_id")
 
     assert stored_item(peer, toy_id).container_id == box_id
   end
@@ -248,9 +248,9 @@ defmodule HologramClusterTests.OldBatchTest do
 
     toy = %{
       "op" => "create",
-      "type" => inspect(Item),
-      "id" => toy_id,
-      "data" => %{
+      "entity_type" => inspect(Item),
+      "entity_id" => toy_id,
+      "new_data" => %{
         "memo" => "From the attic",
         "parent_id" => nil,
         "slug" => "toy",
@@ -261,9 +261,9 @@ defmodule HologramClusterTests.OldBatchTest do
 
     assert post_old_batch(peer, [toy], @memo_version) == %{
              "status" => "confirmed",
-             "dropped" => %{},
-             "kept" => %{},
-             "left_out" => %{"0" => %{"memo" => "From the attic"}}
+             "overridden_values" => %{},
+             "replacement_values" => %{},
+             "untranslated_values" => %{"0" => %{"memo" => "From the attic"}}
            }
 
     assert %Item{slug: "toy", title: "Toy"} = stored_item(peer, toy_id)
@@ -277,11 +277,11 @@ defmodule HologramClusterTests.OldBatchTest do
     update =
       update_trip(held, %{"city" => "Ubud", "status" => "booked", "title" => "Bali: Surf camp"})
 
-    # What's named as dropped goes back to the value the tab held.
+    # What's named as overridden goes back to the value the tab held.
     assert post_old_batch(peer, [update], @trip_version) == %{
              "status" => "confirmed",
-             "dropped" => %{"0" => %{"city" => "Ubud", "status" => "booked"}},
-             "kept" => %{}
+             "overridden_values" => %{"0" => %{"city" => "Ubud", "status" => "booked"}},
+             "replacement_values" => %{}
            }
 
     assert %Trip{area: "Bali", name: "Surf camp", status: :confirmed} =
@@ -301,8 +301,8 @@ defmodule HologramClusterTests.OldBatchTest do
 
     assert post_old_batch(peer, [update], @trip_version) == %{
              "status" => "confirmed",
-             "dropped" => %{},
-             "kept" => %{}
+             "overridden_values" => %{},
+             "replacement_values" => %{}
            }
 
     assert %Trip{area: "Java", name: "Surf camp", status: :draft} = stored_trip(peer, trip.id)
@@ -315,8 +315,8 @@ defmodule HologramClusterTests.OldBatchTest do
 
     assert post_old_batch(peer, [update], @trip_version) == %{
              "status" => "confirmed",
-             "dropped" => %{},
-             "kept" => %{}
+             "overridden_values" => %{},
+             "replacement_values" => %{}
            }
 
     assert stored_address(peer, address.id).city == "Canggu"

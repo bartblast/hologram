@@ -74,13 +74,6 @@ defmodule Hologram.Query.Expression do
   # comparison taking equality, and a search, which a string passes against itself.
   @set_field_operators [:<=, :>=, :contains, :starts_with]
 
-  # The data form spells an exact search as an operator of its own.
-  @exact_search_operators %{contains: :contains_exact, starts_with: :starts_with_exact}
-
-  @search_operators_by_exact Map.new(@exact_search_operators, fn {loose, exact} ->
-                               {exact, loose}
-                             end)
-
   # Elixir's own string functions a search is likely written as - refused with the operator that
   # says it, since they compare bytes and the operator ignores case and accents by default.
   @string_functions %{contains?: :contains, starts_with?: :starts_with}
@@ -130,10 +123,10 @@ defmodule Hologram.Query.Expression do
   its names, `[:project, :archived]`, as a predicate's key on the left side and inside an attribute
   operand on the right. A search - `starts_with(name, term)` or `contains(name, term)`, its term
   an operand like a comparison's, optionally with `mode: :exact` - lowers to a
-  `{name, {operator, term}}` entry, the operator `:starts_with` or `:contains` for the default
-  loose match and `:starts_with_exact` or `:contains_exact` for an exact one. A quantifier -
-  `any`, `none` or `all` over a relationship's rows - lowers as it does in a filter (see
-  `predicates/2`), and its condition may name `user_id()` too.
+  `{name, {operator, term}}` entry for the default loose match and to a
+  `{name, {operator, term, mode: :exact}}` entry for an exact one, the operator `:starts_with` or
+  `:contains`. A quantifier - `any`, `none` or `all` over a relationship's rows - lowers as it does
+  in a filter (see `predicates/2`), and its condition may name `user_id()` too.
 
   With `new_row?` true, for an update line, `new(name)` reads the name on the row after the change,
   which the data form holds one level above the rule's own row: `{:outer, levels, name}`, levels
@@ -658,9 +651,12 @@ defmodule Hologram.Query.Expression do
 
   defp direction!(direction, _env) when is_atom(direction), do: direction
 
+  # A bare name is most likely a direction that lost its colon, so only an attribute is told to be pinned.
   defp direction!(ast, env) do
+    suffix = if match?({:@, _meta, [_attribute]}, ast), do: pin_suffix(ast), else: ""
+
     compile_error!(
-      "a direction is :asc, :desc or a pinned expression, got: #{Macro.to_string(ast)}",
+      "a direction is :asc, :desc or a pinned expression, got: #{Macro.to_string(ast)}#{suffix}",
       ast,
       env
     )
@@ -692,12 +688,9 @@ defmodule Hologram.Query.Expression do
     written_as({operator, [], [{key, [], nil}, operand]})
   end
 
-  defp expression_hint(key, {operator, operand})
-       when is_map_key(@search_operators_by_exact, operator) do
-    written_as(
-      {Map.fetch!(@search_operators_by_exact, operator), [],
-       [{key, [], nil}, operand, [mode: :exact]]}
-    )
+  defp expression_hint(key, {:{}, _meta, [operator, operand, [mode: mode] = opts]})
+       when operator in @search_operators and mode in [:exact, :loose] do
+    written_as({operator, [], [{key, [], nil}, operand, opts]})
   end
 
   defp expression_hint(key, list) when is_list(list) do
@@ -982,6 +975,11 @@ defmodule Hologram.Query.Expression do
 
   defp lower_predicates(list, env) when is_list(list),
     do: Enum.map(list, &keyword_entry!(&1, env))
+
+  # Only a whole filter is told to pin an attribute, since a part of one takes no pinned list.
+  defp lower_predicates({:@, _meta, [_attribute]} = ast, env) do
+    unsupported!(ast, @filter_names, env, pin_suffix(ast))
+  end
 
   defp lower_predicates(ast, env), do: predicate_list!(ast, @filter_names, env)
 
@@ -1528,7 +1526,7 @@ defmodule Hologram.Query.Expression do
     )
   end
 
-  defp predicate_list!(ast, names, env), do: unsupported!(ast, names, env)
+  defp predicate_list!(ast, names, env), do: unsupported!(ast, names, env, "")
 
   # The hint for a call of Hologram.Auth's function. A user it names and the values can? takes have
   # no place in a condition, which asks about the acting user and the row as it stands, so the hint
@@ -1760,8 +1758,8 @@ defmodule Hologram.Query.Expression do
   end
 
   # A search names the attribute it reads, the term it looks for, and optionally how the two are
-  # matched - loosely, with case and accents folded, unless mode: :exact asks for the bytes. Each
-  # operator and mode is its own operator in the data form, so every executor switches on one atom.
+  # matched - loosely, with case and accents folded, unless mode: :exact asks for the bytes. The
+  # default mode is left out of the data form.
   defp search!({operator, _meta, args} = ast, names, env) do
     {left, right, mode} =
       case args do
@@ -1770,14 +1768,16 @@ defmodule Hologram.Query.Expression do
         _args -> search_arity_error!(ast, operator, env)
       end
 
-    lowered_operator =
-      if mode == :exact, do: Map.fetch!(@exact_search_operators, operator), else: operator
-
     attribute = attribute!(left, names, env)
     operand = comparison_operand!(right, names, env)
     validate_distinct_sides!(ast, attribute, operand, names, env)
 
-    {attribute, {lowered_operator, operand}}
+    search =
+      if mode == :exact,
+        do: {:{}, [], [operator, operand, [mode: :exact]]},
+        else: {operator, operand}
+
+    {attribute, search}
   end
 
   @spec search_arity_error!(Macro.t(), atom, Macro.Env.t()) :: no_return
@@ -1939,10 +1939,10 @@ defmodule Hologram.Query.Expression do
     )
   end
 
-  @spec unsupported!(Macro.t(), map, Macro.Env.t()) :: no_return
-  defp unsupported!(ast, names, env) do
+  @spec unsupported!(Macro.t(), map, Macro.Env.t(), String.t()) :: no_return
+  defp unsupported!(ast, names, env, hint) do
     compile_error!(
-      "unsupported expression in #{names.subject}: #{Macro.to_string(ast)} - #{names.subject} is #{names.shapes}",
+      "unsupported expression in #{names.subject}: #{Macro.to_string(ast)} - #{names.subject} is #{names.shapes}#{hint}",
       ast,
       env
     )

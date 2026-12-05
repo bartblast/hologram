@@ -272,14 +272,14 @@ defmodule HologramFeatureTests.MultiTabTest do
 
     release_mutations(releasing)
 
-    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(releasing)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(releasing)
 
     refute_text(releasing, css("#todos"), "dup")
 
     # And the tab that MADE the write learns a verdict it never asked for.
     author = focus_tab(releasing, second)
 
-    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(author)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(author)
 
     refute_text(author, css("#todos"), "dup")
 
@@ -432,13 +432,13 @@ defmodule HologramFeatureTests.MultiTabTest do
       |> drop_queue_deletes()
       |> click(button("Create a duplicate slug"))
 
-    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(refused)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(refused)
 
     refute_text(refused, css("#todos"), "dup")
 
     told = focus_tab(refused, second)
 
-    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(told)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(told)
 
     later =
       told

@@ -17,7 +17,6 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
   alias Hologram.DB.TableLock
-  alias Hologram.DB.TermCodec
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.HistoryCheck
@@ -27,6 +26,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Reflection
+  alias Hologram.Runtime.Serializer
 
   # The ops the boot applies when the database holds an object under a name the current naming
   # rule no longer derives - see apply_renames/1.
@@ -380,7 +380,7 @@ defmodule Hologram.Migrator do
       timestamp,
       hologram_version,
       Map.get(migration, :source_code),
-      TermCodec.encode(migration.ops),
+      Serializer.serialize_for_storage!(migration.ops),
       ModelHistory.encode_digest(data_model_digest)
     ]
 
@@ -1177,33 +1177,33 @@ defmodule Hologram.Migrator do
   defp describe_non_plain_reason(:sort_order), do: "a non-default sort order"
 
   # Everything the term carries, so the count can never come out empty while the terms
-  # differ. The designation names no module of its own - it is a fact about one - so it
+  # differ. The user entity type names no module of its own - it is a fact about one - so it
   # reads as itself rather than as the type it points at, which is covered on its own.
   defp differing_changes(replayed, current) do
     entity_names =
-      replayed.entities
+      replayed.entity_types
       |> Map.keys()
-      |> Enum.concat(Map.keys(current.entities))
+      |> Enum.concat(Map.keys(current.entity_types))
       |> Enum.uniq()
-      |> Enum.filter(&(replayed.entities[&1] != current.entities[&1]))
+      |> Enum.filter(&(replayed.entity_types[&1] != current.entity_types[&1]))
 
     role_names =
       replayed.roles
-      |> Map.keys()
-      |> Enum.concat(Map.keys(current.roles))
+      |> Keyword.keys()
+      |> Enum.concat(Keyword.keys(current.roles))
       |> Enum.uniq()
       |> Enum.filter(&(replayed.roles[&1] != current.roles[&1]))
 
-    designation =
-      if replayed.user_entity == current.user_entity,
+    user_entity_type =
+      if replayed.user_entity_type == current.user_entity_type,
         do: [],
-        else: ["the user entity designation"]
+        else: ["the user entity type"]
 
     entity_names
     |> Enum.concat(role_names)
     |> Enum.map(&inspect/1)
     |> Enum.sort()
-    |> Enum.concat(designation)
+    |> Enum.concat(user_entity_type)
   end
 
   # A column cast to text keeps its indexes - PostgreSQL rebuilds them over the raw text, which no

@@ -59,13 +59,11 @@ defmodule HologramSyncTests.Consistency.Writer do
 
         {:committed, committed}
 
-      {:error, failure} ->
-        {stage, error} = staged(failure)
-
+      {:error, {stage, error}} ->
         aborted = %{
           error: error,
           ops: descriptions,
-          reason: spell(error),
+          reason: Exception.message(error),
           stage: stage,
           writer: writer
         }
@@ -75,18 +73,6 @@ defmodule HologramSyncTests.Consistency.Writer do
         {:aborted, aborted}
     end
   end
-
-  # A failure the transaction itself rolled back with - a commit refused - is a failure after the
-  # operations too.
-  defp staged({:ops, _error} = failure), do: failure
-
-  defp staged({:commit, _error} = failure), do: failure
-
-  defp staged(reason), do: {:commit, reason}
-
-  defp spell(exception) when is_exception(exception), do: Exception.message(exception)
-
-  defp spell(reason), do: reason
 
   defp run(ops, before_commit) do
     Enum.each(ops, fn {_description, fun, hold_ms} ->

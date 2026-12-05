@@ -80,9 +80,9 @@ defmodule Hologram.Sync.RebuildTest do
     end
 
     test "answers false when the option isn't configured" do
-      sync = Application.get_env(:hologram, :sync)
-      on_exit(fn -> Application.put_env(:hologram, :sync, sync) end)
-      Application.put_env(:hologram, :sync, Keyword.delete(sync, :rebuild_local_databases))
+      # Registers the restore of the config as it was.
+      put_app_env(:sync, [])
+      Application.delete_env(:hologram, :sync)
 
       refute enabled?()
     end

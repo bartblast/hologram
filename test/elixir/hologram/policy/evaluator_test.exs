@@ -1504,7 +1504,7 @@ defmodule Hologram.Policy.EvaluatorTest do
       end
 
       derived :maybe_cards, [Hologram.Policy.EvaluatorTest.DerivedCard], fn cards, name ->
-        if name == "none", do: nil, else: cards
+        query(if name == "none", do: nil, else: cards)
       end
 
       derived :most_tagged_cards, [Hologram.Policy.EvaluatorTest.DerivedCard], fn cards ->
@@ -1518,7 +1518,7 @@ defmodule Hologram.Policy.EvaluatorTest do
       end
 
       derived :picked_cards, [Hologram.Policy.EvaluatorTest.DerivedCard], fn cards, name ->
-        if name == "top", do: take(cards, 1), else: cards
+        query(if name == "top", do: take(cards, 1), else: cards)
       end
 
       derived :ranked_cards, [Hologram.Policy.EvaluatorTest.DerivedCard], fn cards, min_rank ->

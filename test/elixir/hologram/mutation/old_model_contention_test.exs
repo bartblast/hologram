@@ -35,13 +35,13 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   end
 
   defp member(op, entity_type, name, type, opts \\ [optional: true]) do
-    %{op: op, entity: entity_type, line: 1, name: name, opts: opts, type: type}
+    %{op: op, entity_type: entity_type, line: 1, name: name, opts: opts, type: type}
   end
 
   defp moved_delete(op, name, path) do
     %{
       op: op,
-      entity: Visit,
+      entity_type: Visit,
       line: 1,
       name: name,
       opts: [old_clients_get: %Value{term: {:name, path}}]
@@ -51,12 +51,12 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   # The city and the keeper of a visit moved to its stop, made for the visits that had one of the two.
   defp stand_stop_move do
     added = [
-      %{op: :create_entity, entity: Module14},
+      %{op: :create_entity_type, entity_type: Module14},
       member(:add_attribute, Module14, :email, :string, []),
-      %{op: :create_entity, entity: Stop},
+      %{op: :create_entity_type, entity_type: Stop},
       member(:add_attribute, Stop, :label, :string),
       member(:add_attribute, Stop, :open, :boolean, default: true),
-      %{op: :create_entity, entity: Visit},
+      %{op: :create_entity_type, entity_type: Visit},
       member(:add_attribute, Visit, :city, :string),
       member(:add_attribute, Visit, :open, :boolean, default: true),
       member(:add_attribute, Visit, :title, :string),
@@ -77,10 +77,13 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     ]
 
     history =
-      History.build(%{"20260101000000" => @old_digest, "20260201000000" => Model.digest()}, [
-        %{ops: added, version: "20260101000000"},
-        %{ops: moved, version: "20260201000000"}
-      ])
+      History.build(
+        %{"20260101000000000" => @old_digest, "20260201000000000" => Model.digest()},
+        [
+          %{ops: added, version: "20260101000000000"},
+          %{ops: moved, version: "20260201000000000"}
+        ]
+      )
 
     # The steps and the lens worked out of a history are kept too.
     Lens.reset_cache()
@@ -99,19 +102,19 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   end
 
   # A batch of one old tab, updating the visit with the given data.
-  defp start_batch(scratch_opts, visit, data, stamp),
-    do: start_batch(scratch_opts, visit, [{data, stamp}])
+  defp start_batch(scratch_opts, visit, new_data, stamp),
+    do: start_batch(scratch_opts, visit, [{new_data, stamp}])
 
   defp start_batch(scratch_opts, visit, updates) do
     writes =
-      for {data, stamp} <- updates do
+      for {new_data, stamp} <- updates do
         %{
-          "based_on" => %{},
-          "data" => data,
-          "id" => visit.id,
+          "base_revisions" => %{},
+          "entity_id" => visit.id,
+          "entity_type" => inspect(Visit),
+          "new_data" => new_data,
           "op" => "update",
-          "stamp" => stamp,
-          "type" => inspect(Visit)
+          "stamp" => stamp
         }
       end
 
@@ -187,8 +190,10 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     release(holder)
 
     for batch <- [older, newer] do
-      assert {:ok, %{"dropped" => dropped, "status" => "confirmed"}} = Task.await(batch)
-      assert dropped == %{}
+      assert {:ok, %{"overridden_values" => overridden_values, "status" => "confirmed"}} =
+               Task.await(batch)
+
+      assert overridden_values == %{}
     end
 
     route(scratch, fn ->
@@ -218,7 +223,8 @@ defmodule Hologram.Mutation.OldModelContentionTest do
         wait_for_blocked_sessions(scratch_opts, 1)
         release(holder)
 
-        assert {:ok, %{"left_out" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+        assert {:ok,
+                %{"untranslated_values" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
                  Task.await(batch)
       end)
 
@@ -255,7 +261,8 @@ defmodule Hologram.Mutation.OldModelContentionTest do
         wait_for_blocked_sessions(scratch_opts, 1)
         release(holder)
 
-        assert {:ok, %{"left_out" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+        assert {:ok,
+                %{"untranslated_values" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
                  Task.await(batch)
       end)
 
@@ -285,8 +292,8 @@ defmodule Hologram.Mutation.OldModelContentionTest do
         :ok = EntityOperations.update(Visit, visit.id, [stop_id: stop.id], stamp: stamp)
       end)
 
-    data = %{"city" => nil, "keeper_id" => user.id}
-    batch = start_batch(scratch_opts, visit, data, stamp + @minute)
+    new_data = %{"city" => nil, "keeper_id" => user.id}
+    batch = start_batch(scratch_opts, visit, new_data, stamp + @minute)
     wait_for_blocked_sessions(scratch_opts, 1)
     release(holder)
 

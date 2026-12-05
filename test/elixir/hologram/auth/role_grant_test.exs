@@ -107,6 +107,8 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Entity.Module61,
                     Entity.Module62,
                     Entity.Module63,
+                    Entity.Module64,
+                    Entity.Module65,
                     Entity.Module7,
                     Entity.Module8,
                     Entity.Module9,
@@ -194,6 +196,7 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Policy.Module64,
                     Policy.Module65,
                     Policy.Module66,
+                    Policy.Module67,
                     Policy.Module7,
                     Policy.Module8,
                     Policy.Module9,
@@ -533,8 +536,8 @@ defmodule Hologram.Auth.RoleGrantTest do
                ],
                identity: [:user, :entity_type, :entity_id, :role],
                relationships: [
-                 {:granted_by, :user_entity, [optional: true]},
-                 {:user, :user_entity, []}
+                 {:granted_by, :user_entity_type, [optional: true]},
+                 {:user, :user_entity_type, []}
                ]
              }
     end

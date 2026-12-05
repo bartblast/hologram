@@ -1650,7 +1650,7 @@ defmodule Hologram.Policy.ValidatorTest do
 
         relationship :board, Hologram.Policy.ValidatorTest.InlinePolicyFixture140, optional: true
 
-        derived :hot, :boolean, fn score -> score > 3 end
+        derived :hot, :boolean, fn score -> query(score > 3) end
 
         allow :read
       end
@@ -1897,7 +1897,7 @@ defmodule Hologram.Policy.ValidatorTest do
       end
 
       expected_msg =
-        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture5 - unknown operator :like in the filter predicate for attribute :title - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :contains_exact, :in, :not_in, :starts_with, :starts_with_exact"
+        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture5 - unknown operator :like in the filter predicate for attribute :title - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_model!([InlinePolicyFixture5], [])
@@ -2388,7 +2388,7 @@ defmodule Hologram.Policy.ValidatorTest do
 
         relationship :channel, Module32
 
-        derived :label, :string, fn title, channel -> title <> " in " <> channel.name end
+        derived :label, :string, fn title, channel -> query(title <> " in " <> channel.name) end
 
         allow :read, when: label == "news in general"
       end
@@ -2402,7 +2402,7 @@ defmodule Hologram.Policy.ValidatorTest do
 
         attribute :score, :integer
 
-        derived :active, :boolean, fn score -> score > 0 end
+        derived :active, :boolean, fn score -> query(score > 0) end
 
         allow :update, when: active == true
       end
@@ -2418,7 +2418,7 @@ defmodule Hologram.Policy.ValidatorTest do
 
         derived :heading, :string, fn title -> title end
 
-        derived :shout, :string, fn heading -> heading <> "!" end
+        derived :shout, :string, fn heading -> query(heading <> "!") end
 
         allow :read, when: shout == "x!"
       end
@@ -2471,7 +2471,7 @@ defmodule Hologram.Policy.ValidatorTest do
         relationship :messages, [Module33]
 
         derived :pending, :integer, fn muted, messages ->
-          if muted == true, do: count(messages), else: 0
+          query(if muted == true, do: count(messages), else: 0)
         end
 
         allow :read
@@ -3286,7 +3286,7 @@ defmodule Hologram.Policy.ValidatorTest do
 
         attribute :topic, :string
 
-        derived :shout, :string, fn topic -> topic <> "!" end
+        derived :shout, :string, fn topic -> query(topic <> "!") end
 
         allow :update, except: [shout]
       end

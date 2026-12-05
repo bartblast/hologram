@@ -554,7 +554,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       :ok
@@ -595,7 +595,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       assert read_applied_seq(@replica_id) == 5

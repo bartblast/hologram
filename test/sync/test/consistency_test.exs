@@ -104,11 +104,7 @@ defmodule HologramSyncTests.ConsistencyTest do
       history: %{
         aborted: [
           %{ops: ["tag_card card-1 tag-1"], reason: "no entity with id", writer: "writer 1"},
-          %{
-            ops: ["rename x"],
-            reason: %DBConnection.ConnectionError{message: "closed"},
-            writer: "writer 2"
-          }
+          %{ops: ["rename x"], reason: "closed", stage: :commit, writer: "writer 2"}
         ],
         entries: [
           %{
@@ -183,7 +179,7 @@ defmodule HologramSyncTests.ConsistencyTest do
     assert Enum.at(lines, received) =~ "cursor_seq: 1234"
 
     assert trace =~ "writer 1 (ops): tag_card card-1 tag-1 - no entity with id"
-    assert trace =~ "writer 2 (ops): rename x - %DBConnection.ConnectionError{"
+    assert trace =~ "writer 2 (commit): rename x - closed"
   end
 
   test "a failed run's message names a commit that ended after the limit covering it went out" do

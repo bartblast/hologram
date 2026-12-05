@@ -210,11 +210,11 @@ defmodule Hologram.Migration.LockContentionTest do
 
   setup %{scratch: scratch, scratch_opts: scratch_opts} do
     create =
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [optional: true, unique: true],
@@ -226,10 +226,10 @@ defmodule Hologram.Migration.LockContentionTest do
     # AccessExclusiveLock on my_app_task, which is the lock a concurrent build on that table
     # will not yield.
     tighten =
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
-          op: :modify_attribute,
-          entity: MyApp.Task,
+          op: :update_attribute,
+          entity_type: MyApp.Task,
           name: :title,
           changes: [optional: false],
           line: 3

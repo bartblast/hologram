@@ -237,13 +237,13 @@ defmodule Hologram.Sync.Lens.StandIn do
   @spec nilable?(t, %{atom => any}, module) :: boolean
   # The model has no system attributes, which are never nil in a stored row.
   def nilable?({:field, name}, model, entity_type) do
-    Enum.any?(model.entities[entity_type].attributes, fn {attribute, _type, opts} ->
+    Enum.any?(model.entity_types[entity_type].attributes, fn {attribute, _type, opts} ->
       attribute == name and opts[:optional] == true
     end)
   end
 
   def nilable?({:reference, name}, model, entity_type) do
-    Enum.any?(model.entities[entity_type].relationships, fn {relationship, type, opts} ->
+    Enum.any?(model.entity_types[entity_type].relationships, fn {relationship, type, opts} ->
       not is_list(type) and reference_field(relationship) == name and opts[:optional] == true
     end)
   end
@@ -343,8 +343,13 @@ defmodule Hologram.Sync.Lens.StandIn do
   """
   @spec rewrite(t, %{atom => any}, module, models) :: {:ok, t} | :unservable
   # It goes with its type.
-  def rewrite(stand_in, %{op: :delete_entity, entity: entity_type}, entity_type, _models),
-    do: {:ok, stand_in}
+  def rewrite(
+        stand_in,
+        %{op: :delete_entity_type, entity_type: entity_type},
+        entity_type,
+        _models
+      ),
+      do: {:ok, stand_in}
 
   # The links go first, so that what the op puts in a field's place, spelled as of the op, isn't
   # rewritten.
@@ -357,8 +362,8 @@ defmodule Hologram.Sync.Lens.StandIn do
       relinked = rename_links(linked, op, entity_type)
       leaf = changed_leaf(op, model)
 
-      if leaf != nil and reads_leaf?(relinked, entity_type, {op.entity, leaf}),
-        do: rewrite_leaf(relinked, entity_type, {op.entity, leaf}, change(op, models)),
+      if leaf != nil and reads_leaf?(relinked, entity_type, {op.entity_type, leaf}),
+        do: rewrite_leaf(relinked, entity_type, {op.entity_type, leaf}, change(op, models)),
         else: {:ok, relinked}
     end
   end
@@ -427,7 +432,7 @@ defmodule Hologram.Sync.Lens.StandIn do
     stand_in
     |> related()
     |> Enum.any?(fn {:related, link, related_type, reads} ->
-      (op.op == :delete_entity and op.entity == related_type) or
+      (op.op == :delete_entity_type and op.entity_type == related_type) or
         changes_link?(op, link_member(link, entity_type), models) or
         Enum.any?(reads, fn {_key, read} -> breaks_link?(read, op, related_type, models) end)
     end)
@@ -538,29 +543,29 @@ defmodule Hologram.Sync.Lens.StandIn do
        when kind in [:add_enum_value, :delete_enum_value, :rename_enum_value],
        do: {:field, op.attribute}
 
-  defp changed_leaf(%{op: kind} = op, _model) when kind in [:delete_attribute, :modify_attribute],
+  defp changed_leaf(%{op: kind} = op, _model) when kind in [:delete_attribute, :update_attribute],
     do: {:field, op.name}
 
   defp changed_leaf(%{op: kind} = op, model)
-       when kind in [:delete_relationship, :modify_relationship],
-       do: to_one_leaf(model, op.entity, op.name)
+       when kind in [:delete_relationship, :update_relationship],
+       do: to_one_leaf(model, op.entity_type, op.name)
 
   defp changed_leaf(%{op: :rename_attribute} = op, _model), do: {:field, op.from}
 
   defp changed_leaf(%{op: :rename_relationship} = op, model),
-    do: to_one_leaf(model, op.entity, op.from)
+    do: to_one_leaf(model, op.entity_type, op.from)
 
   defp changed_leaf(_op, _model), do: nil
 
   # Whether the given op makes the given relationship lead to other rows than it did. The member is
   # the entity type the relationship is declared on and its name.
   defp changes_link?(%{op: :delete_relationship} = op, member, _models),
-    do: member == {op.entity, op.name}
+    do: member == {op.entity_type, op.name}
 
-  defp changes_link?(%{op: :modify_relationship} = op, member, {model, next_model}) do
-    if member == {op.entity, op.name} do
-      {_name, type, opts} = relationship(model, op.entity, op.name)
-      {_next_name, next_type, next_opts} = relationship(next_model, op.entity, op.name)
+  defp changes_link?(%{op: :update_relationship} = op, member, {model, next_model}) do
+    if member == {op.entity_type, op.name} do
+      {_name, type, opts} = relationship(model, op.entity_type, op.name)
+      {_next_name, next_type, next_opts} = relationship(next_model, op.entity_type, op.name)
       turned_optional? = opts[:optional] != true and next_opts[:optional] == true
 
       type != next_type or (turned_optional? and Value.fetch_old_clients_get(op) != :error)
@@ -576,7 +581,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   # A deleted to-many that old clients get as empty leaves no link to give.
   defp drop_links(stand_in, %{op: :delete_relationship} = op, entity_type) do
     if Value.fetch_old_clients_get(op) == {:ok, []},
-      do: drop_links_to(stand_in, {op.entity, op.name}, entity_type),
+      do: drop_links_to(stand_in, {op.entity_type, op.name}, entity_type),
       else: stand_in
   end
 
@@ -897,7 +902,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp put_read(reads, [], nil, _entity_type, _model), do: reads
 
   defp put_read(reads, [], {name, type}, entity_type, model),
-    do: Map.put(reads, name, read_leaf(model.entities[entity_type], name, type))
+    do: Map.put(reads, name, read_leaf(model.entity_types[entity_type], name, type))
 
   defp put_read(reads, [key | rest], field, entity_type, model) do
     {link, related_type} = read_link(key, entity_type, model)
@@ -1022,7 +1027,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   defp relationship(model, entity_type, name),
-    do: List.keyfind(model.entities[entity_type].relationships, name, 0)
+    do: List.keyfind(model.entity_types[entity_type].relationships, name, 0)
 
   defp rename_link({:referencing, type, name}, op, _entity_type) do
     {:referencing, rename_type(type, op), rename_relationship(name, op, type)}
@@ -1042,14 +1047,14 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp rename_relationship(
          name,
-         %{op: :rename_relationship, entity: entity_type, from: name} = op,
+         %{op: :rename_relationship, entity_type: entity_type, from: name} = op,
          entity_type
        ),
        do: op.to
 
   defp rename_relationship(name, _op, _entity_type), do: name
 
-  defp rename_type(type, %{op: :rename_entity, from: type} = op), do: op.to
+  defp rename_type(type, %{op: :rename_entity_type, from: type} = op), do: op.to
 
   defp rename_type(type, _op), do: type
 
@@ -1070,13 +1075,16 @@ defmodule Hologram.Sync.Lens.StandIn do
       |> Map.put(:option, :old_clients_get)
 
     %{term: resolved, type: type} =
-      Value.resolve!(expression, next_model, op.entity, target)
+      Value.resolve!(expression, next_model, op.entity_type, target)
 
-    origin = %{entity: op.entity, line: op.line, name: op.name, type: type}
+    origin = %{entity: op.entity_type, line: op.line, name: op.name, type: type}
 
     case resolved do
-      {:value, value, _type} -> {:ok, {:constant, value}}
-      resolved -> {:ok, {:term, resolved, term_reads(resolved, op.entity, next_model), origin}}
+      {:value, value, _type} ->
+        {:ok, {:constant, value}}
+
+      resolved ->
+        {:ok, {:term, resolved, term_reads(resolved, op.entity_type, next_model), origin}}
     end
   end
 

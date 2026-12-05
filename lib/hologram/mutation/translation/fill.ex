@@ -309,7 +309,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     with {:ok, {entity_type, name}} <- forward(fill, context),
          {_name, _type, opts} <- member(context.current, entity_type, fill.kind, name) do
       opts[:unique] == true or
-        Enum.any?(context.current.entities[entity_type].uniques, &(name in &1))
+        Enum.any?(context.current.entity_types[entity_type].uniques, &(name in &1))
     else
       _gone -> false
     end
@@ -322,7 +322,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   """
   @spec withheld?(%{atom => any}, module, String.t()) :: boolean
   def withheld?(model, entity_type, field) do
-    entry = Map.fetch!(model.entities, entity_type)
+    entry = Map.fetch!(model.entity_types, entity_type)
     framework? = field in @framework_owned and Reflection.job?(entity_type)
 
     Enum.any?(entry.attributes, fn {name, _type, opts} ->
@@ -354,11 +354,12 @@ defmodule Hologram.Mutation.Translation.Fill do
   still lands, as a link, so it is not one.
   """
   @spec reads_gone_field?(t, map, context) :: boolean
-  def reads_gone_field?(%{backfill: {:computed, term}}, %{"data" => %{} = data}, context) do
+  def reads_gone_field?(%{backfill: {:computed, term}}, %{"new_data" => %{} = new_data}, context) do
     term
     |> own_reads(context.model, context.entity)
     |> Enum.any?(fn {field, name} ->
-      (Map.has_key?(data, field) or field in context.unreadable) and not carriable?(context, name)
+      (Map.has_key?(new_data, field) or field in context.unreadable) and
+        not carriable?(context, name)
     end)
   end
 
@@ -432,8 +433,8 @@ defmodule Hologram.Mutation.Translation.Fill do
   # server-only one not as the sender set it.
   defp read_row(term, entry, context) do
     label = Codec.encode_enum_value(context.entity)
-    life = BatchRows.of_write(context.batch, label, entry["id"], context.index)
-    row = {entry["id"], life}
+    life = BatchRows.of_write(context.batch, label, entry["entity_id"], context.index)
+    row = {entry["entity_id"], life}
     paths = read_paths(term)
 
     # A row the batch deletes is filled with what it and the rows deleted with it were. A row a create
@@ -443,7 +444,7 @@ defmodule Hologram.Mutation.Translation.Fill do
         at_rest?: false,
         hide_own?: false,
         keep_gone?: life.gone,
-        own: {context.entity, entry["id"], life.base}
+        own: {context.entity, entry["entity_id"], life.base}
       })
 
     case read_marked(row, paths, context) do
@@ -573,9 +574,9 @@ defmodule Hologram.Mutation.Translation.Fill do
   # The default the rows at rest took, which a unique attribute takes none of, as one value would
   # repeat its key.
   defp declared_default(%{op: :add_attribute} = op, _pre_model, post_model, chunk_model) do
-    case member(chunk_model, op.entity, :attribute, op.name) do
+    case member(chunk_model, op.entity_type, :attribute, op.name) do
       nil ->
-        declared = member(post_model, op.entity, :attribute, op.name)
+        declared = member(post_model, op.entity_type, :attribute, op.name)
 
         default_fill(op, declared, nulls_only: false, chunk_default: false)
 
@@ -584,12 +585,14 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  defp declared_default(%{op: :modify_attribute} = op, pre_model, post_model, chunk_model) do
-    {_name, from_type, from_opts} = member(pre_model, op.entity, :attribute, op.name)
-    {_name, to_type, _to_opts} = declared = member(post_model, op.entity, :attribute, op.name)
+  defp declared_default(%{op: :update_attribute} = op, pre_model, post_model, chunk_model) do
+    {_name, from_type, from_opts} = member(pre_model, op.entity_type, :attribute, op.name)
+
+    {_name, to_type, _to_opts} =
+      declared = member(post_model, op.entity_type, :attribute, op.name)
 
     declared =
-      case member(chunk_model, op.entity, :attribute, op.name) do
+      case member(chunk_model, op.entity_type, :attribute, op.name) do
         {_name, ^to_type, _opts} = chunk_declared -> chunk_declared
         _retyped_or_gone -> declared
       end
@@ -605,7 +608,7 @@ defmodule Hologram.Mutation.Translation.Fill do
       %{
         backfill: {:constant, opts[:default]},
         chunk_default: chunk?,
-        entity: op.entity,
+        entity: op.entity_type,
         field: Atom.to_string(op.name),
         kind: :attribute,
         member: op.name,
@@ -638,7 +641,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   # can't be known.
   defp carried_values(entry, own, context) do
     entry
-    |> part("data")
+    |> part("new_data")
     |> Map.reject(fn {field, _value} -> field in context.unreadable end)
     |> Enum.reduce_while({:ok, %{}}, fn {field, value}, {:ok, acc} ->
       case decode_carried(own, field, value) do
@@ -821,7 +824,7 @@ defmodule Hologram.Mutation.Translation.Fill do
 
     for {id, life} <- BatchRows.of_type(context.batch, Codec.encode_enum_value(type)),
         Enum.any?(life.changes, fn {entry, _index, unreadable} ->
-          field in unreadable or Map.has_key?(part(entry, "data"), field)
+          field in unreadable or Map.has_key?(part(entry, "new_data"), field)
         end),
         do: id
   end
@@ -935,7 +938,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   defp changes_fields?({entry, _index, _unreadable}),
-    do: part(entry, "data") != %{} or part(entry, "deltas") != %{}
+    do: part(entry, "attribute_ops") != %{} or part(entry, "new_data") != %{}
 
   defp source(id, life), do: %{id: id, life: life, revisions: %{}, stored: :unread}
 
@@ -1016,15 +1019,15 @@ defmodule Hologram.Mutation.Translation.Fill do
         (hidden?(index, field.key, context) and
            not reads_hidden?(source, field.entity, context))
 
-    case {unreadable?, part(entry, "data"), part(entry, "deltas")} do
-      {true, _data, _deltas} ->
+    case {unreadable?, part(entry, "new_data"), part(entry, "attribute_ops")} do
+      {true, _new_data, _attribute_ops} ->
         {:ok, {:unreadable, revision}}
 
-      {false, data, _deltas} when is_map_key(data, field.key) ->
+      {false, new_data, _attribute_ops} when is_map_key(new_data, field.key) ->
         apply_value({entry, index}, acc, source, field, context)
 
-      {false, _data, deltas} when is_map_key(deltas, field.key) ->
-        with {:ok, amount} <- decode_amount(deltas[field.key]),
+      {false, _new_data, attribute_ops} when is_map_key(attribute_ops, field.key) ->
+        with {:ok, amount} <- decode_amount(attribute_ops[field.key]),
              {:ok, moved} <- move(value, amount, source, field, context) do
           {:ok, {moved, next_revision(entry, revision, source, field, context)}}
         end
@@ -1038,7 +1041,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   # server-only in the running model: no merge decides on one, as none can land, and whether it would
   # win tells when the field last changed, which no client is told.
   defp apply_value({entry, index}, {_value, revision} = acc, source, field, context) do
-    with {:ok, decoded} <- decode_set(entry["data"][field.key], field.type) do
+    with {:ok, decoded} <- decode_set(entry["new_data"][field.key], field.type) do
       set = {{:set, decoded}, revision}
 
       case wins?(entry, revision, source, field, context) do
@@ -1061,14 +1064,16 @@ defmodule Hologram.Mutation.Translation.Fill do
     with :error <- Codec.decode_wire(value, type), do: :skip
   end
 
-  # An amount that isn't a whole number, a nil the codec takes included, is left for the parse to
-  # refuse.
-  defp decode_amount(amount) do
+  # An operation that isn't an increment, or whose amount isn't a whole number, a nil the codec takes
+  # included, is left for the parse to refuse.
+  defp decode_amount(%{"increment" => amount} = op) when map_size(op) == 1 do
     case Codec.decode_wire(amount, :integer) do
       {:ok, decoded} when is_integer(decoded) -> {:ok, decoded}
       _malformed -> :skip
     end
   end
+
+  defp decode_amount(_malformed), do: :skip
 
   # What an amount leaves of the value it moves. A value that can't be known stays one, until a later
   # write sets the field, and a nil stays nil, as it does in the column. What an amount leaves of a
@@ -1094,7 +1099,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     with {:ok, held} <- held_revision(revision, source, field, context) do
       seen =
         entry
-        |> part("based_on")
+        |> part("base_revisions")
         |> Map.get(field.key, 0)
 
       {_winners, losers} =
@@ -1197,10 +1202,10 @@ defmodule Hologram.Mutation.Translation.Fill do
         op = elem(step, 0)
 
         case op do
-          %{op: kind, entity: ^type, attribute: ^member} when kind in @label_ops ->
+          %{op: kind, entity_type: ^type, attribute: ^member} when kind in @label_ops ->
             {[{step, {type, member}}], {type, member}}
 
-          %{op: :modify_attribute, entity: ^type, name: ^member} ->
+          %{op: :update_attribute, entity_type: ^type, name: ^member} ->
             {[{step, {type, member}}], {type, member}}
 
           _other ->
@@ -1275,7 +1280,7 @@ defmodule Hologram.Mutation.Translation.Fill do
 
   defp relationship_of(model, entity_type, :field, name) do
     if member(model, entity_type, :attribute, name) == nil do
-      model.entities
+      model.entity_types
       |> Map.fetch!(entity_type)
       |> Map.fetch!(:relationships)
       |> Enum.find(fn {relationship, type, _opts} ->
@@ -1302,7 +1307,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   defp reference?(model, entity_type, name) do
-    case Map.fetch(model.entities, entity_type) do
+    case Map.fetch(model.entity_types, entity_type) do
       {:ok, entry} ->
         Enum.any?(entry.relationships, fn {relationship, _type, _opts} ->
           reference_key(relationship) == name
@@ -1367,40 +1372,50 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp forward_type(context, entity_type) do
     found =
       Enum.reduce_while(context.later, entity_type, fn
-        {%{op: :rename_entity, from: type, to: to}, _pre, _post, _chunk}, type -> {:cont, to}
-        {%{op: :delete_entity, entity: type}, _pre, _post, _chunk}, type -> {:halt, :error}
-        _step, type -> {:cont, type}
+        {%{op: :rename_entity_type, from: type, to: to}, _pre, _post, _chunk}, type ->
+          {:cont, to}
+
+        {%{op: :delete_entity_type, entity_type: type}, _pre, _post, _chunk}, type ->
+          {:halt, :error}
+
+        _step, type ->
+          {:cont, type}
       end)
 
-    if found != :error and Map.has_key?(context.current.entities, found),
+    if found != :error and Map.has_key?(context.current.entity_types, found),
       do: {:ok, found},
       else: :error
   end
 
-  defp forward_op(%{op: :rename_entity, from: type, to: to}, type, _kind, member),
+  defp forward_op(%{op: :rename_entity_type, from: type, to: to}, type, _kind, member),
     do: {to, member}
 
-  defp forward_op(%{op: :delete_entity, entity: type}, type, _kind, _member), do: :gone
+  defp forward_op(%{op: :delete_entity_type, entity_type: type}, type, _kind, _member), do: :gone
 
   defp forward_op(
-         %{op: :rename_attribute, entity: type, from: member, to: to},
+         %{op: :rename_attribute, entity_type: type, from: member, to: to},
          type,
          :attribute,
          member
        ),
        do: {type, to}
 
-  defp forward_op(%{op: :delete_attribute, entity: type, name: member}, type, :attribute, member),
-    do: :gone
+  defp forward_op(
+         %{op: :delete_attribute, entity_type: type, name: member},
+         type,
+         :attribute,
+         member
+       ),
+       do: :gone
 
-  defp forward_op(%{op: :rename_relationship, entity: type} = op, type, kind, member)
+  defp forward_op(%{op: :rename_relationship, entity_type: type} = op, type, kind, member)
        when kind != :attribute do
     if member == relationship_key(op.from, kind),
       do: {type, relationship_key(op.to, kind)},
       else: {type, member}
   end
 
-  defp forward_op(%{op: :delete_relationship, entity: type, name: name}, type, kind, member)
+  defp forward_op(%{op: :delete_relationship, entity_type: type, name: name}, type, kind, member)
        when kind != :attribute do
     if member == relationship_key(name, kind), do: :gone, else: {type, member}
   end
@@ -1419,7 +1434,7 @@ defmodule Hologram.Mutation.Translation.Fill do
 
   # A system field, an attribute or a to-one's reference field of the type in the given model.
   defp field?(model, entity_type, name) do
-    case Map.fetch(model.entities, entity_type) do
+    case Map.fetch(model.entity_types, entity_type) do
       {:ok, entry} ->
         name in @system_fields or List.keymember?(entry.attributes, name, 0) or
           Enum.any?(entry.relationships, fn {relationship, type, _opts} ->
@@ -1434,7 +1449,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   # The fields a write of the type sets in the given model, as the wire spells them, each with the
   # name the row holds it under and its type.
   defp own_fields(model, entity_type) do
-    entry = Map.fetch!(model.entities, entity_type)
+    entry = Map.fetch!(model.entity_types, entity_type)
 
     attributes =
       Map.new(entry.attributes, fn {name, type, _opts} -> {Atom.to_string(name), {name, type}} end)
@@ -1451,7 +1466,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp member(model, entity_type, kind, name) do
     list_key = if kind == :attribute, do: :attributes, else: :relationships
 
-    case Map.fetch(model.entities, entity_type) do
+    case Map.fetch(model.entity_types, entity_type) do
       {:ok, %{^list_key => members}} -> List.keyfind(members, name, 0)
       :error -> nil
     end

@@ -38,7 +38,12 @@ describe("Batches", () => {
   const TAG = "MyApp.Tag";
   const TODO = "MyApp.Todo";
 
-  const write = (id) => ({id, op: "delete", stamp: 1, type: TODO});
+  const write = (id) => ({
+    entity_id: id,
+    entity_type: TODO,
+    op: "delete",
+    stamp: 1,
+  });
 
   // Shared by every describe that needs a write to FOLD - the overlay builds a created row from
   // the model's settable fields, so a fold against no model is a fold of nothing.
@@ -79,7 +84,7 @@ describe("Batches", () => {
     // Not covered by LocalDatabase.reset(), which leaves the acting user alone on purpose - a
     // resync replaces what the server said and does not change who is signed in. So a test that
     // sets one has to put it back, or it reaches every suite that runs after this file.
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     Replica.reset();
@@ -95,10 +100,10 @@ describe("Batches", () => {
       sinon.stub(SyncStream, "scheduleRender");
     });
 
-    const held = (seq, landed = []) => ({
-      actorUserId: null,
-      landed,
+    const held = (seq, syncedWriteIndexes = []) => ({
+      actorKey: null,
       seq,
+      syncedWriteIndexes,
       writes: [write("t1"), write("t2")],
     });
 
@@ -106,9 +111,12 @@ describe("Batches", () => {
     it("adds the marks the store records to a batch this tab holds", () => {
       Batches.adopt([held(7, [1])]);
 
-      Batches.takeLanded([{landed: [0], seq: 7}]);
+      Batches.takeLanded([{seq: 7, syncedWriteIndexes: [0]}]);
 
-      assert.deepStrictEqual(Batches.pending[0].record().landed, [0, 1]);
+      assert.deepStrictEqual(
+        Batches.pending[0].record().syncedWriteIndexes,
+        [0, 1],
+      );
     });
 
     it("takes a record stored without marks as having none", () => {
@@ -116,15 +124,21 @@ describe("Batches", () => {
 
       Batches.takeLanded([{seq: 7}]);
 
-      assert.deepStrictEqual(Batches.pending[0].record().landed, [1]);
+      assert.deepStrictEqual(
+        Batches.pending[0].record().syncedWriteIndexes,
+        [1],
+      );
     });
 
     it("passes over a batch this tab does not hold", () => {
       Batches.adopt([held(7)]);
 
-      Batches.takeLanded([{landed: [0], seq: 8}]);
+      Batches.takeLanded([{seq: 8, syncedWriteIndexes: [0]}]);
 
-      assert.deepStrictEqual(Batches.pending[0].record().landed, []);
+      assert.deepStrictEqual(
+        Batches.pending[0].record().syncedWriteIndexes,
+        [],
+      );
     });
   });
 
@@ -151,18 +165,18 @@ describe("Batches", () => {
       SyncStream.stopReason = null;
     });
 
-    const confirmed = (dropped = {}, kept = {}) => ({
-      dropped,
-      kept,
+    const confirmed = (overriddenValues = {}, replacementValues = {}) => ({
+      overridden_values: overriddenValues,
+      replacement_values: replacementValues,
       status: "confirmed",
     });
 
     const creating = (id, title) => ({
-      data: {done: false, title},
-      id,
+      entity_id: id,
+      entity_type: TODO,
+      new_data: {done: false, title},
       op: "create",
       stamp: STAMP,
-      type: TODO,
     });
 
     const sealed = (...writes) => {
@@ -229,9 +243,9 @@ describe("Batches", () => {
       const ROW = `${TODO} t1`;
 
       const record = (seq) => ({
-        actorUserId: null,
-        landed: [],
+        actorKey: null,
         seq,
+        syncedWriteIndexes: [],
         writes: [creating("t1", "stored")],
       });
 
@@ -383,7 +397,7 @@ describe("Batches", () => {
       let written;
 
       beforeEach(() => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         sinon
           .stub(Durability, "replicaWritten")
@@ -400,7 +414,7 @@ describe("Batches", () => {
 
         await waitForEventLoop();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         written();
         await flushing;
@@ -418,7 +432,7 @@ describe("Batches", () => {
 
         await waitForEventLoop();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         const second = sealed(creating("t2", "second"));
 
         written();
@@ -444,9 +458,9 @@ describe("Batches", () => {
 
         Batches.adopt([
           {
-            actorUserId: "u1",
-            landed: [],
+            actorKey: "u1",
             seq: 5,
+            syncedWriteIndexes: [],
             writes: [creating("t1", "first")],
           },
         ]);
@@ -499,7 +513,7 @@ describe("Batches", () => {
 
         assert.isTrue(sendStub.calledOnce);
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
 
         answer({httpStatus: 403, status: "failed"});
@@ -527,7 +541,7 @@ describe("Batches", () => {
 
         await waitForEventLoop();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
 
         answer(confirmed());
@@ -558,7 +572,7 @@ describe("Batches", () => {
 
         assert.isTrue(sendStub.calledOnce);
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
         const second = sealed(creating("t2", "second"));
         Tabs.leader = false;
@@ -682,9 +696,9 @@ describe("Batches", () => {
 
       sinon.stub(Durability, "queuedBatches").resolves([
         {
-          actorUserId: null,
-          landed: [],
+          actorKey: null,
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [creating("t3", "filed elsewhere")],
         },
       ]);
@@ -722,8 +736,8 @@ describe("Batches", () => {
     // A send can reach the server before the stream says the tab is stopped, since opening the
     // stream is what wakes the queue.
     describe("a batch refused because the bundle is behind the server", () => {
-      const staleBuild = () => ({
-        reason: Serializer.serialize(Type.atom("stale_build")),
+      const unknownDataModel = () => ({
+        rejection_reason: Serializer.serialize(Type.atom("unknown_data_model")),
         status: "rejected",
       });
 
@@ -735,7 +749,7 @@ describe("Batches", () => {
 
         sinon.stub(Logger, "debug");
 
-        sendStub.resolves(staleBuild());
+        sendStub.resolves(unknownDataModel());
       });
 
       it("keeps the batch waiting, its rows on the screen and in the store", async () => {
@@ -854,9 +868,9 @@ describe("Batches", () => {
     // is in the queue with nothing said about it, and it ships before anything numbered above it.
     it("takes up what the store holds, before sending", async () => {
       const filed = {
-        actorUserId: null,
-        landed: [],
+        actorKey: null,
         seq: 3,
+        syncedWriteIndexes: [],
         writes: [creating("t3", "filed elsewhere")],
       };
 
@@ -879,9 +893,9 @@ describe("Batches", () => {
       Durability.mode = "indexeddb";
 
       const record = {
-        actorUserId: null,
-        landed: [],
+        actorKey: null,
         seq: 3,
+        syncedWriteIndexes: [],
         writes: [creating("t3", "filed elsewhere")],
       };
 
@@ -1003,10 +1017,10 @@ describe("Batches", () => {
       });
 
       // What another tab does when it files a batch and hasn't said so yet, or never will.
-      const filedElsewhere = async (id, actorUserId = null) => {
+      const filedElsewhere = async (id, actorKey = null) => {
         const batch = new Batch(null);
 
-        batch.actorUserId = actorUserId;
+        batch.actorKey = actorKey;
         batch.append(creating(id, id));
 
         await Durability.fileBatch(batch);
@@ -1168,7 +1182,9 @@ describe("Batches", () => {
         sinon.stub(Logger, "debug");
 
         sendStub.callsFake(async () => ({
-          reason: Serializer.serialize(Type.atom("stale_build")),
+          rejection_reason: Serializer.serialize(
+            Type.atom("unknown_data_model"),
+          ),
           status: "rejected",
         }));
 
@@ -1737,8 +1753,8 @@ describe("Batches", () => {
           await anotherTabWaits();
 
           const row = (id) => ({
+            facts: {},
             id,
-            landed: [],
             row: {id, title: "Draft copy"},
             type: "MyApp.Task",
           });
@@ -1847,9 +1863,9 @@ describe("Batches", () => {
       let reconnecting, sent, wasStarted;
 
       const record = (seq) => ({
-        actorUserId: null,
-        landed: [],
+        actorKey: null,
         seq,
+        syncedWriteIndexes: [],
         writes: [creating(`t${seq}`, "stored")],
       });
 
@@ -2066,7 +2082,7 @@ describe("Batches", () => {
         assert.deepStrictEqual(sent, ["r-minted:1", "r-minted:2"]);
 
         assert.deepStrictEqual(
-          sendStub.getCalls().map((call) => call.args[0].writes[0].id),
+          sendStub.getCalls().map((call) => call.args[0].writes[0].entity_id),
           ["t1", "t2"],
         );
       });
@@ -2098,7 +2114,7 @@ describe("Batches", () => {
         ]);
 
         assert.deepStrictEqual(
-          sendStub.getCalls().map((call) => call.args[0].writes[0].id),
+          sendStub.getCalls().map((call) => call.args[0].writes[0].entity_id),
           ["t2", "t1", "t3"],
         );
       });
@@ -2132,7 +2148,7 @@ describe("Batches", () => {
         ]);
 
         assert.deepStrictEqual(
-          sendStub.getCalls().map((call) => call.args[0].writes[0].id),
+          sendStub.getCalls().map((call) => call.args[0].writes[0].entity_id),
           ["t1", "t2", "t3"],
         );
       });
@@ -2319,11 +2335,11 @@ describe("Batches", () => {
       LocalDatabase.putRow(TODO, {done: false, id: "t1", title: "held"});
 
       sealed({
-        based_on: {},
-        id: "t1",
+        base_revisions: {},
+        entity_id: "t1",
+        entity_type: TODO,
         op: "delete",
         stamp: STAMP,
-        type: TODO,
       });
 
       sendStub.resolves(confirmed());
@@ -2335,12 +2351,12 @@ describe("Batches", () => {
 
     it("records a confirmed edge in the base", async () => {
       sealed({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op: "add_relationship",
         relationship: "tags",
         stamp: STAMP,
         target_id: "g1",
-        type: TODO,
       });
 
       sendStub.resolves(confirmed());
@@ -2365,12 +2381,12 @@ describe("Batches", () => {
       });
 
       sealed({
-        based_on: {title: 99},
-        data: {title: "mine"},
-        id: "t1",
+        base_revisions: {title: 99},
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "mine"},
         op: "update",
         stamp: STAMP,
-        type: TODO,
       });
 
       sendStub.resolves(
@@ -2400,11 +2416,11 @@ describe("Batches", () => {
       });
 
       sealed({
-        based_on: {done: 99, title: 99},
-        id: "t1",
+        base_revisions: {done: 99, title: 99},
+        entity_id: "t1",
+        entity_type: TODO,
         op: "delete",
         stamp: STAMP,
-        type: TODO,
       });
 
       sendStub.resolves(
@@ -2440,24 +2456,24 @@ describe("Batches", () => {
       Batches.open("todos");
 
       Batches.current().append({
-        based_on: {title: 11},
-        data: {title: "first"},
-        id: "t1",
+        base_revisions: {title: 11},
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "first"},
         op: "update",
         stamp: STAMP,
-        type: TODO,
       });
 
       Batches.close();
       Batches.open("todos");
 
       Batches.current().append({
-        based_on: {done: 10},
-        data: {done: true},
-        id: "t1",
+        base_revisions: {done: 10},
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {done: true},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
 
       Batches.close();
@@ -2481,9 +2497,9 @@ describe("Batches", () => {
       sealed(creating("t1", "first"));
 
       sendStub.resolves({
-        reason: Serializer.serialize(Type.atom("nope")),
+        rejection_reason: Serializer.serialize(Type.atom("nope")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       await Batches.flush();
@@ -2492,8 +2508,11 @@ describe("Batches", () => {
       assert.deepStrictEqual(Batches.pending, []);
       assert.equal(Batches.rejected.length, 1);
       assert.equal(Batches.rejected[0].seq, 1);
-      assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
-      assert.equal(Batches.rejected[0].write, 0);
+      assert.deepStrictEqual(
+        Batches.rejected[0].rejectionReason,
+        Type.atom("nope"),
+      );
+      assert.equal(Batches.rejected[0].rejectionWriteIndex, 0);
       assert.equal(Batches.rejected[0].state, "rejected");
     });
 
@@ -2503,26 +2522,26 @@ describe("Batches", () => {
       sealed(creating("t1", "first"));
 
       sendStub.resolves({
-        reason: Serializer.serialize(
+        rejection_reason: Serializer.serialize(
           Type.map([[Type.atom("slug"), Type.list([Type.atom("unique")])]]),
         ),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       await Batches.flush();
 
       assert.deepStrictEqual(
-        Batches.rejected[0].reason,
+        Batches.rejected[0].rejectionReason,
         Type.map([[Type.atom("slug"), Type.list([Type.atom("unique")])]]),
       );
     });
 
     describe("a batch too big to be sent", () => {
       const tooLarge = () => ({
-        reason: Serializer.serialize(Type.atom("batch_too_large")),
+        rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
+        rejection_write_index: null,
         status: "rejected",
-        write: null,
       });
 
       let forgetting, posting;
@@ -2545,10 +2564,10 @@ describe("Batches", () => {
 
         assert.deepStrictEqual(Batches.rejectedSummaries(), [
           {
-            reason: ":batch_too_large",
+            rejectionReason: ":batch_too_large",
+            rejectionWriteIndex: null,
             rows: [`${TODO} t1`],
             seq: 1,
-            write: null,
           },
         ]);
       });
@@ -2668,9 +2687,9 @@ describe("Batches", () => {
       sealed(creating("t1", "first"));
 
       sendStub.resolves({
-        reason: Serializer.serialize(Type.atom("nope")),
+        rejection_reason: Serializer.serialize(Type.atom("nope")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       await Batches.flush();
@@ -2742,7 +2761,7 @@ describe("Batches", () => {
 
       // The flush the move started found the sender busy, so nothing else sends the new user's.
       it("sends the next user's batches when the tab follows that user during the read", async () => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
         sealed(creating("t1", "first"));
 
         sendStub.onFirstCall().resolves({httpStatus: 503, status: "failed"});
@@ -2752,7 +2771,7 @@ describe("Batches", () => {
 
         sinon.stub(Durability, "queuedBatches").callsFake(async () => {
           if (sendStub.calledOnce && next === null) {
-            LocalDatabase.actorUserId = "u2";
+            LocalDatabase.actorKey = "u2";
             Batches.releaseForeign("u2");
             next = sealed(creating("t2", "second"));
           }
@@ -2853,9 +2872,9 @@ describe("Batches", () => {
         sealed(creating("t1", "first"));
 
         sendStub.resolves({
-          reason: Serializer.serialize(Type.atom("nope")),
+          rejection_reason: Serializer.serialize(Type.atom("nope")),
+          rejection_write_index: 0,
           status: "rejected",
-          write: 0,
         });
 
         await Batches.flush();
@@ -3327,7 +3346,7 @@ describe("Batches", () => {
         await timers.tickAsync(30_000);
 
         Batches.releaseForeign("u2");
-        Batches.releaseForeign(batch.actorUserId);
+        Batches.releaseForeign(batch.actorKey);
 
         await Batches.flush();
 
@@ -3348,7 +3367,7 @@ describe("Batches", () => {
 
         await timers.tickAsync(60_000);
 
-        Batches.releaseForeign(batch.actorUserId);
+        Batches.releaseForeign(batch.actorKey);
 
         assert.deepStrictEqual(Batches.pending, [batch]);
         assert.isFalse(batch.switchedPair);
@@ -3361,10 +3380,10 @@ describe("Batches", () => {
       const NEXT = {id: "r-next", token: "statement-next"};
       const PAGE = {id: "r-page", token: "statement-page"};
 
-      const numberTaken = () => ({
-        reason: Serializer.serialize(Type.atom("number_taken")),
+      const seqTaken = () => ({
+        rejection_reason: Serializer.serialize(Type.atom("seq_taken")),
+        rejection_write_index: null,
         status: "rejected",
-        write: null,
       });
 
       let forgetting,
@@ -3400,7 +3419,7 @@ describe("Batches", () => {
         sendStub.callsFake(async (batch) => {
           sent.push(`${Replica.id}:${batch.seq}`);
 
-          return Replica.id === "r-page" ? numberTaken() : confirmed();
+          return Replica.id === "r-page" ? seqTaken() : confirmed();
         });
 
         // A cached page's pair, taken up and offered alike.
@@ -3520,7 +3539,7 @@ describe("Batches", () => {
         assert.equal(Overlay.durability(TODO, "t1"), "applied");
         sinon.assert.notCalled(forgetting);
         sinon.assert.notCalled(persisting);
-        sinon.assert.calledOnceWithMatch(warning, "(number_taken)");
+        sinon.assert.calledOnceWithMatch(warning, "(seq_taken)");
       });
 
       it("asks for a handshake, and switches to its pair once the backoff ends", async () => {
@@ -3591,7 +3610,7 @@ describe("Batches", () => {
       it("switches once per backoff", async () => {
         Replica.keepFresh(NEXT);
 
-        sendStub.callsFake(async () => numberTaken());
+        sendStub.callsFake(async () => seqTaken());
 
         reconnecting.callsFake(() =>
           Replica.keepFresh({id: "r-third", token: "statement-third"}),
@@ -3617,9 +3636,9 @@ describe("Batches", () => {
 
         Batches.adopt([
           {
-            actorUserId: null,
-            landed: [],
+            actorKey: null,
             seq: 3,
+            syncedWriteIndexes: [],
             writes: [creating("t1", "stored")],
           },
         ]);
@@ -3641,7 +3660,7 @@ describe("Batches", () => {
         sendStub.callsFake(async () => {
           Batches.releaseForeign("u2");
 
-          return numberTaken();
+          return seqTaken();
         });
 
         await Batches.flush();
@@ -3650,7 +3669,7 @@ describe("Batches", () => {
         sinon.assert.notCalled(persisting);
         assert.equal(Replica.id, "r-page");
 
-        Batches.releaseForeign(batch.actorUserId);
+        Batches.releaseForeign(batch.actorKey);
 
         assert.deepStrictEqual(Batches.pending, [batch]);
       });
@@ -3681,7 +3700,7 @@ describe("Batches", () => {
 
           sendStub.callsFake(async () => {
             if (Replica.id === "r-page") {
-              return numberTaken();
+              return seqTaken();
             }
 
             hasLandedWhileOut = batch.isLanded(0);
@@ -3727,13 +3746,13 @@ describe("Batches", () => {
 
         // The batches in the queue by then are that user's, marked under another pair.
         it("keeps the marks of a user the tab followed while the new pair was recorded", async () => {
-          LocalDatabase.actorUserId = "u1";
+          LocalDatabase.actorKey = "u1";
 
           const returning = sealed(creating("t1", "first"));
 
           Batches.land(1, new Set([`${TODO} t1`]));
 
-          LocalDatabase.actorUserId = "u2";
+          LocalDatabase.actorKey = "u2";
           Batches.releaseForeign("u2");
 
           Replica.keepFresh(NEXT);
@@ -3741,7 +3760,7 @@ describe("Batches", () => {
           const refused = sealed(creating("t2", "second"));
 
           persisting.callsFake(async () => {
-            LocalDatabase.actorUserId = "u1";
+            LocalDatabase.actorKey = "u1";
             Batches.releaseForeign("u1");
           });
 
@@ -3759,7 +3778,7 @@ describe("Batches", () => {
           Batches.land(1, new Set([`${TODO} t1`]));
 
           sendStub.resetBehavior();
-          sendStub.onFirstCall().resolves(numberTaken());
+          sendStub.onFirstCall().resolves(seqTaken());
           sendStub.onSecondCall().resolves({httpStatus: 403, status: "failed"});
           sendStub.onThirdCall().resolves(confirmed());
 
@@ -3940,7 +3959,11 @@ describe("Batches", () => {
 
       assert.isTrue(Batches.isSending());
 
-      answer({dropped: {}, kept: {}, status: "confirmed"});
+      answer({
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
       await flushing;
 
       assert.isFalse(Batches.isSending());
@@ -4060,29 +4083,33 @@ describe("Batches", () => {
     const STAMP = 1_756_100_000_123_000;
 
     const create = (id, type = TODO) => ({
-      data: {title: "created here"},
-      id,
+      entity_id: id,
+      entity_type: type,
+      new_data: {title: "created here"},
       op: "create",
       stamp: STAMP,
-      type,
     });
 
     const edge = (id, targetId) => ({
-      id,
+      entity_id: id,
+      entity_type: TODO,
       op: "add_relationship",
       relationship: "tags",
       stamp: STAMP,
       target_id: targetId,
-      type: TODO,
     });
 
     const queued = (seq, ...writes) => {
-      Batches.adopt([{actorUserId: null, landed: [], seq, writes}]);
+      Batches.adopt([{actorKey: null, seq, syncedWriteIndexes: [], writes}]);
 
       return Batches.pending.find((batch) => batch.seq === seq);
     };
 
-    const confirmed = {dropped: {}, kept: {}, status: "confirmed"};
+    const confirmed = {
+      overridden_values: {},
+      replacement_values: {},
+      status: "confirmed",
+    };
 
     beforeEach(() => {
       globalThis.Hologram.sync = {
@@ -4142,8 +4169,8 @@ describe("Batches", () => {
       Batches.landUnsent([TODO], 3);
 
       Batches.settle(3, {
-        dropped: {},
-        kept: {0: {id: "t1", title: "stored", $revisions: {}}},
+        overridden_values: {},
+        replacement_values: {0: {id: "t1", title: "stored", $revisions: {}}},
         status: "confirmed",
       });
 
@@ -4320,7 +4347,12 @@ describe("Batches", () => {
   });
 
   describe("the queue reads", () => {
-    const write = (id) => ({id, op: "delete", stamp: 1, type: TODO});
+    const write = (id) => ({
+      entity_id: id,
+      entity_type: TODO,
+      op: "delete",
+      stamp: 1,
+    });
 
     const queued = (id) => {
       Batches.open("todos");
@@ -4358,19 +4390,19 @@ describe("Batches", () => {
     it("reads a refusal back as something a person can read", () => {
       const batch = queued("t1");
 
-      batch.reason = Type.map([
+      batch.rejectionReason = Type.map([
         [Type.atom("slug"), Type.list([Type.atom("unique")])],
       ]);
 
-      batch.write = 0;
+      batch.rejectionWriteIndex = 0;
       Batches.rejected.push(batch);
 
       assert.deepStrictEqual(Batches.rejectedSummaries(), [
         {
-          reason: "%{slug: [:unique]}",
+          rejectionReason: "%{slug: [:unique]}",
+          rejectionWriteIndex: 0,
           rows: [`${TODO} t1`],
           seq: 1,
-          write: 0,
         },
       ]);
     });
@@ -4381,16 +4413,16 @@ describe("Batches", () => {
 
     const queued = (seq, id) => {
       const record = {
-        actorUserId: null,
-        landed: [],
+        actorKey: null,
         seq,
+        syncedWriteIndexes: [],
         writes: [
           {
-            data: {done: false, title: "made elsewhere"},
-            id,
+            entity_id: id,
+            entity_type: TODO,
+            new_data: {done: false, title: "made elsewhere"},
             op: "create",
             stamp: STAMP,
-            type: TODO,
           },
         ],
       };
@@ -4416,7 +4448,11 @@ describe("Batches", () => {
     it("promotes a confirmed batch into the base", () => {
       queued(3, "t1");
 
-      Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(3, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.deepStrictEqual(Batches.pending, []);
       assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "made elsewhere");
@@ -4426,21 +4462,28 @@ describe("Batches", () => {
       queued(3, "t1");
 
       Batches.settle(3, {
-        reason: Serializer.serialize(Type.atom("nope")),
+        rejection_reason: Serializer.serialize(Type.atom("nope")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       });
 
       assert.deepStrictEqual(Batches.pending, []);
       assert.isNull(LocalDatabase.getRow(TODO, "t1"));
       assert.equal(Batches.rejected.length, 1);
-      assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
+      assert.deepStrictEqual(
+        Batches.rejected[0].rejectionReason,
+        Type.atom("nope"),
+      );
     });
 
     it("repaints for what the answer changed", () => {
       queued(3, "t1");
 
-      Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(3, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.isTrue(SyncStream.scheduleRender.called);
     });
@@ -4453,7 +4496,14 @@ describe("Batches", () => {
 
         Batches.settle(
           3,
-          Object.assign({dropped: {}, kept: {}, status: "confirmed"}, answer),
+          Object.assign(
+            {
+              overridden_values: {},
+              replacement_values: {},
+              status: "confirmed",
+            },
+            answer,
+          ),
         );
 
         return promoting.firstCall.args[2].syncTokensDigest;
@@ -4477,7 +4527,11 @@ describe("Batches", () => {
 
         queued(3, "t1");
 
-        Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(3, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         return promoting.firstCall.args[2].fillPending;
       };
@@ -4511,35 +4565,35 @@ describe("Batches", () => {
     // whether the base holds them can't be told.
     describe("an answer recorded for another replica", () => {
       const confirmed = {
-        dropped: {},
-        kept: {},
+        overridden_values: {},
+        replacement_values: {},
         other_replica: true,
         status: "confirmed",
       };
 
       const adopted = (seq, ...writes) => {
-        Batches.adopt([{actorUserId: null, landed: [], seq, writes}]);
+        Batches.adopt([{actorKey: null, seq, syncedWriteIndexes: [], writes}]);
 
         return Batches.pending.find((batch) => batch.seq === seq);
       };
 
       const move = {
-        based_on: {},
-        data: {},
-        deltas: {votes: 1},
-        id: "t1",
+        attribute_ops: {votes: {increment: 1}},
+        base_revisions: {},
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {},
         op: "update",
         stamp: STAMP,
-        type: TODO,
       };
 
       const update = (id, title, stamp) => ({
-        based_on: {},
-        data: {title},
-        id,
+        base_revisions: {},
+        entity_id: id,
+        entity_type: TODO,
+        new_data: {title},
         op: "update",
         stamp,
-        type: TODO,
       });
 
       const putRow = (row) =>
@@ -4566,7 +4620,12 @@ describe("Batches", () => {
 
       it("doesn't apply a delete", () => {
         putRow({id: "t1", title: "stored"});
-        adopted(3, {id: "t1", op: "delete", stamp: STAMP, type: TODO});
+        adopted(3, {
+          entity_id: "t1",
+          entity_type: TODO,
+          op: "delete",
+          stamp: STAMP,
+        });
 
         Batches.settle(3, confirmed);
 
@@ -4579,7 +4638,9 @@ describe("Batches", () => {
 
         Batches.settle(3, {
           ...confirmed,
-          kept: {0: {title: "kept", $revisions: {title: STAMP + 1}}},
+          replacement_values: {
+            0: {title: "kept", $revisions: {title: STAMP + 1}},
+          },
         });
 
         assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "stored");
@@ -4602,14 +4663,17 @@ describe("Batches", () => {
 
         Batches.settle(3, {
           other_replica: true,
-          reason: Serializer.serialize(Type.atom("nope")),
+          rejection_reason: Serializer.serialize(Type.atom("nope")),
+          rejection_write_index: 0,
           status: "rejected",
-          write: 0,
         });
 
         assert.deepStrictEqual(Batches.pending, []);
         assert.isNull(LocalDatabase.getRow(TODO, "t1"));
-        assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
+        assert.deepStrictEqual(
+          Batches.rejected[0].rejectionReason,
+          Type.atom("nope"),
+        );
       });
 
       it("files no part of the row a later batch updates", () => {
@@ -4617,7 +4681,11 @@ describe("Batches", () => {
         adopted(4, update("t1", "renamed", STAMP + 1));
 
         Batches.settle(3, confirmed);
-        Batches.settle(4, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(4, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         assert.deepStrictEqual(Batches.pending, []);
         assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
@@ -4639,7 +4707,11 @@ describe("Batches", () => {
         putRow({id: "t1", title: "stored", votes: 1});
         adopted(3, move);
 
-        Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(3, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 2);
       });
@@ -4650,7 +4722,11 @@ describe("Batches", () => {
     it("passes over a number it does not hold", () => {
       const batch = queued(3, "t1");
 
-      Batches.settle(5, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(5, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.deepStrictEqual(Batches.pending, [batch]);
       assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
@@ -4661,7 +4737,11 @@ describe("Batches", () => {
 
       queued(5, "t2");
 
-      Batches.settle(5, {dropped: {}, kept: {}, status: "confirmed"});
+      Batches.settle(5, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.deepStrictEqual(Batches.pending, [first]);
       assert.equal(LocalDatabase.baseRow(TODO, "t2").title, "made elsewhere");
@@ -4673,7 +4753,11 @@ describe("Batches", () => {
 
     it("answers what the server answers, to a batch sent under the given origin", async () => {
       const batch = new Batch();
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
       const sendStub = sinon.stub(Mutations, "send").resolves(answer);
 
       assert.equal(await Batches.answerFor(batch, origin), answer);
@@ -4714,7 +4798,11 @@ describe("Batches", () => {
       sinon.stub(Mutations, "send").callsFake(async () => {
         sending = Batches.isSending();
 
-        return {dropped: {}, kept: {}, status: "confirmed"};
+        return {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        };
       });
 
       await Batches.answerFor(new Batch(), origin);
@@ -4726,37 +4814,39 @@ describe("Batches", () => {
   describe("listRejected()", () => {
     it("lists the batch with the reason and the write the answer gives", () => {
       const batch = new Batch();
-      const reason = Type.atom("not_found");
+      const reason = Type.atom("entity_not_found");
 
       Batches.listRejected(batch, {
-        reason: Serializer.serialize(reason),
+        rejection_reason: Serializer.serialize(reason),
+        rejection_write_index: 2,
         status: "rejected",
-        write: 2,
       });
 
       assert.deepStrictEqual(Batches.rejected, [batch]);
       assert.equal(batch.state, "rejected");
-      assert.deepStrictEqual(batch.reason, reason);
-      assert.equal(batch.write, 2);
+      assert.deepStrictEqual(batch.rejectionReason, reason);
+      assert.equal(batch.rejectionWriteIndex, 2);
     });
   });
 
   describe("refusalAtom()", () => {
     it("is the atom a batch is refused with", () => {
       const answer = {
-        reason: Serializer.serialize(Type.atom("stale_build")),
+        rejection_reason: Serializer.serialize(Type.atom("unknown_data_model")),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       };
 
-      assert.equal(Batches.refusalAtom(answer), "stale_build");
+      assert.equal(Batches.refusalAtom(answer), "unknown_data_model");
     });
 
     it("is null where the reason is another term", () => {
       const answer = {
-        reason: Serializer.serialize(Type.bitstring("stale_build")),
+        rejection_reason: Serializer.serialize(
+          Type.bitstring("unknown_data_model"),
+        ),
+        rejection_write_index: 0,
         status: "rejected",
-        write: 0,
       };
 
       assert.isNull(Batches.refusalAtom(answer));
@@ -4764,16 +4854,20 @@ describe("Batches", () => {
 
     it("is null where nothing is refused", () => {
       assert.isNull(
-        Batches.refusalAtom({dropped: {}, kept: {}, status: "confirmed"}),
+        Batches.refusalAtom({
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        }),
       );
     });
   });
 
   describe("refusesPair()", () => {
     const rejected = (atom) => ({
-      reason: Serializer.serialize(Type.atom(atom)),
+      rejection_reason: Serializer.serialize(Type.atom(atom)),
+      rejection_write_index: 0,
       status: "rejected",
-      write: 0,
     });
 
     it("is true for a 403", () => {
@@ -4781,7 +4875,7 @@ describe("Batches", () => {
     });
 
     it("is true where the number is taken", () => {
-      assert.isTrue(Batches.refusesPair(rejected("number_taken")));
+      assert.isTrue(Batches.refusesPair(rejected("seq_taken")));
     });
 
     it("is false for another failure", () => {
@@ -4789,18 +4883,22 @@ describe("Batches", () => {
     });
 
     it("is false for another refusal", () => {
-      assert.isFalse(Batches.refusesPair(rejected("stale_build")));
+      assert.isFalse(Batches.refusesPair(rejected("unknown_data_model")));
     });
 
     it("is false where nothing is refused", () => {
       assert.isFalse(
-        Batches.refusesPair({dropped: {}, kept: {}, status: "confirmed"}),
+        Batches.refusesPair({
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        }),
       );
     });
   });
 
   describe("carryAcrossSuspension()", () => {
-    const ids = (batch) => batch.writes.map((write) => write.id);
+    const ids = (batch) => batch.writes.map((write) => write.entity_id);
 
     it("leaves nothing running while the action is away", () => {
       Batches.open("todos");
@@ -4989,19 +5087,19 @@ describe("Batches", () => {
     // The page that eventually sends this batch may belong to somebody else, and only a page
     // mounted under this user takes it up again.
     it("seals the batch under the page's user", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       wrote("t1");
 
-      assert.equal(Batches.close().actorUserId, "u1");
+      assert.equal(Batches.close().actorKey, "u1");
     });
 
     // Set BEFORE the write rather than after it. The record is built at the moment the batch is
     // written down, so an owner assigned afterwards would be stored as nobody - and no later page
     // load would ever take the batch up, whoever signed in.
     it("writes the batch down under the page's user", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       let stored = null;
 
@@ -5013,24 +5111,24 @@ describe("Batches", () => {
       wrote("t1");
       Batches.close();
 
-      assert.equal(stored.actorUserId, "u1");
+      assert.equal(stored.actorKey, "u1");
     });
 
     // An action can be suspended across a login.
     describe("of an action whose user changed while it was open", () => {
       const closedAfterChange = () => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         Batches.open("todos");
         wrote("t1");
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return Batches.close();
       };
 
       it("keeps the batch under the user who opened it", () => {
-        assert.equal(closedAfterChange().actorUserId, "u1");
+        assert.equal(closedAfterChange().actorKey, "u1");
       });
 
       it("stores it under that user", () => {
@@ -5044,7 +5142,7 @@ describe("Batches", () => {
 
         closedAfterChange();
 
-        assert.equal(stored.actorUserId, "u1");
+        assert.equal(stored.actorKey, "u1");
       });
 
       it("doesn't queue it", () => {
@@ -5078,13 +5176,13 @@ describe("Batches", () => {
           .returns(new Promise((resolve) => (answer = resolve)));
 
         Durability.mode = "indexeddb";
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         Batches.open("todos");
         wrote("t1");
         const batch = Batches.close();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         answer();
         await batch.recorded;
@@ -5107,7 +5205,7 @@ describe("Batches", () => {
         Batches.open("todos");
         wrote("t2");
 
-        assert.equal(Batches.close().actorUserId, "u2");
+        assert.equal(Batches.close().actorKey, "u2");
         assert.equal(Batches.pending.length, 1);
       });
     });
@@ -5206,12 +5304,12 @@ describe("Batches", () => {
     });
 
     it("seals a visitor's batch under nobody", () => {
-      LocalDatabase.actorUserId = undefined;
+      LocalDatabase.actorKey = undefined;
 
       Batches.open("todos");
       wrote("t1");
 
-      assert.isNull(Batches.close().actorUserId);
+      assert.isNull(Batches.close().actorKey);
     });
 
     // A batch waiting for the store to number it cannot be wrong at the tail: whatever number it
@@ -5233,7 +5331,7 @@ describe("Batches", () => {
         .callsFake((batch) => filing.then(() => batch.seal(4)));
 
       Batches.adopt([
-        {actorUserId: null, landed: [], seq: 9, writes: [write("t9")]},
+        {actorKey: null, seq: 9, syncedWriteIndexes: [], writes: [write("t9")]},
       ]);
 
       Batches.open("todos");
@@ -5412,13 +5510,13 @@ describe("Batches", () => {
           }),
         );
 
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
         Batches.open("todos");
         wrote("t1");
       });
 
       it("waits for one closed after the user changed", async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.close();
 
         await waitFor();
@@ -5427,14 +5525,14 @@ describe("Batches", () => {
       it("waits for one let go of while still being filed", async () => {
         Batches.close();
 
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         Batches.releaseForeign("u2");
 
         await waitFor();
       });
 
       it("doesn't wait for it again once it is written down", async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         const batch = Batches.close();
 
@@ -5451,7 +5549,7 @@ describe("Batches", () => {
 
   describe("releaseForeign()", () => {
     const made = (owner, id) => {
-      LocalDatabase.actorUserId = owner;
+      LocalDatabase.actorKey = owner;
 
       Batches.open("todos");
       wrote(id);
@@ -5491,7 +5589,7 @@ describe("Batches", () => {
 
     // An action suspended across the login has its writes on the screen before it is sealed.
     it("takes an open batch of another user off the screen", () => {
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       wrote("t1");
@@ -5513,7 +5611,7 @@ describe("Batches", () => {
 
     describe("of an action open when its user leaves and returns", () => {
       beforeEach(() => {
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         Batches.open("todos");
         wrote("t1");
@@ -5544,7 +5642,7 @@ describe("Batches", () => {
 
       // As a sealed batch, where no store holds it (see the tests below).
       it("brings back once one that closed while away", () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         const batch = Batches.close();
 
         Batches.releaseForeign("u1");
@@ -5620,7 +5718,11 @@ describe("Batches", () => {
 
       // Its send was out when the user changed, and its answer came after.
       it("doesn't put back one answered while away", () => {
-        Batches.settle(batch.seq, {dropped: {}, kept: {}, status: "confirmed"});
+        Batches.settle(batch.seq, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
 
         Batches.releaseForeign("u1");
 
@@ -5657,7 +5759,7 @@ describe("Batches", () => {
       Durability.mode = "indexeddb";
       const batch = made("u1", "t1");
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
       Durability.mode = "memory";
@@ -5680,10 +5782,10 @@ describe("Batches", () => {
       Durability.mode = "indexeddb";
       const batch = made("u1", "t1");
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Batches.releaseForeign("u1");
 
       Durability.mode = "memory";
@@ -5709,27 +5811,27 @@ describe("Batches", () => {
       sinon.stub(Batches, "flush");
 
       const edge = (op) => ({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op,
         relationship: "tags",
         stamp: 1_756_100_000_123_000,
         target_id: "g1",
-        type: TODO,
       });
 
       // A store that failed after the page had one, which numbers a batch only in its turn.
       Durability.hadStore = true;
       Durability.mode = "indexeddb";
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       Batches.current().append(edge("add_relationship"));
       const batch = Batches.close();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Batches.releaseForeign("u1");
 
       Batches.open("todos");
@@ -5775,17 +5877,17 @@ describe("Batches", () => {
       sinon.stub(Batches, "flush");
 
       const edge = (op) => ({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op,
         relationship: "tags",
         stamp: 1_756_100_000_123_000,
         target_id: "g1",
-        type: TODO,
       });
 
       Durability.hadStore = true;
       Durability.mode = "indexeddb";
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       Batches.open("todos");
       Batches.current().append(edge("add_relationship"));
@@ -5797,10 +5899,10 @@ describe("Batches", () => {
       Batches.current().append(edge("delete_relationship"));
       const second = Batches.close();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       Batches.releaseForeign("u2");
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       Batches.releaseForeign("u1");
 
       try {
@@ -5838,16 +5940,16 @@ describe("Batches", () => {
     it("lets every pending batch go, and takes its rows with it", () => {
       Batches.adopt([
         {
-          actorUserId: null,
-          landed: [],
+          actorKey: null,
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [
             {
-              data: {done: false, title: "made elsewhere"},
-              id: "t1",
+              entity_id: "t1",
+              entity_type: TODO,
+              new_data: {done: false, title: "made elsewhere"},
               op: "create",
               stamp: STAMP,
-              type: TODO,
             },
           ],
         },
@@ -5865,7 +5967,7 @@ describe("Batches", () => {
     // to be above them whatever identity it is making it under.
     it("leaves the numbers it has seen alone", () => {
       Batches.adopt([
-        {actorUserId: null, landed: [], seq: 9, writes: [write("t9")]},
+        {actorKey: null, seq: 9, syncedWriteIndexes: [], writes: [write("t9")]},
       ]);
 
       Batches.disown();
@@ -5883,11 +5985,11 @@ describe("Batches", () => {
       const closeFiled = () => {
         Batches.open("todos");
         Batches.current().append({
-          data: {done: false, title: "mine"},
-          id: "t1",
+          entity_id: "t1",
+          entity_type: TODO,
+          new_data: {done: false, title: "mine"},
           op: "create",
           stamp: STAMP,
-          type: TODO,
         });
 
         const batch = Batches.close();
@@ -5976,7 +6078,11 @@ describe("Batches", () => {
         sendStub.callsFake(async (batch) => {
           sent.push(`${Replica.id}:${batch.seq}`);
 
-          return {dropped: {}, kept: {}, status: "confirmed"};
+          return {
+            overridden_values: {},
+            replacement_values: {},
+            status: "confirmed",
+          };
         });
 
         const first = closeFiled().batch;
@@ -6138,17 +6244,17 @@ describe("Batches", () => {
   describe("adopt()", () => {
     const STAMP = 1_756_100_000_123_000;
 
-    const stored = (seq, id, landed = []) => ({
-      actorUserId: "u1",
-      landed,
+    const stored = (seq, id, syncedWriteIndexes = []) => ({
+      actorKey: "u1",
       seq,
+      syncedWriteIndexes,
       writes: [
         {
-          data: {done: false, title: "stored"},
-          id,
+          entity_id: id,
+          entity_type: TODO,
+          new_data: {done: false, title: "stored"},
           op: "create",
           stamp: STAMP,
-          type: TODO,
         },
       ],
     });
@@ -6156,7 +6262,7 @@ describe("Batches", () => {
     beforeEach(() => {
       globalThis.Hologram.sync = {model: TODO_MODEL};
 
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
 
       LocalDatabase.reset();
       Model.reset();
@@ -6242,11 +6348,11 @@ describe("Batches", () => {
         ...stored(4, "t1"),
         writes: [
           {
-            data: {title: "edited"},
-            id: "t1",
+            entity_id: "t1",
+            entity_type: TODO,
+            new_data: {title: "edited"},
             op: "update",
             stamp: STAMP + 1,
-            type: TODO,
           },
         ],
       };
@@ -6282,11 +6388,11 @@ describe("Batches", () => {
           ...stored(9, "t1"),
           writes: [
             {
-              data: {title: "edited"},
-              id: "t1",
+              entity_id: "t1",
+              entity_type: TODO,
+              new_data: {title: "edited"},
               op: "update",
               stamp: STAMP + 1,
-              type: TODO,
             },
           ],
         },
@@ -6303,11 +6409,11 @@ describe("Batches", () => {
       Batches.adopt([stored(3, "t2")]);
 
       Batches.current().append({
-        data: {title: "edited"},
-        id: "t2",
+        entity_id: "t2",
+        entity_type: TODO,
+        new_data: {title: "edited"},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
 
       assert.equal(LocalDatabase.getRow(TODO, "t2").title, "edited");
@@ -6324,11 +6430,11 @@ describe("Batches", () => {
 
       Batches.open("todos");
       Batches.current().append({
-        data: {title: "edited"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "edited"},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
       Batches.close();
 
@@ -6349,13 +6455,17 @@ describe("Batches", () => {
     // Left where it is rather than dropped: the server applies a batch under the user of the
     // session that sends it, so the page mounted under its owner is what takes it up.
     it("passes over another user's batch", () => {
-      Batches.adopt([{...stored(3, "t1"), actorUserId: "u2"}]);
+      Batches.adopt([{...stored(3, "t1"), actorKey: "u2"}]);
 
       assert.deepStrictEqual(Batches.pending, []);
     });
 
     describe("a batch already answered", () => {
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
 
       it("passes over a batch it held when the answer came", () => {
         Batches.adopt([stored(3, "t1")]);
@@ -6403,7 +6513,7 @@ describe("Batches", () => {
     // Even the ones it does not take. A number another tab has spent is a number this tab must not
     // spend, whoever made that batch - the server answers a repeat from the first one's record.
     it("counts past every number it is shown", () => {
-      Batches.adopt([{...stored(9, "t1"), actorUserId: "u2"}]);
+      Batches.adopt([{...stored(9, "t1"), actorKey: "u2"}]);
 
       Batches.open("todos");
       wrote("t2");
@@ -6411,8 +6521,8 @@ describe("Batches", () => {
       assert.equal(Batches.close().seq, 10);
     });
 
-    // A batch this tab seals next may name a row one of these wrote, and its based_on for that
-    // column is this stamp - a stamp of its own that did not clear it would be refused.
+    // A batch this tab seals next may name a row one of these wrote, and its base_revisions for
+    // that column is this stamp - a stamp of its own that did not clear it would be refused.
     //
     // AHEAD of this machine's wall clock, which is what makes the lifting observable at all: a
     // stamp is at least the wall clock, so a write stamped in the past is cleared whether or not
@@ -6433,12 +6543,12 @@ describe("Batches", () => {
       const ahead = Date.now() * 1000 + 10_000_000;
 
       const edge = {
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op: "add_relationship",
         relationship: "tags",
         stamp: ahead,
         target_id: "g1",
-        type: TODO,
       };
 
       Batches.adopt([{...stored(3, "t1"), writes: [edge]}]);
@@ -6449,7 +6559,7 @@ describe("Batches", () => {
     it("repaints for what it took, and not for what it passed over", () => {
       const rendering = SyncStream.scheduleRender;
 
-      Batches.adopt([{...stored(3, "t1"), actorUserId: "u2"}]);
+      Batches.adopt([{...stored(3, "t1"), actorKey: "u2"}]);
 
       assert.isFalse(rendering.called);
 
@@ -6464,11 +6574,11 @@ describe("Batches", () => {
       Batches.open("todos");
 
       Batches.current().append({
-        data: {title: "open"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "open"},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
 
       Batches.adopt([stored(3, "t1")]);

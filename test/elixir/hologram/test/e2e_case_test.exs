@@ -19,6 +19,7 @@ defmodule Hologram.Test.E2ECaseTest do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Role
+  alias Hologram.Test.RequestToken
 
   @moduletag :database
 
@@ -27,6 +28,8 @@ defmodule Hologram.Test.E2ECaseTest do
   @outer_name __MODULE__.Outer
 
   @timeout_ms 10_000
+
+  @unbound_msg "this request belongs to no test, so it has no database to use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other browser or client needs async: false. A test that calls the app's endpoint itself, like a controller test, needs Hologram.Test.DatabaseCase."
 
   defmodule AsyncModule1 do
     use E2ECase, async: true, register: false
@@ -56,6 +59,17 @@ defmodule Hologram.Test.E2ECaseTest do
     test "reports what a process of no test gets" do
       E2ECaseTest.write("a")
       E2ECaseTest.tell_outer({:unowned, E2ECaseTest.read_in_unowned()})
+    end
+  end
+
+  defmodule AsyncUnmarkedModule do
+    use E2ECase, async: true, register: false
+
+    alias Hologram.Test.E2ECaseTest
+
+    test "reports what a request without the test's marker gets" do
+      E2ECaseTest.write("a")
+      E2ECaseTest.tell_outer({:unmarked, E2ECaseTest.read_in_request("Mozilla/5.0")})
     end
   end
 
@@ -217,7 +231,7 @@ defmodule Hologram.Test.E2ECaseTest do
     end
 
     test "a request with the test's user agent, in a process of no test" do
-      user_agent = user_agent("Mozilla/5.0")
+      user_agent = E2ECaseTest.marked("Mozilla/5.0")
 
       assert E2ECaseTest.read_in_request(user_agent) == ["a"]
     end
@@ -259,6 +273,17 @@ defmodule Hologram.Test.E2ECaseTest do
     end
   end
 
+  defmodule SyncUnmarkedModule do
+    use E2ECase, async: false, register: false
+
+    alias Hologram.Test.E2ECaseTest
+
+    test "reports what a request without the test's marker gets" do
+      E2ECaseTest.write("a")
+      E2ECaseTest.tell_outer({:unmarked, E2ECaseTest.read_in_request("Mozilla/5.0")})
+    end
+  end
+
   defmodule SyncUnownedModule do
     use E2ECase, async: false, register: false
 
@@ -290,7 +315,7 @@ defmodule Hologram.Test.E2ECaseTest do
     test "has its browser use its database", %{user_agent: user_agent} do
       E2ECaseTest.write("a")
 
-      assert user_agent == user_agent("Mozilla/5.0/BeamMetadata (abc==)")
+      assert user_agent == E2ECaseTest.marked("Mozilla/5.0/BeamMetadata (abc==)")
       assert E2ECaseTest.read_in_request(user_agent) == ["a"]
     end
   end
@@ -351,6 +376,11 @@ defmodule Hologram.Test.E2ECaseTest do
       count
     end
   end
+
+  # The given user agent with the marker of the calling test.
+  @doc false
+  @spec marked(String.t()) :: String.t()
+  def marked(user_agent), do: RequestToken.put(user_agent, Instance.current!().id)
 
   # As a process that answers a request with the given user agent.
   @doc false
@@ -572,6 +602,18 @@ defmodule Hologram.Test.E2ECaseTest do
 
     assert_received {:unowned, {:raised, "this process belongs to no test" <> _rest}}
     assert {:raised, "this process belongs to no test" <> _rest} = read_in_unowned()
+  end
+
+  test "refuses a request without the test's marker in an async test" do
+    assert_pass([AsyncUnmarkedModule])
+
+    assert_received {:unmarked, {:raised, @unbound_msg}}
+  end
+
+  test "has a request without the test's marker use the database of a test that isn't async" do
+    assert_pass([SyncUnmarkedModule])
+
+    assert_received {:unmarked, ["a"]}
   end
 
   test "has a process of no test use the database of a test that isn't async, until it ends" do

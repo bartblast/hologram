@@ -233,7 +233,7 @@ defmodule Hologram.Query.ExpressionTest do
 
     test "lowers a search" do
       assert lower_condition(~s|starts_with(path, "public/", mode: :exact)|) ==
-               [path: {:starts_with_exact, "public/"}]
+               [path: {:starts_with, "public/", mode: :exact}]
     end
 
     test "lowers all and none with a condition" do
@@ -745,6 +745,12 @@ defmodule Hologram.Query.ExpressionTest do
       name = {:sort_key, [if_undefined: :apply, line: 12], nil}
 
       assert ordering({:^, [line: 12], [name]}, env()) == name
+    end
+
+    test "raises on a module attribute as a direction" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: a direction is :asc, :desc or a pinned expression, got: @direction - a value from the surrounding code is pinned: ^@direction",
+                   fn -> lower_ordering("[priority: @direction]") end
     end
 
     test "raises on a bare direction" do
@@ -1439,10 +1445,10 @@ defmodule Hologram.Query.ExpressionTest do
 
     test "lowers a search with mode: :exact" do
       assert lower_predicates(~s|starts_with(code, "AB-", mode: :exact)|) ==
-               [code: {:starts_with_exact, "AB-"}]
+               [code: {:starts_with, "AB-", mode: :exact}]
 
       assert lower_predicates(~s|contains(code, "-1", mode: :exact)|) ==
-               [code: {:contains_exact, "-1"}]
+               [code: {:contains, "-1", mode: :exact}]
     end
 
     test "lowers a search with mode: :loose" do
@@ -1643,6 +1649,12 @@ defmodule Hologram.Query.ExpressionTest do
       assert_error Hologram.CompileError,
                    "lib/my_app/queries.ex:12: a range bound is a literal or a pinned expression, got: f(x) - a value from the surrounding code is pinned: ^f(x)",
                    fn -> lower_predicates("b in 1..f(x)") end
+    end
+
+    test "raises on a module attribute as the whole argument" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: unsupported expression in a filter: @open - a filter is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), a keyword list of equalities, or a pinned list of predicates - a value from the surrounding code is pinned: ^@open",
+                   fn -> lower_predicates("@open") end
     end
 
     test "raises on a call as the whole argument" do
@@ -2089,10 +2101,20 @@ defmodule Hologram.Query.ExpressionTest do
                    fn -> lower_predicates("any(message <- messages, created_at < created_at)") end
     end
 
-    test "raises on an exact search operator tuple as a keyword value" do
+    test "raises on a search operator tuple with a mode as a keyword value" do
       assert_error Hologram.CompileError,
-                   ~s|lib/my_app/queries.ex:7: a keyword predicate is an equality, got: [code: {:contains_exact, "-1"}] - write it as an expression: contains(code, "-1", mode: :exact)|,
-                   fn -> lower_predicates(~s|[code: {:contains_exact, "-1"}]|) end
+                   ~s|lib/my_app/queries.ex:12: a keyword predicate is an equality, got: [code: {:contains, "-1", mode: :exact}] - write it as an expression: contains(code, "-1", mode: :exact)|,
+                   fn -> lower_predicates(~s|[code: {:contains, "-1", mode: :exact}]|) end
+
+      assert_error Hologram.CompileError,
+                   ~s|lib/my_app/queries.ex:12: a keyword predicate is an equality, got: [code: {:starts_with, "AB", mode: :loose}] - write it as an expression: starts_with(code, "AB", mode: :loose)|,
+                   fn -> lower_predicates(~s|[code: {:starts_with, "AB", mode: :loose}]|) end
+    end
+
+    test "raises on a search operator tuple with a mode a search doesn't take as a keyword value" do
+      assert_error Hologram.CompileError,
+                   ~s|lib/my_app/queries.ex:12: a keyword predicate is an equality, got: [code: {:contains, "-1", mode: :fuzzy}] - a comparison, a membership or a range is written as an expression|,
+                   fn -> lower_predicates(~s|[code: {:contains, "-1", mode: :fuzzy}]|) end
     end
 
     test "raises on an operator expression as a comparison operand" do

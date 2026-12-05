@@ -13,6 +13,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
   alias Hologram.Component
+  alias Hologram.DatabaseError
   alias Hologram.DB.Codec
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
@@ -39,6 +40,18 @@ defmodule Hologram.Test.Helpers do
   defdelegate ir(code, context \\ %Context{}), to: IR, as: :for_code
   defdelegate normalize_newlines(string), to: StringUtils
   defdelegate parsed_tags(markup), to: Parser, as: :parse_markup
+
+  @doc """
+  Asserts that the given function raises the Hologram.DatabaseError of a refused checkout when it runs
+  on a pool that turns every checkout away (see run_on_refusing_pool/1).
+  """
+  @spec assert_checkout_refused((-> any)) :: true
+  def assert_checkout_refused(fun) do
+    error = assert_raise DatabaseError, fn -> run_on_refusing_pool(fun) end
+
+    assert error.code == nil
+    assert error.message =~ "connection not available"
+  end
 
   @doc """
   Asserts that the given module function call raises the given error (with the given error message).
@@ -503,6 +516,29 @@ defmodule Hologram.Test.Helpers do
     |> inspect()
     |> String.replace(["#", "<", ".", ">"], "")
     |> String.replace("Reference", "s")
+  end
+
+  @doc """
+  Has every later `pg_notify` on the given channel in the test's sandbox transaction raise
+  "announcement refused". One on another channel does nothing.
+
+  A function of the same name stands in for it, found before PostgreSQL's own. It's in a schema of its
+  own, so that tests running at once don't wait for each other to create it, and it goes with the
+  sandbox transaction.
+  """
+  @spec refuse_announcements(String.t()) :: :ok
+  def refuse_announcements(channel) do
+    schema = "refuse_announcements_#{System.unique_integer([:positive])}"
+
+    Connection.query!("CREATE SCHEMA #{schema}")
+
+    Connection.query!(
+      "CREATE FUNCTION #{schema}.pg_notify(text, text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN IF $1 = '#{channel}' THEN RAISE EXCEPTION 'announcement refused'; END IF; END $$"
+    )
+
+    Connection.query!("SET LOCAL search_path = #{schema}, pg_catalog")
+
+    :ok
   end
 
   @doc """

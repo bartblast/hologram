@@ -1,13 +1,29 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# An attribute of each kind the oplog records in its own way: an enum, a server-only one, one with
-# derived companion columns and one left unset, beside a to-one reference.
 defmodule Hologram.Test.Fixtures.Entity.Module64 do
   use Hologram.Entity
 
-  attribute :note, :string, optional: true
-  attribute :secret, :string, server_only: true
-  attribute :status, :enum, values: [:draft, :paid, :sent]
-  attribute :title, :string
+  import Hologram.Query, only: [take: 2]
 
-  relationship :parent, __MODULE__, optional: true
+  alias Hologram.Test.Fixtures.Entity.Module32
+  alias Hologram.Test.Fixtures.Entity.Module33
+
+  @limit 2
+
+  relationship :channel, Module32, optional: true
+
+  derived :latest, [Module33], fn channel ->
+    query(
+      channel.messages
+      |> filter(position > 1)
+      |> recent(^@limit)
+    )
+  end
+
+  derived :skipped, [Module33], fn channel -> skip(channel.messages, 2) end
+
+  allow :read
+
+  def recent(messages, limit), do: take(messages, ^limit)
+
+  def skip(messages, limit), do: take(messages, ^limit)
 end

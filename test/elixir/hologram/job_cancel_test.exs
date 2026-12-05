@@ -324,6 +324,12 @@ defmodule Hologram.JobCancelTest do
 
       assert_error MisuseError, expected_msg, fn -> cancel(Module14.new()) end
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      job = job_with(%{})
+
+      assert_checkout_refused(fn -> cancel(job) end)
+    end
   end
 
   describe "cancel/2" do
@@ -379,6 +385,10 @@ defmodule Hologram.JobCancelTest do
         "Hologram.Test.Fixtures.Entity.Module14 is not a job type - Job.cancel takes a module defined with use Hologram.Job"
 
       assert_error MisuseError, expected_msg, fn -> cancel(Module14, Entity.generate_id()) end
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> cancel(Module1, Entity.generate_id()) end)
     end
   end
 end

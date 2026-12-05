@@ -18,16 +18,16 @@ describe("Mutations", () => {
     let fetchStub, originalHologram, originalInstanceId;
 
     const batch = {
-      actorUserId: "i42",
+      actorKey: "i42",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 7,
       writes: [
         {
-          data: {title: "alpha"},
-          id: "02wLIRxqmq3AUo6vl2OW37",
+          entity_id: "02wLIRxqmq3AUo6vl2OW37",
+          entity_type: "MyApp.Task",
+          new_data: {title: "alpha"},
           op: "create",
           stamp: 1_756_100_000_123_000,
-          type: "MyApp.Task",
         },
       ],
     };
@@ -85,7 +85,7 @@ describe("Mutations", () => {
     });
 
     it("posts the batch to the mutation endpoint", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
       await Mutations.send(batch);
 
@@ -99,26 +99,26 @@ describe("Mutations", () => {
 
     // A string body would go out as text/plain, which the host's Plug.Parsers could refuse.
     it("sends the body as bytes", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({...batch, writes: [{data: {title: "zażółć"}}]});
+      await Mutations.send({...batch, writes: [{new_data: {title: "zażółć"}}]});
 
       assert.instanceOf(fetchStub.firstCall.args[1].body, Uint8Array);
 
       assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
-        {data: {title: "zażółć"}},
+        {new_data: {title: "zażółć"}},
       ]);
     });
 
     // The identity is whatever pair the browser is presenting - the page's on a first visit, the
     // one it remembered on every visit after that - and this client invents neither half of it.
     it("sends the envelope the endpoint parses", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
       await Mutations.send(batch);
 
       assert.deepStrictEqual(JSON.parse(sentBody()), {
-        actor_user_id: "i42",
+        actor_key: "i42",
         batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
         data_model_digest: "test-data-model-digest",
         instance_id: "test-instance-id",
@@ -130,7 +130,7 @@ describe("Mutations", () => {
     });
 
     it("sends a batch under the given data model digest and pair", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
       await Mutations.send(batch, {
         dataModelDigest: "old-data-model-digest",
@@ -148,7 +148,7 @@ describe("Mutations", () => {
     });
 
     it("sends under the pair in use when given only a data model digest", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
       await Mutations.send(batch, {dataModelDigest: "old-data-model-digest"});
 
@@ -160,7 +160,7 @@ describe("Mutations", () => {
     });
 
     it("sends under the current data model digest when given only a pair", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
       await Mutations.send(batch, {
         replica: {id: "old-replica-id", token: "old-replica-token"},
@@ -175,39 +175,45 @@ describe("Mutations", () => {
 
     // The server applies a batch as the session's user, so it has to know whose this one is.
     it("names a visitor's batch as nobody's", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({...batch, actorUserId: null});
+      await Mutations.send({...batch, actorKey: null});
 
       const body = JSON.parse(sentBody());
 
-      assert.property(body, "actor_user_id");
-      assert.isNull(body.actor_user_id);
+      assert.property(body, "actor_key");
+      assert.isNull(body.actor_key);
     });
 
     it("sends a big integer as its digits", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
       await Mutations.send({
         ...batch,
         writes: [
-          {data: {n: 9007199254740993n}, deltas: {m: -9007199254740993n}},
+          {
+            attribute_ops: {m: {increment: -9007199254740993n}},
+            new_data: {n: 9007199254740993n},
+          },
         ],
       });
 
       assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
-        {data: {n: "9007199254740993"}, deltas: {m: "-9007199254740993"}},
+        {
+          attribute_ops: {m: {increment: "-9007199254740993"}},
+          new_data: {n: "9007199254740993"},
+        },
       ]);
     });
 
     // A batch queued before the browser mended these holds the surrogate as it was typed, and the
     // server's JSON parser would refuse the whole body for it.
     it("sends a lone surrogate as U+FFFD", async () => {
-      responding({dropped: {}, status: "confirmed"});
+      responding({overridden_values: {}, status: "confirmed"});
 
       await Mutations.send({
         ...batch,
-        writes: [{data: {title: "a\uD800b"}}],
+        writes: [{new_data: {title: "a\uD800b"}}],
       });
 
       const body = sentBody();
@@ -215,7 +221,7 @@ describe("Mutations", () => {
       assert.notInclude(body.toLowerCase(), "\\ud800");
 
       assert.deepStrictEqual(JSON.parse(body).writes, [
-        {data: {title: "a\uFFFDb"}},
+        {new_data: {title: "a\uFFFDb"}},
       ]);
     });
 
@@ -225,24 +231,32 @@ describe("Mutations", () => {
     // either of them - which is a value nobody wrote.
     it("answers a confirmation with what lost and what stands", async () => {
       responding({
-        dropped: {0: {title: "Standup"}},
-        kept: {0: {title: "Retro", $revisions: {title: 1_756_100_000_123_004}}},
+        overridden_values: {0: {title: "Standup"}},
+        replacement_values: {
+          0: {title: "Retro", $revisions: {title: 1_756_100_000_123_004}},
+        },
         status: "confirmed",
       });
 
       assert.deepStrictEqual(await Mutations.send(batch), {
-        dropped: {0: {title: "Standup"}},
-        kept: {0: {title: "Retro", $revisions: {title: 1_756_100_000_123_004}}},
+        overridden_values: {0: {title: "Standup"}},
+        replacement_values: {
+          0: {title: "Retro", $revisions: {title: 1_756_100_000_123_004}},
+        },
         status: "confirmed",
       });
     });
 
     it("answers a confirmation that lost nothing with both halves empty", async () => {
-      responding({dropped: {}, kept: {}, status: "confirmed"});
+      responding({
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
 
       assert.deepStrictEqual(await Mutations.send(batch), {
-        dropped: {},
-        kept: {},
+        overridden_values: {},
+        replacement_values: {},
         status: "confirmed",
       });
     });
@@ -252,26 +266,26 @@ describe("Mutations", () => {
     // plain JSON value. Reading the term is the queue's, at the one place it is looked at.
     it("answers a rejection as the server spelled it", async () => {
       responding({
-        reason: 'Type.atom("stale_build")',
+        rejection_reason: 'Type.atom("unknown_data_model")',
+        rejection_write_index: null,
         status: "rejected",
-        write: null,
       });
 
       assert.deepStrictEqual(await Mutations.send(batch), {
-        reason: 'Type.atom("stale_build")',
+        rejection_reason: 'Type.atom("unknown_data_model")',
+        rejection_write_index: null,
         status: "rejected",
-        write: null,
       });
     });
 
     it("names the write a rejection refused", async () => {
       responding({
-        reason: 'Type.atom("not_found")',
+        rejection_reason: 'Type.atom("entity_not_found")',
+        rejection_write_index: 2,
         status: "rejected",
-        write: 2,
       });
 
-      assert.equal((await Mutations.send(batch)).write, 2);
+      assert.equal((await Mutations.send(batch)).rejection_write_index, 2);
     });
 
     // A 403 says the identity was refused before the writes were read, so it is not a verdict
@@ -305,9 +319,9 @@ describe("Mutations", () => {
       response.text = sinon.spy();
 
       assert.deepStrictEqual(await Mutations.send(batch), {
-        reason: Serializer.serialize(Type.atom("batch_too_large")),
+        rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
+        rejection_write_index: null,
         status: "rejected",
-        write: null,
       });
 
       sinon.assert.notCalled(response.json);
@@ -324,7 +338,7 @@ describe("Mutations", () => {
 
         return Promise.resolve({
           headers: new Headers(),
-          json: async () => ({dropped: {}, status: "confirmed"}),
+          json: async () => ({overridden_values: {}, status: "confirmed"}),
           ok: true,
           status: 200,
         });
@@ -387,7 +401,11 @@ describe("Mutations", () => {
           catchUpIdentity: () => (tagSeen = IdentityTracker.tag),
         };
 
-        responding({dropped: {}, status: "confirmed"}, 200, "2.tag-2");
+        responding(
+          {overridden_values: {}, status: "confirmed"},
+          200,
+          "2.tag-2",
+        );
 
         await Mutations.send(batch);
 
@@ -522,11 +540,11 @@ describe("Mutations", () => {
 
       hanging();
 
-      const empty = {...batch, writes: [{data: {title: ""}}]};
+      const empty = {...batch, writes: [{new_data: {title: ""}}]};
       const envelopeSize = Mutations.encodePayload(empty).length;
       const title = "a".repeat(1_000_000 - envelopeSize);
 
-      Mutations.send({...batch, writes: [{data: {title}}]}).catch(() => {});
+      Mutations.send({...batch, writes: [{new_data: {title}}]}).catch(() => {});
 
       const {body, signal} = fetchStub.firstCall.args[1];
 
