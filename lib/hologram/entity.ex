@@ -6,6 +6,7 @@ defmodule Hologram.Entity do
   alias Hologram.Entity.Derived
   alias Hologram.Entity.DerivedExpression
   alias Hologram.Entity.Expression
+  alias Hologram.Entity.IdClock
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.ServerOnly
@@ -517,16 +518,16 @@ defmodule Hologram.Entity do
   end
 
   @doc """
-  Generates a new entity id - the bits of a UUIDv7, the number of milliseconds since the Unix epoch (1970-01-01 UTC, 48 bits) followed by random bits (74 bits), written in 22 base62 characters.
-  Ids of different milliseconds sort as strings in the order they were made.
+  Generates a new entity id - the bits of a UUIDv7, the number of milliseconds since the Unix epoch (1970-01-01 UTC, 48 bits), then a counter (12 bits), then random bits (62 bits), written in 22 base62 characters.
+  Ids made on one server sort as strings in the order they were made, within a millisecond too.
   Entity ids come only from this function, on the server and on the client alike.
   """
   @spec generate_id() :: id
   def generate_id do
-    unix_ms = System.system_time(:millisecond)
-    <<rand_a::12, rand_b::62, _discarded::6>> = :crypto.strong_rand_bytes(10)
+    <<seed::11, rand::62, _discarded::7>> = :crypto.strong_rand_bytes(10)
+    {unix_ms, counter} = IdClock.next(seed)
 
-    Codec.decode(<<unix_ms::48, 7::4, rand_a::12, 2::2, rand_b::62>>, :id)
+    Codec.decode(<<unix_ms::48, 7::4, counter::12, 2::2, rand::62>>, :id)
   end
 
   @doc """
