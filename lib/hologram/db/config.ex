@@ -36,6 +36,9 @@ defmodule Hologram.DB.Config do
     set_config('tcp_user_timeout', '60000', false)
   """
 
+  # The hosts ssl defaults to off for - this machine, judged by the host as written, see resolve!/2.
+  @local_hosts ["localhost", "127.0.0.1", "::1"]
+
   @required_keys [:database, :host, :password, :user]
 
   @ssl_modes [:require, :verify_ca, :verify_full]
@@ -224,8 +227,14 @@ defmodule Hologram.DB.Config do
   overlaid on the environment defaults, and components present in :url win over both.
   In :dev and :test the defaults are localhost with postgres/postgres credentials and the
   "<otp_app>_<env>" database. Other environments have no identity defaults - a missing
-  :database, :host, :password or :user raises ArgumentError - while :port, :pool_size and
-  :ssl default to 5432, 10 and false everywhere.
+  :database, :host, :password or :user raises ArgumentError - while :port and :pool_size
+  default to 5432 and 10 everywhere.
+
+  :ssl defaults by the resolved host, the url's host when it has one, in every environment:
+  false for `localhost`, `127.0.0.1` or `::1`, and true, so `[mode: :verify_full]`, for any
+  other. Only the host as written counts, with no name lookup, so a short name like `db` gets
+  an encrypted, checked connection too. An explicit :ssl or the url's `sslmode` wins either
+  way.
 
   :ssl is false for a plain connection, true for the same as `[mode: :verify_full]`, or a
   keyword list with these entries:
@@ -274,15 +283,21 @@ defmodule Hologram.DB.Config do
       |> Keyword.get(:url)
       |> url_components!()
 
-    resolved =
+    merged =
       env
       |> defaults()
       |> Keyword.merge(Keyword.take(config, @discrete_keys))
       |> Keyword.merge(url_components)
       |> Keyword.put_new(:pool_size, @default_pool_size)
       |> Keyword.put_new(:port, @default_port)
-      |> Keyword.put_new(:ssl, false)
-      |> Keyword.update!(:ssl, &resolve_ssl!(&1, url_ssl))
+
+    ssl_defaulted? =
+      not Keyword.has_key?(merged, :ssl) and not Keyword.has_key?(url_ssl, :mode)
+
+    resolved =
+      merged
+      |> Keyword.put_new_lazy(:ssl, fn -> default_ssl(merged[:host]) end)
+      |> Keyword.update!(:ssl, &resolve_ssl!(&1, url_ssl, ssl_defaulted?))
 
     validate_required!(resolved, env)
 
@@ -363,6 +378,23 @@ defmodule Hologram.DB.Config do
   end
 
   defp defaults(_env), do: []
+
+  # A nil host (unset outside dev and test) gives false, so that validate_required!/2 reports the
+  # missing host rather than the system's CAs failing to load first.
+  defp default_ssl(nil), do: false
+
+  defp default_ssl(host) when is_binary(host), do: String.downcase(host) not in @local_hosts
+
+  # Postgrex takes a charlist host too. A list that isn't one is judged like any other host.
+  defp default_ssl(host) when is_list(host) do
+    host
+    |> List.to_string()
+    |> default_ssl()
+  rescue
+    ArgumentError -> true
+  end
+
+  defp default_ssl(_host), do: true
 
   defp merge_url_ssl!(ssl, []), do: ssl
 
@@ -446,8 +478,8 @@ defmodule Hologram.DB.Config do
   end
 
   # The key's ssl with the url's TLS parameters over it, each replacing only its own entry - see
-  # resolve!/2.
-  defp resolve_ssl!(ssl, url_ssl) do
+  # resolve!/2. defaulted? tells that neither the key nor the url's sslmode set it.
+  defp resolve_ssl!(ssl, url_ssl, defaulted?) do
     merged =
       ssl
       |> normalize_ssl!()
@@ -470,7 +502,7 @@ defmodule Hologram.DB.Config do
           end)
           |> Enum.sort()
 
-        validate_system_cacerts!(resolved)
+        validate_system_cacerts!(resolved, defaulted?)
 
         resolved
     end
@@ -492,20 +524,27 @@ defmodule Hologram.DB.Config do
     end
   end
 
-  defp system_cacerts! do
+  defp system_cacerts!(defaulted? \\ false) do
     :public_key.cacerts_get()
   catch
     :error, {:failed_load_cacerts, reason} ->
-      raise ArgumentError,
-            "ssl in config :hologram, :database checks the server's certificate against the system's CAs, which failed to load (#{inspect(reason)}) - set ssl entry :ca_cert_path to the CA to trust"
+      raise ArgumentError, system_cacerts_message(reason, defaulted?)
+  end
+
+  defp system_cacerts_message(reason, false) do
+    "ssl in config :hologram, :database checks the server's certificate against the system's CAs, which failed to load (#{inspect(reason)}) - set ssl entry :ca_cert_path to the CA to trust"
+  end
+
+  defp system_cacerts_message(reason, true) do
+    "the connection to the database in config :hologram, :database is encrypted by default for any host but localhost, 127.0.0.1 and ::1, and checks the server's certificate against the system's CAs, which failed to load (#{inspect(reason)}) - set ssl entry :ca_cert_path to the CA to trust, or if the network to the database is private, set ssl: false, or add ?sslmode=disable to its url"
   end
 
   # Loaded here rather than first in postgrex_opts/1, so that a system without CAs is a config
   # error - the boot, mix holo.db.reset and the test bootstrap all resolve the config before they
   # connect. public_key caches them for the whole VM, so postgrex_opts/1 gets them again cheaply.
-  defp validate_system_cacerts!(ssl) do
+  defp validate_system_cacerts!(ssl, defaulted?) do
     if Keyword.fetch!(ssl, :mode) != :require and not Keyword.has_key?(ssl, :ca_cert_path) do
-      system_cacerts!()
+      system_cacerts!(defaulted?)
     end
 
     :ok
