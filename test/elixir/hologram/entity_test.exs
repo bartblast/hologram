@@ -27,6 +27,7 @@ defmodule Hologram.EntityTest do
   alias Hologram.Test.Fixtures.Entity.Module35
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module5
+  alias Hologram.Test.Fixtures.Entity.Module64
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Policy.Module11, as: PolicyModule11
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
@@ -77,6 +78,10 @@ defmodule Hologram.EntityTest do
 
     test "returns the derived fields calling a query builder, sorted by name" do
       assert Module35.__derived_builder_calls__() == [:latest, :recent]
+    end
+
+    test "returns the derived fields calling a query builder named like a query stage" do
+      assert Module64.__derived_builder_calls__() == [:latest, :skipped]
     end
   end
 
@@ -554,6 +559,247 @@ defmodule Hologram.EntityTest do
             relationship :member, Module34, optional: true
 
             derived :member_messages, [Module33], fn member -> member_messages(member) end
+
+            allow :read
+          end
+          """)
+        end)
+
+      assert diagnostics == []
+    end
+
+    test "counts an import named like a query stage a derived field's body calls as used" do
+      for {import_code, body} <- [
+            {"import Hologram.Test.Fixtures.Entity.Derived.Module3, only: [take: 2]",
+             "take(channel.messages, 2)"},
+            {"import Hologram.Query, only: [take: 2]", "take(channel.messages, 2)"},
+            {"import Hologram.Query, only: [take: 2]", "query(take(channel.messages, 2))"}
+          ] do
+        {_result, diagnostics} =
+          Code.with_diagnostics(fn ->
+            Code.eval_string("""
+            defmodule Hologram.EntityTest.InlineEntityFixture217 do
+              use Hologram.Entity
+
+              #{import_code}
+
+              alias Hologram.Test.Fixtures.Entity.Module32
+              alias Hologram.Test.Fixtures.Entity.Module33
+
+              relationship :channel, Module32, optional: true
+
+              derived :first_messages, [Module33], fn channel -> #{body} end
+
+              allow :read
+            end
+            """)
+          end)
+
+        assert Enum.reject(diagnostics, &(&1.message =~ "redefining module")) == []
+      end
+    end
+
+    test "counts an alias only a derived field's body names as used" do
+      {_result, diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.eval_string("""
+          defmodule Hologram.EntityTest.DerivedAliasedBuilder do
+            use Hologram.Entity
+
+            alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module53
+            alias Hologram.Test.Fixtures.Entity.Module33
+            alias Hologram.Test.Fixtures.Entity.Module34
+
+            relationship :member, Module34, optional: true
+
+            derived :member_messages, [Module33], fn member -> Module53.member_messages(member) end
+
+            allow :read
+          end
+          """)
+        end)
+
+      assert diagnostics == []
+    end
+
+    test "reads a module attribute where the field is declared" do
+      defmodule InlineEntityFixture208 do
+        use Hologram.Entity
+
+        @limit 3
+
+        derived :first_limit, :integer, fn -> @limit end
+
+        @limit 10
+
+        derived :second_limit, :integer, fn -> @limit end
+
+        @limit 20
+
+        @spec limit() :: integer
+        def limit, do: @limit
+      end
+
+      assert InlineEntityFixture208.__derived_definition__(:first_limit) == {:value, 3}
+      assert InlineEntityFixture208.__derived_definition__(:second_limit) == {:value, 10}
+      assert InlineEntityFixture208.limit() == 20
+    end
+
+    test "reads a module attribute set in a for around the field" do
+      defmodule InlineEntityFixture209 do
+        use Hologram.Entity
+
+        relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+        for {name, points} <- [over_1: 1, over_2: 2] do
+          @points points
+
+          derived name, :integer, fn mentors ->
+            count(filter(mentors, score > ^@points))
+          end
+        end
+      end
+
+      assert {:query, %{filter: [{:score, :>, 1}]}} =
+               InlineEntityFixture209.__derived_definition__(:over_1)
+
+      assert {:query, %{filter: [{:score, :>, 2}]}} =
+               InlineEntityFixture209.__derived_definition__(:over_2)
+    end
+
+    test "takes a declaration a macro writes with its own unquote" do
+      # Evaluated from a string, since the test's own function would take the unquote.
+      {{:module, module, _binary, _result}, _binding} =
+        Code.eval_string("""
+        defmodule Hologram.EntityTest.DerivedMacro do
+          defmacro derived_over(name, field, points) do
+            quote do
+              derived unquote(name), :integer, fn mentors ->
+                count(filter(mentors, unquote(field) > unquote(points)))
+              end
+            end
+          end
+        end
+
+        defmodule Hologram.EntityTest.InlineEntityFixture211 do
+          use Hologram.Entity
+
+          import Hologram.EntityTest.DerivedMacro
+
+          relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+          derived_over(:over_2, score, 2)
+        end
+        """)
+
+      assert {:query, %{filter: [{:score, :>, 2}]}} = module.__derived_definition__(:over_2)
+    end
+
+    test "raises on an unquote in the function" do
+      code = """
+      defmodule Hologram.EntityTest.InlineEntityFixture210 do
+        use Hologram.Entity
+
+        relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+        for points <- [1, 2] do
+          derived :over, :integer, fn mentors ->
+            count(filter(mentors, score > unquote(points)))
+          end
+        end
+      end
+      """
+
+      assert_error Hologram.CompileError,
+                   ~r/^nofile:8: derived field :over in Hologram\.EntityTest\.InlineEntityFixture210 uses unquote - a derived field's function reads a value of the module body through a module attribute, pinned in a query: \^@name$/,
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "names a field declared in a for by its name when it calls an undefined function" do
+      code = """
+      defmodule Hologram.EntityTest.InlineEntityFixture212 do
+        use Hologram.Entity
+
+        attribute :score, :integer
+
+        for number <- [1, 2] do
+          derived :"points_\#{number}", :integer, fn score -> points(score) end
+        end
+      end
+      """
+
+      assert_error Hologram.CompileError,
+                   ~r/^nofile:7: derived field :points_1 in Hologram\.EntityTest\.InlineEntityFixture212 calls points\/1 - /,
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "counts an import of the query stages only a derived field's body calls as used" do
+      {_result, diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.eval_string("""
+          defmodule Hologram.EntityTest.DerivedImportedStage do
+            use Hologram.Entity
+
+            import Hologram.Query, only: [count: 1]
+
+            relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+            derived :mentor_count, :integer, fn mentors -> count(mentors) end
+
+            allow :read
+          end
+          """)
+        end)
+
+      assert diagnostics == []
+    end
+
+    test "counts an import of the query stages below the derived field calling one as used" do
+      {_result, diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.eval_string("""
+          defmodule Hologram.EntityTest.DerivedStageImportedBelow do
+            use Hologram.Entity
+
+            relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+            derived :mentor_count, :integer, fn mentors -> count(mentors) end
+
+            import Hologram.Query, only: [count: 1]
+
+            allow :read
+          end
+          """)
+        end)
+
+      assert diagnostics == []
+    end
+
+    test "counts an import of a query stage as used when a macro importing another function of the name calls it" do
+      {_result, diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.eval_string("""
+          defmodule Hologram.EntityTest.DerivedStageMacro do
+            defmacro derived_first do
+              import Hologram.Test.Fixtures.Entity.Derived.Module3, only: [take: 2], warn: false
+
+              quote do
+                derived :first_mentors,
+                        [Hologram.Test.Fixtures.Entity.Module34],
+                        fn mentors -> query(take(mentors, 2)) end
+              end
+            end
+          end
+
+          defmodule Hologram.EntityTest.DerivedStageFromMacro do
+            use Hologram.Entity
+
+            import Hologram.EntityTest.DerivedStageMacro
+            import Hologram.Query, only: [take: 2]
+
+            relationship :mentors, [Hologram.Test.Fixtures.Entity.Module34]
+
+            derived_first()
 
             allow :read
           end

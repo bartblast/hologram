@@ -339,7 +339,7 @@ defmodule Hologram.Policy.EdgesTest do
       relationship :project, EdgeProject, optional: true
       relationship :user, Module14, optional: true
 
-      derived :full, :string, fn first, last -> first <> last end
+      derived :full, :string, fn first, last -> query(first <> last) end
 
       allow :read
     end

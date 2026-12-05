@@ -7,9 +7,9 @@ defmodule Hologram.Query.Words do
 
   alias Hologram.Query.Ordering
 
-  # TODO(#1854): once the words work in queries, remove this list and the hint built from it. An
-  # entity's own function of a word's name keeps winning in a derived body (#1853), so the words
-  # can't simply join the stages a derived body imports.
+  # TODO(#1854): once the words work in queries, remove this list and the hint built from it. In an
+  # entity's derived field, a function of a word's name that the module defines or imports has to win
+  # over the word outside query(...), as it does over a query stage.
   @backfill_only_words [:at, :coalesce, :most_common, :split]
 
   @backfill_only_hint_start " - if you meant the query word "

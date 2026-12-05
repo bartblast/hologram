@@ -188,7 +188,7 @@ defmodule Hologram.Mutation do
   defp apply_revocation(write, row) do
     case Merge.resolve_delete(write.base_revisions, write.stamp, row.__meta__.revisions) do
       :delete ->
-        Auth.apply_revocation_write(row, Context.actor_entity_id())
+        Auth.apply_revocation_write(row, Context.actor_entity_id(), write.stamp)
 
         {%{}, nil}
 
@@ -435,7 +435,8 @@ defmodule Hologram.Mutation do
   end
 
   # An edge leading its call carries the call's other edges with it, so they are judged together
-  # against the row before any of them lands.
+  # against the row before any of them lands. The browser stamps a call once, so the leading edge's
+  # stamp is the others' too.
   defp apply_write(%Write{op: op} = write, followers, index, _created_rows)
        when op in [:add_relationship, :delete_relationship] do
     lock_row(write, index)
@@ -444,7 +445,7 @@ defmodule Hologram.Mutation do
       write
       |> Write.to_entity()
       |> put_edges(edge_ops(followers))
-      |> Writer.update()
+      |> Writer.update(edge_stamp: write.stamp)
 
     case result do
       :ok -> {%{}, nil}
@@ -1462,8 +1463,7 @@ defmodule Hologram.Mutation do
     %{replica_id: replica_id, seq: seq} = Ref.get()
     effects = Oplog.read_type_after(entity_type, last_serial, %{"relationship" => relationship})
 
-    for %{mutation_ref: %{"replica_id" => ^replica_id, "seq" => ^seq}, entity_id: id, op: op} <-
-          effects,
+    for %{entity_id: id, op: op, replica_id: ^replica_id, write_batch_seq: ^seq} <- effects,
         op in [:add_relationship, :delete_relationship],
         do: {entity_type, relationship, id}
   end

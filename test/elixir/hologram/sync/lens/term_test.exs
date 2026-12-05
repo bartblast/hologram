@@ -96,6 +96,11 @@ defmodule Hologram.Sync.Lens.TermTest do
     use Hologram.Entity
 
     attribute :notes, :string, optional: true
+
+    attribute :phase, :enum,
+      values: [:todo, :in_progress, :in_review, :done],
+      optional: true
+
     attribute :position, :integer
     attribute :previous_status, :enum, values: [:done, :open], optional: true
     attribute :status, :enum, values: [:done, :open], optional: true
@@ -105,24 +110,25 @@ defmodule Hologram.Sync.Lens.TermTest do
     relationship :project, Project
     relationship :subtask, Subtask, inverse: task
 
-    derived :heading, :string, fn title -> title <> "!" end
+    derived :heading, :string, fn title -> query(title <> "!") end
     derived :label_count, :integer, fn labels -> count(labels) end
-    derived :late?, :boolean, fn status -> status > :done end
+    derived :late?, :boolean, fn status -> query(status > :done) end
 
     derived :late_sibling_count, :integer, fn project ->
       count(filter(project.tasks, status > :done))
     end
 
     derived :late_siblings, [Task], fn project -> filter(project.tasks, status > :done) end
-    derived :noted?, :boolean, fn notes -> notes != nil end
-    derived :open?, :boolean, fn status -> status == :open end
+    derived :noted?, :boolean, fn notes -> query(notes != nil) end
+    derived :open?, :boolean, fn status -> query(status == :open) end
 
     derived :pace, :enum, [values: [:slow, :fast]], fn status ->
-      if status == :open, do: :slow, else: :fast
+      query(if status == :open, do: :slow, else: :fast)
     end
 
     derived :project_title, :string, fn project -> project.title end
     derived :stage, :enum, [values: [:done, :open]], fn status -> status end
+    derived :started?, :boolean, fn phase -> query(phase > :todo) end
 
     allow :read
   end
@@ -130,6 +136,14 @@ defmodule Hologram.Sync.Lens.TermTest do
   # What the tab calls things the tests rename. Only names are read, so the modules need not exist.
   @board MyApp.Board
   @card MyApp.Card
+
+  @add_in_review %{
+    op: :add_enum_value,
+    entity_type: Task,
+    attribute: :phase,
+    value: :in_review,
+    opts: [after: :in_progress, old_clients_get: :in_progress]
+  }
 
   @rename_label_text %{op: :rename_attribute, entity_type: Label, from: :name, to: :text}
   @rename_labels %{op: :rename_relationship, entity_type: Task, from: :tags, to: :labels}
@@ -147,6 +161,13 @@ defmodule Hologram.Sync.Lens.TermTest do
     to: :done
   }
 
+  @reorder_phase %{
+    op: :reorder_enum_values,
+    entity_type: Task,
+    attribute: :phase,
+    values: [:todo, :in_progress, :in_review, :done]
+  }
+
   @reorder_status %{
     op: :reorder_enum_values,
     entity_type: Task,
@@ -158,8 +179,27 @@ defmodule Hologram.Sync.Lens.TermTest do
     put_derived_definitions([Label, Member, Project, Task])
   end
 
+  # The enums the tests reorder, under the names the tab has for them.
+  defp old_model do
+    enum_opts = [values: [:open, :done]]
+
+    definitions = %{
+      attributes: [
+        {:phase, :enum, [values: [:done, :in_review, :todo, :in_progress]]},
+        {:previous_status, :enum, enum_opts},
+        {:state, :enum, enum_opts},
+        {:status, :enum, enum_opts}
+      ],
+      relationships: [],
+      roles: [],
+      uniques: []
+    }
+
+    %{Model.empty() | entity_types: %{Project => definitions, Task => definitions}}
+  end
+
   defp lens!(ops) do
-    {:ok, lens} = Lens.build(Model.empty(), ops)
+    {:ok, lens} = Lens.build(old_model(), ops)
 
     lens
   end
@@ -181,6 +221,24 @@ defmodule Hologram.Sync.Lens.TermTest do
       |> to_old(Stage.normalize(query))
 
     old_term
+  end
+
+  # The clause the tab has for the given one of its tasks, whose ones in review it has as in progress.
+  defp old_phase_clause(clause) do
+    {:ok, %Query{filter: [old_clause]}} =
+      to_old(shared_lens!(), %Query{entity: Task, filter: [clause]})
+
+    old_clause
+  end
+
+  # Labels with two tasks whose statuses compare by the given operator.
+  defp status_of_two_rows(operator) do
+    inner = {:status, operator, {:attribute, {:outer, 1, :status}}}
+
+    %Query{
+      entity: Label,
+      filter: [{:any, {[:tasks], [{:any, {{:outer, 1, [:tasks]}, [inner]}}]}}]
+    }
   end
 
   defp refused?(query, ops) do
@@ -547,14 +605,13 @@ defmodule Hologram.Sync.Lens.TermTest do
   end
 
   describe "to_old/2 - reordered enums" do
-    test "refuses a query sorted by a reordered enum" do
-      assert refused?(sort(Task, status), [@reorder_status])
-      assert refused?(sort(Task, position: :asc, status: :desc), [@reorder_status])
-      refute refused?(sort(Task, previous_status), [@reorder_status])
-      refute refused?(sort(Task, position), [@reorder_status])
+    test "names a reordered enum a query is sorted by" do
+      for query <- [sort(Task, status), sort(Task, position: :asc, status: :desc)] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
     end
 
-    test "refuses a range comparison of a reordered enum" do
+    test "names a reordered enum compared with a value by its order" do
       for query <- [
             filter(Task, status < :open),
             filter(Task, status <= :open),
@@ -562,8 +619,7 @@ defmodule Hologram.Sync.Lens.TermTest do
             filter(Task, status >= :done),
             filter(Task, title == "a" or status > :done)
           ] do
-        assert refused?(query, [@reorder_status])
-        refute refused?(query, [])
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
       end
     end
 
@@ -572,25 +628,100 @@ defmodule Hologram.Sync.Lens.TermTest do
 
       assert refused?(query, [@reorder_status])
       assert refused?(query, [%{@reorder_status | attribute: :previous_status}])
-      refute refused?(query, [%{@reorder_status | entity_type: Project}])
+      refute refused?(query, [@reorder_phase])
     end
 
-    test "refuses one inside a quantifier and a path" do
+    test "refuses a reordered enum compared by order with the same one of a row above" do
+      for operator <- [:<, :<=, :>, :>=] do
+        term = status_of_two_rows(operator)
+
+        assert to_old(lens!([@reorder_status]), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "names one inside a quantifier and a path" do
       terms = [
         %Query{entity: Project, filter: [{:any, {[:tasks], [{:status, :>, :done}]}}]},
         %Query{entity: Subtask, filter: [{[:task, :status], :>, :done}]}
       ]
 
       for term <- terms do
-        assert to_old(lens!([@reorder_status]), term) == :error
-        assert to_old(lens!([]), term) == {:ok, term}
+        assert to_old(lens!([@reorder_status]), term) == {:ok, term}
       end
     end
 
-    test "refuses one renamed since the reorder" do
-      ops = [%{@reorder_status | attribute: :state}, @rename_status]
+    test "names one renamed since the reorder, and its values" do
+      ops = [%{@reorder_status | attribute: :state}, @rename_status, @rename_done]
 
-      assert refused?(sort(Task, status), ops)
+      assert %Query{filter: [{:state, :<=, :closed}], sort: [state: :asc, id: :asc]} =
+               Task
+               |> filter(status <= :done)
+               |> sort(status)
+               |> old!(ops)
+    end
+
+    test "keeps the list a reordered enum is compared with as it's written" do
+      for query <- [
+            filter(Task, status in [:done, :done]),
+            filter(Task, status not in [:open, :done, :open])
+          ] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
+    end
+
+    test "names a derived field computed from an enum whose order was taken back" do
+      ops = [%{@reorder_phase | values: [:done, :in_review, :in_progress, :todo]}, @reorder_phase]
+      lens = phase_lens!([:todo, :in_progress, :in_review, :done], ops)
+
+      term =
+        Task
+        |> filter(started? == true)
+        |> Stage.normalize()
+
+      assert to_old(lens, term) == {:ok, term}
+    end
+
+    test "goes by no order that was taken back" do
+      ops = [%{@reorder_status | values: [:open, :done]}, @reorder_status]
+      enum = {:status, :enum, [optional: true, values: [:done, :open]]}
+      definitions = %{attributes: [enum], relationships: [], roles: [], uniques: []}
+      {:ok, lens} = Lens.build(%{Model.empty() | entity_types: %{Task => definitions}}, ops)
+
+      for query <- [
+            filter(Task, stage > :done),
+            filter(Task, status > previous_status),
+            include(Project, late_tasks),
+            sort(Task, stage)
+          ] do
+        term = Stage.normalize(query)
+
+        assert to_old(lens, term) == {:ok, term}
+        assert refused?(query, [@reorder_status])
+      end
+    end
+
+    test "names a derived field computed from an enum by where an added value took a deleted one's place" do
+      add_in_review = %{
+        @add_in_review
+        | opts: [after: :in_progress, old_clients_get: :paused]
+      }
+
+      ops = [
+        add_in_review,
+        %{op: :delete_enum_value, entity_type: Task, attribute: :phase, value: :paused}
+      ]
+
+      term =
+        Task
+        |> filter(started? == true)
+        |> Stage.normalize()
+
+      same_place_lens = phase_lens!([:todo, :in_progress, :paused, :done], ops)
+      assert to_old(same_place_lens, term) == {:ok, term}
+
+      other_place_lens = phase_lens!([:paused, :todo, :in_progress, :done], ops)
+      assert to_old(other_place_lens, term) == :error
     end
 
     # The tab orders the rows of an include itself.
@@ -688,7 +819,7 @@ defmodule Hologram.Sync.Lens.TermTest do
             sort(Task, stage)
           ] do
         assert refused?(query, [@reorder_status])
-        refute refused?(query, [%{@reorder_status | entity_type: Project}])
+        refute refused?(query, [@reorder_phase])
       end
     end
 
@@ -725,7 +856,7 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert to_old(lens!([@reorder_previous_status]), term) == {:ok, term}
     end
 
-    test "refuses the enum once a newer value has taken a deleted one's place" do
+    test "refuses the enum once a newer value placed elsewhere has taken a deleted one's name" do
       ops = [
         %{
           op: :add_enum_value,
@@ -737,9 +868,22 @@ defmodule Hologram.Sync.Lens.TermTest do
         %{op: :delete_enum_value, entity_type: Task, attribute: :status, value: :todo}
       ]
 
-      assert refused?(filter(Project, any(next_tasks)), ops)
-      assert refused?(include(Project, late_tasks), ops)
-      refute refused?(filter(Project, any(done_tasks)), ops)
+      moved_lens = phase_lens!([:todo, :done], ops, :status)
+      kept_lens = phase_lens!([:done, :todo], ops, :status)
+
+      for query <- [filter(Project, any(next_tasks)), include(Project, late_tasks)] do
+        term = Stage.normalize(query)
+
+        assert to_old(moved_lens, term) == :error
+        assert to_old(kept_lens, term) == {:ok, term}
+      end
+
+      unordered_term =
+        Project
+        |> filter(any(done_tasks))
+        |> Stage.normalize()
+
+      assert to_old(moved_lens, unordered_term) == {:ok, unordered_term}
     end
 
     test "names a field the enum's order has no say in" do
@@ -820,19 +964,79 @@ defmodule Hologram.Sync.Lens.TermTest do
       opts: [old_clients_get: :open]
     }
 
-    test "refuses the enum compared with any value" do
-      for query <- [
-            filter(Task, status == :open),
-            filter(Task, status == :done),
-            filter(Task, status != :open),
-            filter(Task, status in [:open, nil]),
-            filter(Task, status > :done),
-            filter(Task, title == "a" or status == :open),
-            filter(Subtask, task.status == :open),
-            filter(Project, any(task <- tasks, task.status == :open))
+    test "names the older value for either one the enum is compared with" do
+      for value <- [:done, :open], operator <- [:==, :!=, :<, :<=, :>, :>=] do
+        for {entity_type, clause_with} <- [
+              {Task, & &1},
+              {Task, &{:or, [[&1], [{:title, :==, "a"}]]}},
+              {Project, &{:any, {[:tasks], [&1]}}},
+              {Label,
+               &{:any,
+                {[:tasks], [{:none, {[:labels], [put_elem(&1, 0, {:outer, 1, :status})]}}]}}},
+              {Subtask, &put_elem(&1, 0, [:task, :status])}
+            ] do
+          term = %Query{entity: entity_type, filter: [clause_with.({:status, operator, value})]}
+          old = %{term | filter: [clause_with.({:status, operator, :open})]}
+
+          assert to_old(lens!([@add_done_as_open]), term) == {:ok, old}
+        end
+      end
+    end
+
+    test "names each older value of a list once, in its first place" do
+      for {values, old_values} <- [
+            {[:done, :in_review, :in_progress], [:done, :in_progress]},
+            {[:in_review, :todo, :in_progress], [:in_progress, :todo]},
+            {[:in_progress, nil, :in_review], [:in_progress, nil]},
+            {[nil, :in_review], [nil, :in_progress]},
+            {[:in_review], [:in_progress]},
+            {[nil], [nil]}
+          ],
+          operator <- [:in, :not_in] do
+        assert old_phase_clause({:phase, operator, values}) == {:phase, operator, old_values}
+      end
+    end
+
+    test "names a comparison for a list of several values the tab has as one" do
+      values = [:in_review, :in_progress]
+
+      assert old_phase_clause({:phase, :in, values}) == {:phase, :==, :in_progress}
+      assert old_phase_clause({:phase, :not_in, values}) == {:phase, :!=, :in_progress}
+    end
+
+    test "names every value of a list repeating one" do
+      for {values, old_values} <- [
+            {[:in_progress, :in_progress], [:in_progress, :in_progress]},
+            {[:in_review, :todo, :in_review], [:in_progress, :todo, :in_progress]},
+            {[:todo, :todo], [:todo, :todo]},
+            {[nil, nil], [nil, nil]}
+          ],
+          operator <- [:in, :not_in] do
+        assert old_phase_clause({:phase, operator, values}) == {:phase, operator, old_values}
+      end
+    end
+
+    test "keeps the lists other fields are compared with as they're written" do
+      for clause <- [
+            {:position, :in, [1, 1]},
+            {:previous_status, :in, [:open, :open]},
+            {:status, :not_in, [:done, :open, :done]},
+            {:title, :in, ["a", "b", "a"]}
           ] do
-        assert refused?(query, [@add_done_as_open])
-        refute refused?(query, [])
+        assert old_phase_clause(clause) == clause
+      end
+    end
+
+    test "refuses a value new since that goes out as no other" do
+      ops = [@add_in_review, %{@add_in_review | opts: [], value: :done}]
+      lens = phase_lens!([:todo, :in_progress], ops)
+
+      for query <- [
+            filter(Task, phase == :done),
+            filter(Task, phase < :done),
+            filter(Task, phase in [:todo, :done])
+          ] do
+        assert to_old(lens, Stage.normalize(query)) == :error
       end
     end
 
@@ -854,9 +1058,20 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert refused?(filter(Task, status == previous_status), ops)
     end
 
-    test "refuses a query sorted by the enum" do
-      assert refused?(sort(Task, status), [@add_done_as_open])
-      assert refused?(sort(Task, position: :asc, status: :desc), [@add_done_as_open])
+    # Two rows can have equal names and other values.
+    test "refuses the enum compared with the same one of a row above" do
+      for operator <- [:==, :!=, :<, :<=, :>, :>=] do
+        term = status_of_two_rows(operator)
+
+        assert to_old(lens!([@add_done_as_open]), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "names the enum a query is sorted by" do
+      for query <- [sort(Task, status), sort(Task, position: :asc, status: :desc)] do
+        assert old!(query, [@add_done_as_open]) == Stage.normalize(query)
+      end
     end
 
     # The tab orders the rows of an include itself, by the values it has.
@@ -1181,6 +1396,327 @@ defmodule Hologram.Sync.Lens.TermTest do
              ])
 
       refute refused?(query, [%{op: :create_entity_type, entity_type: Module39}])
+    end
+  end
+
+  describe "widen/2" do
+    # A lens of a tab whose tasks have the given phases, in its order.
+    defp phase_lens!(old_values, ops, name \\ :phase) do
+      definitions = %{
+        attributes: [{name, :enum, [optional: true, values: old_values]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      {:ok, lens} = Lens.build(%{Model.empty() | entity_types: %{Task => definitions}}, ops)
+
+      lens
+    end
+
+    # The tab has the tasks in review as ones in progress.
+    defp shared_lens!, do: phase_lens!([:todo, :in_progress, :done], [@add_in_review])
+
+    defp reordered_lens!,
+      do: phase_lens!([:done, :in_review, :todo, :in_progress], [@reorder_phase])
+
+    defp widened(query, lens), do: widen(lens, Stage.normalize(query))
+
+    defp widened_filter(query, lens), do: widened(query, lens).filter
+
+    test "returns a term comparing and sorting by nothing the tab has otherwise as it is" do
+      query =
+        Task
+        |> filter(
+          status in [:open, :done] and previous_status > :done and stage == :open and
+            status != previous_status and project.title == "Home" and
+            (position > 1 or any(label <- labels, label.text == title))
+        )
+        |> include([heading, labels, project.done_tasks])
+        |> sort(status: :desc, title: :asc)
+        |> take(5)
+
+      for lens <- [lens!([]), reordered_lens!(), shared_lens!()] do
+        assert widened(query, lens) == Stage.normalize(query)
+      end
+    end
+
+    test "leaves an enum with a value added that goes out as no other" do
+      op = %{@add_in_review | opts: [after: :in_progress]}
+      lens = phase_lens!([:todo, :in_progress, :done], [op])
+
+      query =
+        Task
+        |> filter(phase > :todo and phase != :done)
+        |> sort(phase)
+
+      assert widened(query, lens) == Stage.normalize(query)
+    end
+
+    test "leaves role grants" do
+      query =
+        RoleGrant
+        |> filter(role in [:editor, :owner] and role > :editor)
+        |> sort(role)
+
+      assert widened(query, shared_lens!()) == Stage.normalize(query)
+    end
+
+    test "takes a value of a shared enum for every one with its name" do
+      lens = shared_lens!()
+
+      for {query, operator, values} <- [
+            {filter(Task, phase == :in_progress), :in, [:in_progress, :in_review]},
+            {filter(Task, phase == :todo), :in, [:todo]},
+            {filter(Task, phase != :in_progress), :not_in, [:in_progress, :in_review]},
+            {filter(Task, phase in [:in_progress, :todo]), :in,
+             [:todo, :in_progress, :in_review]},
+            {filter(Task, phase not in [:done, :in_review]), :not_in,
+             [:in_progress, :in_review, :done]}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, operator, values}]
+      end
+    end
+
+    test "compares a shared enum in the tab's order" do
+      lens = shared_lens!()
+
+      for {query, values} <- [
+            {filter(Task, phase < :in_review), [:todo]},
+            {filter(Task, phase <= :in_progress), [:todo, :in_progress, :in_review]},
+            {filter(Task, phase > :in_progress), [:done]},
+            {filter(Task, phase >= :in_review), [:in_progress, :in_review, :done]},
+            {filter(Task, phase > :done), []}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, :in, values}]
+      end
+    end
+
+    test "compares a reordered enum in the tab's order" do
+      lens = reordered_lens!()
+
+      for {query, values} <- [
+            {filter(Task, phase < :todo), [:in_review, :done]},
+            {filter(Task, phase <= :todo), [:todo, :in_review, :done]},
+            {filter(Task, phase > :todo), [:in_progress]},
+            {filter(Task, phase >= :todo), [:todo, :in_progress]},
+            {filter(Task, phase < :done), []}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, :in, values}]
+      end
+    end
+
+    test "leaves a reordered enum a query only tests for equality" do
+      for query <- [
+            filter(Task, phase == :done),
+            filter(Task, phase != :done),
+            filter(Task, phase in [:in_review, nil, :done]),
+            filter(Task, phase not in [:in_review, :done])
+          ] do
+        assert widened(query, reordered_lens!()) == Stage.normalize(query)
+      end
+    end
+
+    test "leaves a test for nil, and keeps nil in a list" do
+      lens = shared_lens!()
+
+      for query <- [
+            filter(Task, phase == nil),
+            filter(Task, phase != nil),
+            filter(Task, phase in [nil])
+          ],
+          tested_lens <- [lens, reordered_lens!()] do
+        assert widened(query, tested_lens) == Stage.normalize(query)
+      end
+
+      assert widened_filter(filter(Task, phase in [:in_review, nil]), lens) == [
+               {:phase, :in, [nil, :in_progress, :in_review]}
+             ]
+
+      assert widened_filter(filter(Task, phase not in [nil, :todo]), lens) == [
+               {:phase, :not_in, [nil, :todo]}
+             ]
+    end
+
+    defp old_key(query, lens) do
+      {:ok, old_term} = to_old(lens, Stage.normalize(query))
+
+      Carry.spell_query(old_term)
+    end
+
+    test "widens terms with one key to the same term" do
+      lens = shared_lens!()
+
+      for {query, other_query} <- [
+            {filter(Task, phase == :in_progress), filter(Task, phase == :in_review)},
+            {filter(Task, phase != :in_progress), filter(Task, phase != :in_review)},
+            {filter(Task, phase in [:in_review, :in_progress]),
+             filter(Task, phase == :in_progress)},
+            {filter(Task, phase not in [:in_progress, :in_review]),
+             filter(Task, phase != :in_review)},
+            {filter(Task, phase in [:in_review, nil]),
+             filter(Task, phase in [:in_progress, nil])},
+            {filter(Task, phase >= :in_review), filter(Task, phase >= :in_progress)},
+            {filter(Task, phase < :in_review), filter(Task, phase < :in_progress)},
+            {filter(Task, phase == :in_progress or phase == :done),
+             filter(Task, phase == :in_review or phase == :done)}
+          ] do
+        assert old_key(query, lens) == old_key(other_query, lens)
+        assert widened(query, lens) == widened(other_query, lens)
+      end
+    end
+
+    test "widens a clause at any depth" do
+      for {lens, operator, values} <- [
+            {shared_lens!(), :==, [:in_progress, :in_review]},
+            {reordered_lens!(), :>=, [:in_progress, :in_review, :todo]}
+          ] do
+        clause = {:phase, operator, :in_review}
+        widened_values = Enum.filter([:todo, :in_progress, :in_review, :done], &(&1 in values))
+        widened_clause = {:phase, :in, widened_values}
+
+        for {entity_type, deep_clause, widened_deep_clause} <- [
+              {Subtask, {[:task, :phase], operator, :in_review},
+               {[:task, :phase], :in, widened_values}},
+              {Task, {:or, [[clause], [{:title, :==, "a"}]]},
+               {:or, [[widened_clause], [{:title, :==, "a"}]]}},
+              {Project, {:all, {[:tasks], [clause]}}, {:all, {[:tasks], [widened_clause]}}},
+              {Project, {:any, {[:tasks], [{:any, {[:labels, :tasks], [clause]}}]}},
+               {:any, {[:tasks], [{:any, {[:labels, :tasks], [widened_clause]}}]}}},
+              {Task, {:none, {[:labels], [{{:outer, 1, :phase}, operator, :in_review}]}},
+               {:none, {[:labels], [{{:outer, 1, :phase}, :in, widened_values}]}}},
+              {Subtask,
+               {:any, {[:task, :labels], [{{:outer, 1, [:task, :phase]}, operator, :in_review}]}},
+               {:any, {[:task, :labels], [{{:outer, 1, [:task, :phase]}, :in, widened_values}]}}},
+              {Task, {:any, {[:labels], [{:any, {{:outer, 1, [:project, :tasks]}, [clause]}}]}},
+               {:any, {[:labels], [{:any, {{:outer, 1, [:project, :tasks]}, [widened_clause]}}]}}}
+            ] do
+          assert widened_filter(%Query{entity: entity_type, filter: [deep_clause]}, lens) ==
+                   Stage.normalized_filter([widened_deep_clause])
+        end
+      end
+    end
+
+    test "sorts by the tab's order" do
+      query =
+        Task
+        |> sort(title: :asc, phase: :desc)
+        |> take(2)
+
+      for {lens, ranks} <- [
+            {shared_lens!(), [[:todo], [:in_progress, :in_review], [:done]]},
+            {reordered_lens!(), [[:done], [:in_review], [:todo], [:in_progress]]}
+          ] do
+        sort = [{:title, :asc}, {{:ranked, :phase, ranks}, :desc}, {:id, :asc}]
+
+        assert widened(query, lens) == %{Stage.normalize(query) | sort: sort}
+      end
+    end
+
+    test "widens an include" do
+      term = %Query{
+        entity: Subtask,
+        include: %{
+          task: %Query{
+            entity: Task,
+            include: %{
+              labels: %Query{
+                entity: Label,
+                include: %{
+                  tasks: %Query{
+                    entity: Task,
+                    filter: [{:phase, :==, :in_review}],
+                    sort: [phase: :asc]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      tasks = widened(term, shared_lens!()).include.task.include.labels.include.tasks
+
+      assert tasks.filter == [{:phase, :in, [:in_progress, :in_review]}]
+
+      assert tasks.sort == [
+               {{:ranked, :phase, [[:todo], [:in_progress, :in_review], [:done]]}, :asc},
+               {:id, :asc}
+             ]
+    end
+
+    test "gives a value new since that goes out as no other no place in the tab's order" do
+      ops = [
+        %{@reorder_phase | values: [:todo, :in_progress, :done]},
+        %{@add_in_review | opts: [after: :in_progress]}
+      ]
+
+      lens = phase_lens!([:done, :todo, :in_progress], ops)
+
+      for {query, values} <- [
+            {filter(Task, phase < :in_progress), [:todo, :done]},
+            {filter(Task, phase <= :todo), [:todo, :done]},
+            {filter(Task, phase > :todo), [:in_progress]},
+            {filter(Task, phase >= :todo), [:todo, :in_progress]}
+          ] do
+        assert widened_filter(query, lens) == [{:phase, :in, values}]
+      end
+
+      assert [{{:ranked, :phase, ranks}, :asc}, {:id, :asc}] =
+               widened(sort(Task, phase), lens).sort
+
+      assert ranks == [[:done], [:todo], [:in_progress]]
+    end
+
+    test "goes by the place of a value deleted since, which no row has" do
+      ops = [
+        %{@reorder_phase | values: [:todo, :in_progress, :paused, :in_review, :done]},
+        %{op: :delete_enum_value, entity_type: Task, attribute: :phase, value: :paused}
+      ]
+
+      lens = phase_lens!([:done, :paused, :in_review, :todo, :in_progress], ops)
+
+      assert widened_filter(filter(Task, phase <= :in_review), lens) == [
+               {:phase, :in, [:in_review, :done]}
+             ]
+
+      assert [{{:ranked, :phase, ranks}, :asc}, {:id, :asc}] =
+               widened(sort(Task, phase), lens).sort
+
+      assert ranks == [[:done], [], [:in_review], [:todo], [:in_progress]]
+    end
+
+    test "goes through two migrations in a row" do
+      first_ops = [
+        %{@reorder_phase | attribute: :step, values: [:todo, :started, :done]},
+        %{
+          op: :rename_enum_value,
+          entity_type: Task,
+          attribute: :step,
+          from: :started,
+          to: :in_progress
+        }
+      ]
+
+      second_ops = [
+        %{op: :rename_attribute, entity_type: Task, from: :step, to: :phase},
+        @add_in_review
+      ]
+
+      lens = phase_lens!([:done, :started, :todo], first_ops ++ second_ops, :step)
+
+      assert widened_filter(filter(Task, phase == :in_review), lens) == [
+               {:phase, :in, [:in_progress, :in_review]}
+             ]
+
+      assert widened_filter(filter(Task, phase <= :in_review), lens) == [
+               {:phase, :in, [:in_progress, :in_review, :done]}
+             ]
+
+      assert [{{:ranked, :phase, ranks}, :asc}, {:id, :asc}] =
+               widened(sort(Task, phase), lens).sort
+
+      assert ranks == [[:done], [:in_progress, :in_review], [:todo]]
     end
   end
 

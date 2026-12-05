@@ -13,6 +13,7 @@ defmodule Hologram.Query.StageTest do
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module16
+  alias Hologram.Test.Fixtures.Entity.Module17
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module22
@@ -4272,6 +4273,16 @@ defmodule Hologram.Query.StageTest do
                  ]}}
              ]
 
+      assert normalize(query) == query
+    end
+
+    test "keeps a ranked ordering and appends the id tiebreaker, also in an included set" do
+      ranked_entry = {{:ranked, :priority, [[:high], [:low, :medium]]}, :desc}
+      items_term = %{base_term(Module17) | sort: [ranked_entry]}
+
+      query = normalize(%{base_term(Module31) | include: %{items: items_term}})
+
+      assert query.include.items.sort == [ranked_entry, {:id, :asc}]
       assert normalize(query) == query
     end
 
