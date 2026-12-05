@@ -26,12 +26,15 @@ defmodule HologramFeatureTests.LoggedInRuleTest do
   end
 
   # The reload mounts the page for the logged-in user, so the browser's database is filled with
-  # what that user reads.
+  # what that user reads. The visitor's page already holds a place, so the fill is awaited only
+  # once the reloaded page has replaced it.
   defp log_in(session) do
     session
     |> click(button("Log in"))
     |> assert_text(css("#result"), "logged_in")
+    |> mark_document()
     |> reload()
+    |> wait_for_unmarked_document()
   end
 
   # Only the stream brings the row created after the fill, so the lists that hold it are a render
