@@ -3,6 +3,7 @@ defmodule HologramFeatureTests.ActionWritesPage do
   use Hologram.DB
 
   alias HologramFeatureTests.Components.ActionWrites.Todos
+  alias HologramFeatureTests.Entities.Placard
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
 
@@ -36,10 +37,13 @@ defmodule HologramFeatureTests.ActionWritesPage do
       <button $click={action: :delete_todo}> Delete the todo </button>
       <button $click={action: :raise_after_adding}> Raise after adding </button>
       <button $click={action: :read_own_write}> Read own write </button>
+      <button $click={action: :refuse_empty_heading}> Refuse an empty heading </button>
+      <button $click={action: :refuse_empty_subtitle}> Refuse an empty subtitle </button>
       <button $click={action: :refuse_empty_title}> Refuse an empty title </button>
       <button $click={action: :rename_todo}> Rename the todo </button>
       <button $click={action: :retract_vote}> Retract a vote </button>
       <button $click={action: :roll_back_by_result}> Roll back by its result </button>
+      <button $click={action: :save_empty_footnote}> Save an empty footnote </button>
       <button $click={action: :vote}> Vote </button>
     </p>
     <Todos cid="todos" />
@@ -152,6 +156,31 @@ defmodule HologramFeatureTests.ActionWritesPage do
     put_state(component, :result, "read_#{todo.title}")
   end
 
+  # The heading declares no length rule, yet text needs at least 1 character by default, and the
+  # browser knows it without asking the server.
+  def action(:refuse_empty_heading, _params, component) do
+    {:error, errors} =
+      %{footnote: "", heading: ""}
+      |> Placard.new()
+      |> DB.create()
+
+    %{heading: [{:min_length, min_length}]} = errors
+
+    put_state(component, :result, "refused_heading_#{map_size(errors)}_#{min_length}")
+  end
+
+  # Optional means it may be nil, not that it may be empty.
+  def action(:refuse_empty_subtitle, _params, component) do
+    {:error, errors} =
+      %{footnote: "", heading: "a", subtitle: ""}
+      |> Placard.new()
+      |> DB.create()
+
+    %{subtitle: [{:min_length, min_length}]} = errors
+
+    put_state(component, :result, "refused_subtitle_#{map_size(errors)}_#{min_length}")
+  end
+
   # The declarations are baked into the bundle, so this refusal never leaves the browser.
   def action(:refuse_empty_title, _params, component) do
     {:error, %{title: [{:min_length, min_length}]}} =
@@ -198,6 +227,15 @@ defmodule HologramFeatureTests.ActionWritesPage do
       end)
 
     put_state(component, :result, "rolled_back_#{inspect(result)}")
+  end
+
+  def action(:save_empty_footnote, _params, component) do
+    {:ok, placard} =
+      %{footnote: "", heading: "a"}
+      |> Placard.new()
+      |> DB.create()
+
+    put_state(component, :result, "saved_footnote_of_size_#{byte_size(placard.footnote)}")
   end
 
   def action(:show_result, params, component) do
