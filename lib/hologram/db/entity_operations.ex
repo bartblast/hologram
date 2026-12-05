@@ -856,7 +856,7 @@ defmodule Hologram.DB.EntityOperations do
   # attribute by its name, a to-one by its `<name>_id` reference field - beside the columns that
   # hold them, in declared order.
   defp declared_keys(entity_type, columns) do
-    Enum.map(entity_type.__uniques__(), fn names ->
+    Enum.map(entity_type.__uniques__(), fn {names, _opts} ->
       key_columns =
         Enum.map(names, fn name ->
           Enum.find(columns, &(&1.source in [{:attribute, name}, {:relationship, name}]))

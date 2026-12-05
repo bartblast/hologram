@@ -445,7 +445,7 @@ defmodule Hologram.DB.Mapper do
   defp key_entries(entity_type, entry, segments) do
     relationship_names = Enum.map(entry.relationships, fn {name, _type, _opts} -> name end)
 
-    Enum.map(entry.uniques, fn fields ->
+    Enum.map(entry.uniques, fn {fields, _opts} ->
       columns = Enum.map(fields, &key_column(&1, relationship_names))
 
       {fit_identifier(segments, columns, "$uidx"),

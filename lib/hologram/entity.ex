@@ -453,7 +453,11 @@ defmodule Hologram.Entity do
     lowered_fields = Expression.unique_fields(fields, __CALLER__)
 
     quote do
-      Module.put_attribute(__MODULE__, :__uniques__, {unquote(lowered_fields), unquote(location)})
+      Module.put_attribute(
+        __MODULE__,
+        :__uniques__,
+        {unquote(lowered_fields), [], unquote(location)}
+      )
     end
   end
 
@@ -1366,7 +1370,7 @@ defmodule Hologram.Entity do
     uniques =
       module
       |> Module.get_attribute(:__uniques__)
-      |> Enum.map(fn {fields, _location} -> fields end)
+      |> Enum.map(fn {fields, opts, _location} -> {fields, opts} end)
       |> Enum.sort()
 
     quote do
@@ -1381,9 +1385,9 @@ defmodule Hologram.Entity do
       def __relationship_locations__, do: Map.new(@__relationship_locations__)
 
       @doc """
-      Returns the keys declared with unique for the compiled entity type, sorted - each the list of its field names, attributes and to-one relationships, in the order the declaration names them.
+      Returns the keys declared with unique for the compiled entity type, sorted - each a {fields, opts} tuple, fields the list of its field names, attributes and to-one relationships, in the order the declaration names them, and opts the key's options (empty for now).
       """
-      @spec __uniques__() :: list(list(atom))
+      @spec __uniques__() :: list({list(atom), keyword})
       def __uniques__, do: unquote(uniques)
     end
   end

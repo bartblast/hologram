@@ -272,7 +272,7 @@ defmodule Hologram.Migration.TailBuildTest do
 
       unique =
         migration("20260813142237000", [
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 3},
           %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
         ])
 

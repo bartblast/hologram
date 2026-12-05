@@ -443,8 +443,8 @@ defmodule Hologram.EntityTest do
       end
 
       assert InlineEntityFixture174.__uniques__() == [
-               [:position, :workspace],
-               [:workspace, :slug]
+               {[:position, :workspace], []},
+               {[:workspace, :slug], []}
              ]
     end
   end

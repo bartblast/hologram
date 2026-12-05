@@ -534,7 +534,13 @@ defmodule Hologram.Migration.BackfillTest do
             opts: [optional: true],
             line: 3
           },
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:title, :amount], line: 4}
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:title, :amount],
+            opts: [],
+            line: 4
+          }
         ])
 
       tighten =
@@ -2654,7 +2660,7 @@ defmodule Hologram.Migration.BackfillTest do
     } do
       keyed =
         migration("20260813100000000", [
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:title, :rank], line: 2}
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:title, :rank], opts: [], line: 2}
         ])
 
       keyed_model = Model.fold(first_model, keyed.ops)
@@ -2689,7 +2695,14 @@ defmodule Hologram.Migration.BackfillTest do
       first_model: first_model,
       scratch: scratch
     } do
-      key = %{op: :add_unique, entity_type: MyApp.Task, fields: [:title, :rank], line: 2}
+      key = %{
+        op: :add_unique,
+        entity_type: MyApp.Task,
+        fields: [:title, :rank],
+        opts: [],
+        line: 2
+      }
+
       keyed = migration("20260813100000000", [key])
       keyed_model = Model.fold(first_model, keyed.ops)
       value = elixir_fn("fn code -> String.upcase(String.first(code)) end")

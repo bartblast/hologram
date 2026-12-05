@@ -55,7 +55,7 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   defp add_unique(entity, fields) do
-    %{op: :add_unique, entity_type: entity, fields: fields, line: 8}
+    %{op: :add_unique, entity_type: entity, fields: fields, opts: [], line: 8}
   end
 
   defp apply_file(%{create: create, first_model: first_model}, ops) do

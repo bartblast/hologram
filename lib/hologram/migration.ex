@@ -1166,6 +1166,7 @@ defmodule Hologram.Migration do
         op: :add_unique,
         entity_type: unquote(entity_type),
         fields: unquote(fields),
+        opts: [],
         line: unquote(line)
       }
     end

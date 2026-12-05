@@ -421,7 +421,7 @@ defmodule Hologram.DB.ModelHistoryTest do
                {"update_role", ["changes", "role"]},
                {"add_attribute", ["entity_type", "name", "opts", "type"]},
                {"add_enum_value", ["attribute", "entity_type", "opts", "value"]},
-               {"add_unique", ["entity_type", "fields"]},
+               {"add_unique", ["entity_type", "fields", "opts"]},
                {"rename_attribute", ["entity_type", "from", "to"]},
                {"rename_enum_value", ["attribute", "entity_type", "from", "to"]},
                {"reorder_enum_values", ["attribute", "entity_type", "values"]},

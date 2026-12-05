@@ -558,7 +558,13 @@ defmodule Hologram.Migration.RefusalTest do
 
       refused =
         migration("20260813142237000", [
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:amount, :status], line: 3}
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:amount, :status],
+            opts: [],
+            line: 3
+          }
         ])
 
       expected_msg =
@@ -637,7 +643,13 @@ defmodule Hologram.Migration.RefusalTest do
     } do
       unique =
         migration("20260813142237000", [
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:amount, :status], line: 3}
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:amount, :status],
+            opts: [],
+            line: 3
+          }
         ])
 
       refused =

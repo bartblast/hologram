@@ -2161,7 +2161,13 @@ defmodule Hologram.MigrationTest do
         """)
 
       assert result == [
-               %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug], line: 5},
+               %{
+                 op: :add_unique,
+                 entity_type: MyApp.Task,
+                 fields: [:workspace, :slug],
+                 opts: [],
+                 line: 5
+               },
                %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 6}
              ]
     end

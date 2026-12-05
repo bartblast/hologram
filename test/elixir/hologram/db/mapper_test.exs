@@ -858,7 +858,7 @@ defmodule Hologram.DB.MapperTest do
               attributes: [{:name, :string, []}, {:rank, :integer, [optional: true]}],
               relationships: [{:owner, Nonexistent.Ghost, [optional: true]}],
               roles: [],
-              uniques: [[:owner, :name], [:rank, :owner]]
+              uniques: [{[:owner, :name], []}, {[:rank, :owner], []}]
             }
           },
           roles: [],
@@ -892,7 +892,7 @@ defmodule Hologram.DB.MapperTest do
               attributes: [{long_field, :string, []}, {:name, :string, []}],
               relationships: [],
               roles: [],
-              uniques: [[long_field, :name]]
+              uniques: [{[long_field, :name], []}]
             }
           },
           roles: [],
@@ -915,7 +915,7 @@ defmodule Hologram.DB.MapperTest do
               attributes: [{:name, :string, []}, {:tag, :string, []}],
               relationships: [],
               roles: [],
-              uniques: [[:name, :tag]]
+              uniques: [{[:name, :tag], []}]
             },
             Nonexistent.GhostName => %{
               attributes: [{:tag, :string, [unique: true]}],

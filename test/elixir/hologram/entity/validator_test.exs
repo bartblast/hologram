@@ -435,13 +435,13 @@ defmodule Hologram.Entity.ValidatorTest do
     test "splits a key between its strings" do
       attributes = [{:a, :string, []}, {:b, :string, []}, {:n, :integer, []}]
 
-      assert unique_string_max_bytes(attributes, [[:a, :b, :n]]) == %{a: 1331, b: 1331}
+      assert unique_string_max_bytes(attributes, [{[:a, :b, :n], []}]) == %{a: 1331, b: 1331}
     end
 
     test "takes the smallest of a string's bounds" do
       attributes = [{:a, :string, [unique: true]}, {:b, :string, []}]
 
-      assert %{a: bound} = unique_string_max_bytes(attributes, [[:a, :b]])
+      assert %{a: bound} = unique_string_max_bytes(attributes, [{[:a, :b], []}])
       assert bound < 2692
     end
 
@@ -4027,8 +4027,8 @@ defmodule Hologram.Entity.ValidatorTest do
       end
 
       assert InlineEntityFixture175.__uniques__() == [
-               [:workspace, :position],
-               [:workspace, :slug]
+               {[:workspace, :position], []},
+               {[:workspace, :slug], []}
              ]
     end
 
@@ -4042,7 +4042,7 @@ defmodule Hologram.Entity.ValidatorTest do
         unique [source, external_id]
       end
 
-      assert InlineEntityFixture188.__uniques__() == [[:source, :external_id]]
+      assert InlineEntityFixture188.__uniques__() == [{[:source, :external_id], []}]
     end
 
     test "rejects a pinned improper list" do
@@ -4262,7 +4262,7 @@ defmodule Hologram.Entity.ValidatorTest do
         unique ^@fields
       end
 
-      assert [fields] = InlineEntityFixture197.__uniques__()
+      assert [{fields, []}] = InlineEntityFixture197.__uniques__()
       assert length(fields) == 32
     end
 
@@ -4448,7 +4448,7 @@ defmodule Hologram.Entity.ValidatorTest do
         unique [big, count]
       end
 
-      assert InlineEntityFixture195.__uniques__() == [[:big, :count]]
+      assert InlineEntityFixture195.__uniques__() == [{[:big, :count], []}]
     end
   end
 

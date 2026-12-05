@@ -397,7 +397,9 @@ defmodule Hologram.Migration.Value.Check do
   defp entity_keys(entity, entry) do
     unique_names = for {name, _type, opts} <- entry.attributes, opts[:unique] == true, do: [name]
 
-    for fields <- [[] | unique_names ++ entry.uniques], do: {entity, Enum.sort(fields)}
+    key_fields = Enum.map(entry.uniques, fn {fields, _opts} -> fields end)
+
+    for fields <- [[] | unique_names ++ key_fields], do: {entity, Enum.sort(fields)}
   end
 
   # The unique keys each entity type's table has before the file, as follow_keys/2 takes them.
@@ -688,7 +690,10 @@ defmodule Hologram.Migration.Value.Check do
           else: attribute
       end)
 
-    uniques = Enum.filter(entry.uniques, &MapSet.member?(keys, {entity, Enum.sort(&1)}))
+    uniques =
+      Enum.filter(entry.uniques, fn {fields, _opts} ->
+        MapSet.member?(keys, {entity, Enum.sort(fields)})
+      end)
 
     %{entry | attributes: attributes, uniques: uniques}
   end

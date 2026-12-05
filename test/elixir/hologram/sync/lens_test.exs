@@ -309,7 +309,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "changes that keep every row's shape change nothing" do
       ops = [
-        %{op: :add_unique, entity_type: @trip, fields: [:slug]},
+        %{op: :add_unique, entity_type: @trip, fields: [:slug], opts: []},
         %{op: :delete_unique, entity_type: @trip, fields: [:code]},
         %{op: :update_role, entity_type: @trip, name: :editor, changes: [extends: [:viewer]]},
         %{op: :update_role, entity_type: @trip, name: :owner, changes: [granted_to: :creator]},

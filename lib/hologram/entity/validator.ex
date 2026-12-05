@@ -356,7 +356,7 @@ defmodule Hologram.Entity.Validator do
   WARNING: every replay of a migration history judges its constant backfills through this (see
   `key_string_max_bytes/1`), so a bound must never get lower.
   """
-  @spec unique_string_max_bytes(list({atom, atom, keyword}), list(list(atom))) ::
+  @spec unique_string_max_bytes(list({atom, atom, keyword}), list({list(atom), keyword})) ::
           %{atom => pos_integer}
   def unique_string_max_bytes(attributes, uniques) do
     types = attribute_types(attributes)
@@ -366,7 +366,7 @@ defmodule Hologram.Entity.Validator do
         {name, key_string_max_bytes([:string])}
       end
 
-    Enum.reduce(uniques, own_bounds, fn fields, bounds ->
+    Enum.reduce(uniques, own_bounds, fn {fields, _opts}, bounds ->
       fields
       |> key_string_bounds(types)
       |> Map.merge(bounds, fn _name, key_bound, bound -> min(key_bound, bound) end)
@@ -801,11 +801,11 @@ defmodule Hologram.Entity.Validator do
 
     declarations
     |> Enum.with_index()
-    |> Enum.each(fn {{fields, location}, index} ->
+    |> Enum.each(fn {{fields, _opts, location}, index} ->
       earlier =
         declarations
         |> Enum.take(index)
-        |> Enum.map(fn {earlier_fields, _location} -> earlier_fields end)
+        |> Enum.map(fn {earlier_fields, _opts, _location} -> earlier_fields end)
 
       validate_unique_shape!(module, fields, location)
       Enum.each(fields, &validate_unique_field!(module, fields, &1, location))

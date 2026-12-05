@@ -135,7 +135,7 @@ defmodule Hologram.Migration.GeneratorTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}],
-            uniques: [[:slug, :kind]]
+            uniques: [{[:slug, :kind], []}]
           }
         })
 
@@ -183,7 +183,7 @@ defmodule Hologram.Migration.GeneratorTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:title, :string, []}],
-            uniques: [[:kind, :title]]
+            uniques: [{[:kind, :title], []}]
           }
         })
 
@@ -3501,7 +3501,7 @@ defmodule Hologram.Migration.GeneratorTest do
           },
           %{op: :rename_role, entity_type: MyApp.Task, from: :moderator, to: :maintainer},
           %{op: :delete_role, entity_type: MyApp.Task, name: :viewer},
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug]},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug], opts: []},
           %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
           %{
             op: :add_enum_value,
@@ -3645,7 +3645,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
     test "says what each answer does to the keys withheld with the question" do
       plan = %{
-        ops: [%{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title]}],
+        ops: [%{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title], opts: []}],
         questions: [
           %{
             kind: :attributes,
@@ -3663,7 +3663,7 @@ defmodule Hologram.Migration.GeneratorTest do
                 opts: []
               },
               %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
-              %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title]}
+              %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title], opts: []}
             ]
           }
         ]
@@ -3736,7 +3736,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [
           %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]},
           %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner},
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug]}
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], opts: []}
         ],
         questions: [
           %{
@@ -3787,7 +3787,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Task => %{
             attributes: [{:slug, :string, []}],
             relationships: [{:owner, MyApp.User, []}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           }
         })
 
@@ -3799,7 +3799,7 @@ defmodule Hologram.Migration.GeneratorTest do
                attributes: [{:owner, :string, []}, {:slug, :string, []}],
                relationships: [],
                roles: [],
-               uniques: [[:owner, :slug]]
+               uniques: [{[:owner, :slug], []}]
              }
     end
 
@@ -4145,7 +4145,7 @@ defmodule Hologram.Migration.GeneratorTest do
         %{op: :create_entity_type, entity_type: MyApp.Comment},
         %{op: :add_attribute, entity_type: MyApp.Comment, name: :body, type: :string, opts: []},
         %{op: :add_attribute, entity_type: MyApp.Comment, name: :kind, type: :string, opts: []},
-        %{op: :add_unique, entity_type: MyApp.Comment, fields: [:kind, :body]},
+        %{op: :add_unique, entity_type: MyApp.Comment, fields: [:kind, :body], opts: []},
         %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
         %{
           op: :add_enum_value,

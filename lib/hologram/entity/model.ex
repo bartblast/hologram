@@ -157,7 +157,8 @@ defmodule Hologram.Entity.Model do
 
   The term carries declared facts only: :entity_types maps each entity type module to its
   :attributes, :relationships, and :roles in the reflection tuple shapes and its :uniques, the
-  keys declared with unique, each the list of its field names in declared order, and :roles
+  keys declared with unique, each a {fields, opts} tuple of its field names in declared order and
+  its options, and :roles
   lists the global roles in the shape an entity type's roles have, each one its module with its
   opts. Members and global roles are sorted by name and every opts keyword list is sorted by key,
   so two terms describing the same model always compare equal. A role's :extends is stored as a
@@ -444,7 +445,7 @@ defmodule Hologram.Entity.Model do
     put_in(
       model,
       [:entity_types, op.entity_type, :uniques],
-      Enum.sort([op.fields | entry.uniques])
+      Enum.sort([{op.fields, op.opts} | entry.uniques])
     )
   end
 
@@ -542,7 +543,8 @@ defmodule Hologram.Entity.Model do
   end
 
   defp apply_op(%{op: :delete_unique} = op, model) do
-    keys = members!(model, op.entity_type, :uniques)
+    uniques = members!(model, op.entity_type, :uniques)
+    keys = Enum.map(uniques, fn {fields, _opts} -> fields end)
 
     if op.fields not in keys do
       raise Hologram.CompileError,
@@ -551,7 +553,11 @@ defmodule Hologram.Entity.Model do
             "at this point in migration history#{existing_keys_note(keys, op.fields)}"
     end
 
-    put_in(model, [:entity_types, op.entity_type, :uniques], keys -- [op.fields])
+    put_in(
+      model,
+      [:entity_types, op.entity_type, :uniques],
+      Enum.reject(uniques, fn {fields, _opts} -> fields == op.fields end)
+    )
   end
 
   # A data op folds to nothing: the model term carries declarations, and deleting rows
@@ -845,7 +851,7 @@ defmodule Hologram.Entity.Model do
   defp naming_key(model, entity_type, name) do
     model
     |> members!(entity_type, :uniques)
-    |> Enum.find(&(name in &1))
+    |> Enum.find_value(fn {fields, _opts} -> if name in fields, do: fields end)
   end
 
   defp normalize_member({name, type, opts}), do: {name, type, normalize_opts(opts)}
@@ -1006,7 +1012,7 @@ defmodule Hologram.Entity.Model do
   defp rename_key_field(model, entity_type, from, to) do
     update_in(model, [:entity_types, entity_type, :uniques], fn keys ->
       keys
-      |> Enum.map(&retarget_targets(&1, from, to))
+      |> Enum.map(fn {fields, opts} -> {retarget_targets(fields, from, to), opts} end)
       |> Enum.sort()
     end)
   end
@@ -1370,11 +1376,11 @@ defmodule Hologram.Entity.Model do
   defp validate_key_absent!(entry, op) do
     sorted_fields = Enum.sort(op.fields)
 
-    case Enum.find(entry.uniques, &(Enum.sort(&1) == sorted_fields)) do
+    case Enum.find(entry.uniques, fn {fields, _opts} -> Enum.sort(fields) == sorted_fields end) do
       nil ->
         :ok
 
-      existing ->
+      {existing, _opts} ->
         raise Hologram.CompileError,
           message:
             "key #{inspect(existing)} already exists on #{inspect(op.entity_type)} " <>

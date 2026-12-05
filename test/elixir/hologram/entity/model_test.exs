@@ -368,7 +368,7 @@ defmodule Hologram.Entity.ModelTest do
       attributes = [{:slug, :string, []}, {:title, :string, []}]
 
       without_key = task_model(%{attributes: attributes})
-      with_key = task_model(%{attributes: attributes, uniques: [[:slug, :title]]})
+      with_key = task_model(%{attributes: attributes, uniques: [{[:slug, :title], []}]})
 
       assert digest(without_key) != digest(with_key)
     end
@@ -1213,13 +1213,13 @@ defmodule Hologram.Entity.ModelTest do
         })
 
       ops = [
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :owner], line: 3},
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 4}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :owner], opts: [], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 4}
       ]
 
       assert fold(model, ops).entity_types[MyApp.Task].uniques == [
-               [:kind, :slug],
-               [:slug, :owner]
+               {[:kind, :slug], []},
+               {[:slug, :owner], []}
              ]
     end
 
@@ -1227,12 +1227,12 @@ defmodule Hologram.Entity.ModelTest do
       model =
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}, {:title, :string, []}],
-          uniques: [[:kind, :slug], [:slug, :title]]
+          uniques: [{[:kind, :slug], []}, {[:slug, :title], []}]
         })
 
       ops = [%{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3}]
 
-      assert fold(model, ops).entity_types[MyApp.Task].uniques == [[:slug, :title]]
+      assert fold(model, ops).entity_types[MyApp.Task].uniques == [{[:slug, :title], []}]
     end
 
     test "a key follows the rename of an attribute and of a to-one relationship it names" do
@@ -1240,7 +1240,7 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
           relationships: [{:owner, MyApp.User, []}],
-          uniques: [[:kind, :slug], [:slug, :owner]]
+          uniques: [{[:kind, :slug], []}, {[:slug, :owner], []}]
         })
 
       ops = [
@@ -1249,8 +1249,8 @@ defmodule Hologram.Entity.ModelTest do
       ]
 
       assert fold(model, ops).entity_types[MyApp.Task].uniques == [
-               [:handle, :author],
-               [:kind, :handle]
+               {[:handle, :author], []},
+               {[:kind, :handle], []}
              ]
     end
 
@@ -1258,19 +1258,19 @@ defmodule Hologram.Entity.ModelTest do
       model =
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
-          uniques: [[:kind, :slug]]
+          uniques: [{[:kind, :slug], []}]
         })
 
       ops = [%{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 3}]
 
-      assert fold(model, ops).entity_types[MyApp.Chore].uniques == [[:kind, :slug]]
+      assert fold(model, ops).entity_types[MyApp.Chore].uniques == [{[:kind, :slug], []}]
     end
 
     test "deletes a field once the key naming it is deleted" do
       model =
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
-          uniques: [[:kind, :slug]]
+          uniques: [{[:kind, :slug], []}]
         })
 
       ops = [
@@ -1724,7 +1724,7 @@ defmodule Hologram.Entity.ModelTest do
       Enum.each(
         [[:slug], [:slug, :slug], :slug, [:kind, "slug"], [:kind | :slug], too_many],
         fn fields ->
-          ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: fields, line: 3}]
+          ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: fields, opts: [], line: 3}]
 
           expected_msg =
             "invalid key #{inspect(fields)} on MyApp.Task - a key is a list of 2 to 32 distinct field names"
@@ -1740,15 +1740,17 @@ defmodule Hologram.Entity.ModelTest do
 
       model = task_model(%{attributes: Enum.map(names, &{&1, :integer, []})})
 
-      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: names, line: 3}]
+      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: names, opts: [], line: 3}]
 
-      assert fold(model, ops).entity_types[MyApp.Task].uniques == [names]
+      assert fold(model, ops).entity_types[MyApp.Task].uniques == [{names, []}]
     end
 
     test "raises when adding a key naming a field its entity type does not hold" do
       model = task_model(%{attributes: [{:slug, :string, []}]})
 
-      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3}]
+      ops = [
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 3}
+      ]
 
       expected_msg =
         "key [:kind, :slug] on MyApp.Task names :kind, which is not an attribute or a to-one relationship of it at this point in migration history"
@@ -1763,7 +1765,9 @@ defmodule Hologram.Entity.ModelTest do
           relationships: [{:tags, [MyApp.Tag], []}]
         })
 
-      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :tags], line: 3}]
+      ops = [
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :tags], opts: [], line: 3}
+      ]
 
       expected_msg =
         "key [:slug, :tags] on MyApp.Task names :tags, a to-many relationship at this point in migration history - a to-many holds no reference a row could repeat"
@@ -1775,11 +1779,11 @@ defmodule Hologram.Entity.ModelTest do
       model =
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
-          uniques: [[:kind, :slug]]
+          uniques: [{[:kind, :slug], []}]
         })
 
       Enum.each([[:kind, :slug], [:slug, :kind]], fn fields ->
-        ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: fields, line: 3}]
+        ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: fields, opts: [], line: 3}]
 
         expected_msg =
           "key [:kind, :slug] already exists on MyApp.Task at this point in migration history"
@@ -1789,7 +1793,9 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "raises when adding a key to an entity type that does not exist" do
-      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3}]
+      ops = [
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 3}
+      ]
 
       expected_msg = "no such entity type MyApp.Task at this point in migration history"
 
@@ -1800,7 +1806,7 @@ defmodule Hologram.Entity.ModelTest do
       model =
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}, {:title, :string, []}],
-          uniques: [[:kind, :slug], [:kind, :title]]
+          uniques: [{[:kind, :slug], []}, {[:kind, :title], []}]
         })
 
       Enum.each([[:slug, :title], [:slug | :title], :slug], fn fields ->
@@ -1827,7 +1833,7 @@ defmodule Hologram.Entity.ModelTest do
       model =
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
-          uniques: [[:kind, :slug]]
+          uniques: [{[:kind, :slug], []}]
         })
 
       ops = [%{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3}]
@@ -1843,7 +1849,7 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
           relationships: [{:owner, MyApp.User, []}],
-          uniques: [[:kind, :slug], [:owner, :slug]]
+          uniques: [{[:kind, :slug], []}, {[:owner, :slug], []}]
         })
 
       attribute_op = %{
@@ -1878,7 +1884,7 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
           relationships: [{:author, MyApp.User, []}, {:owner, MyApp.User, []}],
-          uniques: [[:kind, :slug], [:owner, :slug]]
+          uniques: [{[:kind, :slug], []}, {[:owner, :slug], []}]
         })
 
       attribute_op = %{
@@ -1911,7 +1917,7 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
           relationships: [{:owner, MyApp.User, []}, {:team, MyApp.Group, []}],
-          uniques: [[:kind, :slug], [:team, :slug]]
+          uniques: [{[:kind, :slug], []}, {[:team, :slug], []}]
         })
 
       attribute_op = %{
@@ -1934,7 +1940,7 @@ defmodule Hologram.Entity.ModelTest do
                    "attribute :kind on MyApp.Task is named by key [:kind, :slug], and the name :owner is taken by another member at this point in migration history - delete the key first with `delete_unique [:kind, :slug]`",
                    fn -> fold(model, [attribute_op]) end
 
-      free_model = put_in(model, [:entity_types, MyApp.Task, :uniques], [[:team, :slug]])
+      free_model = put_in(model, [:entity_types, MyApp.Task, :uniques], [{[:team, :slug], []}])
 
       assert_error Hologram.CompileError,
                    "relationship :team on MyApp.Task is named by key [:team, :slug], and the name :kind is taken by another member at this point in migration history - delete the key first with `delete_unique [:team, :slug]`",
@@ -1946,12 +1952,12 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:kind, :string, []}, {:size, :string, []}, {:slug, :string, []}],
           relationships: [{:owner, MyApp.User, []}],
-          uniques: [[:size, :slug]]
+          uniques: [{[:size, :slug], []}]
         })
 
       ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :kind, to: :owner, line: 3}]
 
-      assert fold(model, ops).entity_types[MyApp.Task].uniques == [[:size, :slug]]
+      assert fold(model, ops).entity_types[MyApp.Task].uniques == [{[:size, :slug], []}]
     end
 
     test "raises when adding a key naming a name an attribute and a relationship share" do
@@ -1961,7 +1967,9 @@ defmodule Hologram.Entity.ModelTest do
           relationships: [{:owner, MyApp.User, []}]
         })
 
-      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], line: 3}]
+      ops = [
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], opts: [], line: 3}
+      ]
 
       expected_msg =
         "key [:owner, :slug] on MyApp.Task names :owner, which is both an attribute and a relationship at this point in migration history - a key names one field"
@@ -1973,7 +1981,7 @@ defmodule Hologram.Entity.ModelTest do
       model =
         task_model(%{
           attributes: [{:kind, :string, []}, {:slug, :string, []}],
-          uniques: [[:kind, :slug]]
+          uniques: [{[:kind, :slug], []}]
         })
 
       ops = [%{op: :delete_attribute, entity_type: MyApp.Task, name: :slug, line: 3}]
@@ -1989,7 +1997,7 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:slug, :string, []}],
           relationships: [{:owner, MyApp.User, []}],
-          uniques: [[:owner, :slug]]
+          uniques: [{[:owner, :slug], []}]
         })
 
       ops = [%{op: :delete_relationship, entity_type: MyApp.Task, name: :owner, line: 3}]
@@ -2005,7 +2013,7 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:slug, :string, []}],
           relationships: [{:owner, MyApp.User, []}],
-          uniques: [[:owner, :slug]]
+          uniques: [{[:owner, :slug], []}]
         })
 
       ops = [
@@ -2029,7 +2037,7 @@ defmodule Hologram.Entity.ModelTest do
         task_model(%{
           attributes: [{:slug, :string, []}],
           relationships: [{:owner, MyApp.User, []}],
-          uniques: [[:owner, :slug]]
+          uniques: [{[:owner, :slug], []}]
         })
 
       ops = [
@@ -3133,8 +3141,8 @@ defmodule Hologram.Entity.ModelTest do
 
     test "records the keys declared with unique, sorted, each in its declared order" do
       assert from_modules([Module52]).entity_types[Module52].uniques == [
-               [:position, :workspace],
-               [:workspace, :slug]
+               {[:position, :workspace], []},
+               {[:workspace, :slug], []}
              ]
     end
 

@@ -176,7 +176,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       ]
     end
 
-    @spec __uniques__() :: list(list(atom))
+    @spec __uniques__() :: list({list(atom), keyword})
     def __uniques__, do: []
 
     @spec new(%{optional(atom) => any} | keyword) :: struct
@@ -249,7 +249,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       ]
     end
 
-    @spec __uniques__() :: list(list(atom))
+    @spec __uniques__() :: list({list(atom), keyword})
     def __uniques__, do: []
 
     @spec new(%{optional(atom) => any} | keyword) :: struct
@@ -320,7 +320,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       ]
     end
 
-    @spec __uniques__() :: list(list(atom))
+    @spec __uniques__() :: list({list(atom), keyword})
     def __uniques__, do: []
 
     @spec new(%{optional(atom) => any} | keyword) :: struct
