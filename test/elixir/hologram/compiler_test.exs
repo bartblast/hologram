@@ -4740,7 +4740,8 @@ defmodule Hologram.CompilerTest do
         range: range,
         range_sorted: false,
         order: order,
-        nulls_first: MapSet.new()
+        nulls_first: MapSet.new(),
+        null_checked: MapSet.new()
       }
     end
 
@@ -4803,7 +4804,8 @@ defmodule Hologram.CompilerTest do
           range: nil,
           range_sorted: false,
           order: [],
-          nulls_first: MapSet.new()
+          nulls_first: MapSet.new(),
+          null_checked: MapSet.new()
         }
       ]
 

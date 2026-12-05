@@ -370,7 +370,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     range: nil,
     range_sorted: false,
     order: ["b"],
-    nulls_first: MapSet.new()
+    nulls_first: MapSet.new(),
+    null_checked: MapSet.new()
   }
 
   # Pages whose inits put an Ecto schema into state; only the second calls a reflection function on
@@ -1380,7 +1381,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       range: nil,
       range_sorted: false,
       order: [],
-      nulls_first: MapSet.new()
+      nulls_first: MapSet.new(),
+      null_checked: MapSet.new()
     }
 
     rule_need = %{
@@ -1389,7 +1391,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       range: nil,
       range_sorted: false,
       order: [],
-      nulls_first: MapSet.new()
+      nulls_first: MapSet.new(),
+      null_checked: MapSet.new()
     }
 
     assert filter_need in needs

@@ -1774,7 +1774,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         range: nil,
         range_sorted: false,
         order: [],
-        nulls_first: MapSet.new()
+        nulls_first: MapSet.new(),
+        null_checked: MapSet.new()
       }
 
       plan_with_wide =
