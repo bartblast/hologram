@@ -121,7 +121,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
   @model %{
     Model.empty()
-    | entities: %{
+    | entity_types: %{
         MyApp.Task => %{
           attributes: [
             {:code, :string, [optional: true]},
@@ -138,20 +138,27 @@ defmodule Hologram.Migration.Value.CheckTest do
         },
         MyApp.User => %{attributes: [], relationships: [], roles: [], uniques: []}
       },
-      roles: %{},
-      user_entity: nil
+      roles: [],
+      user_entity_type: nil
   }
 
   defp add_attribute(type, opts) do
-    %{op: :add_attribute, entity: MyApp.Task, name: :value, type: type, opts: opts, line: 7}
+    %{op: :add_attribute, entity_type: MyApp.Task, name: :value, type: type, opts: opts, line: 7}
   end
 
   defp add_relationship(type, opts) do
-    %{op: :add_relationship, entity: MyApp.Task, name: :link, type: type, opts: opts, line: 7}
+    %{
+      op: :add_relationship,
+      entity_type: MyApp.Task,
+      name: :link,
+      type: type,
+      opts: opts,
+      line: 7
+    }
   end
 
-  defp modify(kind, name, changes) do
-    %{op: kind, entity: MyApp.Task, name: name, changes: changes, line: 7}
+  defp update(kind, name, changes) do
+    %{op: kind, entity_type: MyApp.Task, name: name, changes: changes, line: 7}
   end
 
   defp check(op), do: validate_ops!([op], @model)
@@ -168,7 +175,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "passes an op that carries no options" do
-      op = %{op: :delete_attribute, entity: MyApp.Task, name: :code, line: 7}
+      op = %{op: :delete_attribute, entity_type: MyApp.Task, name: :code, line: 7}
 
       assert validate_ops!([op], @model) == :ok
     end
@@ -176,7 +183,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
   describe "validate_ops!/2, the default an op leaves" do
     defp with_attribute(attribute) do
-      put_in(@model, [:entities, MyApp.Task, :attributes], [attribute])
+      put_in(@model, [:entity_types, MyApp.Task, :attributes], [attribute])
     end
 
     defp default_refusal(ops, attribute) do
@@ -190,7 +197,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "refuses a type change keeping a default the new type can't hold" do
       attribute = {:status, :enum, [default: :todo, optional: true, values: [:done, :todo]]}
-      op = modify(:modify_attribute, :status, type: :string)
+      op = update(:update_attribute, :status, type: :string)
 
       assert default_refusal([op], attribute) ==
                "the default of :status on MyApp.Task (line 7) holds :todo, which must be of " <>
@@ -199,7 +206,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "refuses a stated default its type can't hold" do
       attribute = {:title, :string, [optional: true]}
-      op = modify(:modify_attribute, :title, default: :todo, optional: false)
+      op = update(:update_attribute, :title, default: :todo, optional: false)
 
       assert default_refusal([op], attribute) =~
                "the default of :title on MyApp.Task (line 7) holds :todo"
@@ -207,7 +214,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "refuses a stated default breaking a declared rule" do
       attribute = {:title, :string, [max_length: 2, optional: true]}
-      op = modify(:modify_attribute, :title, default: "long")
+      op = update(:update_attribute, :title, default: "long")
 
       assert default_refusal([op], attribute) =~ "must be at most 2 characters"
     end
@@ -227,14 +234,14 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "refuses an enum default that no op of the file adds" do
       attribute = {:status, :enum, [optional: true, values: [:done, :todo]]}
-      op = modify(:modify_attribute, :status, default: :archived)
+      op = update(:update_attribute, :status, default: :archived)
 
       assert default_refusal([op], attribute) =~ "must be one of [:done, :todo]"
     end
 
     test "refuses a default the database can't store" do
       attribute = {:title, :string, [optional: true]}
-      op = modify(:modify_attribute, :title, default: "a\0b", optional: false)
+      op = update(:update_attribute, :title, default: "a\0b", optional: false)
 
       assert default_refusal([op], attribute) =~ "the database can't store as a :string"
     end
@@ -242,21 +249,21 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a default naming a calendar that doesn't exist, without crashing" do
       attribute = {:day, :date, [optional: true]}
       default = %{~D[2026-01-01] | calendar: MyApp.MissingCalendar}
-      op = modify(:modify_attribute, :day, default: default)
+      op = update(:update_attribute, :day, default: default)
 
       assert default_refusal([op], attribute) =~ "the default of :day"
     end
 
     test "still applies the rules a type can take beside one it can't" do
       attribute = {:code, :string, [max_length: 2, optional: true]}
-      op = modify(:modify_attribute, :code, type: :integer, default: 99, max: 10)
+      op = update(:update_attribute, :code, type: :integer, default: 99, max: 10)
 
       assert default_refusal([op], attribute) =~ "must be at most 10"
     end
 
     test "refuses a default too long for the attribute's unique index" do
       attribute = {:code, :string, [optional: true, unique: true]}
-      op = modify(:modify_attribute, :code, default: String.duplicate("a", 3000))
+      op = update(:update_attribute, :code, default: String.duplicate("a", 3000))
 
       assert default_refusal([op], attribute) =~ "(the most its unique index can carry)"
     end
@@ -264,7 +271,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "passes a datetime default in another calendar, stored as UTC ISO" do
       attribute = {:at, :datetime, [optional: true]}
       default = %{~U[2026-01-01 00:00:00Z] | calendar: Value.CheckTest.OtherCalendar}
-      op = modify(:modify_attribute, :at, default: default)
+      op = update(:update_attribute, :at, default: default)
 
       assert validate_ops!([op], with_attribute(attribute)) == :ok
     end
@@ -272,7 +279,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "passes a constant datetime backfill in another calendar, stored as UTC ISO" do
       attribute = {:at, :datetime, [optional: true]}
       value = %{~U[2026-01-01 00:00:00Z] | calendar: Value.CheckTest.OtherCalendar}
-      op = modify(:modify_attribute, :at, optional: false, backfill: value)
+      op = update(:update_attribute, :at, optional: false, backfill: value)
 
       assert validate_ops!([op], with_attribute(attribute)) == :ok
 
@@ -285,7 +292,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
       for calendar <- [Value.CheckTest.RaisingCalendar, Value.CheckTest.ThrowingCalendar] do
         value = %{~U[2026-01-01 00:00:00Z] | calendar: calendar}
-        op = modify(:modify_attribute, :at, optional: false, backfill: value)
+        op = update(:update_attribute, :at, optional: false, backfill: value)
 
         error =
           assert_raise Hologram.CompileError, fn ->
@@ -298,21 +305,21 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "passes a type change restating the default" do
       attribute = {:status, :enum, [default: :todo, optional: true, values: [:done, :todo]]}
-      op = modify(:modify_attribute, :status, type: :string, default: "todo")
+      op = update(:update_attribute, :status, type: :string, default: "todo")
 
       assert validate_ops!([op], with_attribute(attribute)) == :ok
     end
 
     test "passes a type change clearing the default" do
       attribute = {:status, :enum, [default: :todo, optional: true, values: [:done, :todo]]}
-      op = modify(:modify_attribute, :status, type: :string, default: nil)
+      op = update(:update_attribute, :status, type: :string, default: nil)
 
       assert validate_ops!([op], with_attribute(attribute)) == :ok
     end
 
     test "passes an integer default kept on an attribute turning float" do
       attribute = {:ratio, :integer, [default: 1, optional: true]}
-      op = modify(:modify_attribute, :ratio, type: :float)
+      op = update(:update_attribute, :ratio, type: :float)
 
       assert validate_ops!([op], with_attribute(attribute)) == :ok
     end
@@ -321,10 +328,10 @@ defmodule Hologram.Migration.Value.CheckTest do
       attribute = {:status, :enum, [optional: true, values: [:done, :todo]]}
 
       ops = [
-        modify(:modify_attribute, :status, default: :archived),
+        update(:update_attribute, :status, default: :archived),
         %{
           op: :add_enum_value,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           attribute: :status,
           value: :archived,
           opts: [after: :todo],
@@ -337,14 +344,14 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "leaves a rule the new type can't take to the declaration" do
       attribute = {:code, :string, [default: "a", max_length: 2, optional: true]}
-      op = modify(:modify_attribute, :code, type: :integer, default: 1)
+      op = update(:update_attribute, :code, type: :integer, default: 1)
 
       assert validate_ops!([op], with_attribute(attribute)) == :ok
     end
 
     test "doesn't judge an op stating neither a type nor a default" do
       attribute = {:title, :string, [default: :todo, optional: true]}
-      op = modify(:modify_attribute, :title, optional: false)
+      op = update(:update_attribute, :title, optional: false)
 
       assert validate_ops!([op], with_attribute(attribute)) == :ok
     end
@@ -352,60 +359,60 @@ defmodule Hologram.Migration.Value.CheckTest do
 
   describe "validate_ops!/2, where a backfill may be written" do
     test "takes one on a change turning an optional attribute required" do
-      assert check(modify(:modify_attribute, :code, optional: false, backfill: "x")) == :ok
+      assert check(update(:update_attribute, :code, optional: false, backfill: "x")) == :ok
     end
 
     test "takes one on a change turning an optional relationship required" do
-      assert check(modify(:modify_relationship, :owner, optional: false, backfill: @id)) == :ok
+      assert check(update(:update_relationship, :owner, optional: false, backfill: @id)) == :ok
     end
 
     test "refuses one beside a type change" do
-      op = modify(:modify_attribute, :code, type: :integer, optional: false, backfill: 1)
+      op = update(:update_attribute, :code, type: :integer, optional: false, backfill: 1)
 
       assert refusal(op) =~ "sits beside a type change - change the type in an op of its own"
     end
 
     test "takes one beside a type the member already has" do
       assert check(
-               modify(:modify_attribute, :code, type: :string, optional: false, backfill: "x")
+               update(:update_attribute, :code, type: :string, optional: false, backfill: "x")
              ) ==
                :ok
 
       op =
-        modify(:modify_relationship, :owner, type: MyApp.User, optional: false, backfill: @id)
+        update(:update_relationship, :owner, type: MyApp.User, optional: false, backfill: @id)
 
       assert check(op) == :ok
     end
 
     test "refuses one on a change that doesn't turn the member required" do
-      assert refusal(modify(:modify_attribute, :code, max_length: 3, backfill: "x")) =~
+      assert refusal(update(:update_attribute, :code, max_length: 3, backfill: "x")) =~
                "add optional: false to the op"
     end
 
     test "refuses one on a change keeping the member optional" do
-      assert refusal(modify(:modify_attribute, :code, optional: true, backfill: "x")) =~
+      assert refusal(update(:update_attribute, :code, optional: true, backfill: "x")) =~
                "add optional: false to the op"
     end
 
     test "refuses one when a repeated option leaves the member optional" do
-      op = modify(:modify_attribute, :code, optional: true, optional: false, backfill: "x")
+      op = update(:update_attribute, :code, optional: true, optional: false, backfill: "x")
 
       assert refusal(op) =~ "add optional: false to the op"
     end
 
     test "refuses one on an attribute already required" do
-      assert refusal(modify(:modify_attribute, :title, optional: false, backfill: "x")) ==
+      assert refusal(update(:update_attribute, :title, optional: false, backfill: "x")) ==
                "the backfill of :title on MyApp.Task (line 7) fills a member that is already " <>
                  "required, so no row holds nil"
     end
 
     test "refuses one on a relationship already required" do
-      assert refusal(modify(:modify_relationship, :reviewer, optional: false, backfill: @uuid)) =~
+      assert refusal(update(:update_relationship, :reviewer, optional: false, backfill: @uuid)) =~
                "already required"
     end
 
     test "refuses nil on a change" do
-      assert refusal(modify(:modify_attribute, :code, optional: false, backfill: nil)) =~
+      assert refusal(update(:update_attribute, :code, optional: false, backfill: nil)) =~
                "is nil - a backfill is the value rows receive"
     end
 
@@ -454,7 +461,7 @@ defmodule Hologram.Migration.Value.CheckTest do
   end
 
   describe "validate_ops!/2, a create backfill" do
-    @create_model put_in(@model.entities[MyApp.Address], %{
+    @create_model put_in(@model.entity_types[MyApp.Address], %{
                     attributes: [
                       {:city, :string, [default: "none"]},
                       {:label, :string, [optional: true]},
@@ -504,22 +511,22 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "takes one on a to-one turning required" do
       model =
         update_in(
-          @create_model.entities[MyApp.Task].relationships,
+          @create_model.entity_types[MyApp.Task].relationships,
           &[{:address, MyApp.Address, [optional: true]} | &1]
         )
 
       op =
-        modify(:modify_relationship, :address, optional: false, backfill: create(@required_pairs))
+        update(:update_relationship, :address, optional: false, backfill: create(@required_pairs))
 
       assert validate_ops!([op], model) == :ok
     end
 
     test "takes a target an op above creates" do
       ops = [
-        %{op: :create_entity, entity: MyApp.Place, line: 5},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 5},
         %{
           op: :add_attribute,
-          entity: MyApp.Place,
+          entity_type: MyApp.Place,
           name: :name,
           type: :string,
           opts: [],
@@ -553,7 +560,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a target a later op creates" do
       ops = [
         add_relationship(MyApp.Place, backfill: create(name: {:name, [:title]})),
-        %{op: :create_entity, entity: MyApp.Place, line: 8}
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 8}
       ]
 
       error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, @model) end
@@ -576,7 +583,7 @@ defmodule Hologram.Migration.Value.CheckTest do
              "city, keeper, keeper_id_id, label, listed, street"},
             {:attributes, {:keeper, :string, []}, "city, label, listed, street"}
           ] do
-        model = update_in(@create_model.entities[MyApp.Address][list_key], &[member | &1])
+        model = update_in(@create_model.entity_types[MyApp.Address][list_key], &[member | &1])
 
         op = create_op(nope: {:value, 1})
 
@@ -590,7 +597,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "quotes the keys that need it" do
       model =
         update_in(
-          @create_model.entities[MyApp.Address].relationships,
+          @create_model.entity_types[MyApp.Address].relationships,
           &[{:"co-keeper", MyApp.User, []}, {:"old-tasks", [MyApp.Task], []} | &1]
         )
 
@@ -613,7 +620,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
       ambiguous_model =
         update_in(
-          model.entities[MyApp.Address].attributes,
+          model.entity_types[MyApp.Address].attributes,
           &[{:"co-keeper", :string, []} | &1]
         )
 
@@ -656,7 +663,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a key that is both a field and a relationship" do
       model =
         update_in(
-          @create_model.entities[MyApp.Address].attributes,
+          @create_model.entity_types[MyApp.Address].attributes,
           &[{:keeper, :string, [optional: true]} | &1]
         )
 
@@ -669,7 +676,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses the reference of a to-one sharing its name with a field" do
       model =
         update_in(
-          @create_model.entities[MyApp.Address].attributes,
+          @create_model.entity_types[MyApp.Address].attributes,
           &[{:keeper, :string, [optional: true]} | &1]
         )
 
@@ -686,7 +693,7 @@ defmodule Hologram.Migration.Value.CheckTest do
             {:relationships, {:keeper_id, MyApp.User, [optional: true]}},
             {:relationships, {:keeper_id, [MyApp.User], []}}
           ] do
-        model = update_in(@create_model.entities[MyApp.Address][list_key], &[member | &1])
+        model = update_in(@create_model.entity_types[MyApp.Address][list_key], &[member | &1])
 
         assert create_refusal(create_op(@required_pairs), model) =~
                  "gives keeper_id: in its create, which is both a relationship and a field"
@@ -702,7 +709,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "refuses to leave out a required to-one whose op states a default" do
       model =
-        put_in(@create_model.entities[MyApp.Address].relationships, [
+        put_in(@create_model.entity_types[MyApp.Address].relationships, [
           {:keeper, MyApp.User, [default: @id]}
         ])
 
@@ -719,7 +726,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "refuses a rule the type of a given member can't take" do
       model =
-        put_in(@create_model.entities[MyApp.Address].attributes, [
+        put_in(@create_model.entity_types[MyApp.Address].attributes, [
           {:street, :string, [max: 3]}
         ])
 
@@ -732,7 +739,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a rule the type of a defaulted member can't take" do
       model =
         update_in(
-          @create_model.entities[MyApp.Address].attributes,
+          @create_model.entity_types[MyApp.Address].attributes,
           &[{:floor, :integer, [default: 1, max_length: 3]} | &1]
         )
 
@@ -743,7 +750,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "leaves the rules of a member it writes nothing to alone" do
       model =
         update_in(
-          @create_model.entities[MyApp.Address].attributes,
+          @create_model.entity_types[MyApp.Address].attributes,
           &[{:floor, :integer, [max_length: 3, optional: true]} | &1]
         )
 
@@ -754,7 +761,7 @@ defmodule Hologram.Migration.Value.CheckTest do
   describe "validate_enum_uses!/2, the rows of a create backfill" do
     @create_rows %{
       op: :create_rows,
-      entity: MyApp.Task,
+      entity_type: MyApp.Task,
       enum_uses: [{"address_kind", "fresh"}],
       line: 7,
       member: :link,
@@ -837,13 +844,13 @@ defmodule Hologram.Migration.Value.CheckTest do
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 1335)),
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :other,
           type: :string,
           opts: [optional: true],
           line: 8
         },
-        %{op: :add_unique, entity: MyApp.Task, fields: [:other, :value], line: 9}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:other, :value], line: 9}
       ]
 
       assert validate_ops!(ops, @model) == :ok
@@ -852,7 +859,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "keeps the share of a key a string splits with an integer" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 2673)),
-        %{op: :add_unique, entity: MyApp.Task, fields: [:rank, :value], line: 8}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:rank, :value], line: 8}
       ]
 
       assert validate_ops!(ops, @model) == :ok
@@ -954,12 +961,12 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "reads a format the model stores as its pattern and flags" do
       model =
         put_in(
-          @model.entities[MyApp.Task].attributes,
+          @model.entity_types[MyApp.Task].attributes,
           [{:code, :string, [format: {:regex, "^a", [:caseless]}, optional: true]}]
         )
 
-      good = modify(:modify_attribute, :code, optional: false, backfill: "Abc")
-      bad = modify(:modify_attribute, :code, optional: false, backfill: "bcd")
+      good = update(:update_attribute, :code, optional: false, backfill: "Abc")
+      bad = update(:update_attribute, :code, optional: false, backfill: "bcd")
 
       assert validate_ops!([good], model) == :ok
 
@@ -969,7 +976,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "reads the rules as the op's own changes leave them" do
-      op = modify(:modify_attribute, :code, optional: false, max_length: 1, backfill: "ab")
+      op = update(:update_attribute, :code, optional: false, max_length: 1, backfill: "ab")
 
       assert refusal(op) =~ "must be at most 1 characters"
     end
@@ -983,7 +990,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a string past the bound of a unique index a later op adds" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 2693)),
-        modify(:modify_attribute, :value, unique: true)
+        update(:update_attribute, :value, unique: true)
       ]
 
       error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, @model) end
@@ -994,8 +1001,8 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "follows a rename to the unique key a later op adds" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 2000)),
-        %{op: :rename_attribute, entity: MyApp.Task, from: :value, to: :renamed, line: 8},
-        %{op: :add_unique, entity: MyApp.Task, fields: [:renamed, :title], line: 9}
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :value, to: :renamed, line: 8},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:renamed, :title], line: 9}
       ]
 
       error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, @model) end
@@ -1006,10 +1013,10 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "follows a rename of the entity type" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 2693)),
-        %{op: :rename_entity, from: MyApp.Task, to: MyApp.Job, line: 8},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 8},
         %{
-          op: :modify_attribute,
-          entity: MyApp.Job,
+          op: :update_attribute,
+          entity_type: MyApp.Job,
           name: :value,
           changes: [unique: true],
           line: 9
@@ -1024,9 +1031,9 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "has no file-end bound once a later op changes the member's type" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("0", 3000)),
-        modify(:modify_attribute, :value, type: :integer),
-        %{op: :rename_attribute, entity: MyApp.Task, from: :value, to: :canonical, line: 9},
-        modify(:modify_attribute, :canonical, type: :string, unique: true)
+        update(:update_attribute, :value, type: :integer),
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :value, to: :canonical, line: 9},
+        update(:update_attribute, :canonical, type: :string, unique: true)
       ]
 
       assert validate_ops!(ops, @model) == :ok
@@ -1035,8 +1042,8 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a constant over an index after type changes that a chunk renders as no cast" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("0", 2693)),
-        modify(:modify_attribute, :value, type: :integer),
-        modify(:modify_attribute, :value, type: :string, unique: true)
+        update(:update_attribute, :value, type: :integer),
+        update(:update_attribute, :value, type: :string, unique: true)
       ]
 
       error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, @model) end
@@ -1046,13 +1053,13 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "keeps the bound of a unique index the fill writes into when a later op retypes it" do
       model =
-        put_in(@model.entities[MyApp.Task].attributes, [
+        put_in(@model.entity_types[MyApp.Task].attributes, [
           {:code, :string, [optional: true, unique: true]}
         ])
 
       ops = [
-        modify(:modify_attribute, :code, optional: false, backfill: String.duplicate("0", 2693)),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, optional: false, backfill: String.duplicate("0", 2693)),
+        update(:update_attribute, :code, type: :integer)
       ]
 
       error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, model) end
@@ -1063,7 +1070,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "has no bound from a unique index the op adds when a later op changes the type" do
       ops = [
         add_attribute(:string, unique: true, backfill: String.duplicate("0", 3000)),
-        modify(:modify_attribute, :value, type: :integer)
+        update(:update_attribute, :value, type: :integer)
       ]
 
       assert validate_ops!(ops, @model) == :ok
@@ -1072,7 +1079,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "has no bound once a later op deletes the member" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 3000)),
-        %{op: :delete_attribute, entity: MyApp.Task, name: :value, line: 8}
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :value, line: 8}
       ]
 
       assert validate_ops!(ops, @model) == :ok
@@ -1081,10 +1088,10 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "ignores a later column that takes the deleted member's name" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 3000)),
-        %{op: :delete_attribute, entity: MyApp.Task, name: :value, line: 8},
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :value, line: 8},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :value,
           type: :string,
           opts: [optional: true, unique: true],
@@ -1241,7 +1248,7 @@ defmodule Hologram.Migration.Value.CheckTest do
   describe "validate_ops!/2, old_clients_get" do
     @old_model %{
       Model.empty()
-      | entities: %{
+      | entity_types: %{
           MyApp.Note => %{
             attributes: [{:text, :string, []}],
             relationships: [{:author, MyApp.User, []}, {:task, MyApp.Task, []}],
@@ -1276,14 +1283,14 @@ defmodule Hologram.Migration.Value.CheckTest do
             uniques: []
           }
         },
-        roles: %{},
-        user_entity: nil
+        roles: [],
+        user_entity_type: nil
     }
 
     defp add_value(attribute, value) do
       %{
         op: :add_enum_value,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         attribute: attribute,
         value: :in_review,
         opts: [old_clients_get: value],
@@ -1292,11 +1299,11 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     defp delete(kind, name, value) do
-      %{op: kind, entity: MyApp.Task, name: name, opts: [old_clients_get: value], line: 7}
+      %{op: kind, entity_type: MyApp.Task, name: name, opts: [old_clients_get: value], line: 7}
     end
 
     defp delete_note(value) do
-      %{op: :delete_entity, entity: MyApp.Note, opts: [old_clients_get: value], line: 7}
+      %{op: :delete_entity_type, entity_type: MyApp.Note, opts: [old_clients_get: value], line: 7}
     end
 
     defp old_refusal(ops) do
@@ -1329,7 +1336,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
       for {type, value} <- [float: 5, integer: count] do
         model =
-          put_in(@old_model.entities[MyApp.Task].attributes, [{:points, type, []}])
+          put_in(@old_model.entity_types[MyApp.Task].attributes, [{:points, type, []}])
 
         assert validate_ops!([delete(:delete_attribute, :points, value)], model) == :ok
       end
@@ -1358,12 +1365,12 @@ defmodule Hologram.Migration.Value.CheckTest do
 
       for op <- [
             delete(:delete_relationship, :reviewer, read([:creator])),
-            %{delete_author | entity: MyApp.Note},
-            modify(:modify_relationship, :creator,
+            %{delete_author | entity_type: MyApp.Note},
+            update(:update_relationship, :creator,
               optional: true,
               old_clients_get: read([:reviewer])
             ),
-            modify(:modify_relationship, :owner,
+            update(:update_relationship, :owner,
               type: [MyApp.User],
               old_clients_get: read([:creator])
             )
@@ -1390,7 +1397,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "takes a delete reading an attribute added above it" do
       add = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :label,
         type: :string,
         opts: [backfill: "a"],
@@ -1404,10 +1411,10 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "takes a value of the old type on a type change" do
       ops = [
-        modify(:modify_attribute, :status, type: :string),
-        modify(:modify_attribute, :title, type: :integer, old_clients_get: "n/a"),
-        modify(:modify_attribute, :code, type: :integer, old_clients_get: nil),
-        modify(:modify_attribute, :stage, type: :string, old_clients_get: :todo)
+        update(:update_attribute, :status, type: :string),
+        update(:update_attribute, :title, type: :integer, old_clients_get: "n/a"),
+        update(:update_attribute, :code, type: :integer, old_clients_get: nil),
+        update(:update_attribute, :stage, type: :string, old_clients_get: :todo)
       ]
 
       assert validate_ops!(ops, @old_model) == :ok
@@ -1415,18 +1422,18 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "takes a type change's value read from the attribute of the new type" do
       value = %Value{args: [:title], term: {:function, MyApp.Migration, :run, [:title]}}
-      op = modify(:modify_attribute, :title, type: :integer, old_clients_get: value)
+      op = update(:update_attribute, :title, type: :integer, old_clients_get: value)
 
       assert validate_ops!([op], @old_model) == :ok
     end
 
     test "takes a value on a required member turned optional, reading the member too" do
       for op <- [
-            modify(:modify_attribute, :title,
+            update(:update_attribute, :title,
               optional: true,
               old_clients_get: %Value{term: {:coalesce, [{:name, [:title]}, {:value, "none"}]}}
             ),
-            modify(:modify_relationship, :creator,
+            update(:update_relationship, :creator,
               optional: true,
               old_clients_get: read([:reviewer_id])
             )
@@ -1439,7 +1446,7 @@ defmodule Hologram.Migration.Value.CheckTest do
       most_common = %Value{term: {:most_common, {:relationship, [:owner]}, :id}}
 
       for value <- [@id, nil, read([:creator_id]), most_common] do
-        op = modify(:modify_relationship, :owner, type: [MyApp.User], old_clients_get: value)
+        op = update(:update_relationship, :owner, type: [MyApp.User], old_clients_get: value)
 
         assert validate_ops!([op], @old_model) == :ok
       end
@@ -1456,11 +1463,11 @@ defmodule Hologram.Migration.Value.CheckTest do
       for {op, name} <- [
             {delete(:delete_attribute, :title, nil), :title},
             {delete(:delete_relationship, :creator, nil), :creator},
-            {modify(:modify_attribute, :title, type: :integer, old_clients_get: nil), :title},
-            {modify(:modify_attribute, :title, optional: true, old_clients_get: nil), :title},
-            {modify(:modify_relationship, :creator, optional: true, old_clients_get: nil),
+            {update(:update_attribute, :title, type: :integer, old_clients_get: nil), :title},
+            {update(:update_attribute, :title, optional: true, old_clients_get: nil), :title},
+            {update(:update_relationship, :creator, optional: true, old_clients_get: nil),
              :creator},
-            {modify(:modify_relationship, :creator, type: [MyApp.User], old_clients_get: nil),
+            {update(:update_relationship, :creator, type: [MyApp.User], old_clients_get: nil),
              :creator}
           ] do
         assert old_refusal(op) ==
@@ -1473,8 +1480,8 @@ defmodule Hologram.Migration.Value.CheckTest do
       for op <- [
             delete(:delete_attribute, :code, []),
             delete(:delete_relationship, :owner, []),
-            modify(:modify_attribute, :title, type: :integer, old_clients_get: []),
-            modify(:modify_relationship, :owner, type: [MyApp.User], old_clients_get: [])
+            update(:update_attribute, :title, type: :integer, old_clients_get: []),
+            update(:update_relationship, :owner, type: [MyApp.User], old_clients_get: [])
           ] do
         assert old_refusal(op) =~ " is [], which is for a deleted to-many or entity type - "
       end
@@ -1513,7 +1520,7 @@ defmodule Hologram.Migration.Value.CheckTest do
                  "MyApp.Task doesn't have at this op - it has: "
 
       op =
-        modify(:modify_relationship, :owner, type: [MyApp.User], old_clients_get: read([:owner]))
+        update(:update_relationship, :owner, type: [MyApp.User], old_clients_get: read([:owner]))
 
       assert old_refusal(op) =~
                "the old_clients_get of :owner on MyApp.Task (line 7) reads :owner of " <>
@@ -1521,7 +1528,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "refuses an entity of another type, and one for an attribute" do
-      op = %{delete(:delete_relationship, :task, read([:author])) | entity: MyApp.Note}
+      op = %{delete(:delete_relationship, :task, read([:author])) | entity_type: MyApp.Note}
 
       assert old_refusal(op) ==
                "the old_clients_get of :task on MyApp.Note (line 7) reads :author of " <>
@@ -1535,7 +1542,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses an attribute added below the delete" do
       add = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :label,
         type: :string,
         opts: [backfill: "a"],
@@ -1557,7 +1564,7 @@ defmodule Hologram.Migration.Value.CheckTest do
       assert old_refusal(delete(:delete_relationship, :creator, "bob")) =~
                ~s(holds "bob", which isn't a reference to MyApp.User)
 
-      assert old_refusal(modify(:modify_attribute, :title, type: :integer, old_clients_get: 5)) =~
+      assert old_refusal(update(:update_attribute, :title, type: :integer, old_clients_get: 5)) =~
                "holds 5, which isn't a value of type :string"
     end
 
@@ -1565,7 +1572,7 @@ defmodule Hologram.Migration.Value.CheckTest do
       assert old_refusal(delete(:delete_attribute, :title, read([:status]))) =~
                "gives the enum :status of MyApp.Task where a value of type :string goes"
 
-      op = modify(:modify_attribute, :title, type: :integer, old_clients_get: read([:title]))
+      op = update(:update_attribute, :title, type: :integer, old_clients_get: read([:title]))
 
       assert old_refusal(op) =~
                "gives a value of type :integer where a value of type :string goes"
@@ -1574,8 +1581,8 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a value on a server_only attribute" do
       for op <- [
             delete(:delete_attribute, :secret, nil),
-            modify(:modify_attribute, :secret, type: :integer, old_clients_get: "a"),
-            modify(:modify_attribute, :secret,
+            update(:update_attribute, :secret, type: :integer, old_clients_get: "a"),
+            update(:update_attribute, :secret,
               server_only: false,
               type: :integer,
               old_clients_get: "a"
@@ -1591,7 +1598,7 @@ defmodule Hologram.Migration.Value.CheckTest do
       for changes <- [[type: :integer], [optional: true], []] do
         changes = changes ++ [server_only: true, old_clients_get: "a"]
 
-        assert old_refusal(modify(:modify_attribute, :title, changes)) =~
+        assert old_refusal(update(:update_attribute, :title, changes)) =~
                  "sits on a change turning the attribute server_only, and no client is sent one"
       end
     end
@@ -1618,17 +1625,17 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "refuses a value on a change old clients need none for" do
       for op <- [
-            modify(:modify_attribute, :title, max_length: 9, old_clients_get: "a"),
-            modify(:modify_attribute, :title, type: :string, old_clients_get: "a"),
-            modify(:modify_attribute, :code, optional: true, old_clients_get: "a"),
-            modify(:modify_attribute, :code,
+            update(:update_attribute, :title, max_length: 9, old_clients_get: "a"),
+            update(:update_attribute, :title, type: :string, old_clients_get: "a"),
+            update(:update_attribute, :code, optional: true, old_clients_get: "a"),
+            update(:update_attribute, :code,
               optional: false,
               backfill: "a",
               old_clients_get: "a"
             ),
-            modify(:modify_relationship, :creator, type: MyApp.Note, old_clients_get: @id),
-            modify(:modify_relationship, :creator, type: [MyApp.Note], old_clients_get: @id),
-            modify(:modify_relationship, :tags, optional: true, old_clients_get: [])
+            update(:update_relationship, :creator, type: MyApp.Note, old_clients_get: @id),
+            update(:update_relationship, :creator, type: [MyApp.Note], old_clients_get: @id),
+            update(:update_relationship, :tags, optional: true, old_clients_get: [])
           ] do
         assert old_refusal(op) =~ "sits on a change old clients need no value for - it goes on "
       end
@@ -1657,10 +1664,10 @@ defmodule Hologram.Migration.Value.CheckTest do
     # between the fill and the cast.
     defp born_ops(ops_between, ops_below_fill \\ []) do
       List.flatten([
-        %{op: :create_entity, entity: MyApp.Place, line: 1},
+        %{op: :create_entity_type, entity_type: MyApp.Place, line: 1},
         %{
           op: :add_attribute,
-          entity: MyApp.Place,
+          entity_type: MyApp.Place,
           name: :name,
           type: :string,
           opts: [optional: true, unique: true],
@@ -1668,21 +1675,21 @@ defmodule Hologram.Migration.Value.CheckTest do
         },
         %{
           op: :add_attribute,
-          entity: MyApp.Place,
+          entity_type: MyApp.Place,
           name: :code,
           type: :string,
           opts: [optional: true],
           line: 3
         },
         ops_between,
-        modify_place(:name, optional: false, backfill: %Value{term: {:name, [:code]}}),
+        update_place(:name, optional: false, backfill: %Value{term: {:name, [:code]}}),
         ops_below_fill,
-        modify_place(:name, type: :integer)
+        update_place(:name, type: :integer)
       ])
     end
 
-    defp modify_place(name, changes) do
-      %{op: :modify_attribute, entity: MyApp.Place, name: name, changes: changes, line: 8}
+    defp update_place(name, changes) do
+      %{op: :update_attribute, entity_type: MyApp.Place, name: name, changes: changes, line: 8}
     end
 
     defp create_place do
@@ -1706,7 +1713,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "bounds a computed fill by a unique index a later op adds" do
       ops = [
         add_attribute(:string, optional: true, backfill: %Value{term: {:name, [:code]}}),
-        modify(:modify_attribute, :value, unique: true)
+        update(:update_attribute, :value, unique: true)
       ]
 
       assert [%{max_bytes: 2692}, _unique] = put_byte_bounds(ops, @model)
@@ -1731,10 +1738,10 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "doesn't bound by a key a born target gets and drops below a create backfill" do
       ops = [
-        modify_place(:name, unique: false),
+        update_place(:name, unique: false),
         create_place(),
-        modify_place(:name, unique: true),
-        modify_place(:name, unique: false)
+        update_place(:name, unique: true),
+        update_place(:name, unique: false)
       ]
 
       assert created_bounds(born_ops(ops)) == %{}
@@ -1743,11 +1750,11 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "doesn't bound by a key a born target gets below a create backfill and drops in a later chunk" do
       ops = [
-        modify_place(:name, unique: false),
+        update_place(:name, unique: false),
         create_place(),
-        modify_place(:name, unique: true),
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :heading, line: 8},
-        modify_place(:name, unique: false)
+        update_place(:name, unique: true),
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :heading, line: 8},
+        update_place(:name, unique: false)
       ]
 
       assert created_bounds(born_ops(ops)) == %{}
@@ -1756,9 +1763,9 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "doesn't count a key a born target gets between two create backfills into it as standing" do
       ops = [
-        modify_place(:name, unique: false),
+        update_place(:name, unique: false),
         create_place(),
-        modify_place(:name, unique: true),
+        update_place(:name, unique: true),
         %{create_place() | name: :other}
       ]
 
@@ -1774,9 +1781,9 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "bounds by a key a born target gets below a create backfill and keeps" do
       ops = [
-        modify_place(:name, unique: false),
+        update_place(:name, unique: false),
         create_place(),
-        modify_place(:name, unique: true)
+        update_place(:name, unique: true)
       ]
 
       # Without the cast, which would convert what the file writes.
@@ -1791,16 +1798,16 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "bounds by a composite key a born target has above a create backfill" do
       ops = [
-        modify_place(:name, unique: false),
+        update_place(:name, unique: false),
         %{
           op: :add_attribute,
-          entity: MyApp.Place,
+          entity_type: MyApp.Place,
           name: :zip,
           type: :string,
           opts: [optional: true],
           line: 3
         },
-        %{op: :add_unique, entity: MyApp.Place, fields: [:zip, :name], line: 4},
+        %{op: :add_unique, entity_type: MyApp.Place, fields: [:zip, :name], line: 4},
         create_place()
       ]
 
@@ -1810,7 +1817,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "counts a key a born target has above a create backfill on a to-one turning required" do
       ops = [
         add_relationship(MyApp.Place, optional: true),
-        modify(:modify_relationship, :link,
+        update(:update_relationship, :link,
           optional: false,
           backfill: create(name: {:name, [:title]})
         )
@@ -1821,7 +1828,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "doesn't count a key a target standing before the file gets above a create backfill" do
       model =
-        put_in(@model.entities[MyApp.Place], %{
+        put_in(@model.entity_types[MyApp.Place], %{
           attributes: [{:name, :string, [optional: true]}],
           relationships: [],
           roles: [],
@@ -1829,9 +1836,9 @@ defmodule Hologram.Migration.Value.CheckTest do
         })
 
       ops = [
-        modify_place(:name, unique: true),
+        update_place(:name, unique: true),
         create_place(),
-        modify_place(:name, type: :integer)
+        update_place(:name, type: :integer)
       ]
 
       assert [_unique, %{created_max_bytes: bounds}, _cast] = put_byte_bounds(ops, model)
@@ -1841,23 +1848,23 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "forgets the rows of a born target deleted and created again" do
       ops = [
         create_place(),
-        %{op: :delete_relationship, entity: MyApp.Task, name: :link, line: 4},
-        %{op: :delete_entity, entity: MyApp.Place, line: 5}
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :link, line: 4},
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 5}
       ]
 
-      [create_entity, name | _fill] = born_ops([])
+      [create_entity_type, name | _fill] = born_ops([])
 
-      assert fill_bound([create_entity, name | ops] ++ born_ops([])) == nil
+      assert fill_bound([create_entity_type, name | ops] ++ born_ops([])) == nil
     end
 
     test "follows the keys of a born target as it is renamed below a create backfill" do
-      [create_entity, name | below] = born_ops([])
+      [create_entity_type, name | below] = born_ops([])
 
       above = [
-        %{create_entity | entity: MyApp.Spot},
-        %{name | entity: MyApp.Spot},
+        %{create_entity_type | entity_type: MyApp.Spot},
+        %{name | entity_type: MyApp.Spot},
         add_relationship(MyApp.Spot, optional: true, backfill: create(name: {:name, [:title]})),
-        %{op: :rename_entity, from: MyApp.Spot, to: MyApp.Place, line: 6}
+        %{op: :rename_entity_type, from: MyApp.Spot, to: MyApp.Place, line: 6}
       ]
 
       assert fill_bound(above ++ below) == 2692
@@ -1865,7 +1872,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "bounds the target's unique attributes for a create backfill" do
       model =
-        put_in(@model.entities[MyApp.Address], %{
+        put_in(@model.entity_types[MyApp.Address], %{
           attributes: [{:label, :string, [optional: true]}, {:street, :string, [unique: true]}],
           relationships: [],
           roles: [],
@@ -1881,7 +1888,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "bounds a create backfill by an index a later op adds on the target" do
       model =
-        put_in(@model.entities[MyApp.Address], %{
+        put_in(@model.entity_types[MyApp.Address], %{
           attributes: [{:street, :string, []}],
           relationships: [],
           roles: [],
@@ -1891,8 +1898,8 @@ defmodule Hologram.Migration.Value.CheckTest do
       ops = [
         add_relationship(MyApp.Address, backfill: create(street: {:name, [:title]})),
         %{
-          op: :modify_attribute,
-          entity: MyApp.Address,
+          op: :update_attribute,
+          entity_type: MyApp.Address,
           name: :street,
           changes: [unique: true],
           line: 8
@@ -1905,12 +1912,12 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "doesn't bound a computed fill by an index the file adds before a later op converts it" do
       ops = [
         add_attribute(:string, optional: true),
-        %{op: :add_unique, entity: MyApp.Task, fields: [:value, :title], line: 8},
-        modify(:modify_attribute, :value,
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:value, :title], line: 8},
+        update(:update_attribute, :value,
           optional: false,
           backfill: %Value{term: {:name, [:code]}}
         ),
-        modify(:modify_attribute, :value, type: :integer)
+        update(:update_attribute, :value, type: :integer)
       ]
 
       assert [_add, _unique, %{max_bytes: nil}, _cast] = put_byte_bounds(ops, @model)
@@ -1918,14 +1925,14 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "bounds a computed fill by a key standing before the file when a later op converts it" do
       model =
-        put_in(@model.entities[MyApp.Task].uniques, [[:code, :title]])
+        put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :title]])
 
       ops = [
-        modify(:modify_attribute, :code,
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [%{max_bytes: max_bytes}, _cast] = put_byte_bounds(ops, model)
@@ -1934,9 +1941,9 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "follows a key the file adds and deletes again before the fill" do
       ops = [
-        %{op: :add_unique, entity: MyApp.Task, fields: [:code, :title], line: 7},
-        %{op: :delete_unique, entity: MyApp.Task, fields: [:code, :title], line: 8},
-        modify(:modify_attribute, :code,
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 7},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 8},
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         )
@@ -1948,8 +1955,8 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "bounds a computed fill by an index over type changes that a chunk renders as no cast" do
       ops = [
         add_attribute(:string, optional: true, backfill: %Value{term: {:name, [:code]}}),
-        modify(:modify_attribute, :value, type: :integer),
-        modify(:modify_attribute, :value, type: :string, unique: true)
+        update(:update_attribute, :value, type: :integer),
+        update(:update_attribute, :value, type: :string, unique: true)
       ]
 
       assert [%{max_bytes: 2692}, _cast, _cast_back] = put_byte_bounds(ops, @model)
@@ -1958,9 +1965,9 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "doesn't bound a computed fill by an index over what a later chunk casts it to" do
       ops = [
         add_attribute(:string, optional: true, backfill: %Value{term: {:name, [:code]}}),
-        modify(:modify_attribute, :value, type: :integer),
-        %{op: :rename_attribute, entity: MyApp.Task, from: :value, to: :canonical, line: 9},
-        modify(:modify_attribute, :canonical, type: :string, unique: true)
+        update(:update_attribute, :value, type: :integer),
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :value, to: :canonical, line: 9},
+        update(:update_attribute, :canonical, type: :string, unique: true)
       ]
 
       assert [%{max_bytes: nil}, _cast, _rename, _cast_back] = put_byte_bounds(ops, @model)
@@ -1968,35 +1975,35 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "bounds a computed fill by a unique attribute standing before the file that it turns off and on" do
       model =
-        put_in(@model.entities[MyApp.Task].attributes, [
+        put_in(@model.entity_types[MyApp.Task].attributes, [
           {:code, :string, [optional: true, unique: true]},
           {:title, :string, []}
         ])
 
       ops = [
-        modify(:modify_attribute, :code, unique: false),
-        modify(:modify_attribute, :code, unique: true),
-        modify(:modify_attribute, :code,
+        update(:update_attribute, :code, unique: false),
+        update(:update_attribute, :code, unique: true),
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [_off, _on, %{max_bytes: 2692}, _cast] = put_byte_bounds(ops, model)
     end
 
     test "bounds a computed fill by a key standing before the file that it deletes and adds back" do
-      model = put_in(@model.entities[MyApp.Task].uniques, [[:code, :title]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :title]])
 
       ops = [
-        %{op: :delete_unique, entity: MyApp.Task, fields: [:code, :title], line: 7},
-        %{op: :add_unique, entity: MyApp.Task, fields: [:code, :title], line: 8},
-        modify(:modify_attribute, :code,
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 7},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 8},
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [_delete, _add, %{max_bytes: max_bytes}, _cast] = put_byte_bounds(ops, model)
@@ -2004,14 +2011,14 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "bounds a computed fill by a key standing before the file with its fields out of order" do
-      model = put_in(@model.entities[MyApp.Task].uniques, [[:title, :code]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:title, :code]])
 
       ops = [
-        modify(:modify_attribute, :code,
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [%{max_bytes: max_bytes}, _cast] = put_byte_bounds(ops, model)
@@ -2019,15 +2026,15 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "follows a key standing before the file through a rename that puts its fields out of order" do
-      model = put_in(@model.entities[MyApp.Task].uniques, [[:code, :title]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :title]])
 
       ops = [
-        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :alpha, line: 7},
-        modify(:modify_attribute, :code,
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :alpha, line: 7},
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:alpha]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [_rename, %{max_bytes: max_bytes}, _cast] = put_byte_bounds(ops, model)
@@ -2035,15 +2042,15 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "follows a key standing before the file through a rename of its relationship" do
-      model = put_in(@model.entities[MyApp.Task].uniques, [[:code, :owner]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :owner]])
 
       ops = [
-        %{op: :rename_relationship, entity: MyApp.Task, from: :owner, to: :lead, line: 7},
-        modify(:modify_attribute, :code,
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :owner, to: :lead, line: 7},
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [_rename, %{max_bytes: max_bytes}, _cast] = put_byte_bounds(ops, model)
@@ -2051,25 +2058,25 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "doesn't bound a computed fill by a key over a relationship the file deleted and added back" do
-      model = put_in(@model.entities[MyApp.Task].uniques, [[:code, :owner]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :owner]])
 
       ops = [
-        %{op: :delete_unique, entity: MyApp.Task, fields: [:code, :owner], line: 7},
-        %{op: :delete_relationship, entity: MyApp.Task, name: :owner, line: 8},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:code, :owner], line: 7},
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner, line: 8},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :owner,
           type: MyApp.User,
           opts: [optional: true],
           line: 9
         },
-        %{op: :add_unique, entity: MyApp.Task, fields: [:code, :owner], line: 10},
-        modify(:modify_attribute, :code,
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :owner], line: 10},
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [_delete_key, _delete, _add, _add_key, %{max_bytes: nil}, _cast] =
@@ -2078,23 +2085,23 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "follows a key standing before the file through a rename of its entity type" do
       model =
-        put_in(@model.entities[MyApp.Task].attributes, [
+        put_in(@model.entity_types[MyApp.Task].attributes, [
           {:code, :string, [optional: true, unique: true]},
           {:title, :string, []}
         ])
 
       ops = [
-        %{op: :rename_entity, from: MyApp.Task, to: MyApp.Job, line: 7},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 7},
         %{
-          op: :modify_attribute,
-          entity: MyApp.Job,
+          op: :update_attribute,
+          entity_type: MyApp.Job,
           name: :code,
           changes: [optional: false, backfill: %Value{term: {:name, [:title]}}],
           line: 8
         },
         %{
-          op: :modify_attribute,
-          entity: MyApp.Job,
+          op: :update_attribute,
+          entity_type: MyApp.Job,
           name: :code,
           changes: [type: :integer],
           line: 9
@@ -2106,18 +2113,18 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "follows a key standing before the file through a rename of its attribute" do
       model =
-        put_in(@model.entities[MyApp.Task].attributes, [
+        put_in(@model.entity_types[MyApp.Task].attributes, [
           {:code, :string, [optional: true, unique: true]},
           {:title, :string, []}
         ])
 
       ops = [
-        %{op: :rename_attribute, entity: MyApp.Task, from: :code, to: :canonical, line: 7},
-        modify(:modify_attribute, :canonical,
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :code, to: :canonical, line: 7},
+        update(:update_attribute, :canonical,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :canonical, type: :integer)
+        update(:update_attribute, :canonical, type: :integer)
       ]
 
       assert [_rename, %{max_bytes: 2692}, _cast] = put_byte_bounds(ops, model)
@@ -2125,22 +2132,22 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "doesn't bound a computed fill by a key of an attribute the file deleted and added back" do
       model =
-        put_in(@model.entities[MyApp.Task].attributes, [
+        put_in(@model.entity_types[MyApp.Task].attributes, [
           {:code, :string, [optional: true, unique: true]},
           {:title, :string, []}
         ])
 
       ops = [
-        %{op: :delete_attribute, entity: MyApp.Task, name: :code, line: 7},
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :code, line: 7},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :code,
           type: :string,
           opts: [optional: true, unique: true, backfill: %Value{term: {:name, [:title]}}],
           line: 8
         },
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [_delete, %{max_bytes: nil}, _cast] = put_byte_bounds(ops, model)
@@ -2148,18 +2155,18 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "doesn't bound a computed fill by a unique flag the file sets on a column before it" do
       model =
-        put_in(@model.entities[MyApp.Task].attributes, [
+        put_in(@model.entity_types[MyApp.Task].attributes, [
           {:code, :string, [optional: true]},
           {:title, :string, []}
         ])
 
       ops = [
-        modify(:modify_attribute, :code, unique: true),
-        modify(:modify_attribute, :code,
+        update(:update_attribute, :code, unique: true),
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        modify(:modify_attribute, :code, type: :integer)
+        update(:update_attribute, :code, type: :integer)
       ]
 
       assert [_unique, %{max_bytes: nil}, _cast] = put_byte_bounds(ops, model)
@@ -2167,12 +2174,12 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "follows a key the file adds before the fill and deletes after it" do
       ops = [
-        %{op: :add_unique, entity: MyApp.Task, fields: [:code, :title], line: 7},
-        modify(:modify_attribute, :code,
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 7},
+        update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
         ),
-        %{op: :delete_unique, entity: MyApp.Task, fields: [:code, :title], line: 9}
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 9}
       ]
 
       assert [_add, %{max_bytes: nil}, _delete] = put_byte_bounds(ops, @model)
@@ -2183,7 +2190,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "refuses a rule its type can't take" do
       pre_model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Task => %{
               attributes: [{:seats, :integer, []}],
               relationships: [],
@@ -2191,13 +2198,13 @@ defmodule Hologram.Migration.Value.CheckTest do
               uniques: []
             }
           },
-          roles: %{},
-          user_entity: nil
+          roles: [],
+          user_entity_type: nil
       }
 
       op = %{
         op: :add_attribute,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         name: :copy,
         type: :integer,
         opts: [optional: true, format: ~r/x/, backfill: %Value{term: {:name, [:seats]}}],

@@ -9,6 +9,7 @@ defmodule Hologram.Sync.SupervisorTest do
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Gate
   alias Hologram.Sync.Live
+  alias Hologram.Sync.Pool
   alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Sessions
 
@@ -65,6 +66,7 @@ defmodule Hologram.Sync.SupervisorTest do
     test "starts what a node needs to keep its clients up to date" do
       assert child_ids() == [
                ReadEdge,
+               Pool,
                Gate,
                Sessions.registry(),
                notifications(),

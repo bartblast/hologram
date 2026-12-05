@@ -48,7 +48,7 @@ defmodule Hologram.Sync.Supervisor do
   def init(opts) do
     instance = instance(opts)
 
-    # Sync's own pool only when it opens any connection (see `Hologram.Sync.Pool`).
+    # Only the default instance has a pool of sync's own (see `Hologram.Sync.Pool`).
     children =
       Enum.reject(
         [

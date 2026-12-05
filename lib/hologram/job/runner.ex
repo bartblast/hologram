@@ -410,7 +410,12 @@ defmodule Hologram.Job.Runner do
   # attempt was counted when it was claimed, so the job's limit is reached on the attempt that
   # equals it, and only then has the job ended.
   defp attempt_failed_changes(job_type, attempt, text) do
-    if attempt < Job.max_attempts(job_type) do
+    max_attempts =
+      job_type
+      |> Job.options()
+      |> Keyword.fetch!(:max_attempts)
+
+    if attempt < max_attempts do
       scheduled_at = DateTime.add(DateTime.utc_now(), retry_delay_ms(attempt), :millisecond)
 
       %{error: text, scheduled_at: scheduled_at, status: :queued}

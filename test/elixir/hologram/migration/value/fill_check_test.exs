@@ -16,8 +16,8 @@ defmodule Hologram.Migration.Value.FillCheckTest do
   }
 
   @ops [
-    %{op: :create_entity, entity: MyApp.Task, line: 1},
-    %{op: :add_attribute, entity: MyApp.Task, name: :title, type: :string, opts: [], line: 2}
+    %{op: :create_entity_type, entity_type: MyApp.Task, line: 1},
+    %{op: :add_attribute, entity_type: MyApp.Task, name: :title, type: :string, opts: [], line: 2}
   ]
 
   @fill %{
@@ -41,7 +41,7 @@ defmodule Hologram.Migration.Value.FillCheckTest do
   end
 
   defp prepare do
-    migration = %{version: "20260813091522", path: "app/migrations/1.ex", ops: @ops}
+    migration = %{version: "20260813091522000", path: "app/migrations/1.ex", ops: @ops}
 
     assert run([migration], Model.fold(Model.empty(), @ops), @context) == :ok
   end

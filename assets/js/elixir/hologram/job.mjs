@@ -187,9 +187,9 @@ const Elixir_Hologram_Job = {
     ),
 
   // Sorted, the way every job type's are - the acting user at the enqueue and the reference to that
-  // user, who the job runs as, how many runs have started, when the job ended, the failure record,
-  // the node that ran the latest attempt, when the job is next due, when the latest run started, and
-  // the status.
+  // user, who the job runs as, the number of the latest attempt, when the job ended, the failure
+  // record, the node that ran the latest attempt, when the job is next due, when the latest run
+  // started, and the status.
   "framework_field_names/0": () =>
     Type.list([
       Type.atom("actor"),

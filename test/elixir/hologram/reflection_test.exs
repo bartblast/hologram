@@ -1562,7 +1562,7 @@ defmodule Hologram.ReflectionTest do
     end
 
     test "lists a migration compiled in memory that an application spec declares" do
-      module = compile_migration("20260813091522", "")
+      module = compile_migration("20260813091522000", "")
 
       load_app_with_modules(:hologram_reflection_in_memory_migration_fixture_app, [module])
 
@@ -1570,7 +1570,7 @@ defmodule Hologram.ReflectionTest do
     end
 
     test "lists no migration of an application that does not depend on Hologram" do
-      module = compile_migration("20260813091522", "")
+      module = compile_migration("20260813091522000", "")
 
       load_app_with_modules(:hologram_reflection_unrelated_migration_fixture_app, [module], [])
 

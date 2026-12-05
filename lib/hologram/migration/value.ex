@@ -114,13 +114,13 @@ defmodule Hologram.Migration.Value do
   @words Map.keys(@word_arguments)
 
   # The ops a backfill rides, in their options or changes.
-  @backfill_ops [:add_attribute, :add_relationship, :modify_attribute, :modify_relationship]
+  @backfill_ops [:add_attribute, :add_relationship, :update_attribute, :update_relationship]
 
   # The deletes, whose only option is what old clients get.
-  @delete_ops [:delete_attribute, :delete_entity, :delete_relationship]
+  @delete_ops [:delete_attribute, :delete_entity_type, :delete_relationship]
 
   # The ops an old_clients_get rides, in their options or changes.
-  @old_clients_get_ops [:add_enum_value, :modify_attribute, :modify_relationship | @delete_ops]
+  @old_clients_get_ops [:add_enum_value, :update_attribute, :update_relationship | @delete_ops]
 
   # The query stages a query from an entity type is built with.
   @stages [:filter, :include, :one, :paginate, :skip, :sort, :take]
@@ -180,13 +180,13 @@ defmodule Hologram.Migration.Value do
   know.
   """
   @spec fill_member(%{atom => any}, %{atom => any}) :: {:attribute | :relationship, tuple}
-  def fill_member(%{entity: entity, name: name, op: op}, model) do
+  def fill_member(%{entity_type: entity, name: name, op: op}, model) do
     {kind, list_key} =
-      if op in [:add_attribute, :delete_attribute, :modify_attribute],
+      if op in [:add_attribute, :delete_attribute, :update_attribute],
         do: {:attribute, :attributes},
         else: {:relationship, :relationships}
 
-    {kind, List.keyfind(model.entities[entity][list_key], name, 0)}
+    {kind, List.keyfind(model.entity_types[entity][list_key], name, 0)}
   end
 
   @doc """
@@ -202,8 +202,8 @@ defmodule Hologram.Migration.Value do
   def fill_target(:relationship, {name, [_target], _opts}, op) do
     raise Hologram.CompileError,
       message:
-        "the backfill of #{inspect(name)} on #{inspect(op.entity)} (line #{op.line}) fills a " <>
-          "to-many relationship - a backfill fills a value or a to-one reference"
+        "the backfill of #{inspect(name)} on #{inspect(op.entity_type)} (line #{op.line}) fills " <>
+          "a to-many relationship - a backfill fills a value or a to-one reference"
   end
 
   def fill_target(:relationship, {name, type, _opts}, op) do
@@ -564,7 +564,7 @@ defmodule Hologram.Migration.Value do
     raise Hologram.CompileError,
       message:
         "#{kind} takes no old_clients_get: - it goes on delete_attribute, delete_relationship, " <>
-          "delete_entity, modify_attribute, modify_relationship and add_enum_value",
+          "delete_entity_type, update_attribute, update_relationship and add_enum_value",
       file: file,
       line: line
   end
@@ -633,11 +633,11 @@ defmodule Hologram.Migration.Value do
     put_created_rows(
       %{
         backfill: resolved_backfill(backfill, op, kind, member, model),
-        entity: op.entity,
+        entity: op.entity_type,
         kind: kind,
         line: op.line,
         member: op.name,
-        nulls_only: op.op in [:modify_attribute, :modify_relationship]
+        nulls_only: op.op in [:update_attribute, :update_relationship]
       },
       backfill,
       op,
@@ -1334,10 +1334,10 @@ defmodule Hologram.Migration.Value do
   defp put_created_rows(fill, %__MODULE__{term: {:create, _pairs}}, op, member, model) do
     %{backfill: {:computed, %{term: {:create, given}}}} = fill
     {_name, target, opts} = member
-    entry = Map.fetch!(model.entities, target)
+    entry = Map.fetch!(model.entity_types, target)
 
     defaults =
-      Resolver.create_defaults!(given, model, op.entity, fill_target(fill.kind, member, op))
+      Resolver.create_defaults!(given, model, op.entity_type, fill_target(fill.kind, member, op))
 
     columns =
       Enum.map(given, &created_column(&1, true, entry)) ++
@@ -1648,7 +1648,7 @@ defmodule Hologram.Migration.Value do
   end
 
   defp resolved_backfill(%__MODULE__{} = value, op, kind, member, model) do
-    {:computed, resolve!(value, model, op.entity, fill_target(kind, member, op))}
+    {:computed, resolve!(value, model, op.entity_type, fill_target(kind, member, op))}
   end
 
   defp resolved_backfill(value, _op, :relationship, _member, _model) do
@@ -1801,15 +1801,15 @@ defmodule Hologram.Migration.Value do
   end
 
   # The entity types the file has created by the end of the given op, under their names there.
-  defp track_created(%{op: :create_entity, entity: entity}, created) do
+  defp track_created(%{op: :create_entity_type, entity_type: entity}, created) do
     MapSet.put(created, entity)
   end
 
-  defp track_created(%{op: :delete_entity, entity: entity}, created) do
+  defp track_created(%{op: :delete_entity_type, entity_type: entity}, created) do
     MapSet.delete(created, entity)
   end
 
-  defp track_created(%{op: :rename_entity, from: from, to: to}, created) do
+  defp track_created(%{op: :rename_entity_type, from: from, to: to}, created) do
     if MapSet.member?(created, from) do
       created
       |> MapSet.delete(from)
@@ -2120,11 +2120,11 @@ defmodule Hologram.Migration.Value do
     if op_values(op, :old_clients_get) != [] do
       validate_old_clients_get_op!(kind, file, op.line)
 
-      if MapSet.member?(created, Map.get(op, :entity)) do
+      if MapSet.member?(created, Map.get(op, :entity_type)) do
         raise Hologram.CompileError,
           message:
-            "#{kind} says what old clients get of the #{inspect(op.entity)} this file creates, " <>
-              "which no old client has - remove old_clients_get:",
+            "#{kind} says what old clients get of the #{inspect(op.entity_type)} this file " <>
+              "creates, which no old client has - remove old_clients_get:",
           file: file,
           line: op.line
       end

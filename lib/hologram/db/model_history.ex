@@ -11,8 +11,9 @@ defmodule Hologram.DB.ModelHistory do
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
-  alias Hologram.DB.TermCodec
   alias Hologram.Entity.Model
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.Serializer
 
   @doc """
   Returns the digest of a data model as text from the bytes the system tables keep it as.
@@ -23,14 +24,14 @@ defmodule Hologram.DB.ModelHistory do
   @doc """
   Returns the version of a migration as text from the number the migration table keeps it as.
 
-  The text is the 14 digits the migration's file is named with, so the leading zeros the number
+  The text is the 17 digits the migration's file is named with, so the leading zeros the number
   lacks are put back.
   """
   @spec decode_version(non_neg_integer) :: String.t()
   def decode_version(number) do
     number
     |> Integer.to_string()
-    |> String.pad_leading(14, "0")
+    |> String.pad_leading(17, "0")
   end
 
   @doc """
@@ -53,8 +54,8 @@ defmodule Hologram.DB.ModelHistory do
   shaped the ops, the time it was applied and the digest of the data model it produced.
 
   The ops are in the shape that version gave them, and a later one may shape ops differently. A regex
-  in an op comes back as the tuple `Hologram.DB.TermCodec` keeps one as. No module an op names has to
-  exist.
+  in an op comes back as the tuple it's stored as (see
+  `Hologram.Runtime.Serializer.serialize_for_storage!/1`). No module an op names has to exist.
   """
   @spec fetch_migrations() ::
           list(%{
@@ -80,7 +81,7 @@ defmodule Hologram.DB.ModelHistory do
         applied_at: applied_at,
         data_model_digest: decode_digest(digest),
         hologram_version: hologram_version,
-        ops: TermCodec.decode(json),
+        ops: Deserializer.deserialize_stored(json),
         source_code: source_code,
         version: decode_version(version)
       }
@@ -111,7 +112,7 @@ defmodule Hologram.DB.ModelHistory do
         :error
 
       [[json, hologram_version]] ->
-        {:ok, %{hologram_version: hologram_version, model: TermCodec.decode(json)}}
+        {:ok, %{hologram_version: hologram_version, model: Deserializer.deserialize_stored(json)}}
     end
   end
 
@@ -155,7 +156,7 @@ defmodule Hologram.DB.ModelHistory do
       encode_digest(digest),
       DateTime.utc_now(:microsecond),
       hologram_version,
-      TermCodec.encode(model)
+      Serializer.serialize_for_storage!(model)
     ]
 
     {:ok, _result} = Connection.query(statement, params)
