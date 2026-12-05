@@ -18,6 +18,7 @@ defmodule Hologram.Entity.ValidatorTest do
   alias Hologram.Test.Fixtures.Entity.Module52
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
+  alias Hologram.Test.Fixtures.Entity.Module65
 
   # Where a declaration on the given line of this file is, as a whole-model refusal spells it.
   defp location(line), do: "#{Path.relative_to_cwd(__ENV__.file)}:#{line}: "
@@ -268,6 +269,40 @@ defmodule Hologram.Entity.ValidatorTest do
       refute attribute_value_valid?(nil, :string)
       refute attribute_value_valid?(nil, :string, optional: false)
       assert attribute_value_valid?(nil, :enum, optional: true, values: [:done, :todo])
+    end
+  end
+
+  describe "default_min_length_hint/2" do
+    test "gives the hint for the default bound" do
+      assert default_min_length_hint({:min_length, 1}, []) ==
+               " - text needs at least 1 character unless the attribute sets min_length: 0"
+    end
+
+    test "gives no hint for a min_length the attribute sets" do
+      assert default_min_length_hint({:min_length, 1}, min_length: 1) == ""
+    end
+
+    test "gives no hint for other reasons" do
+      assert default_min_length_hint({:max_length, 1}, []) == ""
+      assert default_min_length_hint(:required, []) == ""
+    end
+  end
+
+  describe "effective_opts/2" do
+    test "adds min_length: 1 to a string attribute setting neither length nor min_length" do
+      assert effective_opts(:string, optional: true) == [min_length: 1, optional: true]
+    end
+
+    test "keeps a string attribute's length" do
+      assert effective_opts(:string, length: 3) == [length: 3]
+    end
+
+    test "keeps a string attribute's min_length" do
+      assert effective_opts(:string, min_length: 0) == [min_length: 0]
+    end
+
+    test "keeps the options of a non-string attribute" do
+      assert effective_opts(:integer, optional: true) == [optional: true]
     end
   end
 
@@ -682,6 +717,44 @@ defmodule Hologram.Entity.ValidatorTest do
     test "reports min_length violations with the declared minimum" do
       assert validate(Module10, %{count: 5, username: "ab"}) ==
                {:error, [{:username, {:min_length, 3}}]}
+    end
+
+    test "reports empty text in a required string attribute setting no length rule" do
+      data = %{code: "abc", handle: "ab", suffix: "", title: ""}
+
+      assert validate(Module65, data) == {:error, [{:title, {:min_length, 1}}]}
+    end
+
+    test "reports empty text in an optional string attribute setting no length rule" do
+      data = %{code: "abc", handle: "ab", note: "", suffix: "", title: "a"}
+
+      assert validate(Module65, data) == {:error, [{:note, {:min_length, 1}}]}
+    end
+
+    test "reports nil in a required string attribute as required" do
+      data = %{code: "abc", handle: "ab", suffix: "", title: nil}
+
+      assert validate(Module65, data) == {:error, [{:title, :required}]}
+    end
+
+    test "accepts empty text in a string attribute setting min_length: 0" do
+      assert validate(Module65, %{code: "abc", handle: "ab", suffix: "", title: "a"}) == :ok
+    end
+
+    test "accepts whitespace-only text" do
+      assert validate(Module65, %{code: "abc", handle: "ab", suffix: "", title: "   "}) == :ok
+    end
+
+    test "keeps the length option's own rule for empty text" do
+      data = %{code: "", handle: "ab", suffix: "", title: "a"}
+
+      assert validate(Module65, data) == {:error, [{:code, {:length, 3}}]}
+    end
+
+    test "keeps a declared min_length for empty text" do
+      data = %{code: "abc", handle: "", suffix: "", title: "a"}
+
+      assert validate(Module65, data) == {:error, [{:handle, {:min_length, 2}}]}
     end
 
     test "reports max_length violations with the declared maximum" do
@@ -1831,6 +1904,67 @@ defmodule Hologram.Entity.ValidatorTest do
       end
     end
 
+    test "rejects max_length: 0 without a min_length option" do
+      expected_msg =
+        "invalid max_length option 0 for attribute :code in Hologram.Entity.ValidatorTest.InlineEntityFixture211 - it leaves no value to store, since text needs at least 1 character unless the attribute sets min_length: 0"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture211 do
+          use Hologram.Entity
+
+          attribute :code, :string, max_length: 0
+        end
+      end
+    end
+
+    test "accepts max_length: 0 with min_length: 0" do
+      defmodule InlineEntityFixture212 do
+        use Hologram.Entity
+
+        attribute :code, :string, max_length: 0, min_length: 0
+      end
+
+      assert InlineEntityFixture212.__attributes__() ==
+               [{:code, :string, [max_length: 0, min_length: 0]}]
+    end
+
+    test "rejects an empty default for a string attribute setting no length rule" do
+      expected_msg =
+        ~s(invalid default value "" for attribute :code in Hologram.Entity.ValidatorTest.InlineEntityFixture213 - the default value doesn't satisfy the min_length option 1 - text needs at least 1 character unless the attribute sets min_length: 0)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture213 do
+          use Hologram.Entity
+
+          attribute :code, :string, default: ""
+        end
+      end
+    end
+
+    test "rejects an empty default below a declared min_length without the hint" do
+      expected_msg =
+        ~s(invalid default value "" for attribute :code in Hologram.Entity.ValidatorTest.InlineEntityFixture214 - the default value doesn't satisfy the min_length option 1)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture214 do
+          use Hologram.Entity
+
+          attribute :code, :string, default: "", min_length: 1
+        end
+      end
+    end
+
+    test "accepts an empty default for a string attribute setting min_length: 0" do
+      defmodule InlineEntityFixture215 do
+        use Hologram.Entity
+
+        attribute :code, :string, default: "", min_length: 0
+      end
+
+      assert InlineEntityFixture215.__attributes__() ==
+               [{:code, :string, [default: "", min_length: 0]}]
+    end
+
     test "accepts format option on string attribute" do
       defmodule InlineEntityFixture51 do
         use Hologram.Entity
@@ -2340,6 +2474,19 @@ defmodule Hologram.Entity.ValidatorTest do
 
     test "reports unknown names" do
       assert validate_changes(Module2, %{e: 1}) == {:error, [{:e, :unknown}]}
+    end
+
+    test "reports empty text in a string attribute setting no length rule" do
+      assert validate_changes(Module65, %{note: "", title: ""}) ==
+               {:error, [{:note, {:min_length, 1}}, {:title, {:min_length, 1}}]}
+    end
+
+    test "accepts empty text in a string attribute setting min_length: 0" do
+      assert validate_changes(Module65, %{suffix: ""}) == :ok
+    end
+
+    test "accepts whitespace-only text" do
+      assert validate_changes(Module65, %{title: " "}) == :ok
     end
 
     test "reports max_bytes violations for a unique string one byte over" do
@@ -4585,6 +4732,14 @@ defmodule Hologram.Entity.ValidatorTest do
 
     test "reports a broken constraint" do
       assert value_errors(:code, "abc", :string, max_length: 2) == [{:code, {:max_length, 2}}]
+    end
+
+    test "reports empty text in a string setting no length rule" do
+      assert value_errors(:code, "", :string, []) == [{:code, {:min_length, 1}}]
+    end
+
+    test "accepts empty text in a string setting min_length: 0" do
+      assert value_errors(:code, "", :string, min_length: 0) == []
     end
 
     test "reports a value outside an enum" do

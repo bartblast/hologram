@@ -895,7 +895,8 @@ defmodule Hologram.Migration.Value.Check do
         raise Hologram.CompileError,
           message:
             "the default of #{inspect(op.name)} on #{inspect(op.entity_type)}#{line(op)} holds " <>
-              "#{printed(default)}, which #{describe_refusal(default, type, reason)} - state a " <>
+              "#{printed(default)}, which #{describe_refusal(default, type, reason)}" <>
+              "#{Validator.default_min_length_hint(reason, opts)} - state a " <>
               "default: that fits in this op, or default: nil"
       end
     end
@@ -1135,7 +1136,7 @@ defmodule Hologram.Migration.Value.Check do
   end
 
   defp validate_value!(value, :attribute, member, op, _model, bounds) do
-    {_name, type, _opts} = member
+    {_name, type, opts} = member
 
     case constant_refusal(value, member, op, bounds) do
       nil ->
@@ -1145,7 +1146,11 @@ defmodule Hologram.Migration.Value.Check do
         refuse_unfit_rule!(op, rule, type, "an attribute")
 
       reason ->
-        refuse!(op, "holds #{printed(value)}, which #{describe_refusal(value, type, reason)}")
+        refuse!(
+          op,
+          "holds #{printed(value)}, which #{describe_refusal(value, type, reason)}" <>
+            Validator.default_min_length_hint(reason, opts)
+        )
     end
   end
 

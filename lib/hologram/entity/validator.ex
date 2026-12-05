@@ -102,6 +102,8 @@ defmodule Hologram.Entity.Validator do
     :uuid
   ]
 
+  @default_min_length_hint "text needs at least 1 character unless the attribute sets min_length: 0"
+
   # 2^128 - 1 in base62, the largest id.
   @max_id "7n42DGM5Tflk9n8mt7Fhc7"
 
@@ -227,6 +229,38 @@ defmodule Hologram.Entity.Validator do
   end
 
   def attribute_value_valid?(_value, :uuid, _opts), do: false
+
+  @doc """
+  Returns the hint to add to a refusal with the given reason of a value for an attribute with the
+  given options: " - text needs at least 1 character unless the attribute sets min_length: 0" when
+  the refused bound is the default one (see `effective_opts/2`) rather than one the attribute sets,
+  or an empty string otherwise.
+  """
+  @spec default_min_length_hint(atom | {atom, any}, keyword) :: String.t()
+  def default_min_length_hint({:min_length, 1}, opts) do
+    if Keyword.has_key?(opts, :min_length), do: "", else: " - " <> @default_min_length_hint
+  end
+
+  def default_min_length_hint(_reason, _opts), do: ""
+
+  @doc """
+  Returns the given attribute options with the length rule that applies by default added: a string
+  attribute setting neither length: nor min_length: needs at least 1 character, so it gets
+  min_length: 1. Other options come back unchanged.
+
+  Declarations and the model term keep the options as written, so every check of length rules
+  asks this instead of reading them.
+  """
+  @spec effective_opts(atom, keyword) :: keyword
+  def effective_opts(:string, opts) do
+    if Keyword.has_key?(opts, :length) or Keyword.has_key?(opts, :min_length) do
+      opts
+    else
+      [{:min_length, 1} | opts]
+    end
+  end
+
+  def effective_opts(_type, opts), do: opts
 
   @doc """
   Builds one error message describing every violation reported by validate/2, naming the entity type and, per violation, the attribute, the expectation, and the received value.
@@ -377,7 +411,7 @@ defmodule Hologram.Entity.Validator do
   @doc """
   Validates the given data map against the given entity type's declared attributes.
   Returns :ok, or {:error, errors} where errors is a name-sorted list of {name, reason} pairs.
-  Reasons: :required (a non-optional attribute is absent or nil), :unknown (an undeclared name), {:type, type} (a value not matching the attribute type), {:values, values} (an enum value outside the declared values), {:min, min} (a value below the declared minimum), {:max, max} (a value above the declared maximum), {:in, range} (an integer value outside the declared range), {:length, length} (a string not matching the declared exact length), {:min_length, min_length} (a string shorter than the declared minimum), {:max_length, max_length} (a string longer than the declared maximum), {:format, format} (a string not matching the declared pattern), {:max_bytes, max_bytes} (a string holding more bytes than its unique index can carry, or than its share of a key's index entry).
+  Reasons: :required (a non-optional attribute is absent or nil), :unknown (an undeclared name), {:type, type} (a value not matching the attribute type), {:values, values} (an enum value outside the declared values), {:min, min} (a value below the declared minimum), {:max, max} (a value above the declared maximum), {:in, range} (an integer value outside the declared range), {:length, length} (a string not matching the declared exact length), {:min_length, min_length} (a string shorter than the declared minimum, or an empty string in a string attribute setting neither min_length nor length, since text needs at least 1 character by default), {:max_length, max_length} (a string longer than the declared maximum), {:format, format} (a string not matching the declared pattern), {:max_bytes, max_bytes} (a string holding more bytes than its unique index can carry, or than its share of a key's index entry).
   String lengths count Unicode code points.
   Constraint options are checked only on type-valid values - a type violation suppresses the attribute's constraint checks.
   A non-optional attribute must be present regardless of its declared default - defaults are not applied here.
@@ -949,7 +983,9 @@ defmodule Hologram.Entity.Validator do
 
   defp change_errors(name, value, type, opts), do: value_errors(name, value, type, opts)
 
-  defp constraint_errors(name, value, type, opts) do
+  defp constraint_errors(name, value, type, declared_opts) do
+    opts = effective_opts(type, declared_opts)
+
     bound_errors(name, value, type, opts) ++
       in_errors(name, value, opts) ++
       length_errors(name, value, opts) ++
@@ -1462,6 +1498,7 @@ defmodule Hologram.Entity.Validator do
 
     validate_length_conflict!(module, name, opts)
     validate_lengths_order!(module, name, opts)
+    validate_max_length_room!(module, name, opts)
   end
 
   defp validate_attribute_name!(module, name) do
@@ -1590,10 +1627,10 @@ defmodule Hologram.Entity.Validator do
       [] ->
         :ok
 
-      [{_name, {kind, constraint}} | _rest] ->
+      [{_name, {kind, constraint} = reason} | _rest] ->
         raise Hologram.CompileError,
           message:
-            "invalid default value #{inspect(value)} for attribute #{inspect(name)} in #{inspect(module)} - the default value doesn't satisfy the #{kind} option #{inspect(constraint)}"
+            "invalid default value #{inspect(value)} for attribute #{inspect(name)} in #{inspect(module)} - the default value doesn't satisfy the #{kind} option #{inspect(constraint)}#{default_min_length_hint(reason, opts)}"
     end
   end
 
@@ -1875,6 +1912,16 @@ defmodule Hologram.Entity.Validator do
     end
 
     :ok
+  end
+
+  # Takes a string attribute's options or no length options, since validate_length_opt!/5 refuses
+  # length options on other types first.
+  defp validate_max_length_room!(module, name, opts) do
+    if Keyword.get(opts, :max_length) == 0 and not Keyword.has_key?(opts, :min_length) do
+      raise Hologram.CompileError,
+        message:
+          "invalid max_length option 0 for attribute #{inspect(name)} in #{inspect(module)} - it leaves no value to store, since #{@default_min_length_hint}"
+    end
   end
 
   # An empty string counts too: as a module segment, which only a quoted atom can spell, it puts

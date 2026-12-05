@@ -1334,7 +1334,7 @@ defmodule Hologram.Migration.DiffTest do
               {:note, :string, [optional: true]},
               {:rank, :float, [optional: true]},
               {:street, :string, []},
-              {:zip, :string, [default: ""]}
+              {:zip, :string, [default: "", min_length: 0]}
             ]
           }
         })
