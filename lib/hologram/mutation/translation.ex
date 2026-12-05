@@ -101,9 +101,10 @@ defmodule Hologram.Mutation.Translation do
     index as a string, each of its fields, or the relationship, mapped to the fields the write it came of
     sent that it holds, spelled as it spelled them
   - `untranslated_values` - per write as it arrived, the fields and values it carried that no current
-    write can, spelled as it spelled them, its amounts under `"$deltas"`, and for a link added to a
-    relationship deleted since, the target under the relationship, or what the write set the reference to
-    under its field when the relationship was widened before. A nil a create sent is not one
+    write can, spelled as it spelled them, its operations on attributes under `"$attribute_ops"`, and
+    for a link added to a relationship deleted since, the target under the relationship, or what the
+    write set the reference to under its field when the relationship was widened before. A nil a create
+    sent is not one
   - `unchanged` - per update as it arrived, the fields it sent back as the tab was given them, spelled
     as it spelled them
   - `unwritten` - per write as it arrived, what it sent that loses no value but writes nothing either,
@@ -952,7 +953,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp carried_fields(entry) do
-    ["base_revisions", "deltas", "new_data"]
+    ["attribute_ops", "base_revisions", "new_data"]
     |> Enum.flat_map(fn part ->
       case Map.get(entry, part) do
         fields when is_map(fields) -> Map.keys(fields)
@@ -1007,7 +1008,7 @@ defmodule Hologram.Mutation.Translation do
       Enum.reject(walked.writes, fn {entry, index} ->
         is_map(entry) and entry["op"] == "update" and not call_marker?(entry) and
           (is_tuple(index) or taken_from?(walked, index)) and
-          Enum.all?(["deltas", "new_data", "old_data"], &empty_part?(entry[&1]))
+          Enum.all?(["attribute_ops", "new_data", "old_data"], &empty_part?(entry[&1]))
       end)
 
     %{walked | writes: writes}
@@ -1162,7 +1163,7 @@ defmodule Hologram.Mutation.Translation do
     {cast, cast_violations} = cast_value(entry, field, from, to_type)
 
     counter_violations =
-      if to_type != :integer and match?(%{^field => _amount}, Map.get(entry, "deltas")),
+      if to_type != :integer and match?(%{^field => _op}, Map.get(entry, "attribute_ops")),
         do: [{:counter, to_type}],
         else: []
 
@@ -2339,7 +2340,7 @@ defmodule Hologram.Mutation.Translation do
     unfilled = Map.get(walked.unfilled, index, MapSet.new())
 
     if is_map(entry) do
-      ["new_data", "deltas"]
+      ["attribute_ops", "new_data"]
       |> Enum.flat_map(&part_fields(entry[&1]))
       |> Enum.filter(&uncast?(walked, index, &1))
       |> MapSet.new()
@@ -2895,7 +2896,7 @@ defmodule Hologram.Mutation.Translation do
     original = original(walked, index)
 
     untranslated_values =
-      Enum.reduce(["new_data", "deltas"], %{}, fn part, acc ->
+      Enum.reduce(["attribute_ops", "new_data"], %{}, fn part, acc ->
         case Map.get(entry, part) do
           %{^field => value} -> put_sent(acc, part, spelled, sent(original, part, spelled, value))
           _absent -> acc
@@ -2903,12 +2904,16 @@ defmodule Hologram.Mutation.Translation do
       end)
 
     taken =
-      Enum.reduce(["new_data", "deltas", "base_revisions", :unchanged], entry, fn part, acc ->
-        case Map.get(acc, part) do
-          fields when is_map(fields) -> Map.put(acc, part, Map.delete(fields, field))
-          _absent -> acc
+      Enum.reduce(
+        ["attribute_ops", "base_revisions", "new_data", :unchanged],
+        entry,
+        fn part, acc ->
+          case Map.get(acc, part) do
+            fields when is_map(fields) -> Map.put(acc, part, Map.delete(fields, field))
+            _absent -> acc
+          end
         end
-      end)
+      )
 
     # What a fill read went into the field it filled, and a field a fill gave a write that didn't
     # carry it holds nothing the write sent.
@@ -2949,11 +2954,11 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
+  defp put_sent(untranslated_values, "attribute_ops", spelled, sent),
+    do: Map.put(untranslated_values, "$attribute_ops", %{spelled => sent})
+
   defp put_sent(untranslated_values, "new_data", spelled, sent),
     do: Map.put(untranslated_values, spelled, sent)
-
-  defp put_sent(untranslated_values, "deltas", spelled, sent),
-    do: Map.put(untranslated_values, "$deltas", %{spelled => sent})
 
   defp spelled(walked, label, name) do
     walked.renamed
@@ -3200,7 +3205,7 @@ defmodule Hologram.Mutation.Translation do
     untranslated_values =
       Map.update(walked.untranslated_values, Integer.to_string(index), values, fn current ->
         Map.merge(current, values, fn
-          "$deltas", current_amounts, amounts -> Map.merge(current_amounts, amounts)
+          "$attribute_ops", current_ops, ops -> Map.merge(current_ops, ops)
           _field, _current_value, value -> value
         end)
       end)
@@ -3294,13 +3299,16 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp rename_field(entry, from, to) do
-    Enum.reduce(["new_data", "deltas", "base_revisions", "old_data", :unchanged], entry, fn part,
-                                                                                            acc ->
-      case Map.get(acc, part) do
-        fields when is_map(fields) -> Map.put(acc, part, rename_key(fields, from, to))
-        _absent -> acc
+    Enum.reduce(
+      ["attribute_ops", "base_revisions", "new_data", "old_data", :unchanged],
+      entry,
+      fn part, acc ->
+        case Map.get(acc, part) do
+          fields when is_map(fields) -> Map.put(acc, part, rename_key(fields, from, to))
+          _absent -> acc
+        end
       end
-    end)
+    )
   end
 
   # A write carrying both names already is no write the older model allowed, so it is left as it

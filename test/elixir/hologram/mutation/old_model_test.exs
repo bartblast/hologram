@@ -629,7 +629,7 @@ defmodule Hologram.Mutation.OldModelTest do
     amount =
       task
       |> update_write(%{"stage" => "review"})
-      |> Map.put("deltas", %{"score" => 2})
+      |> Map.put("attribute_ops", %{"score" => %{"increment" => 2}})
 
     edge = %{
       "op" => "add_relationship",
@@ -642,7 +642,7 @@ defmodule Hologram.Mutation.OldModelTest do
     raw = envelope([amount, edge, %{edge | "op" => "delete_relationship"}])
 
     untranslated_values = %{
-      "0" => %{"$deltas" => %{"score" => 2}},
+      "0" => %{"$attribute_ops" => %{"score" => %{"increment" => 2}}},
       "1" => %{"watchers" => target_id}
     }
 
@@ -1451,7 +1451,7 @@ defmodule Hologram.Mutation.OldModelTest do
       typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id}),
       channel
       |> channel_update(%{})
-      |> Map.put("deltas", %{"spare" => 1})
+      |> Map.put("attribute_ops", %{"spare" => %{"increment" => 1}})
     ]
 
     assert translated(writes) == {:rejected, 0, :backfill_failed}
@@ -2158,7 +2158,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
       writes = [
         old_note_create(%{"user_id" => user.id}),
-        Map.put(moved, "deltas", %{"secret" => 1}),
+        Map.put(moved, "attribute_ops", %{"secret" => %{"increment" => 1}}),
         typed_write("update", Module14, user.id, %{"secret" => "sent"}, stamp: above + 1),
         typed_write("update", Module14, user.id, %{"copy" => nil}, stamp: above + 2)
       ]

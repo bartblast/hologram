@@ -134,6 +134,16 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  # The operations on attributes, keyed the way new_data is. A write that only moves a counter carries
+  # no new_data at all, so both are optional and at least one has to name a field.
+  defp attribute_ops(entry, entity_type) do
+    case Map.get(entry, "attribute_ops") do
+      nil -> {:ok, %{}}
+      ops when is_map(ops) -> decode_attribute_ops(ops, entity_type)
+      _other -> {:error, "attribute_ops must be an object"}
+    end
+  end
+
   # What the writer saw: the revision of each column the write touches, as of when it decided. An
   # entry missing altogether reads as no revisions, which is a write based on nothing having been
   # seen - the merge reads revision 0 for each of its columns, so only its stamp can win them.
@@ -228,6 +238,32 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  defp decode_attribute_op(name, op, fields, entity_type) do
+    case Map.fetch(fields, name) do
+      {:ok, {field, _type}} ->
+        with {:ok, decoded} <- decode_operation(name, op) do
+          {:ok, {field, decoded}}
+        end
+
+      :error ->
+        {:error,
+         ~s("#{name}" is not a counter of #{inspect(entity_type)} a client can move - a counter is a required integer attribute)}
+    end
+  end
+
+  defp decode_attribute_op_into({name, op}, {:ok, decoded}, fields, entity_type) do
+    case decode_attribute_op(name, op, fields, entity_type) do
+      {:ok, {field, value}} -> {:cont, {:ok, Map.put(decoded, field, value)}}
+      {:error, message} -> {:halt, {:error, message}}
+    end
+  end
+
+  defp decode_attribute_ops(ops, entity_type) do
+    fields = movable_fields(entity_type)
+
+    Enum.reduce_while(ops, {:ok, %{}}, &decode_attribute_op_into(&1, &2, fields, entity_type))
+  end
+
   defp decode_base_revisions(revisions, entity_type) do
     fields = settable_fields(entity_type)
 
@@ -238,48 +274,6 @@ defmodule Hologram.Mutation.Envelope do
     fields = settable_fields(entity_type)
 
     Enum.reduce_while(values, {:ok, %{}}, &decode_field_into(&1, &2, fields, entity_type))
-  end
-
-  defp decode_delta(name, amount, fields, entity_type) do
-    case Map.fetch(fields, name) do
-      {:ok, {field, _type}} ->
-        with {:ok, decoded} <- decode_delta_amount(name, amount) do
-          {:ok, {field, decoded}}
-        end
-
-      :error ->
-        {:error,
-         ~s("#{name}" is not a counter of #{inspect(entity_type)} a client can move - a counter is a required integer attribute)}
-    end
-  end
-
-  defp decode_delta_amount(name, amount) do
-    case Codec.decode_wire(amount, :integer) do
-      {:ok, decoded} when is_integer(decoded) and decoded != 0 ->
-        # Bounded here, to the range a put's value is judged against, so an amount no column can
-        # hold is refused with the rest of a malformed entry, before any row is read.
-        if Validator.attribute_value_valid?(decoded, :integer) do
-          {:ok, decoded}
-        else
-          {:error, ~s(deltas."#{name}" is out of range for an integer attribute)}
-        end
-
-      _other ->
-        {:error, ~s(deltas."#{name}" must be a non-zero integer)}
-    end
-  end
-
-  defp decode_delta_into({name, amount}, {:ok, decoded}, fields, entity_type) do
-    case decode_delta(name, amount, fields, entity_type) do
-      {:ok, {field, value}} -> {:cont, {:ok, Map.put(decoded, field, value)}}
-      {:error, message} -> {:halt, {:error, message}}
-    end
-  end
-
-  defp decode_deltas(amounts, entity_type) do
-    fields = movable_fields(entity_type)
-
-    Enum.reduce_while(amounts, {:ok, %{}}, &decode_delta_into(&1, &2, fields, entity_type))
   end
 
   defp decode_field(name, value, fields, entity_type) do
@@ -299,6 +293,29 @@ defmodule Hologram.Mutation.Envelope do
       {:error, message} -> {:halt, {:error, message}}
     end
   end
+
+  defp decode_increment(name, amount) do
+    case Codec.decode_wire(amount, :integer) do
+      {:ok, decoded} when is_integer(decoded) and decoded != 0 ->
+        # Bounded here, to the range a put's value is judged against, so an amount no column can
+        # hold is refused with the rest of a malformed entry, before any row is read.
+        if Validator.attribute_value_valid?(decoded, :integer) do
+          {:ok, {:increment, decoded}}
+        else
+          {:error, ~s(attribute_ops."#{name}" is out of range for an integer attribute)}
+        end
+
+      _other ->
+        {:error, ~s(attribute_ops."#{name}" must increment by a non-zero integer)}
+    end
+  end
+
+  # A decrement is an increment by a negative number.
+  defp decode_operation(name, %{"increment" => amount} = op) when map_size(op) == 1,
+    do: decode_increment(name, amount)
+
+  defp decode_operation(name, _op),
+    do: {:error, ~s(attribute_ops."#{name}" must be an object with one operation, increment)}
 
   defp decode_revision(name, revision, fields, entity_type) do
     case Map.fetch(fields, name) do
@@ -346,16 +363,6 @@ defmodule Hologram.Mutation.Envelope do
 
   defp delete_old_data(entry, _entity_type) do
     with :ok <- no_old_data(entry), do: {:ok, %{}}
-  end
-
-  # The amounts to move counters by, keyed the way new_data is. A write that only moves one carries
-  # no new_data at all, so both are optional and at least one has to name a field.
-  defp deltas(entry, entity_type) do
-    case Map.get(entry, "deltas") do
-      nil -> {:ok, %{}}
-      amounts when is_map(amounts) -> decode_deltas(amounts, entity_type)
-      _other -> {:error, "deltas must be an object"}
-    end
   end
 
   # A grant's id is a function of the grant - the browser derives it from the same four columns
@@ -465,8 +472,8 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  # The counters a client may move: the settable fields narrowed to the attributes a delta can
-  # apply to - a required integer, which is the one shape that always holds a number to add to.
+  # The counters a client may move: the settable fields narrowed to the attributes an increment
+  # can apply to - a required integer, which is the one shape that always holds a number to add to.
   defp movable_fields(entity_type) do
     optional_names =
       entity_type.__attributes__()
@@ -488,6 +495,16 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  # Only an update moves a counter: a create sets every field outright, a delete takes the row, a
+  # cancel sets only what the server says, and an edge changes no column.
+  defp no_attribute_ops(entry) do
+    case Map.get(entry, "attribute_ops") do
+      nil -> :ok
+      ops when ops == %{} -> :ok
+      _other -> {:error, "only an update carries attribute_ops"}
+    end
+  end
+
   # A cancel isn't merged: whether it comes too late is for the job's status to say, so what its
   # writer had seen of the row decides nothing.
   defp no_base_revisions(entry) do
@@ -495,16 +512,6 @@ defmodule Hologram.Mutation.Envelope do
       nil -> :ok
       revisions when revisions == %{} -> :ok
       _other -> {:error, "a cancel carries no base_revisions"}
-    end
-  end
-
-  # Only an update moves a counter: a create sets every field outright, a delete takes the row, a
-  # cancel sets only what the server says, and an edge changes no column.
-  defp no_deltas(entry) do
-    case Map.get(entry, "deltas") do
-      nil -> :ok
-      amounts when amounts == %{} -> :ok
-      _other -> {:error, "only an update carries deltas"}
     end
   end
 
@@ -530,11 +537,11 @@ defmodule Hologram.Mutation.Envelope do
 
   # A field set and moved by one write would be assigned twice in one statement, and the two say
   # different things about the same column.
-  defp no_overlap(new_data, deltas) do
+  defp no_overlap(new_data, attribute_ops) do
     both =
       new_data
       |> Map.keys()
-      |> Enum.filter(&Map.has_key?(deltas, &1))
+      |> Enum.filter(&Map.has_key?(attribute_ops, &1))
       |> Enum.sort()
 
     case both do
@@ -574,7 +581,7 @@ defmodule Hologram.Mutation.Envelope do
          :ok <- job_type(entity_type),
          {:ok, entity_id} <- entity_id(entry),
          :ok <- no_new_data(entry, "a cancel"),
-         :ok <- no_deltas(entry),
+         :ok <- no_attribute_ops(entry),
          :ok <- no_old_data(entry),
          :ok <- no_base_revisions(entry),
          :ok <- no_claim(entry),
@@ -587,7 +594,7 @@ defmodule Hologram.Mutation.Envelope do
     with {:ok, entity_type} <- entity_type(entry),
          {:ok, entity_id} <- entity_id(entry),
          {:ok, new_data} <- new_data(entry, entity_type),
-         :ok <- no_deltas(entry),
+         :ok <- no_attribute_ops(entry),
          :ok <- no_old_data(entry),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
@@ -607,7 +614,7 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, entity_id} <- entity_id(entry),
          :ok <- no_new_data(entry, "a delete"),
          {:ok, old_data} <- delete_old_data(entry, entity_type),
-         :ok <- no_deltas(entry),
+         :ok <- no_attribute_ops(entry),
          {:ok, base_revisions} <- base_revisions(entry, entity_type),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
@@ -627,17 +634,17 @@ defmodule Hologram.Mutation.Envelope do
     with {:ok, entity_type} <- entity_type(entry),
          {:ok, entity_id} <- entity_id(entry),
          {:ok, new_data} <- update_new_data(entry, entity_type),
-         {:ok, deltas} <- deltas(entry, entity_type),
-         :ok <- some_change(new_data, deltas),
-         :ok <- no_overlap(new_data, deltas),
+         {:ok, attribute_ops} <- attribute_ops(entry, entity_type),
+         :ok <- some_change(new_data, attribute_ops),
+         :ok <- no_overlap(new_data, attribute_ops),
          {:ok, base_revisions} <- base_revisions(entry, entity_type),
          :ok <- update_old_data(entry, entity_type, new_data),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
       {:ok,
        %Write{
+         attribute_ops: attribute_ops,
          base_revisions: base_revisions,
-         deltas: deltas,
          entity_id: entity_id,
          entity_type: entity_type,
          new_data: new_data,
@@ -652,7 +659,7 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, entity_id} <- entity_id(entry),
          {:ok, relationship} <- relationship(entry, entity_type),
          {:ok, target_id} <- target_id(entry, relationship),
-         :ok <- no_deltas(entry),
+         :ok <- no_attribute_ops(entry),
          :ok <- no_old_data(entry),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
@@ -768,11 +775,11 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  defp some_change(new_data, deltas) when new_data == %{} and deltas == %{} do
+  defp some_change(new_data, attribute_ops) when new_data == %{} and attribute_ops == %{} do
     {:error, "an update must change at least one field"}
   end
 
-  defp some_change(_new_data, _deltas), do: :ok
+  defp some_change(_new_data, _attribute_ops), do: :ok
 
   # A to-ONE is not an edge: it is set through its reference field like any other value, so naming
   # one here is refused the same way naming no relationship at all is.
@@ -856,8 +863,8 @@ defmodule Hologram.Mutation.Envelope do
     ~s(entity_type "#{label}" is not an entity type of this build)
   end
 
-  # An update carrying only deltas has no new_data at all, which reads as no values rather than as a
-  # malformed entry - a create's still must be there.
+  # An update carrying only attribute_ops has no new_data at all, which reads as no values rather than
+  # as a malformed entry - a create's still must be there.
   defp update_new_data(entry, entity_type) do
     case Map.get(entry, "new_data") do
       nil -> {:ok, %{}}

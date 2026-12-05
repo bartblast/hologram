@@ -63,7 +63,7 @@ defmodule Hologram.Mutation.TranslationTest do
       "entity_id" => Keyword.get(opts, :id, "1"),
       "new_data" => new_data,
       "base_revisions" => Keyword.get(opts, :base_revisions, %{}),
-      "deltas" => Keyword.get(opts, :deltas),
+      "attribute_ops" => Keyword.get(opts, :attribute_ops),
       "stamp" => 5,
       "old_data" => Keyword.get(opts, :old_data)
     }
@@ -127,13 +127,16 @@ defmodule Hologram.Mutation.TranslationTest do
 
   test "renames an attribute in a write's values, amounts and revisions" do
     write =
-      update(%{"stage" => "review"}, base_revisions: %{"stage" => 3}, deltas: %{"stage" => 1})
+      update(%{"stage" => "review"},
+        base_revisions: %{"stage" => 3},
+        attribute_ops: %{"stage" => %{"increment" => 1}}
+      )
 
     assert {:ok, %{"writes" => [translated]} = raw, info} =
              translate(batch([write]), steps([@rename_stage]))
 
     assert translated["new_data"] == %{"phase" => "review"}
-    assert translated["deltas"] == %{"phase" => 1}
+    assert translated["attribute_ops"] == %{"phase" => %{"increment" => 1}}
     assert translated["base_revisions"] == %{"phase" => 3}
     assert translated["stamp"] == 5
     assert raw["data_model_digest"] == "0ld"
@@ -391,17 +394,20 @@ defmodule Hologram.Mutation.TranslationTest do
     write =
       update(%{"signed_by" => "ann", "stage" => "x"},
         base_revisions: %{"signed_by" => 3, "stage" => 2},
-        deltas: %{"signed_by" => 1}
+        attribute_ops: %{"signed_by" => %{"increment" => 1}}
       )
 
     assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps(ops))
 
     assert translated["new_data"] == %{"stage" => "x"}
-    assert translated["deltas"] == %{}
+    assert translated["attribute_ops"] == %{}
     assert translated["base_revisions"] == %{"stage" => 2}
 
     assert info.untranslated_values == %{
-             "0" => %{"signed_by" => "ann", "$deltas" => %{"signed_by" => 1}}
+             "0" => %{
+               "signed_by" => "ann",
+               "$attribute_ops" => %{"signed_by" => %{"increment" => 1}}
+             }
            }
 
     assert info.names == %{}
@@ -916,7 +922,7 @@ defmodule Hologram.Mutation.TranslationTest do
         opts: []
       })
 
-    write = update(%{"tally" => 3}, deltas: %{"tally" => 1})
+    write = update(%{"tally" => 3}, attribute_ops: %{"tally" => %{"increment" => 1}})
 
     assert translate(batch([write]), steps([retype(:tally, :float)], model)) ==
              {:rejected, 0, %{tally: [{:counter, :float}]}}
@@ -1254,7 +1260,9 @@ defmodule Hologram.Mutation.TranslationTest do
       copied(term, :integer, [create(%{"board_id" => "9"}) | writes])["copy"]
     end
 
-    move = fn amount -> update_label(%{}, "9", deltas: %{"size" => amount}) end
+    move = fn amount ->
+      update_label(%{}, "9", attribute_ops: %{"size" => %{"increment" => amount}})
+    end
 
     assert size.([create_label(%{"size" => 2}, "9"), move.(3), move.(-1)]) == 4
 
@@ -1275,7 +1283,7 @@ defmodule Hologram.Mutation.TranslationTest do
     writes = [
       create(%{"board_id" => "9"}),
       create_label(%{"size" => 2}, "9"),
-      update_label(%{}, "9", deltas: %{"size" => 1})
+      update_label(%{}, "9", attribute_ops: %{"size" => %{"increment" => 1}})
     ]
 
     assert translate(batch(writes), steps(ops, titled_model())) ==
@@ -1470,17 +1478,28 @@ defmodule Hologram.Mutation.TranslationTest do
     end
   end
 
-  test "leaves an old create whose fill reads a malformed amount of the batch for the parse" do
+  test "leaves an old create whose fill reads a malformed operation of the batch for the parse" do
     ops = [
       add(:copy, :integer, backfill: computed({:name, [:board, :size]})),
       %{delete(:size) | entity: Label}
     ]
 
-    for amount <- [nil, "x", 1.5, true, []] do
+    for op <- [
+          %{"increment" => nil},
+          %{"increment" => "x"},
+          %{"increment" => 1.5},
+          %{"increment" => true},
+          %{"increment" => []},
+          %{"multiply" => 2},
+          %{"increment" => 1, "multiply" => 2},
+          %{},
+          1,
+          nil
+        ] do
       writes = [
         create(%{"board_id" => "9"}),
         create_label(%{"size" => 2}, "9"),
-        update_label(%{"title" => "kept"}, "9", deltas: %{"size" => amount})
+        update_label(%{"title" => "kept"}, "9", attribute_ops: %{"size" => op})
       ]
 
       assert {:ok, %{"writes" => [task | _writes]}, _info} =
@@ -1749,7 +1768,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
   test "moves a counter its chunk leaves an integer" do
     tally = %{op: :add_attribute, entity: Task, name: :tally, type: :integer, opts: []}
-    write = update(%{"tally" => 3}, deltas: %{"tally" => 1})
+    write = update(%{"tally" => 3}, attribute_ops: %{"tally" => %{"increment" => 1}})
 
     chunk =
       steps([retype(:tally, :float), retype(:tally, :integer)], Model.fold_op(@old_model, tally))
@@ -2524,12 +2543,12 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "keeps the update of a link whose amounts still move" do
-    write = update(%{"board_id" => "7"}, deltas: %{"tally" => 1})
+    write = update(%{"board_id" => "7"}, attribute_ops: %{"tally" => %{"increment" => 1}})
 
     assert {:ok, %{"writes" => [updated, link]}, _info} =
              translate(batch([write]), steps([widen(:board)]))
 
-    assert updated["deltas"] == %{"tally" => 1}
+    assert updated["attribute_ops"] == %{"tally" => %{"increment" => 1}}
     assert link["same_call"] == true
   end
 

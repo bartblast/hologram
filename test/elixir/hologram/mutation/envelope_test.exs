@@ -125,9 +125,9 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
     with_data = if new_data, do: Map.put(base, "new_data", new_data), else: base
 
-    case Keyword.get(opts, :deltas) do
+    case Keyword.get(opts, :attribute_ops) do
       nil -> with_data
-      deltas -> Map.put(with_data, "deltas", deltas)
+      attribute_ops -> Map.put(with_data, "attribute_ops", attribute_ops)
     end
   end
 
@@ -254,9 +254,9 @@ defmodule Hologram.Mutation.EnvelopeTest do
         JobModule1
         |> cancel()
         |> Map.merge(%{
+          "attribute_ops" => %{},
           "base_revisions" => %{},
           "claim" => nil,
-          "deltas" => %{},
           "new_data" => %{},
           "old_data" => %{},
           "stamp" => nil
@@ -275,9 +275,10 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
     test "refuses a cancel carrying values, old values, amounts, revisions or a stamp" do
       cases = [
+        {"attribute_ops", %{"attempt" => %{"increment" => 1}},
+         "only an update carries attribute_ops"},
         {"base_revisions", %{"status" => 1}, "a cancel carries no base_revisions"},
         {"base_revisions", "nope", "a cancel carries no base_revisions"},
-        {"deltas", %{"attempt" => 1}, "only an update carries deltas"},
         {"new_data", %{"status" => "cancelled"}, "a cancel carries no new_data"},
         {"old_data", %{"actor_id" => nil}, "only an update or a revocation carries old_data"},
         {"stamp", 5, "a cancel carries no stamp"}
@@ -313,28 +314,28 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert write.base_revisions == %{c_id: 3}
     end
 
-    test "parses an update's deltas into a write" do
-      entry = update(Module10, %{"bio" => "x"}, deltas: %{"count" => 2})
+    test "parses an update's attribute_ops into a write" do
+      entry = update(Module10, %{"bio" => "x"}, attribute_ops: %{"count" => %{"increment" => 2}})
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write.new_data == %{bio: "x"}
-      assert write.deltas == %{count: 2}
+      assert write.attribute_ops == %{count: {:increment, 2}}
     end
 
-    test "reads a missing deltas as none" do
+    test "reads missing attribute_ops as none" do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([update(Module2, %{"c" => "x"})]))
 
-      assert write.deltas == %{}
+      assert write.attribute_ops == %{}
     end
 
-    test "parses an update carrying deltas alone" do
-      entry = update(Module10, nil, deltas: %{"count" => -1})
+    test "parses an update carrying attribute_ops alone" do
+      entry = update(Module10, nil, attribute_ops: %{"count" => %{"increment" => -1}})
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write.new_data == %{}
-      assert write.deltas == %{count: -1}
+      assert write.attribute_ops == %{count: {:increment, -1}}
     end
 
     test "reads an update's previous targets and leaves them out of the write" do
@@ -755,8 +756,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
                 ~s[write 0: "attempt" is not a field of Hologram.Test.Fixtures.Job.Module1 a client can write]}
     end
 
-    test "refuses a delta on a job's attempt count" do
-      entry = update(JobModule1, nil, deltas: %{"attempt" => -1})
+    test "refuses an increment on a job's attempt count" do
+      entry = update(JobModule1, nil, attribute_ops: %{"attempt" => %{"increment" => -1}})
 
       assert {:error, message} = parse(raw([entry]))
       assert message =~ ~s("attempt")
@@ -907,123 +908,186 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert parse(raw([update(Module2, %{})])) ==
                {:error, "write 0: an update must change at least one field"}
 
-      assert parse(raw([update(Module2, %{}, deltas: %{})])) ==
+      assert parse(raw([update(Module2, %{}, attribute_ops: %{})])) ==
                {:error, "write 0: an update must change at least one field"}
 
       assert parse(raw([update(Module2, nil)])) ==
                {:error, "write 0: an update must change at least one field"}
     end
 
-    test "refuses deltas that are not an object" do
-      assert parse(raw([update(Module10, nil, deltas: [1])])) ==
-               {:error, "write 0: deltas must be an object"}
+    test "refuses attribute_ops that are not an object" do
+      assert parse(raw([update(Module10, nil, attribute_ops: [1])])) ==
+               {:error, "write 0: attribute_ops must be an object"}
+    end
+
+    test "refuses an attribute operation that isn't one increment" do
+      expected_msg =
+        ~s[write 0: attribute_ops."count" must be an object with one operation, increment]
+
+      ops = [
+        # an unknown operation
+        %{"multiply" => 2},
+        # no operation
+        %{},
+        # two operations
+        %{"increment" => 1, "multiply" => 2},
+        # a bare number
+        1,
+        nil
+      ]
+
+      for op <- ops do
+        assert parse(raw([update(Module10, nil, attribute_ops: %{"count" => op})])) ==
+                 {:error, expected_msg}
+      end
     end
 
     # Module2's :c is required and a string - the one shape that separates "not an integer" from
     # "optional", since every non-integer attribute Module10 declares is optional as well.
-    test "refuses a delta naming a field that is not an integer attribute" do
+    test "refuses an increment naming a field that is not an integer attribute" do
       expected_msg =
         ~s[write 0: "c" is not a counter of Hologram.Test.Fixtures.Entity.Module2 a client can move - a counter is a required integer attribute]
 
-      assert parse(raw([update(Module2, nil, deltas: %{"c" => 1})])) == {:error, expected_msg}
+      assert parse(raw([update(Module2, nil, attribute_ops: %{"c" => %{"increment" => 1}})])) ==
+               {:error, expected_msg}
     end
 
-    test "refuses a delta naming an optional integer attribute" do
+    test "refuses an increment naming an optional integer attribute" do
       expected_msg =
         ~s[write 0: "priority" is not a counter of Hologram.Test.Fixtures.Entity.Module10 a client can move - a counter is a required integer attribute]
 
-      assert parse(raw([update(Module10, nil, deltas: %{"priority" => 1})])) ==
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"priority" => %{"increment" => 1}})])
+             ) ==
                {:error, expected_msg}
     end
 
     # The counters a client may move are the settable fields narrowed to required integers, and the
     # settable fields already withhold the server-only names - so this holds by composition, and
     # this test is what keeps it holding when either half is rewritten.
-    test "refuses a delta naming a server-only counter" do
+    test "refuses an increment naming a server-only counter" do
       expected_msg =
         ~s[write 0: "balance" is not a counter of Hologram.Test.Fixtures.Entity.Module21 a client can move - a counter is a required integer attribute]
 
-      assert parse(raw([update(Module21, nil, deltas: %{"balance" => 1})])) ==
+      assert parse(
+               raw([update(Module21, nil, attribute_ops: %{"balance" => %{"increment" => 1}})])
+             ) ==
                {:error, expected_msg}
     end
 
-    test "refuses a delta that is not a non-zero integer" do
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => 0})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+    test "refuses an increment by anything but a non-zero integer" do
+      assert parse(raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => 0}})])) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "1"})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => "1"}})])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => nil})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => nil}})])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
     end
 
-    test "refuses a delta out of range for an integer attribute" do
-      expected_msg = ~s[write 0: deltas."count" is out of range for an integer attribute]
+    test "refuses an increment out of range for an integer attribute" do
+      expected_msg = ~s[write 0: attribute_ops."count" is out of range for an integer attribute]
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "9223372036854775808"})])) ==
+      assert parse(
+               raw([
+                 update(Module10, nil,
+                   attribute_ops: %{"count" => %{"increment" => "9223372036854775808"}}
+                 )
+               ])
+             ) ==
                {:error, expected_msg}
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "-9223372036854775809"})])) ==
+      assert parse(
+               raw([
+                 update(Module10, nil,
+                   attribute_ops: %{"count" => %{"increment" => "-9223372036854775809"}}
+                 )
+               ])
+             ) ==
                {:error, expected_msg}
     end
 
-    test "refuses a delta past what a number holds exactly, spelled as a number" do
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => 9_007_199_254_740_992})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+    test "refuses an increment past what a number holds exactly, spelled as a number" do
+      assert parse(
+               raw([
+                 update(Module10, nil,
+                   attribute_ops: %{"count" => %{"increment" => 9_007_199_254_740_992}}
+                 )
+               ])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
     end
 
-    test "refuses a delta a number holds exactly, spelled as text" do
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "5"})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+    test "refuses an increment a number holds exactly, spelled as text" do
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => "5"}})])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
     end
 
-    test "admits a delta past what a number holds exactly, spelled as text" do
+    test "admits an increment past what a number holds exactly, spelled as text" do
       assert {:ok, %Envelope{writes: [write]}} =
-               parse(raw([update(Module10, nil, deltas: %{"count" => "9007199254740993"})]))
+               parse(
+                 raw([
+                   update(Module10, nil,
+                     attribute_ops: %{"count" => %{"increment" => "9007199254740993"}}
+                   )
+                 ])
+               )
 
-      assert write.deltas == %{count: 9_007_199_254_740_993}
+      assert write.attribute_ops == %{count: {:increment, 9_007_199_254_740_993}}
     end
 
-    test "admits a delta at the edge of an integer attribute's range" do
+    test "admits an increment at the edge of an integer attribute's range" do
       assert {:ok, %Envelope{writes: [write]}} =
-               parse(raw([update(Module10, nil, deltas: %{"count" => "-9223372036854775808"})]))
+               parse(
+                 raw([
+                   update(Module10, nil,
+                     attribute_ops: %{"count" => %{"increment" => "-9223372036854775808"}}
+                   )
+                 ])
+               )
 
-      assert write.deltas == %{count: -9_223_372_036_854_775_808}
+      assert write.attribute_ops == %{count: {:increment, -9_223_372_036_854_775_808}}
     end
 
     test "refuses a field both set and moved by one write" do
-      entry = update(Module10, %{"count" => 7}, deltas: %{"count" => 1})
+      entry = update(Module10, %{"count" => 7}, attribute_ops: %{"count" => %{"increment" => 1}})
 
       assert parse(raw([entry])) ==
                {:error, ~s[write 0: "count" is both set and moved by one write]}
     end
 
-    test "refuses deltas on a create" do
+    test "refuses attribute_ops on a create" do
       entry =
         Module10
         |> create(%{"count" => 5})
-        |> Map.put("deltas", %{"count" => 1})
+        |> Map.put("attribute_ops", %{"count" => %{"increment" => 1}})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries attribute_ops"}
     end
 
-    test "refuses deltas on a delete" do
+    test "refuses attribute_ops on a delete" do
       entry =
         Module10
         |> delete()
-        |> Map.put("deltas", %{"count" => 1})
+        |> Map.put("attribute_ops", %{"count" => %{"increment" => 1}})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries attribute_ops"}
     end
 
-    test "refuses deltas on an edge" do
+    test "refuses attribute_ops on an edge" do
       entry =
         "add_relationship"
         |> edge(Module16, "secrets")
-        |> Map.put("deltas", %{"count" => 1})
+        |> Map.put("attribute_ops", %{"count" => %{"increment" => 1}})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries attribute_ops"}
     end
 
     test "refuses previous targets that are not an object" do

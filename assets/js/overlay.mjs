@@ -690,12 +690,12 @@ export default class Overlay {
     );
   }
 
-  // A moved counter takes no revision. There is nothing for a delta to be based on and nothing for
-  // it to lose, which is what makes two clients' moves add up - its revision arrives with the
-  // patch frame instead. A move is therefore applied whatever the base holds, exactly as the
-  // server applies it: what keeps a move that has ALREADY landed from being added a second time
-  // is the batch's landed set, never a revision, since the server does not store a mover's stamp
-  // when it advances a contended counter.
+  // A moved counter takes no revision. There is nothing for an increment to be based on and
+  // nothing for it to lose, which is what makes two clients' moves add up - its revision arrives
+  // with the patch frame instead. A move is therefore applied whatever the base holds, exactly as
+  // the server applies it: what keeps a move that has ALREADY landed from being added a second
+  // time is the batch's landed set, never a revision, since the server does not store a mover's
+  // stamp when it advances a contended counter.
   //
   // A VALUE column is the opposite, and is applied only where it still wins against what the base
   // now holds. That is the server's own merge rule read locally, so what shows is the answer the
@@ -706,13 +706,13 @@ export default class Overlay {
   // whose columns have all been overtaken from costing a copy of the row on every read.
   static #updated(type, row, write) {
     const newData = write.new_data ?? {};
-    const deltas = Object.entries(write.deltas ?? {});
+    const attributeOps = Object.entries(write.attribute_ops ?? {});
 
     const applied = Object.keys(newData).filter((field) =>
       Overlay.#wins(row, write, field),
     );
 
-    if (applied.length === 0 && deltas.length === 0) {
+    if (applied.length === 0 && attributeOps.length === 0) {
       return row;
     }
 
@@ -738,8 +738,8 @@ export default class Overlay {
       updated["$revisions"][field] = write.stamp;
     }
 
-    for (const [counter, amount] of deltas) {
-      updated[counter] = Model.addIntegers(row[counter], amount);
+    for (const [counter, {increment}] of attributeOps) {
+      updated[counter] = Model.addIntegers(row[counter], increment);
     }
 
     return Model.computeSortKeys(type, updated);
@@ -767,8 +767,8 @@ export default class Overlay {
     );
   }
 
-  // The write without the columns it lost and got no value back for, and without the amounts the
-  // server had no counter for, which `overriddenEntry` names under $deltas.
+  // The write without the columns it lost and got no value back for, and without the operations
+  // the server had no counter for, which `overriddenEntry` names under $attribute_ops.
   static #withoutUnanswered(write, overriddenEntry, replacementEntry) {
     const unanswered = Object.keys(overriddenEntry ?? {}).filter(
       (field) => !Object.hasOwn(replacementEntry ?? {}, field),
@@ -778,19 +778,20 @@ export default class Overlay {
       return write;
     }
 
+    const attributeOps = Object.fromEntries(
+      Object.entries(write.attribute_ops ?? {}).filter(
+        ([field]) =>
+          !Object.hasOwn(overriddenEntry.$attribute_ops ?? {}, field),
+      ),
+    );
+
     const newData = Object.fromEntries(
       Object.entries(write.new_data ?? {}).filter(
         ([field]) => !unanswered.includes(field),
       ),
     );
 
-    const deltas = Object.fromEntries(
-      Object.entries(write.deltas ?? {}).filter(
-        ([field]) => !Object.hasOwn(overriddenEntry.$deltas ?? {}, field),
-      ),
-    );
-
-    return {...write, deltas, new_data: newData};
+    return {...write, attribute_ops: attributeOps, new_data: newData};
   }
 
   // Every pending write naming one row, in the order they were made.

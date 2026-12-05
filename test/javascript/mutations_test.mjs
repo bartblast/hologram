@@ -191,12 +191,18 @@ describe("Mutations", () => {
       await Mutations.send({
         ...batch,
         writes: [
-          {deltas: {m: -9007199254740993n}, new_data: {n: 9007199254740993n}},
+          {
+            attribute_ops: {m: {increment: -9007199254740993n}},
+            new_data: {n: 9007199254740993n},
+          },
         ],
       });
 
       assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
-        {deltas: {m: "-9007199254740993"}, new_data: {n: "9007199254740993"}},
+        {
+          attribute_ops: {m: {increment: "-9007199254740993"}},
+          new_data: {n: "9007199254740993"},
+        },
       ]);
     });
 

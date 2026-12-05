@@ -3917,14 +3917,21 @@ describe("Durability", () => {
 
       batch.writes[0] = {
         ...batch.writes[0],
-        deltas: {n: Model.unbox(Type.integer(9007199254740993n), "integer")},
+        attribute_ops: {
+          n: {
+            increment: Model.unbox(Type.integer(9007199254740993n), "integer"),
+          },
+        },
       };
 
       await Durability.fileBatch(batch);
 
       const [record] = await Durability.queuedBatches();
 
-      assert.strictEqual(record.writes[0].deltas.n, 9007199254740993n);
+      assert.strictEqual(
+        record.writes[0].attribute_ops.n.increment,
+        9007199254740993n,
+      );
     });
   });
 

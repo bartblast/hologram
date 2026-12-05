@@ -540,8 +540,8 @@ describe("Overlay", () => {
       assert.equal(row.updated_at, "2026-01-01T00:00:00.000000Z");
     });
 
-    it("moves a counter by the delta and leaves its revision alone", () => {
-      pushed(updateWrite({deltas: {votes: 2}}));
+    it("moves a counter by the amount and leaves its revision alone", () => {
+      pushed(updateWrite({attribute_ops: {votes: {increment: 2}}}));
 
       const row = Overlay.foldRow(TODO, "t1", base());
 
@@ -550,7 +550,7 @@ describe("Overlay", () => {
     });
 
     it("moves a counter across what a Number holds exactly", () => {
-      pushed(updateWrite({deltas: {votes: 2}}));
+      pushed(updateWrite({attribute_ops: {votes: {increment: 2}}}));
 
       const row = Overlay.foldRow(TODO, "t1", base({votes: 9007199254740991}));
 
@@ -558,7 +558,7 @@ describe("Overlay", () => {
     });
 
     it("moves a big counter back to a Number once a Number holds it", () => {
-      pushed(updateWrite({deltas: {votes: -2}}));
+      pushed(updateWrite({attribute_ops: {votes: {increment: -2}}}));
 
       const row = Overlay.foldRow(TODO, "t1", base({votes: 9007199254740993n}));
 
@@ -570,7 +570,7 @@ describe("Overlay", () => {
     // landed set - the server advances a contended counter's revision by one rather than to the
     // mover's stamp, so the revision cannot answer that question at all.
     it("moves a counter whatever revision the base holds for it", () => {
-      pushed(updateWrite({deltas: {votes: 2}}));
+      pushed(updateWrite({attribute_ops: {votes: {increment: 2}}}));
 
       const row = Overlay.foldRow(
         TODO,
@@ -587,7 +587,9 @@ describe("Overlay", () => {
     // The frame carrying this write has already been applied, so the base holds its effect as the
     // server resolved it - folding it on top again would add the same move a second time.
     it("passes over a write whose frame has already arrived", () => {
-      const batch = pushed(updateWrite({deltas: {votes: 2}}));
+      const batch = pushed(
+        updateWrite({attribute_ops: {votes: {increment: 2}}}),
+      );
       batch.land(new Set([`${TODO} t1`]));
 
       const row = base({votes: 5});
@@ -639,7 +641,7 @@ describe("Overlay", () => {
     });
 
     it("keeps a later updated_at under a pending increment", () => {
-      pushed(updateWrite({deltas: {votes: 2}}));
+      pushed(updateWrite({attribute_ops: {votes: {increment: 2}}}));
 
       const row = Overlay.foldRow(TODO, "t1", base());
 
@@ -1506,7 +1508,9 @@ describe("Overlay", () => {
     it("does not promote a write whose frame has already arrived", () => {
       LocalDatabase.putRow(TODO, base({votes: 5}));
 
-      const batch = pushed(updateWrite({deltas: {votes: 2}}));
+      const batch = pushed(
+        updateWrite({attribute_ops: {votes: {increment: 2}}}),
+      );
       batch.land(new Set([`${TODO} t1`]));
 
       Overlay.promote(batch, {});
@@ -1542,12 +1546,16 @@ describe("Overlay", () => {
     it("leaves out a dropped amount and still moves the counters that weren't dropped", () => {
       LocalDatabase.putRow(TODO, base({score: 1, votes: 1}));
 
-      const batch = pushed(updateWrite({deltas: {score: 5, votes: 2}}));
+      const batch = pushed(
+        updateWrite({
+          attribute_ops: {score: {increment: 5}, votes: {increment: 2}},
+        }),
+      );
 
       Overlay.promote(
         batch,
         {},
-        {overriddenValues: {0: {$deltas: {score: 5}}}},
+        {overriddenValues: {0: {$attribute_ops: {score: {increment: 5}}}}},
       );
 
       const row = LocalDatabase.baseRow(TODO, "t1");
@@ -1560,7 +1568,10 @@ describe("Overlay", () => {
       LocalDatabase.putRow(TODO, base({title: "stored", votes: 1}));
 
       const batch = pushed(
-        updateWrite({deltas: {votes: 2}, new_data: {title: "refused"}}),
+        updateWrite({
+          attribute_ops: {votes: {increment: 2}},
+          new_data: {title: "refused"},
+        }),
       );
 
       Overlay.promote(batch, {}, {overriddenValues: {0: {title: "refused"}}});
@@ -1617,13 +1628,13 @@ describe("Overlay", () => {
       assert.equal(LocalDatabase.baseRow(TODO, "t1").constructor, "winner");
     });
 
-    // The server answers the lost column less the later delta, at the revision the batch left it.
-    it("lands a later delta and skips a later set on a value sent back for a dropped column", () => {
+    // The server answers the lost column less the later amount, at the revision the batch left it.
+    it("lands a later increment and skips a later set on a value sent back for a dropped column", () => {
       LocalDatabase.putRow(TODO, base({votes: 3}));
 
       const batch = pushed(
         updateWrite({new_data: {votes: 9}, stamp: 5}),
-        updateWrite({deltas: {votes: 2}, stamp: 5}),
+        updateWrite({attribute_ops: {votes: {increment: 2}}, stamp: 5}),
         updateWrite({new_data: {votes: 20}}),
       );
 
@@ -1857,7 +1868,9 @@ describe("Overlay", () => {
     it("promotes a write no frame has carried", () => {
       LocalDatabase.putRow(TODO, base({votes: 5}));
 
-      const batch = pushed(updateWrite({deltas: {votes: 2}}));
+      const batch = pushed(
+        updateWrite({attribute_ops: {votes: {increment: 2}}}),
+      );
 
       Overlay.promote(batch, {});
 

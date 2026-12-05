@@ -3,8 +3,8 @@ defmodule Hologram.Mutation.Write do
 
   # One write of a batch, as the server holds it once the envelope has been parsed: the op, the
   # entity type module, the id of the row it acts on, the stamp its writer authored, and what the op
-  # carries - values keyed by field and decoded to the terms the model declares, the amounts to move
-  # counters by and the revisions the writer saw - or, for an edge, the relationship and the row at
+  # carries - values keyed by field and decoded to the terms the model declares, the operations on
+  # attributes and the revisions the writer saw - or, for an edge, the relationship and the row at
   # the other end. The old values are the grant a revocation takes, and empty for every other op. A
   # cancel of a job carries nothing more than the row, not even a stamp. An edge also says whether it
   # came from the same call as the write before it: one update/1 sends its values and each of its
@@ -22,8 +22,8 @@ defmodule Hologram.Mutation.Write do
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
 
-  defstruct base_revisions: %{},
-            deltas: %{},
+  defstruct attribute_ops: %{},
+            base_revisions: %{},
             entity_id: nil,
             entity_type: nil,
             made_for: nil,
@@ -36,8 +36,8 @@ defmodule Hologram.Mutation.Write do
             target_id: nil
 
   @type t :: %__MODULE__{
+          attribute_ops: %{atom => {:increment, integer}},
           base_revisions: %{atom => pos_integer},
-          deltas: %{atom => integer},
           entity_id: String.t() | nil,
           entity_type: module | nil,
           made_for:
@@ -151,11 +151,10 @@ defmodule Hologram.Mutation.Write do
     struct!(write.entity_type, id: write.entity_id, __meta__: metadata)
   end
 
-  # The values become puts and the amounts increments - what the stages would have recorded.
+  # The values become puts beside the operations - what the stages would have recorded.
   defp attribute_ops(write) do
     puts = Map.new(write.new_data, fn {name, value} -> {name, {:put, value}} end)
-    increments = Map.new(write.deltas, fn {name, amount} -> {name, {:increment, amount}} end)
 
-    Map.merge(puts, increments)
+    Map.merge(puts, write.attribute_ops)
   end
 end

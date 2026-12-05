@@ -6450,7 +6450,7 @@ describe("DataLayer", () => {
       Batches.open("page");
 
       Batches.current().append({
-        deltas: {points: 1},
+        attribute_ops: {points: {increment: 1}},
         entity_id: "u2",
         entity_type: USER,
         op: "update",

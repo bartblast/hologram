@@ -936,7 +936,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   defp changes_fields?({entry, _index, _unreadable}),
-    do: part(entry, "new_data") != %{} or part(entry, "deltas") != %{}
+    do: part(entry, "attribute_ops") != %{} or part(entry, "new_data") != %{}
 
   defp source(id, life), do: %{id: id, life: life, revisions: %{}, stored: :unread}
 
@@ -1017,15 +1017,15 @@ defmodule Hologram.Mutation.Translation.Fill do
         (hidden?(index, field.key, context) and
            not reads_hidden?(source, field.entity, context))
 
-    case {unreadable?, part(entry, "new_data"), part(entry, "deltas")} do
-      {true, _new_data, _deltas} ->
+    case {unreadable?, part(entry, "new_data"), part(entry, "attribute_ops")} do
+      {true, _new_data, _attribute_ops} ->
         {:ok, {:unreadable, revision}}
 
-      {false, new_data, _deltas} when is_map_key(new_data, field.key) ->
+      {false, new_data, _attribute_ops} when is_map_key(new_data, field.key) ->
         apply_value({entry, index}, acc, source, field, context)
 
-      {false, _new_data, deltas} when is_map_key(deltas, field.key) ->
-        with {:ok, amount} <- decode_amount(deltas[field.key]),
+      {false, _new_data, attribute_ops} when is_map_key(attribute_ops, field.key) ->
+        with {:ok, amount} <- decode_amount(attribute_ops[field.key]),
              {:ok, moved} <- move(value, amount, source, field, context) do
           {:ok, {moved, next_revision(entry, revision, source, field, context)}}
         end
@@ -1062,14 +1062,16 @@ defmodule Hologram.Mutation.Translation.Fill do
     with :error <- Codec.decode_wire(value, type), do: :skip
   end
 
-  # An amount that isn't a whole number, a nil the codec takes included, is left for the parse to
-  # refuse.
-  defp decode_amount(amount) do
+  # An operation that isn't an increment, or whose amount isn't a whole number, a nil the codec takes
+  # included, is left for the parse to refuse.
+  defp decode_amount(%{"increment" => amount} = op) when map_size(op) == 1 do
     case Codec.decode_wire(amount, :integer) do
       {:ok, decoded} when is_integer(decoded) -> {:ok, decoded}
       _malformed -> :skip
     end
   end
+
+  defp decode_amount(_malformed), do: :skip
 
   # What an amount leaves of the value it moves. A value that can't be known stays one, until a later
   # write sets the field, and a nil stays nil, as it does in the column. What an amount leaves of a

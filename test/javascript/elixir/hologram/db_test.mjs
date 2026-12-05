@@ -775,10 +775,10 @@ describe("Elixir_Hologram_DB", () => {
       assert.equal(Clock.last(), 0);
     });
 
-    it("carries no deltas key for an update that only puts", () => {
+    it("carries no attribute_ops key for an update that only puts", () => {
       update(putAttribute(held(), pairs([["title", Type.bitstring("x")]])));
 
-      assert.notProperty(Batches.current().writes[0], "deltas");
+      assert.notProperty(Batches.current().writes[0], "attribute_ops");
     });
 
     it("appends the edges it records, in one order", () => {
@@ -985,7 +985,7 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          deltas: {stock: 2},
+          attribute_ops: {stock: {increment: 2}},
           entity_id: ID_2,
           entity_type: ITEM,
           op: "update",
@@ -1008,7 +1008,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.strictEqual(
-        Batches.current().writes[0].deltas.stock,
+        Batches.current().writes[0].attribute_ops.stock.increment,
         9007199254740993n,
       );
     });
@@ -1140,8 +1140,8 @@ describe("Elixir_Hologram_DB", () => {
       assert.isUndefined(Batches.current()?.writes[0]);
     });
 
-    // A delta is never merged, so there is nothing for it to be based on - and the entry says so
-    // by carrying neither new_data nor base_revisions.
+    // An increment is never merged, so there is nothing for it to be based on - and the entry says
+    // so by carrying neither new_data nor base_revisions.
     it("says a move was based on nothing", () => {
       LocalDatabase.putRow(ITEM, {
         id: ID_2,
@@ -1172,7 +1172,9 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.deepStrictEqual(Batches.current().writes[0].deltas, {stock: -1});
+      assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
+        stock: {increment: -1},
+      });
       assert.strictEqual(LocalDatabase.getRow(ITEM, ID_2).stock, -1);
     });
 
@@ -1190,7 +1192,9 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.deepStrictEqual(Batches.current().writes[0].deltas, {stock: 1});
+      assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
+        stock: {increment: 1},
+      });
 
       assert.strictEqual(
         LocalDatabase.getRow(ITEM, ID_2).stock,
@@ -1212,7 +1216,9 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.deepStrictEqual(Batches.current().writes[0].deltas, {stock: -1});
+      assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
+        stock: {increment: -1},
+      });
     });
 
     // What the entries carry is asserted above; these read the same write back through the

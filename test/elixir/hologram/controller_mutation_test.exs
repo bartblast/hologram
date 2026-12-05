@@ -131,7 +131,7 @@ defmodule Hologram.ControllerMutationTest do
       "op" => "update",
       "entity_type" => inspect(Module20),
       "entity_id" => counter.id,
-      "deltas" => %{"count" => 1},
+      "attribute_ops" => %{"count" => %{"increment" => 1}},
       "stamp" => System.os_time(:microsecond)
     }
   end

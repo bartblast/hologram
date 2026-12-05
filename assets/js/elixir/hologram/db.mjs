@@ -120,8 +120,8 @@ function entityTypeOf(entity, verb) {
 }
 
 // The revisions the client last saw for the fields this write sets - what the server compares
-// against to decide whether the column moved under it. A moved counter is deliberately absent: a
-// delta is never merged, so there is nothing for it to be based on.
+// against to decide whether the column moved under it. A moved counter is deliberately absent: an
+// increment is never merged, so there is nothing for it to be based on.
 function baseRevisions(held, changes) {
   const revisions = held["$revisions"] ?? {};
 
@@ -685,10 +685,10 @@ function updateEntry(entity, entityType, id, held, newData, deltas, stamp) {
   }
 
   if (Object.keys(deltas).length > 0) {
-    entry.deltas = Object.fromEntries(
+    entry.attribute_ops = Object.fromEntries(
       Object.entries(deltas).map(([name, amount]) => [
         name,
-        Model.unbox(amount, "integer"),
+        {increment: Model.unbox(amount, "integer")},
       ]),
     );
   }
@@ -1010,8 +1010,8 @@ const Elixir_Hologram_DB = {
     const held = LocalDatabase.getRow(entityType, id);
 
     // The server locks the row and refuses when there is none. This client can only answer for
-    // the rows it holds - which is also what makes a move meaningful, since a delta needs a value
-    // to preview against.
+    // the rows it holds - which is also what makes a move meaningful, since an increment needs
+    // a value to preview against.
     if (held === null) {
       Interpreter.raiseMisuseError(
         `cannot update ${entityType} - no entity with id "${id}"`,

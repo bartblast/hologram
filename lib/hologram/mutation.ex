@@ -158,8 +158,8 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp apply_changes(%Write{deltas: deltas}, changes, edges, _index)
-       when changes == %{} and deltas == %{} and edges == %{},
+  defp apply_changes(%Write{attribute_ops: attribute_ops}, changes, edges, _index)
+       when changes == %{} and attribute_ops == %{} and edges == %{},
        do: :ok
 
   defp apply_changes(write, changes, edges, index) do
@@ -349,7 +349,7 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # Only the VALUES go through the merge. A delta is not a claim about what the column should
+  # Only the VALUES go through the merge. An increment is not a claim about what the column should
   # hold, so there is nothing to compare it against and nothing for it to lose: it is applied
   # whatever the row's revision is, which is what makes two writers' +1s land as +2.
   # The write is judged before the merge, by every field its call names - its own and its
@@ -360,7 +360,9 @@ defmodule Hologram.Mutation do
     row = lock_row(write, index)
     edges = edge_ops(followers)
 
-    unjudged = Writer.check_update!(row, write.new_data, write.deltas, edges, write.stamp)
+    amounts = Map.new(write.attribute_ops, fn {name, {:increment, amount}} -> {name, amount} end)
+
+    unjudged = Writer.check_update!(row, write.new_data, amounts, edges, write.stamp)
     check_values(write, index)
 
     {changes, lost} =
@@ -1696,7 +1698,7 @@ defmodule Hologram.Mutation do
   end
 
   # The row an answer is built from, less what the batch's later writes moved its counters by. The
-  # browser applies those writes after this one's answer, adding each delta to whatever it holds,
+  # browser applies those writes after this one's answer, adding each amount to whatever it holds,
   # so answering the counter as it stands would count them twice. What comes back isn't always a
   # value the row held, only the one the browser starts from; the revisions are the batch's last,
   # so a later write's set the server already applied isn't applied again on top. When a frame
@@ -1711,8 +1713,10 @@ defmodule Hologram.Mutation do
     |> Enum.filter(
       &(&1.op == :update and &1.entity_type == entity_type and &1.entity_id == entity_id)
     )
-    |> Enum.flat_map(& &1.deltas)
-    |> Enum.reduce(row, fn {name, amount}, row -> Map.update!(row, name, &(&1 - amount)) end)
+    |> Enum.flat_map(& &1.attribute_ops)
+    |> Enum.reduce(row, fn {name, {:increment, amount}}, row ->
+      Map.update!(row, name, &(&1 - amount))
+    end)
   end
 
   # The values are the user's, so the log names only where they were headed.
@@ -1720,10 +1724,10 @@ defmodule Hologram.Mutation do
     for {position, fields} <- info.untranslated_values do
       entity_type = sent_write(sent, position)["entity_type"]
 
-      {amounts, values} = Map.pop(fields, "$deltas", %{})
+      {attribute_ops, values} = Map.pop(fields, "$attribute_ops", %{})
 
       names =
-        (Map.keys(values) ++ Map.keys(amounts))
+        (Map.keys(values) ++ Map.keys(attribute_ops))
         |> Enum.uniq()
         |> Enum.sort()
         |> Enum.join(", ")

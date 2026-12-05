@@ -107,10 +107,16 @@ describe("Batch", () => {
 
       it("counts a BigInt as the string sent for it", () => {
         const batch = new Batch("notes");
-        const write = {...create("n1"), deltas: {stock: 9007199254740993n}};
+        const write = {
+          ...create("n1"),
+          attribute_ops: {stock: {increment: 9007199254740993n}},
+        };
 
         const size = sizeOf([
-          {...create("n1"), deltas: {stock: "9007199254740993"}},
+          {
+            ...create("n1"),
+            attribute_ops: {stock: {increment: "9007199254740993"}},
+          },
         ]);
 
         Config.maxBatchSize = size - 1;

@@ -3401,7 +3401,7 @@ describe("Tabs", () => {
             seq: 7,
             writes: [
               {
-                deltas: {count: 1},
+                attribute_ops: {count: {increment: 1}},
                 entity_id: "t1",
                 entity_type: "MyApp.Task",
                 op: "update",
@@ -6445,7 +6445,7 @@ describe("Tabs", () => {
           seq: 1,
           writes: [
             {
-              deltas: {count: 1},
+              attribute_ops: {count: {increment: 1}},
               entity_id: "t1",
               entity_type: "MyApp.Task",
               op: "update",
@@ -6779,8 +6779,13 @@ describe("Tabs", () => {
         record: {
           writes: [
             {
-              deltas: {
-                n: Model.unbox(Type.integer(9007199254740993n), "integer"),
+              attribute_ops: {
+                n: {
+                  increment: Model.unbox(
+                    Type.integer(9007199254740993n),
+                    "integer",
+                  ),
+                },
               },
             },
           ],
@@ -6789,7 +6794,10 @@ describe("Tabs", () => {
 
       const message = await hasReceived;
 
-      assert.strictEqual(message.record.writes[0].deltas.n, 9007199254740993n);
+      assert.strictEqual(
+        message.record.writes[0].attribute_ops.n.increment,
+        9007199254740993n,
+      );
     });
 
     it("says nothing outside a group", () => {

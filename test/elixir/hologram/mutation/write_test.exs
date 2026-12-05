@@ -114,9 +114,9 @@ defmodule Hologram.Mutation.WriteTest do
              }
     end
 
-    test "records an update's deltas as increment ops on its metadata alone" do
+    test "records an update's operations on attributes on its metadata alone" do
       write = %Write{
-        deltas: %{count: 2},
+        attribute_ops: %{count: {:increment, 2}},
         entity_id: @id,
         entity_type: Module10,
         op: :update,

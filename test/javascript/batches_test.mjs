@@ -4569,8 +4569,8 @@ describe("Batches", () => {
       };
 
       const move = {
+        attribute_ops: {votes: {increment: 1}},
         base_revisions: {},
-        deltas: {votes: 1},
         entity_id: "t1",
         entity_type: TODO,
         new_data: {},

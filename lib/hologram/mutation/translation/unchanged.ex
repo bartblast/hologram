@@ -117,7 +117,7 @@ defmodule Hologram.Mutation.Translation.Unchanged do
 
   defp put_changed(changed, %{"op" => "update"} = entry, names) do
     fields =
-      for part <- ["new_data", "deltas"],
+      for part <- ["attribute_ops", "new_data"],
           %{} = values <- [entry[part]],
           {name, _value} <- values,
           name not in names,

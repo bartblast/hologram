@@ -344,9 +344,9 @@ defmodule Hologram.MutationTest do
 
     with_new_data = if new_data, do: Map.put(base, "new_data", new_data), else: base
 
-    case Keyword.get(opts, :deltas) do
+    case Keyword.get(opts, :attribute_ops) do
       nil -> with_new_data
-      deltas -> Map.put(with_new_data, "deltas", deltas)
+      attribute_ops -> Map.put(with_new_data, "attribute_ops", attribute_ops)
     end
   end
 
@@ -363,7 +363,8 @@ defmodule Hologram.MutationTest do
   end
 
   # A counter row anyone may update or delete - Module20's allow lines are bare, so its writes are
-  # granted with or without an actor, which is what a delta test needs and no other fixture offers.
+  # granted with or without an actor, which is what an increment test needs and no other
+  # fixture offers.
   defp create_counter(count) do
     %{count: count}
     |> Module20.new()
@@ -617,7 +618,12 @@ defmodule Hologram.MutationTest do
 
     test "answers a batch resent under another replica and number from its record" do
       row = create_counter(10)
-      batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
+
+      batch =
+        envelope([
+          update_write(Module20, row.id, nil, attribute_ops: %{"count" => %{"increment" => 1}})
+        ])
+
       resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server())
@@ -631,7 +637,12 @@ defmodule Hologram.MutationTest do
     test "answers a signed-in user's batch resent under another replica from its record" do
       user = create_user("moved-replica@example.com")
       row = create_counter(10)
-      batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
+
+      batch =
+        envelope([
+          update_write(Module20, row.id, nil, attribute_ops: %{"count" => %{"increment" => 1}})
+        ])
+
       resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server(user.id))
@@ -697,7 +708,12 @@ defmodule Hologram.MutationTest do
 
       for {sender, resender} <- [{user.id, other.id}, {user.id, nil}, {nil, user.id}] do
         row = create_counter(10)
-        batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
+
+        batch =
+          envelope([
+            update_write(Module20, row.id, nil, attribute_ops: %{"count" => %{"increment" => 1}})
+          ])
+
         resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
         assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender))
@@ -1047,7 +1063,7 @@ defmodule Hologram.MutationTest do
       assert DateTime.to_unix(stored.updated_at, :microsecond) == newer
     end
 
-    test "applies a delta whatever the writer saw" do
+    test "applies an increment whatever the writer saw" do
       row = create_counter(1)
 
       # Below every revision the row holds and based on nothing: a PUT with this stamp is dropped
@@ -1056,7 +1072,7 @@ defmodule Hologram.MutationTest do
 
       moved =
         update_write(Module20, row.id, nil,
-          deltas: %{"count" => 2},
+          attribute_ops: %{"count" => %{"increment" => 2}},
           stamp: stale
         )
 
@@ -1084,14 +1100,19 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(Module20, row.id).count == 3
     end
 
-    # The browser adds the later delta to whatever this answer files, so a count answered as it
+    # The browser adds the later amount to whatever this answer files, so a count answered as it
     # stands would show 5 until the frame lands.
     test "answers a lost counter less what a later write of the batch moves it by" do
       row = create_counter(1)
       stale = row.__meta__.revisions.count - 1
 
       put = update_write(Module20, row.id, %{"count" => 9}, stamp: stale)
-      moved = update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale)
+
+      moved =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        )
 
       assert {:ok, answer} = run(envelope([put, moved]), server())
 
@@ -1113,9 +1134,15 @@ defmodule Hologram.MutationTest do
 
       writes = [
         update_write(Module20, row.id, %{"count" => 9}, stamp: stale),
-        update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale),
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        ),
         update_write(Module20, row.id, %{"count" => 7}, stamp: stale),
-        update_write(Module20, row.id, nil, deltas: %{"count" => 3}, stamp: stale)
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 3}},
+          stamp: stale
+        )
       ]
 
       assert {:ok, answer} = run(envelope(writes), server())
@@ -1126,7 +1153,7 @@ defmodule Hologram.MutationTest do
       assert answer["replacement_values"]["2"]["count"] == 3
     end
 
-    # The browser adds the delta to the answered 18 and skips the set, whose stamp the revision
+    # The browser adds the amount to the answered 18 and skips the set, whose stamp the revision
     # answered with already covers.
     test "answers a lost counter less a later move under a later set of the batch" do
       row = create_counter(1)
@@ -1134,7 +1161,10 @@ defmodule Hologram.MutationTest do
 
       writes = [
         update_write(Module20, row.id, %{"count" => 9}, stamp: stale),
-        update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale),
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        ),
         update_write(Module20, row.id, %{"count" => 20}, stamp: stamp_above(row) + 1_000)
       ]
 
@@ -1150,7 +1180,12 @@ defmodule Hologram.MutationTest do
       stale = row.__meta__.revisions.count - 1
 
       delete = delete_write(Module20, row.id, stamp: stale)
-      moved = update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale)
+
+      moved =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        )
 
       assert {:ok, answer} = run(envelope([delete, moved]), server())
 
@@ -1159,12 +1194,12 @@ defmodule Hologram.MutationTest do
       assert answer["replacement_values"]["0"]["count"] == 1
     end
 
-    test "adds up deltas from two batches authored against one value" do
+    test "adds up increments from two batches authored against one value" do
       row = create_counter(1)
 
       write =
         update_write(Module20, row.id, nil,
-          deltas: %{"count" => 1},
+          attribute_ops: %{"count" => %{"increment" => 1}},
           stamp: stamp_above(row)
         )
 
@@ -1187,13 +1222,13 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(Module20, row.id).count == 3
     end
 
-    test "applies a delta beside a set" do
+    test "applies an increment beside a set" do
       row = create_counter(1)
 
       write =
         update_write(Module20, row.id, %{"label" => "moved"},
           base_revisions: %{"label" => row.__meta__.revisions.label},
-          deltas: %{"count" => 1},
+          attribute_ops: %{"count" => %{"increment" => 1}},
           stamp: stamp_above(row)
         )
 
@@ -1216,7 +1251,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Module20, row.id, nil,
-          deltas: %{"count" => 1},
+          attribute_ops: %{"count" => %{"increment" => 1}},
           stamp: stamp_above(row)
         )
 
@@ -1847,7 +1882,8 @@ defmodule Hologram.MutationTest do
         |> ChangedTask.new()
         |> DB.create!()
 
-      write = update_write(ChangedTask, task.id, nil, deltas: %{"count" => 2})
+      write =
+        update_write(ChangedTask, task.id, nil, attribute_ops: %{"count" => %{"increment" => 2}})
 
       assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
                run(envelope([write]), server(user.id))
@@ -2141,10 +2177,17 @@ defmodule Hologram.MutationTest do
         |> Channel.new()
         |> DB.create!()
 
-      moved = update_write(Channel, open.id, nil, deltas: %{"sent_count" => 1}, stamp: stamp())
+      moved =
+        update_write(Channel, open.id, nil,
+          attribute_ops: %{"sent_count" => %{"increment" => 1}},
+          stamp: stamp()
+        )
 
       refused =
-        update_write(Channel, general.id, nil, deltas: %{"sent_count" => 1}, stamp: stamp())
+        update_write(Channel, general.id, nil,
+          attribute_ops: %{"sent_count" => %{"increment" => 1}},
+          stamp: stamp()
+        )
 
       assert {:ok, %{"status" => "confirmed"}} = run(envelope([moved]), server(member.id))
       assert EntityOperations.get(Channel, open.id).sent_count == 1
