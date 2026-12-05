@@ -11,6 +11,8 @@ defmodule Hologram.Entity.IdClock do
   @counter_max 0xFFF
   @ref_key {__MODULE__, :ref}
 
+  @on_load :init_ref
+
   @doc """
   Returns the millisecond and the counter of the next id: each call's pair is greater than the last
   call's on this node, whichever process makes it. The given 11-bit seed starts the counter in each
@@ -50,31 +52,16 @@ defmodule Hologram.Entity.IdClock do
     end
   end
 
-  defp ref do
-    case :persistent_term.get(@ref_key, nil) do
-      nil -> init_ref()
-      ref -> ref
-    end
-  end
+  defp ref, do: :persistent_term.get(@ref_key)
 
-  # The lock keeps two processes making the first ids at once from each making a cell and one
-  # overwriting the other. With -kernel start_distribution false :global.trans/3 doesn't lock,
-  # and only the very first millisecond is at risk.
+  # Runs once each time the module is loaded, before any process can call into it, so two processes
+  # making the first ids at once can't each make a cell and have one overwrite the other. A reload
+  # keeps the cell an earlier load made, so the clock doesn't start over.
   defp init_ref do
-    :global.trans(
-      {@ref_key, self()},
-      fn ->
-        case :persistent_term.get(@ref_key, nil) do
-          nil ->
-            ref = :atomics.new(1, signed: true)
-            :persistent_term.put(@ref_key, ref)
-            ref
+    if :persistent_term.get(@ref_key, nil) == nil do
+      :persistent_term.put(@ref_key, :atomics.new(1, signed: true))
+    end
 
-          ref ->
-            ref
-        end
-      end,
-      [node()]
-    )
+    :ok
   end
 end
