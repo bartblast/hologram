@@ -3186,6 +3186,18 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedDefaultMinLength do
+      use Hologram.Entity
+
+      attribute :code, :string, length: 3
+      attribute :count, :integer
+      attribute :note, :string, min_length: 0
+      attribute :secret, :string, server_only: true
+      attribute :title, :string
+
+      allow :read
+    end
+
     defmodule BakedSharedProject do
       use Hologram.Entity
 
@@ -3424,7 +3436,7 @@ defmodule Hologram.CompilerTest do
 
       js = build_sync_constants_js(sync_constants)
 
-      assert String.contains?(js, ~s/"bio":{"max_length":10,"optional":true},/)
+      assert String.contains?(js, ~s/"bio":{"max_length":10,"min_length":1,"optional":true},/)
       assert String.contains?(js, ~s/"country_code":{"length":2,"optional":true},/)
       assert String.contains?(js, ~s/"username":{"max_length":8,"min_length":3,"optional":true}/)
     end
@@ -3486,7 +3498,7 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/"email":{"format":{"opts":Type.list([Type.atom("dotall"), / <>
                  ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),"source":"@"},/ <>
-                 ~s/"optional":true},/
+                 ~s/"min_length":1,"optional":true},/
              )
     end
 
@@ -3515,8 +3527,8 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"constraints":{"code":{"max_bytes":2692,"optional":true,"unique":true},/ <>
-                 ~s/"slug":{"max_bytes":2692,"unique":true}}/
+               ~s/"constraints":{"code":{"max_bytes":2692,"min_length":1,"optional":true,"unique":true},/ <>
+                 ~s/"slug":{"max_bytes":2692,"min_length":1,"unique":true}}/
              )
     end
 
@@ -3529,7 +3541,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"constraints":{"position":{"optional":true},"slug":{"max_bytes":2665}}/
+               ~s/"constraints":{"position":{"optional":true},"slug":{"max_bytes":2665,"min_length":1}}/
              )
     end
 
@@ -3544,7 +3556,24 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"constraints":{"label":{"max_length":10},"slug":{"max_bytes":1335}}/
+               ~s/"constraints":{"label":{"max_length":10,"min_length":1},"slug":{"max_bytes":1335,"min_length":1}}/
+             )
+    end
+
+    # A text attribute declaring no length rule is judged by the validator's min_length of 1, so the
+    # client is handed that bound as if it were declared. An attribute holding no option at all, a
+    # server-only one included, is left out.
+    test "injects the min_length a text attribute is judged by when it declares none" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedDefaultMinLength])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"constraints":{"code":{"length":3},"note":{"min_length":0},"title":{"min_length":1}}/
              )
     end
 
@@ -11256,6 +11285,7 @@ defmodule Hologram.CompilerTest do
                    "opts" => serialized([:dotall, {:newline, :anycrlf}]),
                    "source" => "@"
                  },
+                 "min_length" => 1,
                  "optional" => true
                }
              }
@@ -11267,17 +11297,22 @@ defmodule Hologram.CompilerTest do
       entry = decoded_rules([Entity53])["Hologram.Test.Fixtures.Entity.Module53"]
 
       assert entry["constraints"] == %{
-               "a" => %{"max_bytes" => 1335, "optional" => true},
-               "b" => %{"max_bytes" => 1335, "optional" => true},
-               "c" => %{"max_bytes" => 2657, "optional" => true},
-               "d" => %{"max_bytes" => 886, "optional" => true},
-               "e" => %{"max_bytes" => 886, "optional" => true},
-               "f" => %{"max_bytes" => 886, "optional" => true},
+               "a" => %{"max_bytes" => 1335, "min_length" => 1, "optional" => true},
+               "b" => %{"max_bytes" => 1335, "min_length" => 1, "optional" => true},
+               "c" => %{"max_bytes" => 2657, "min_length" => 1, "optional" => true},
+               "d" => %{"max_bytes" => 886, "min_length" => 1, "optional" => true},
+               "e" => %{"max_bytes" => 886, "min_length" => 1, "optional" => true},
+               "f" => %{"max_bytes" => 886, "min_length" => 1, "optional" => true},
                "flag" => %{"optional" => true},
                "held_at" => %{"optional" => true},
                "kind" => %{"optional" => true},
-               "slug" => %{"max_bytes" => 2673, "optional" => true, "unique" => true},
-               "title" => %{"optional" => true}
+               "slug" => %{
+                 "max_bytes" => 2673,
+                 "min_length" => 1,
+                 "optional" => true,
+                 "unique" => true
+               },
+               "title" => %{"min_length" => 1, "optional" => true}
              }
     end
 
@@ -11286,8 +11321,8 @@ defmodule Hologram.CompilerTest do
       entry = decoded_rules([entity_type])[inspect(entity_type)]
 
       assert entry["constraints"] == %{
-               "label" => %{"max_length" => 10},
-               "slug" => %{"max_bytes" => 1335}
+               "label" => %{"max_length" => 10, "min_length" => 1},
+               "slug" => %{"max_bytes" => 1335, "min_length" => 1}
              }
     end
 

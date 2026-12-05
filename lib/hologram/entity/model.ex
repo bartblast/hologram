@@ -848,6 +848,19 @@ defmodule Hologram.Entity.Model do
     |> Enum.find(&(name in &1))
   end
 
+  # Text needs at least 1 character unless it says otherwise (Validator.effective_opts/2), so on a
+  # :string with no :length a min_length of 1 spells the default and leaves the term like an absent
+  # option.
+  defp normalize_member({name, :string, opts}) do
+    normalized_opts = normalize_opts(opts)
+
+    if normalized_opts[:min_length] == 1 and not Keyword.has_key?(normalized_opts, :length) do
+      {name, :string, Keyword.delete(normalized_opts, :min_length)}
+    else
+      {name, :string, normalized_opts}
+    end
+  end
+
   defp normalize_member({name, type, opts}), do: {name, type, normalize_opts(opts)}
 
   defp normalize_member({name, opts}), do: {name, normalize_opts(opts)}
@@ -1075,7 +1088,7 @@ defmodule Hologram.Entity.Model do
 
     validate_enum_values!(op, new_type, new_opts)
 
-    {name, new_type, normalize_opts(new_opts)}
+    normalize_member({name, new_type, new_opts})
   end
 
   defp update_enum_attribute(model, op, fun) do

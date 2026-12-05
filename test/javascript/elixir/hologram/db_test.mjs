@@ -4182,6 +4182,19 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
+    it("says a length of 1 in the singular", () => {
+      const entry = globalThis.Hologram.sync.model[TASK];
+
+      entry.constraints = {...entry.constraints, title: {max_length: 1}};
+      Model.reset();
+
+      assertBoxedError(
+        () => createBang(Model.box(TASK, {done: false, id: ID_2, title: "ab"})),
+        "Hologram.WriteError",
+        'cannot create MyApp.Task:\n  * attribute :title must be at most 1 character, got: "ab"',
+      );
+    });
+
     it("raises for a type-indexed update, quoting the changes it was given", () => {
       assertBoxedError(
         () =>
