@@ -106,6 +106,14 @@ defmodule Hologram.Runtime.DeserializerTest do
              |> deserialize_stored() == [query]
     end
 
+    test "Hologram.Template.TrustedHTML struct" do
+      html = %Hologram.Template.TrustedHTML{html: "<b>x</b>"}
+
+      assert [html]
+             |> Serializer.serialize_for_storage!()
+             |> deserialize_stored() == [html]
+    end
+
     test "keeps the claim and the stamp of an entity" do
       entity = claiming_entity()
 
@@ -310,6 +318,33 @@ defmodule Hologram.Runtime.DeserializerTest do
 
       assert_error Hologram.MisuseError,
                    "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(json) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct" do
+      data =
+        %Hologram.Template.TrustedHTML{html: "<b>x</b>"}
+        |> Serializer.serialize!()
+        |> Jason.decode!()
+        |> Enum.at(1)
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> deserialize(4, data) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct inside an entity in a list" do
+      html = %Hologram.Template.TrustedHTML{html: "<b>x</b>"}
+
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> Map.put(:priority, html)
+
+      json = Serializer.serialize!([entity])
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
                    fn -> deserialize(json) end
     end
 
@@ -698,6 +733,36 @@ defmodule Hologram.Runtime.DeserializerTest do
 
       assert_error Hologram.MisuseError,
                    "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct" do
+      data = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Template.TrustedHTML"],
+          ["__atom__:html", "__binary__:<b>x</b>"]
+        ]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct inside another term" do
+      html = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Template.TrustedHTML"],
+          ["__atom__:html", "__binary__:<b>x</b>"]
+        ]
+      }
+
+      data = %{"type" => "list", "data" => [%{"type" => "tuple", "data" => [html]}]}
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
                    fn -> deserialize(1, data) end
     end
 

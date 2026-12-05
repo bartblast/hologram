@@ -13,8 +13,9 @@ defmodule Hologram.Runtime.ClientTerm do
   Returns the given map or struct, built from what a browser sent, fit for server code.
 
   An entity's metadata loses its claim and its stamp, so the rules judge the write it carries,
-  whatever it claims. The rest of it, like recorded changes, is kept. A `%Hologram.File{}` or a
-  `%Hologram.Query{}` raises `Hologram.MisuseError`. Anything else is returned as is.
+  whatever it claims. The rest of it, like recorded changes, is kept. A `%Hologram.File{}`, a
+  `%Hologram.Query{}` or a `%Hologram.Template.TrustedHTML{}` raises `Hologram.MisuseError`.
+  Anything else is returned as is.
   """
   @spec sanitize(map) :: map
   def sanitize(map)
@@ -41,6 +42,13 @@ defmodule Hologram.Runtime.ClientTerm do
     raise Hologram.MisuseError,
       message:
         "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command"
+  end
+
+  # Trusted HTML renders unescaped on any page a command passes it to, so a browser can't send it.
+  def sanitize(%{__struct__: Hologram.Template.TrustedHTML}) do
+    raise Hologram.MisuseError,
+      message:
+        "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote"
   end
 
   def sanitize(map), do: map

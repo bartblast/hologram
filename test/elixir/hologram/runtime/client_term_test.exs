@@ -58,6 +58,18 @@ defmodule Hologram.Runtime.ClientTermTest do
                    fn -> sanitize(%{__struct__: Hologram.Query, trust: true}) end
     end
 
+    test "Hologram.Template.TrustedHTML struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> sanitize(%Hologram.Template.TrustedHTML{html: "<b>x</b>"}) end
+    end
+
+    test "Hologram.Template.TrustedHTML struct missing keys" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> sanitize(%{__struct__: Hologram.Template.TrustedHTML}) end
+    end
+
     test "other map" do
       map = %{claim: :trust, stamp: 1}
 
