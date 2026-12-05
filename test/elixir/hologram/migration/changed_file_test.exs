@@ -216,6 +216,28 @@ defmodule Hologram.Migration.ChangedFileTest do
       end)
     end
 
+    # Both names give the table my_app_task, so there's nothing pending and no drift.
+    test "gives the oplog a type renamed by editing its file, when the table keeps its name", %{
+      chain: chain,
+      scratch: scratch
+    } do
+      renamed_chain =
+        Enum.map(chain, fn migration ->
+          %{migration | ops: Enum.map(migration.ops, &%{&1 | entity: My.App.Task})}
+        end)
+
+      route(scratch, fn ->
+        assert SchemaReconciler.missing_oplog_entity_types([MyApp.Task, My.App.Task]) ==
+                 ["My.App.Task"]
+
+        capture_log(fn ->
+          assert run(renamed_chain, fold(renamed_chain), @context) == :ok
+        end)
+
+        assert SchemaReconciler.missing_oplog_entity_types([MyApp.Task, My.App.Task]) == []
+      end)
+    end
+
     test "says nothing of a chain that matches", %{chain: chain, model: model, scratch: scratch} do
       pending_chain =
         Enum.concat(chain, [migration(@pending_version, [add_attribute(:weight, 1)])])

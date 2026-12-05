@@ -569,10 +569,11 @@ defmodule Hologram.DB.Oplog do
   """
   @spec read_type_after(module, non_neg_integer, map) :: list(map)
   def read_type_after(entity_type, seq, data_match) do
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
     statement = """
     SELECT "seq", "op", "entity_type", "entity_id", "data", #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
-    WHERE "entity_type" = $1 AND "seq" > $2 AND "data" @> $3::jsonb
+    WHERE "entity_type"::text = $1 AND "seq" > $2 AND "data" @> $3::jsonb
     ORDER BY "seq"
     """
 

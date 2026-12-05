@@ -14,6 +14,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.TableLock
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -811,6 +812,10 @@ defmodule Hologram.Migration.BackfillContentionTest do
                  {"hologram_data", "my_app_trip"} => :access_exclusive,
                  {"hologram_data", "my_app_user"} => :exclusive
                }
+
+        # The file logs the rows of this type it makes, and a label added in the transaction below can't
+        # be used in it.
+        SchemaReconciler.add_oplog_entity_types([MyApp.Address])
 
         {:ok, held} =
           Connection.transaction(fn ->

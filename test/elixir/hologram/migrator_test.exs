@@ -71,6 +71,19 @@ defmodule Hologram.MigratorTest do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
   end
 
+  # The labels of the enum of the oplog's entity types, in the enum's order.
+  defp oplog_entity_types do
+    statement = """
+    SELECT "enumlabel" FROM pg_catalog.pg_enum
+    WHERE "enumtypid" = '"hologram_system"."oplog_entity_type_$enum"'::regtype
+    ORDER BY "enumsortorder"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    Enum.map(rows, fn [label] -> label end)
+  end
+
   defp recorded_models do
     {:ok, %{rows: rows}} =
       Connection.query(~s|SELECT "digest" FROM "hologram_system"."data_model"|)
@@ -874,6 +887,42 @@ defmodule Hologram.MigratorTest do
       apply_pending([replace], model, @context)
 
       assert task_revisions() == %{}
+    end
+
+    test "gives the oplog the entity types of every file, the ones a later file renames or deletes too" do
+      create =
+        migration("20260813091522", [
+          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{op: :create_entity, entity: MyApp.Draft, line: 4}
+        ])
+
+      rename =
+        migration("20260813142237", [
+          %{op: :rename_entity, from: MyApp.Task, to: MyApp.Todo, line: 3},
+          %{op: :delete_entity, entity: MyApp.Draft, line: 4}
+        ])
+
+      model = apply_pending([create, rename], Model.empty(), @context)
+
+      assert oplog_entity_types() == ["MyApp.Draft", "MyApp.Task", "MyApp.Todo"]
+
+      apply_pending([], model, @context)
+
+      assert oplog_entity_types() == ["MyApp.Draft", "MyApp.Task", "MyApp.Todo"]
+    end
+
+    test "keeps the oplog's entity types and adds a later run's after them" do
+      create =
+        migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 3}])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      add =
+        migration("20260813142237", [%{op: :create_entity, entity: MyApp.Draft, line: 3}])
+
+      apply_pending([add], model, @context)
+
+      assert oplog_entity_types() == ["MyApp.Task", "MyApp.Draft"]
     end
   end
 

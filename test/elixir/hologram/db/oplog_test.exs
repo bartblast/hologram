@@ -406,16 +406,25 @@ defmodule Hologram.DB.OplogTest do
       entity_id = Hologram.Entity.generate_id()
 
       first =
-        seed(200, "update", "Module2", entity_id, nil, nil, %{
+        seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
           "replica_id" => "a",
           "seq" => 3
         })
 
-      seed(201, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "a", "seq" => 5})
+      seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
+        "replica_id" => "a",
+        "seq" => 5
+      })
 
-      seed(202, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "a", "seq" => 4})
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
+        "replica_id" => "a",
+        "seq" => 4
+      })
 
-      seed(201, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "b", "seq" => 9})
+      seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
+        "replica_id" => "b",
+        "seq" => 9
+      })
 
       assert replica_seqs_after(first - 1) == %{"a" => 5, "b" => 9}
     end
@@ -424,13 +433,13 @@ defmodule Hologram.DB.OplogTest do
       entity_id = Hologram.Entity.generate_id()
 
       first =
-        seed(200, "update", "Module2", entity_id, nil, nil, %{
+        seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
           "replica_id" => "a",
           "seq" => 3
         })
 
       second =
-        seed(201, "update", "Module2", entity_id, nil, nil, %{
+        seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
           "replica_id" => "b",
           "seq" => 9
         })
@@ -440,7 +449,13 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "passes over the effects of no batch" do
-      seq = seed(201, "update", "Module2", Hologram.Entity.generate_id())
+      seq =
+        seed(
+          201,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          Hologram.Entity.generate_id()
+        )
 
       assert replica_seqs_after(seq - 1) == %{}
     end
@@ -449,18 +464,21 @@ defmodule Hologram.DB.OplogTest do
       entity_id = Hologram.Entity.generate_id()
 
       in_range =
-        seed(200, "update", "Module2", entity_id, nil, nil, %{
+        seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
           "replica_id" => "a",
           "seq" => 3
         })
 
       sent =
-        seed(201, "update", "Module2", entity_id, nil, nil, %{
+        seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
           "replica_id" => "b",
           "seq" => 9
         })
 
-      seed(202, "update", "Module2", entity_id, nil, nil, %{"replica_id" => "c", "seq" => 2})
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", entity_id, nil, nil, %{
+        "replica_id" => "c",
+        "seq" => 2
+      })
 
       assert replica_seqs_after(sent, [{in_range, in_range}]) == %{"a" => 3, "c" => 2}
     end
@@ -708,6 +726,12 @@ defmodule Hologram.DB.OplogTest do
       assert read_type_after(Module2, 0, %{}) == []
     end
 
+    test "returns nothing of a type the log can't hold" do
+      seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      assert read_type_after(MyApp.NeverCompiled, 0, %{}) == []
+    end
+
     test "returns the effects of the given type since the given seq, in seq order" do
       first_seq =
         seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
@@ -888,15 +912,6 @@ defmodule Hologram.DB.OplogTest do
       assert other_delete.entity_id == @target_id
     end
 
-    test "keeps an entity type this node has never compiled as the label it was written with" do
-      # A name no test anywhere in the suite writes as an atom LITERAL: one that does makes the
-      # atom exist for every test, and this one is about a type whose atom does not exist.
-      seq = seed(200, "delete", "MyApp.TypeOnlyThisTestNames", @entity_id)
-
-      assert [event] = read_unsent(seq - 1, [])
-      assert event.entity_type == "MyApp.TypeOnlyThisTestNames"
-    end
-
     test "keeps data keys as they were written" do
       seq =
         seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
@@ -913,7 +928,7 @@ defmodule Hologram.DB.OplogTest do
       Map.merge(
         %{
           op: :create,
-          entity_type: MyApp.NeverCompiled,
+          entity_type: Module2,
           entity_id: @entity_id,
           data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
           old: nil,
@@ -946,7 +961,7 @@ defmodule Hologram.DB.OplogTest do
     test "gives an effect without a serial its own" do
       effect = %{
         op: :add_relationship,
-        entity_type: MyApp.NeverCompiled,
+        entity_type: Module2,
         entity_id: @entity_id,
         data: %{relationship: :stops, target_id: "abc"}
       }
@@ -960,7 +975,7 @@ defmodule Hologram.DB.OplogTest do
       assert seq > before_seq
     end
 
-    test "records the values as given, of a type with no compiled module" do
+    test "records the values as given" do
       effect = encoded_effect(%{op: :update, old: %{"owner_id" => nil}})
 
       assert append_encoded([effect], "abcd") == :ok
@@ -972,7 +987,7 @@ defmodule Hologram.DB.OplogTest do
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
                  data_model_digest: "abcd",
                  entity_id: @entity_id,
-                 entity_type: "MyApp.NeverCompiled",
+                 entity_type: "Hologram.Test.Fixtures.Entity.Module2",
                  mutation_ref: nil,
                  old: %{"owner_id" => nil},
                  op: "update",

@@ -1622,8 +1622,8 @@ defmodule Hologram.Entity.Validator do
     end
   end
 
-  # Postgres caps enum labels at 63 bytes and silently truncates longer ones - a truncated
-  # label would no longer decode back to the value it was stored for.
+  # PostgreSQL refuses an enum label past 63 bytes with an error that doesn't say what the label is
+  # for, so it's checked here first.
   defp validate_enum_label_length!(module, kind, value) do
     label = Codec.encode(value, :enum)
     label_size = byte_size(label)

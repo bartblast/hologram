@@ -135,6 +135,10 @@ defmodule Hologram.Migrator do
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
   renderer refuses is refused with no file applied.
 
+  The entity types the files leave are added to the oplog's enum of them before the first file
+  applies, outside of any file's transaction, since a file that makes rows logs them in its own. The
+  ones of a file that then fails stay, which is harmless.
+
   The registry of reconciled schema objects is deliberately left alone - it is schema
   reconciliation's record of what it created, and a migration-managed database has no use for it.
   """
@@ -146,6 +150,8 @@ defmodule Hologram.Migrator do
 
         {render, render.post_model}
       end)
+
+    add_oplog_entity_types(renders)
 
     migrations
     |> Enum.zip(renders)
@@ -476,9 +482,10 @@ defmodule Hologram.Migrator do
   refuses there. When a later op of the pending files removes the index, that file drops it
   ahead of its change instead and applies - unless the pending files also give the table a
   unique index, and a type change, fill or enum rebuild among them could change keys the
-  dropped index would have been asked about (see removed_later?/4). The index repair and
-  the drift check come last, and then the given model is recorded (see
-  `Hologram.DB.ModelHistory`), also when no file was pending.
+  dropped index would have been asked about (see removed_later?/4). After the files, the
+  entity types the oplog's enum still lacks are added to it. The index repair and the drift check
+  come last, and then the given model is recorded (see `Hologram.DB.ModelHistory`), also when no
+  file was pending.
 
   The context carries the guard facts (:otp_app, :env) and the :hologram_version each applied
   migration's row and the models are recorded under, and may carry :system_upgrades, steps in place
@@ -873,6 +880,18 @@ defmodule Hologram.Migrator do
 
       execute_statements(DDL.statements(tighten_op))
     end
+  end
+
+  # Of every file's model, so a type one file creates and a later one renames or deletes is among them.
+  defp add_oplog_entity_types(renders) do
+    renders
+    |> Enum.flat_map(fn render ->
+      render.post_model
+      |> Mapper.derive_from_model!()
+      |> Map.keys()
+    end)
+    |> Enum.uniq()
+    |> SchemaReconciler.add_oplog_entity_types()
   end
 
   # The ops after each one - the rest of the file, its tail, then the later files - are what
@@ -1632,6 +1651,12 @@ defmodule Hologram.Migrator do
     end)
   end
 
+  defp missing_oplog_entity_types(mapping) do
+    mapping
+    |> Map.keys()
+    |> SchemaReconciler.missing_oplog_entity_types()
+  end
+
   # Counted before the drop, so a refusal leaves the index as it was: a build that failed on
   # repeated keys enforces nothing, but one killed while validating its rows already refuses
   # new writes that repeat the key, and dropping it would let them through. Dropped
@@ -1780,6 +1805,13 @@ defmodule Hologram.Migrator do
 
     apply_pending(pending, pre_model, context)
 
+    # The files add the types they leave. This is for a type renamed by editing a file that's already
+    # applied, which no pending file names, and which is no drift when its table keeps its name
+    # (MyApp.BlogPost and MyApp.Blog.Post have the same one).
+    mapping
+    |> Map.keys()
+    |> SchemaReconciler.add_oplog_entity_types()
+
     if history_known? do
       repair_indexes(mapping)
       check_drift!(mapping)
@@ -1790,12 +1822,12 @@ defmodule Hologram.Migrator do
 
   # Whether the database is claimed for this app and env with its system tables at the running layout
   # (see managed_at_running_layout?/1), has every migration of the chain applied, no model index
-  # missing or invalid, and no drift - what the locked procedure would end with, so the boot skips
-  # it, and a node never waits for the lock behind another node's index builds (see
-  # Hologram.DB.IndexBuilder). Read-only, so taking no lock is safe: a node seeing a state another
-  # node is changing at that moment finds something to do, or finds it already done. Anything it
-  # can't read - a virgin database, another app's, a newer layout - is something to do, which the
-  # locked procedure claims or refuses.
+  # missing or invalid, no entity type missing from the oplog's enum, and no drift - what the locked
+  # procedure would end with, so the boot skips it, and a node never waits for the lock behind another
+  # node's index builds (see Hologram.DB.IndexBuilder). Read-only, so taking no lock is safe: a node
+  # seeing a state another node is changing at that moment finds something to do, or finds it already
+  # done. Anything it can't read - a virgin database, another app's, a newer layout - is something to
+  # do, which the locked procedure claims or refuses.
   #
   # The invalid indexes are read last: a build in flight lists its index as present, invalid, from
   # its first moment, and an index only goes from invalid to valid, so one the reads before found
@@ -1803,6 +1835,7 @@ defmodule Hologram.Migrator do
   defp up_to_date?(migrations, mapping, context) do
     managed_at_running_layout?(context) and
       pending(migrations, applied_versions()) == [] and
+      missing_oplog_entity_types(mapping) == [] and
       missing_indexes(mapping) == [] and drift_ops(mapping) == [] and invalid_indexes() == []
   rescue
     _error -> false

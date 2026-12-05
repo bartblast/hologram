@@ -3,6 +3,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   require Logger
 
+  alias Hologram.DB.Codec
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
@@ -33,6 +34,25 @@ defmodule Hologram.DB.SchemaReconciler do
   # another env's or a migration-managed database, which the reset refuses too.
   @reset_hint " - or run mix holo.db.reset to start over, which deletes this database's " <>
                 "Hologram data"
+
+  # Adds the labels of the given entity types that the enum of the oplog's entity_type column doesn't
+  # have yet. Nothing removes or renames one, since the rows of a type that was renamed or deleted
+  # keep its old name.
+  #
+  # PostgreSQL refuses a label used in the transaction that added it, so this has to commit before
+  # anything writes a row with one. Two nodes can add the same label at once: the second waits for the
+  # first and then finds it there.
+  @doc false
+  @spec add_oplog_entity_types(list(module)) :: :ok
+  def add_oplog_entity_types(entity_types) do
+    entity_types
+    |> missing_oplog_entity_types()
+    |> Enum.map(fn label ->
+      ~s(ALTER TYPE "#{Mapper.system_schema()}"."oplog_entity_type_$enum" ) <>
+        "ADD VALUE IF NOT EXISTS #{literal(label)}"
+    end)
+    |> execute_statements()
+  end
 
   @doc """
   Fills every derived companion column the given ops add - a sort key or a search key - from the
@@ -87,15 +107,15 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Creates the control-plane bookkeeping tables in the hologram_system schema.
+  Creates the control-plane bookkeeping tables in the hologram_system schema. The oplog can name the
+  given entity types from the start, in the same transaction too, which a type added later by
+  add_oplog_entity_types/1 can't be.
   """
-  @spec create_system_tables() :: :ok
-  def create_system_tables do
-    Enum.each(system_statements(), fn statement ->
-      {:ok, _result} = Connection.query(statement)
-    end)
-
-    :ok
+  @spec create_system_tables(list(module)) :: :ok
+  def create_system_tables(entity_types \\ []) do
+    entity_types
+    |> system_statements()
+    |> execute_statements()
   end
 
   @doc """
@@ -138,6 +158,25 @@ defmodule Hologram.DB.SchemaReconciler do
     Enum.each(versions, fn version ->
       Logger.info("Hologram: upgraded the system tables to layout version #{version}")
     end)
+  end
+
+  # The labels of the given entity types that the enum of the oplog's entity_type column doesn't have
+  # yet, sorted.
+  @doc false
+  @spec missing_oplog_entity_types(list(module)) :: list(String.t())
+  def missing_oplog_entity_types(entity_types) do
+    {:ok, %{rows: rows}} =
+      Connection.query("""
+      SELECT "enumlabel" FROM pg_catalog.pg_enum
+      WHERE "enumtypid" =
+        '"#{Mapper.system_schema()}"."oplog_entity_type_$enum"'::pg_catalog.regtype
+      """)
+
+    existing = List.flatten(rows)
+
+    entity_types
+    |> oplog_entity_type_labels()
+    |> Enum.reject(&(&1 in existing))
   end
 
   @doc """
@@ -190,7 +229,8 @@ defmodule Hologram.DB.SchemaReconciler do
 
   The whole run is one crash-atomic transaction serialized by an advisory lock: guard
   check (claiming when virgin), upgrade the system tables to the running layout (see
-  upgrade_system_tables!/1), introspect the actual schema, project the target from
+  upgrade_system_tables!/1), add the mapping's entity types to the oplog's enum of them (see
+  add_oplog_entity_types/1), introspect the actual schema, project the target from
   the mapping, diff, alien check (dropping or renaming an object the registry does not know
   fails loudly - hologram_data is model-managed, and the renames the diff recognised are
   checked and registered first, so the changes are checked by the names they leave), lock the
@@ -608,7 +648,10 @@ defmodule Hologram.DB.SchemaReconciler do
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.system_schema()}"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.data_schema()}"))
 
-    create_system_tables()
+    context
+    |> Map.get(:mapping, %{})
+    |> Map.keys()
+    |> create_system_tables()
 
     write_marker(%{
       otp_app: context.otp_app,
@@ -640,6 +683,11 @@ defmodule Hologram.DB.SchemaReconciler do
   # mapping. Returns the applied ops and the system table versions upgraded to.
   defp converge!(context) do
     upgraded = upgrade_system_tables!(context)
+
+    # This transaction writes no oplog row, so the labels are committed before they're used.
+    context.mapping
+    |> Map.keys()
+    |> add_oplog_entity_types()
 
     actual = Introspection.schema()
     target = Schema.from_mapping(context.mapping, index_plan(context))
@@ -729,6 +777,8 @@ defmodule Hologram.DB.SchemaReconciler do
     Enum.map(rows, fn [name] -> name end)
   end
 
+  defp literal(value), do: "'" <> String.replace(value, "'", "''") <> "'"
+
   # Every table the run's ops change, before the first of them: what the preflight and the fills
   # read then holds until the commit. The companions filled after the ops are an op of their own
   # here.
@@ -816,6 +866,12 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   defp op_fill(_op, _mapping), do: :none
+
+  defp oplog_entity_type_labels(entity_types) do
+    entity_types
+    |> Enum.map(&Codec.encode_enum_value/1)
+    |> Enum.sort()
+  end
 
   defp raise_alien!(description) do
     raise "unknown #{description} in the #{Mapper.data_schema()} schema - " <>
@@ -1035,6 +1091,10 @@ defmodule Hologram.DB.SchemaReconciler do
   # `Hologram.DB.Authority`). It has no default, so a write that names none fails. Its type and the
   # op column's are enums for the same reason as the type of the marker's managed_by column, below.
   #
+  # The oplog's entity_type column has an enum of the entity types the app has had, the role grants'
+  # included. It only grows (see add_oplog_entity_types/1), since the rows of a type that was renamed
+  # or deleted keep its old name.
+  #
   # No foreign key ties a data_model_digest to the data_model table: checking one locks the model's
   # row, the same row for every write of the fleet.
   #
@@ -1058,8 +1118,13 @@ defmodule Hologram.DB.SchemaReconciler do
   # from how it is managed: reconciliation writes the registry and never the migration
   # table, the migration applier the other way around. One schema everywhere keeps
   # existence checks and the framework's own system-table evolution uniform.
-  defp system_statements do
+  defp system_statements(entity_types) do
     system_schema = Mapper.system_schema()
+
+    entity_type_labels =
+      entity_types
+      |> oplog_entity_type_labels()
+      |> Enum.map_join(", ", &literal/1)
 
     [
       """
@@ -1138,6 +1203,9 @@ defmodule Hologram.DB.SchemaReconciler do
       AS ENUM ('rules', 'trust', 'outside_session', 'creator_grant', 'migration', 'framework')
       """,
       """
+      CREATE TYPE "#{system_schema}"."oplog_entity_type_$enum" AS ENUM (#{entity_type_labels})
+      """,
+      """
       CREATE SEQUENCE "#{system_schema}"."oplog_seq_$seq"
       """,
       # Every serial comes from here, so no save can hold one without holding the lock (see
@@ -1163,7 +1231,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "authority" "#{system_schema}"."oplog_authority_$enum" NOT NULL,
         "data_model_digest" text NOT NULL,
         "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
-        "entity_type" text NOT NULL,
+        "entity_type" "#{system_schema}"."oplog_entity_type_$enum" NOT NULL,
         "entity_id" uuid NOT NULL,
         "data" jsonb,
         "old" jsonb,

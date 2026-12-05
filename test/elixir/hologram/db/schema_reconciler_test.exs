@@ -256,6 +256,19 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       )
   end
 
+  # The labels of the enum of the oplog's entity types, in the enum's order.
+  defp oplog_entity_types do
+    statement = """
+    SELECT "enumlabel" FROM pg_catalog.pg_enum
+    WHERE "enumtypid" = '"hologram_system"."oplog_entity_type_$enum"'::regtype
+    ORDER BY "enumsortorder"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    Enum.map(rows, fn [label] -> label end)
+  end
+
   # The columns of the probe table the upgrade steps above create, none when it doesn't exist.
   defp probe_columns do
     statement = """
@@ -442,6 +455,29 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end)
   end
 
+  describe "add_oplog_entity_types/1" do
+    setup do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      create_system_tables([Module2])
+    end
+
+    test "adds the labels the enum doesn't have, in order, after the ones it has" do
+      assert add_oplog_entity_types([Module3, Module2, Module14]) == :ok
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module2",
+               "Hologram.Test.Fixtures.Entity.Module14",
+               "Hologram.Test.Fixtures.Entity.Module3"
+             ]
+    end
+
+    test "keeps the labels of types it isn't given" do
+      assert add_oplog_entity_types([]) == :ok
+      assert oplog_entity_types() == ["Hologram.Test.Fixtures.Entity.Module2"]
+    end
+  end
+
   describe "backfill_companions!/2" do
     setup do
       drop_hologram_schemas()
@@ -521,7 +557,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end
   end
 
-  describe "create_system_tables/0" do
+  describe "create_system_tables/1" do
     test "creates the marker, registry, migration, data model, oplog, and write batch tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
@@ -1049,7 +1085,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["authority", ~s(hologram_system."oplog_authority_$enum"), true],
                ["data_model_digest", "text", true],
                ["op", ~s(hologram_system."oplog_op_$enum"), true],
-               ["entity_type", "text", true],
+               ["entity_type", ~s(hologram_system."oplog_entity_type_$enum"), true],
                ["entity_id", "uuid", true],
                ["data", "jsonb", false],
                ["old", "jsonb", false],
@@ -1095,22 +1131,49 @@ defmodule Hologram.DB.SchemaReconcilerTest do
              ]
     end
 
-    test "refuses an oplog row with an unknown op or authority" do
+    test "gives the oplog's entity type the labels of the given types" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables([Module2, Module14]) == :ok
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module14",
+               "Hologram.Test.Fixtures.Entity.Module2"
+             ]
+    end
+
+    test "gives the oplog's entity type no label without types" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
       assert create_system_tables() == :ok
+      assert oplog_entity_types() == []
+    end
 
-      for {op, authority} <- [{"upsert", "framework"}, {"delete", "server"}] do
+    test "refuses an oplog row with an unknown op, authority or entity type" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables([Module2]) == :ok
+
+      module2 = "Hologram.Test.Fixtures.Entity.Module2"
+
+      for {op, authority, entity_type, refused} <- [
+            {"upsert", "framework", module2, "upsert"},
+            {"delete", "server", module2, "server"},
+            {"delete", "framework", "Task", "Task"}
+          ] do
         # Written as literals, so it's the column that refuses them and not the encoding of a parameter.
         statement = """
         INSERT INTO "hologram_system"."oplog"
           ("authority", "data_model_digest", "op", "entity_type", "entity_id")
-        VALUES ('#{authority}', 'seeded', '#{op}', 'Task', gen_random_uuid())
+        VALUES ('#{authority}', 'seeded', '#{op}', '#{entity_type}', gen_random_uuid())
         """
 
         assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
         assert postgres.code == :invalid_text_representation
+        assert postgres.message =~ ~s("#{refused}")
       end
     end
 
@@ -1336,7 +1399,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
-      assert create_system_tables() == :ok
+      assert create_system_tables([Module2]) == :ok
 
       first = insert_oplog_row()
       second = insert_oplog_row()
@@ -1573,6 +1636,27 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end
   end
 
+  describe "missing_oplog_entity_types/1" do
+    test "returns the labels the enum doesn't have, in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      create_system_tables([Module2])
+
+      assert missing_oplog_entity_types([Module3, Module2, Module14]) == [
+               "Hologram.Test.Fixtures.Entity.Module14",
+               "Hologram.Test.Fixtures.Entity.Module3"
+             ]
+    end
+
+    test "returns nothing when the enum has them all" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      create_system_tables([Module2, Module3])
+
+      assert missing_oplog_entity_types([Module2]) == []
+    end
+  end
+
   describe "pending_system_upgrades/1" do
     setup do
       drop_hologram_schemas()
@@ -1725,6 +1809,26 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert result.status == :managed
       assert result.ops == []
+    end
+
+    test "gives the oplog the mapping's entity types when it claims the database" do
+      reconcile(reconcile_context([Module1, Module2]))
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module1",
+               "Hologram.Test.Fixtures.Entity.Module2"
+             ]
+    end
+
+    test "adds a new entity type to the oplog's and keeps one the model no longer has" do
+      reconcile(reconcile_context([Module1, Module2]))
+      reconcile(reconcile_context([Module1, Module14]))
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module1",
+               "Hologram.Test.Fixtures.Entity.Module2",
+               "Hologram.Test.Fixtures.Entity.Module14"
+             ]
     end
 
     test "records the model the context carries, with the context's Hologram version" do
