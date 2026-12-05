@@ -1619,7 +1619,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       File.mkdir_p!(migrations_dir)
 
       migrations_dir
-      |> Path.join("20260813091522.ex")
+      |> Path.join("20260813091522000.ex")
       |> File.write!("")
 
       [opts: Keyword.put(opts, :app_dir, app_dir)]

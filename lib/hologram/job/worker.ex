@@ -2,7 +2,7 @@ defmodule Hologram.Job.Worker do
   @moduledoc false
 
   # Runs queued jobs as they are announced, each job type up to its limit at once (see
-  # Hologram.Job.max_concurrency/1), each run in a task of its own. One of these runs per node, and
+  # Hologram.Job.options/1), each run in a task of its own. One of these runs per node, and
   # two nodes need no agreement because a claim is a locked row: whichever reads it first runs it,
   # and the other is told it is taken.
   #
@@ -63,12 +63,11 @@ defmodule Hologram.Job.Worker do
   run's lock, reads a job type's limit and time limit, records a run killed for passing it, and asks
   which of its runs' jobs are cancelled with. They default to `Hologram.Job.Runner.queued/3`,
   `Hologram.Job.Runner.sweep/2`, `Hologram.Job.Runner.process/3`, `Hologram.Job.RunLock.release/2` of
-  the run's lock name (see `Hologram.Job.Runner.lock_name/2`), `Hologram.Job.max_concurrency/1`,
-  `Hologram.Job.timeout/1`, `Hologram.Job.Runner.time_out/3` and
-  `Hologram.Job.Runner.cancelled_ids/2`, the run and the release on the `:run_lock` connection, so
-  `:run_lock` is required unless both `:run` and `:release` are given. Only tests give them: the seams
-  are what let this process be exercised without a database, the way the dispatcher takes the handler
-  it routes through.
+  the run's lock name (see `Hologram.Job.Runner.lock_name/2`), `Hologram.Job.options/1` for both
+  limits, `Hologram.Job.Runner.time_out/3` and `Hologram.Job.Runner.cancelled_ids/2`, the run and the
+  release on the `:run_lock` connection, so `:run_lock` is required unless both `:run` and `:release`
+  are given. Only tests give them: the seams are what let this process be exercised without a
+  database, the way the dispatcher takes the handler it routes through.
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
@@ -97,7 +96,7 @@ defmodule Hologram.Job.Worker do
     state = %{
       cancelled: Keyword.get(opts, :cancelled, &Runner.cancelled_ids/2),
       instance: instance,
-      max_concurrency: Keyword.get(opts, :max_concurrency, &Job.max_concurrency/1),
+      max_concurrency: Keyword.get(opts, :max_concurrency, &default_max_concurrency/1),
       notifications: Keyword.get(opts, :notifications),
       gone_down: MapSet.new(),
       passed_over: MapSet.new(),
@@ -114,7 +113,7 @@ defmodule Hologram.Job.Worker do
       sweep: Keyword.get(opts, :sweep, &Runner.sweep/2),
       time_out: Keyword.get(opts, :time_out, &Runner.time_out/3),
       timed_out: MapSet.new(),
-      timeout: Keyword.get(opts, :timeout, &Job.timeout/1),
+      timeout: Keyword.get(opts, :timeout, &default_timeout/1),
       timers: %{}
     }
 
@@ -290,9 +289,22 @@ defmodule Hologram.Job.Worker do
 
   defp connection_error?(_error), do: false
 
+  defp default_max_concurrency(job_type) do
+    job_type
+    |> Job.options()
+    |> Keyword.fetch!(:max_concurrency)
+    |> Keyword.fetch!(:per_node)
+  end
+
   defp default_release(run_lock), do: &RunLock.release(run_lock, Runner.lock_name(&1, &2))
 
   defp default_run(run_lock), do: &Runner.process(&1, &2, run_lock)
+
+  defp default_timeout(job_type) do
+    job_type
+    |> Job.options()
+    |> Keyword.fetch!(:timeout)
+  end
 
   # Every announcement and every nudge asks the same question, so the ones already waiting are
   # answered by the look about to run. The poll is left where it is: dropping it would stop the

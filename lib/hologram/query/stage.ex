@@ -22,6 +22,11 @@ defmodule Hologram.Query.Stage do
 
   @directions [:asc, :desc]
   @equality_operators [:!=, :==]
+
+  # The data form asks for an exact search with an option, and a triple holds it as an operator of
+  # its own, so every executor switches on one atom.
+  @exact_search_operators %{contains: :contains_exact, starts_with: :starts_with_exact}
+
   @membership_operators [:in, :not_in]
   @orderable_types [:date, :datetime, :enum, :float, :integer, :string, :time]
   @ordering_operators [:<, :<=, :>, :>=]
@@ -29,7 +34,7 @@ defmodule Hologram.Query.Stage do
   @new_row_checks [:can, :has_role]
 
   @quantifiers [:all, :any, :none]
-  @search_operators [:contains, :contains_exact, :starts_with, :starts_with_exact]
+  @search_operators [:contains, :starts_with]
 
   # What a value of each type is, as a refusal of one that doesn't fit spells it - enum aside,
   # whose refusal names its declared values.
@@ -325,6 +330,18 @@ defmodule Hologram.Query.Stage do
     %{term | cardinality: :one}
   end
 
+  # Returns the names the given filter clauses compare by order - with <, <=, > or >= - on both sides
+  # of each comparison, resolved through the given prefixes, as predicate_references/2 resolves names.
+  @doc false
+  @spec ordered_references(list(Query.clause()), list(list(atom))) ::
+          list({list(atom), atom | Query.placeholder()})
+  def ordered_references(clauses, prefixes) do
+    clauses
+    |> resolved_triples(prefixes)
+    |> Enum.filter(fn {_name, operator, _value} -> operator in @ordering_operators end)
+    |> triple_references()
+  end
+
   @doc false
   @spec paginate(module | Query.t(), keyword) :: Query.t()
   def paginate(query, opts) do
@@ -420,10 +437,7 @@ defmodule Hologram.Query.Stage do
   def predicate_references(clauses, prefixes) do
     clauses
     |> resolved_triples(prefixes)
-    |> Enum.flat_map(fn
-      {name, _operator, {:attribute, other}} -> [reference(name), reference(other)]
-      {name, _operator, _value} -> [reference(name)]
-    end)
+    |> triple_references()
   end
 
   # Returns the clauses the given data-form predicates build for a row of the given type - what a
@@ -702,11 +716,17 @@ defmodule Hologram.Query.Stage do
               operator in @search_operators,
        do: other
 
+  defp attribute_operand({operator, {:attribute, other}, _opts})
+       when operator in @search_operators,
+       do: other
+
   defp attribute_operand(_value), do: nil
 
   defp attribute_operator({:attribute, _other}), do: :==
 
   defp attribute_operator({operator, {:attribute, _other}}), do: operator
+
+  defp attribute_operator({operator, {:attribute, _other}, _opts}), do: operator
 
   # The operand may be read on another row than the predicate's own name - inside a quantifier, one
   # side can be the related row's and the other a row's above it - so each is looked up where it
@@ -811,9 +831,11 @@ defmodule Hologram.Query.Stage do
     "attribute #{inspect_name(name)} in #{inspect(entity_type)} with attribute #{inspect_name(other)} in #{inspect(other_entity_type)}"
   end
 
-  defp constraint_tuple?(value) do
-    is_tuple(value) and tuple_size(value) == 2 and is_atom(elem(value, 0))
-  end
+  defp constraint_tuple?({operator, _operand}), do: is_atom(operator)
+
+  defp constraint_tuple?({operator, _operand, _opts}), do: operator in @search_operators
+
+  defp constraint_tuple?(_value), do: false
 
   # A counter is an integer attribute that always holds a number: an optional one can be nil, and
   # there is nothing to add to nil.
@@ -1377,7 +1399,8 @@ defmodule Hologram.Query.Stage do
 
   # Nothing about a placeholder-keyed predicate can be checked - the attribute is unknown, so its type,
   # its operators and its operand's shape are all unknown with it. The triple records what was
-  # written, and the real builder validates for real at run time, once the attribute is known.
+  # written, and the real builder validates for real at run time, once the attribute is known. Only
+  # a search's options don't depend on the attribute, so those are checked.
   #
   # A bare attribute operand is an equality, as it is under an attribute's own name - read as an
   # operator tuple, it would store :attribute where the operator goes.
@@ -1387,6 +1410,13 @@ defmodule Hologram.Query.Stage do
 
   defp placeholder_key_triple(placeholder_name, {operator, value}) when is_atom(operator) do
     {{:placeholder, placeholder_name}, operator, placeholder_operand(value)}
+  end
+
+  defp placeholder_key_triple(placeholder_name, {operator, value, opts})
+       when operator in @search_operators do
+    key = {:placeholder, placeholder_name}
+
+    {key, search_operator!(key, operator, opts), placeholder_operand(value)}
   end
 
   defp placeholder_key_triple(placeholder_name, value) do
@@ -1499,6 +1529,18 @@ defmodule Hologram.Query.Stage do
       true ->
         raise_unknown_operator!(operator, name)
     end
+  end
+
+  # An exact search is checked as the loose one, so that a refusal names the operator as it was
+  # written, and only the triple holds the exact operator.
+  defp predicate_triples!(name, {operator, operand, opts}, entity_type, scope)
+       when operator in @search_operators do
+    triple_operator = search_operator!(name, operator, opts)
+
+    [{^name, ^operator, triple_operand}] =
+      predicate_triples!(name, {operator, operand}, entity_type, scope)
+
+    [{name, triple_operator, triple_operand}]
   end
 
   defp predicate_triples!(name, value, _entity_type, _scope) when is_tuple(value) do
@@ -1665,7 +1707,7 @@ defmodule Hologram.Query.Stage do
   defp raise_unknown_operator!(operator, name) do
     raise MisuseError,
       message:
-        "unknown operator #{inspect(operator)} in the filter predicate for attribute #{inspect_name(name)} - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :contains_exact, :in, :not_in, :starts_with, :starts_with_exact"
+        "unknown operator #{inspect(operator)} in the filter predicate for attribute #{inspect_name(name)} - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with"
   end
 
   # The known relationships are every relationship of the type - a source takes any of them.
@@ -1805,6 +1847,10 @@ defmodule Hologram.Query.Stage do
   defp row_field_operand({operator, %RowField{} = row_field}, scope),
     do: {operator, {:attribute, row_field_name!(row_field, scope)}}
 
+  defp row_field_operand({operator, %RowField{} = row_field, opts}, scope)
+       when operator in @search_operators,
+       do: {operator, {:attribute, row_field_name!(row_field, scope)}, opts}
+
   defp row_field_operand(value, _scope), do: value
 
   defp row_field_triple!(name, operator, %RowField{} = row_field, entity_type, scope) do
@@ -1906,6 +1952,18 @@ defmodule Hologram.Query.Stage do
       entry ->
         attribute_triples!(scope, entry, name_hints)
     end)
+  end
+
+  # The operator a search's triple holds, for the one option a search takes.
+  defp search_operator!(_name, operator, mode: :exact),
+    do: Map.fetch!(@exact_search_operators, operator)
+
+  defp search_operator!(_name, operator, mode: :loose), do: operator
+
+  defp search_operator!(name, operator, opts) do
+    raise MisuseError,
+      message:
+        "operator #{inspect(operator)} on attribute #{inspect_name(name)} takes one option, mode: :loose (the default) or mode: :exact, got: #{inspect(opts)}"
   end
 
   # A search term is matched as text, so it is a string - a nil term has no text to look for, and a
@@ -2064,6 +2122,14 @@ defmodule Hologram.Query.Stage do
         message:
           "#{inspect(query)} is not an entity type module or a query term - a query starts from a module with the \"use Hologram.Entity\" directive"
     end
+  end
+
+  # The names predicate triples compare, as predicate_references/1 returns them.
+  defp triple_references(triples) do
+    Enum.flat_map(triples, fn
+      {name, _operator, {:attribute, other}} -> [reference(name), reference(other)]
+      {name, _operator, _value} -> [reference(name)]
+    end)
   end
 
   # The actor leaf carries the acting user's entity id, so it compares only against names
@@ -2736,6 +2802,10 @@ defmodule Hologram.Query.Stage do
   defp written_operand_names({:attribute, name}), do: written_operand_name(name)
 
   defp written_operand_names({_operator, {:attribute, name}}), do: written_operand_name(name)
+
+  defp written_operand_names({operator, {:attribute, name}, _opts})
+       when operator in @search_operators,
+       do: written_operand_name(name)
 
   defp written_operand_names(values) when is_list(values),
     do: Enum.flat_map(values, &written_operand_names/1)

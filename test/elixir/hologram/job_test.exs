@@ -181,24 +181,55 @@ defmodule Hologram.JobTest do
       end
     end
 
-    for option <- [:max_attempts, :max_concurrency],
-        {label, value} <- [
+    for {label, value} <- [
           {"zero", "0"},
           {"a negative integer", "-1"},
           {"a float", "2.0"},
           {"a string", ~s("2")},
           {"a module attribute", "@limit"}
         ] do
-      test "raises when #{option} is #{label}" do
+      test "raises when max_attempts is #{label}" do
         expected_msg =
-          "invalid #{unquote(option)} #{unquote(value)} for use Hologram.Job in Hologram.Test.Fixtures.Job.BadLimitJob - it must be a positive integer, written as a literal"
+          "invalid max_attempts #{unquote(value)} for use Hologram.Job in Hologram.Test.Fixtures.Job.BadLimitJob - it must be a positive integer, written as a literal"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
           Code.eval_string("""
           defmodule Hologram.Test.Fixtures.Job.BadLimitJob do
             @limit 2
 
-            use Hologram.Job, #{unquote(option)}: #{unquote(value)}
+            use Hologram.Job, max_attempts: #{unquote(value)}
+
+            @impl Hologram.Job
+            def run(_job), do: :ok
+          end
+          """)
+        end
+      end
+    end
+
+    # The plain number isn't the 2 the message shows, whose form is fixed.
+    for {label, value} <- [
+          {"a plain number", "3"},
+          {"an empty list", "[]"},
+          {"an unknown key", "[per_cluster: 3]"},
+          {"per_node next to another key", "[per_node: 3, per_cluster: 3]"},
+          {"per_node given twice", "[per_node: 3, per_node: 3]"},
+          {"per_node of zero", "[per_node: 0]"},
+          {"per_node of a negative integer", "[per_node: -1]"},
+          {"per_node of a float", "[per_node: 2.0]"},
+          {"per_node of a string", ~s([per_node: "2"])},
+          {"per_node of a module attribute", "[per_node: @limit]"}
+        ] do
+      test "raises when max_concurrency is #{label}" do
+        expected_msg =
+          "invalid max_concurrency #{unquote(value)} for use Hologram.Job in Hologram.Test.Fixtures.Job.BadConcurrencyJob - it must be written as [per_node: 2], with a positive integer literal"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          Code.eval_string("""
+          defmodule Hologram.Test.Fixtures.Job.BadConcurrencyJob do
+            @limit 2
+
+            use Hologram.Job, max_concurrency: #{unquote(value)}
 
             @impl Hologram.Job
             def run(_job), do: :ok
@@ -246,7 +277,7 @@ defmodule Hologram.JobTest do
         end
         """)
 
-      assert timeout(module) == 4_294_967_295
+      assert options(module)[:timeout] == 4_294_967_295
     end
 
     test "raises when the options are not a keyword list" do
@@ -266,34 +297,46 @@ defmodule Hologram.JobTest do
     end
   end
 
-  describe "max_attempts/1" do
-    test "answers 10 for a job type that sets no limit" do
-      assert max_attempts(Module3) == 10
+  describe "options/1" do
+    test "answers the defaults for a job type that sets no options" do
+      assert options(Module3) == [
+               max_attempts: 10,
+               max_concurrency: [per_node: 10],
+               timeout: 3_600_000
+             ]
     end
 
-    test "answers the limit a job type's use line sets" do
-      assert max_attempts(Module1) == 1
-    end
-  end
-
-  describe "max_concurrency/1" do
-    test "answers 10 for a job type that sets no limit" do
-      assert max_concurrency(Module1) == 10
+    test "answers the attempt limit a job type's use line sets, with defaults for the rest" do
+      assert options(Module1) == [
+               max_attempts: 1,
+               max_concurrency: [per_node: 10],
+               timeout: 3_600_000
+             ]
     end
 
-    # The lowest limit there is, which tells a limit refused below 1 apart from one refused below 2.
-    test "answers the limit a job type's use line sets" do
-      assert max_concurrency(Module2) == 1
+    # 1 is the lowest limit there is, which tells a limit refused below 1 apart from one refused
+    # below 2.
+    test "answers the concurrency and time limits a job type's use line sets, with the default for the rest" do
+      assert options(Module2) == [
+               max_attempts: 10,
+               max_concurrency: [per_node: 1],
+               timeout: 5_000
+             ]
     end
-  end
 
-  describe "timeout/1" do
-    test "answers an hour for a job type that sets no limit" do
-      assert timeout(Module1) == 3_600_000
-    end
+    test "answers the options in one order, whatever their order on the use line" do
+      defmodule ReorderedOptionsJob do
+        use Hologram.Job, timeout: 5_000, max_concurrency: [per_node: 2], max_attempts: 3
 
-    test "answers the limit a job type's use line sets" do
-      assert timeout(Module2) == 5_000
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert options(ReorderedOptionsJob) == [
+               max_attempts: 3,
+               max_concurrency: [per_node: 2],
+               timeout: 5_000
+             ]
     end
   end
 

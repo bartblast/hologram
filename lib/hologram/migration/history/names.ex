@@ -26,7 +26,7 @@ defmodule Hologram.Migration.History.Names do
   defp names(model) do
     global_roles = for {role, _entry} <- model.roles, do: {:global_role, role}
 
-    Enum.flat_map(model.entities, &entity_names/1) ++ global_roles
+    Enum.flat_map(model.entity_types, &entity_names/1) ++ global_roles
   end
 
   defp entity_names({entity_type, entry}) do
@@ -57,50 +57,56 @@ defmodule Hologram.Migration.History.Names do
   end
 
   # What the op leaves the name as, nil when it deletes what the name stands for.
-  defp next(%{op: :rename_entity, from: from, to: to}, name)
+  defp next(%{op: :rename_entity_type, from: from, to: to}, name)
        when elem(name, 0) != :global_role and elem(name, 1) == from,
        do: put_elem(name, 1, to)
 
-  defp next(%{op: :delete_entity, entity: entity_type}, name)
+  defp next(%{op: :delete_entity_type, entity_type: entity_type}, name)
        when elem(name, 0) != :global_role and elem(name, 1) == entity_type,
        do: nil
 
-  defp next(%{op: :rename_attribute, entity: entity_type, from: from, to: to}, name)
+  defp next(%{op: :rename_attribute, entity_type: entity_type, from: from, to: to}, name)
        when elem(name, 0) in [:attribute, :enum_value] and elem(name, 1) == entity_type and
               elem(name, 2) == from,
        do: put_elem(name, 2, to)
 
-  defp next(%{op: :delete_attribute, entity: entity_type, name: attribute}, name)
+  defp next(%{op: :delete_attribute, entity_type: entity_type, name: attribute}, name)
        when elem(name, 0) in [:attribute, :enum_value] and elem(name, 1) == entity_type and
               elem(name, 2) == attribute,
        do: nil
 
   defp next(
-         %{op: :rename_enum_value, entity: entity_type, attribute: attribute, from: from, to: to},
+         %{
+           op: :rename_enum_value,
+           entity_type: entity_type,
+           attribute: attribute,
+           from: from,
+           to: to
+         },
          {:enum_value, entity_type, attribute, from}
        ),
        do: {:enum_value, entity_type, attribute, to}
 
   defp next(
-         %{op: :delete_enum_value, entity: entity_type, attribute: attribute, value: value},
+         %{op: :delete_enum_value, entity_type: entity_type, attribute: attribute, value: value},
          {:enum_value, entity_type, attribute, value}
        ),
        do: nil
 
   defp next(
-         %{op: :rename_relationship, entity: entity_type, from: from, to: to},
+         %{op: :rename_relationship, entity_type: entity_type, from: from, to: to},
          {:relationship, entity_type, from}
        ),
        do: {:relationship, entity_type, to}
 
   defp next(
-         %{op: :delete_relationship, entity: entity_type, name: relationship},
+         %{op: :delete_relationship, entity_type: entity_type, name: relationship},
          {:relationship, entity_type, relationship}
        ),
        do: nil
 
   defp next(
-         %{op: :rename_role, entity: entity_type, from: from, to: to},
+         %{op: :rename_role, entity_type: entity_type, from: from, to: to},
          {:role, entity_type, from}
        ),
        do: {:role, entity_type, to}
@@ -108,8 +114,11 @@ defmodule Hologram.Migration.History.Names do
   defp next(%{op: :rename_role, from: from, to: to}, {:global_role, from}),
     do: {:global_role, to}
 
-  defp next(%{op: :delete_role, entity: entity_type, name: role}, {:role, entity_type, role}),
-    do: nil
+  defp next(
+         %{op: :delete_role, entity_type: entity_type, name: role},
+         {:role, entity_type, role}
+       ),
+       do: nil
 
   defp next(%{op: :delete_role, role: role}, {:global_role, role}), do: nil
 

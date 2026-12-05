@@ -51,6 +51,24 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module1 do
 
   def typo_operator(limit), do: Stage.filter(Entity2, b: {:typo, limit})
 
+  def exact_search(query), do: filter(Entity2, starts_with(c, ^query, mode: :exact))
+
+  def exact_search_on_integer(query), do: filter(Entity2, contains(b, ^query, mode: :exact))
+
+  def runtime_mode_search(query, mode), do: filter(Entity2, ^[c: {:contains, query, mode: mode}])
+
+  def runtime_mode_search_on_integer(query, mode),
+    do: filter(Entity2, ^[b: {:contains, query, mode: mode}])
+
+  def listed_search(query), do: filter(Entity2, ^[c: [{:contains, query, mode: :exact}]])
+
+  def listed_search_beside_pinned(query, operator),
+    do: filter(Entity2, ^[b: [{:contains, query, mode: :exact}, operator]])
+
+  def mistyped_mode(query), do: filter(Entity2, ^[c: {:contains, query, mode: :fuzzy}])
+
+  def search_or(query, mode), do: filter(Entity2, ^[or: {:contains, query, mode: mode}])
+
   def operator_any, do: Stage.filter(Entity2, any: {:>=, 2})
 
   def through_variable(query), do: sort(query, nonexistent)

@@ -26,19 +26,19 @@ defmodule Hologram.Migration.CheckerTest do
         {entity_type, entry}
       end)
 
-    %{Model.empty() | entities: entries}
+    %{Model.empty() | entity_types: entries}
   end
 
   describe "check!/2" do
     @tag :database
     test "passes a resolved history producing the model" do
       contents = """
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_attribute :title, :string
       end
       """
 
-      migrations = history([{"20260813091522", contents}])
+      migrations = history([{"20260813091522000", contents}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       assert check!(migrations, current) == :ok
@@ -46,18 +46,18 @@ defmodule Hologram.Migration.CheckerTest do
 
     test "refuses a draft still holding resolve! ops" do
       contents = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         resolve! :attributes, deleted: [:name], added: [:title]
       end
       """
 
-      migrations = history([{"20260813091522", contents}])
+      migrations = history([{"20260813091522000", contents}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       expected_msg =
         normalize_newlines("""
         the migration draft is not resolved yet:
-          app/migrations/20260813091522.ex:5 - :attributes
+          app/migrations/20260813091522000.ex:5 - :attributes
         Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
         """)
 
@@ -66,12 +66,12 @@ defmodule Hologram.Migration.CheckerTest do
 
     test "refuses a history not covering the model" do
       contents = """
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_attribute :name, :string
       end
       """
 
-      migrations = history([{"20260813091522", contents}])
+      migrations = history([{"20260813091522000", contents}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       expected_msg =
@@ -84,21 +84,21 @@ defmodule Hologram.Migration.CheckerTest do
     @tag :database
     test "refuses a history that cannot build the model's schema" do
       create_contents = """
-      create_entity MyApp.Tag
+      create_entity_type MyApp.Tag
 
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_relationship :tags, [MyApp.Tag]
       end
       """
 
       narrow_contents = """
-      modify_entity MyApp.Task do
-        modify_relationship :tags, type: MyApp.Tag
+      update_entity_type MyApp.Task do
+        update_relationship :tags, type: MyApp.Tag
       end
       """
 
       migrations =
-        history([{"20260813091522", create_contents}, {"20260813091523", narrow_contents}])
+        history([{"20260813091522000", create_contents}, {"20260813091523000", narrow_contents}])
 
       current =
         model(%{

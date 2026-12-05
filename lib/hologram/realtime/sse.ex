@@ -1615,8 +1615,9 @@ defmodule Hologram.Realtime.SSE do
   defp warn_unowned do
     Logger.warning(
       "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to " <>
-        "use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or " <>
-        "Hologram.Test.E2ECase when it drives the app from its UI"
+        "use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the " <>
+        "test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other " <>
+        "browser or client needs async: false"
     )
   end
 

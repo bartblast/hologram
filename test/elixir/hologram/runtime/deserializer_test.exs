@@ -13,6 +13,158 @@ defmodule Hologram.Runtime.DeserializerTest do
     ]
   end
 
+  # A name no code holds, so its atom doesn't exist until something creates it.
+  defp missing_name(prefix) do
+    name = "#{prefix}#{System.unique_integer([:positive])}"
+
+    assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
+
+    name
+  end
+
+  describe "deserialize/1, names that don't exist" do
+    test "refuses an atom" do
+      json = ~s'[4,"a#{missing_name("deserializer_missing_")}"]'
+
+      assert_raise ArgumentError, fn -> deserialize(json) end
+    end
+
+    test "refuses a capture of a function of a missing module" do
+      elixir_json =
+        ~s'[4,"c#{missing_name("DeserializerMissing")}#{@delimiter}run#{@delimiter}2"]'
+
+      erlang_json =
+        ~s'[4,"c:#{missing_name("deserializer_missing_")}#{@delimiter}run#{@delimiter}2"]'
+
+      assert_raise ArgumentError, fn -> deserialize(elixir_json) end
+      assert_raise ArgumentError, fn -> deserialize(erlang_json) end
+    end
+
+    test "refuses a capture of a missing function" do
+      json = ~s'[4,"c:lists#{@delimiter}#{missing_name("missing_")}#{@delimiter}1"]'
+
+      assert_raise ArgumentError, fn -> deserialize(json) end
+    end
+  end
+
+  describe "deserialize_stored/1" do
+    test "JSON text spelled the way Postgres spells it" do
+      assert deserialize_stored(~s'[4, {"d": [["atitle", "i1"]], "t": "m"}]') == %{title: 1}
+    end
+
+    test "atom that doesn't exist yet" do
+      name = missing_name("Elixir.Hologram.Test.DeserializerMissing")
+      atom = deserialize_stored(~s'[4,"a#{name}"]')
+
+      assert Atom.to_string(atom) == name
+    end
+
+    test "struct whose module doesn't exist" do
+      name = missing_name("Elixir.Hologram.Test.DeserializerMissing")
+
+      json = ~s'[4,{"t":"m","d":[["a__struct__","a#{name}"],["aa","i1"]]}]'
+      term = deserialize_stored(json)
+
+      assert %{__struct__: module, a: 1} = term
+      assert map_size(term) == 2
+      assert Atom.to_string(module) == name
+    end
+
+    test "struct with a field its module no longer has" do
+      json = ~s'[4,{"t":"m","d":[["a__struct__","aElixir.Version"],["agone","i1"]]}]'
+
+      assert deserialize_stored(json) == %{__struct__: Version, gone: 1}
+    end
+
+    test "Hologram.File struct" do
+      json = ~s'[4,{"t":"m","d":[["a__struct__","aElixir.Hologram.File"],["apath","sa.txt"]]}]'
+
+      assert deserialize_stored(json) == %{__struct__: Hologram.File, path: "a.txt"}
+    end
+
+    test "capture of a function of a module that doesn't exist" do
+      module_name = missing_name("DeserializerMissing")
+      function_name = missing_name("run_")
+
+      capture_name = "#{module_name}#{@delimiter}#{function_name}#{@delimiter}2"
+
+      capture = deserialize_stored(~s'[4,"c#{capture_name}"]')
+      info = Function.info(capture)
+
+      assert Atom.to_string(info[:module]) == "Elixir.#{module_name}"
+      assert Atom.to_string(info[:name]) == function_name
+      assert info[:arity] == 2
+
+      assert deserialize_stored(~s'[4,"c:Elixir.#{capture_name}"]') == capture
+    end
+
+    test "regex tuple" do
+      json = ~s'[4,{"t":"t","d":["aregex","s@",{"t":"l","d":["acaseless"]}]}]'
+
+      assert deserialize_stored(json) == {:regex, "@", [:caseless]}
+    end
+
+    # Rows hold this text for good, so it must never change, only get a sibling for a newer version.
+    test "version 4, every kind of term" do
+      items = [
+        ~s'"anil"',
+        ~s'"atrue"',
+        ~s'"atitle"',
+        ~s'"aElixir.Calendar.ISO"',
+        ~s'"i-12"',
+        ~s'"i1180591620717411303424"',
+        ~s'"f1.5"',
+        ~s'"f1.0e20"',
+        ~s'"s"',
+        ~s'"szażółć"',
+        ~s'"b0610062"',
+        ~s'"b0ff"',
+        ~s'"b3a0"',
+        ~s'"cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"',
+        ~s'"c:Elixir.Calendar.ISO#{@delimiter}parse_date#{@delimiter}2"',
+        ~s'"c:lists#{@delimiter}reverse#{@delimiter}1"',
+        ~s'{"t":"l","d":[]}',
+        ~s'{"t":"t","d":["i1",{"t":"t","d":[]}]}',
+        ~s'{"t":"m","d":[["aa","i1"],["sa","i2"]]}',
+        ~s'{"t":"m","d":[["a__struct__","aElixir.Date"],["acalendar","aElixir.Calendar.ISO"],' <>
+          ~s'["aday","i13"],["amonth","i8"],["ayear","i2026"]]}'
+      ]
+
+      json = ~s'[4,{"t":"l","d":[#{Enum.join(items, ",")}]}]'
+
+      assert deserialize_stored(json) === [
+               nil,
+               true,
+               :title,
+               Calendar.ISO,
+               -12,
+               1_180_591_620_717_411_303_424,
+               1.5,
+               1.0e20,
+               "",
+               "zażółć",
+               "a\0b",
+               <<255>>,
+               <<5::size(3)>>,
+               &Calendar.ISO.parse_date/2,
+               &Calendar.ISO.parse_date/2,
+               &:lists.reverse/1,
+               [],
+               {1, {}},
+               %{:a => 1, "a" => 2},
+               ~D[2026-08-13]
+             ]
+    end
+
+    test "unknown version" do
+      for {version, data} <- [{1, ~s'"__atom__:a"'}, {3, ~s'"aa"'}, {5, ~s'"aa"'}] do
+        assert_error ArgumentError,
+                     "unknown version #{version} of the stored term format",
+                     fn -> deserialize_stored("[#{version},#{data}]") end
+      end
+    end
+  end
+
   describe "version 4" do
     test "top-level data, raw JSON" do
       assert deserialize(~s'[4,"axyz"]') == :xyz

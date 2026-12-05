@@ -4,9 +4,11 @@ defmodule HologramFeatureTests.E2EIsolationTest do
   use Hologram.Test.E2ECase, async: true
   use HologramFeatureTests.TestCase, async: true
 
+  alias Hologram.DB.Instance
   alias Hologram.MisuseError
   alias Hologram.Test.BrowserSession
   alias Hologram.Test.Databases
+  alias Hologram.Test.RequestToken
   alias HologramFeatureTests.Entities.Item
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
@@ -60,9 +62,12 @@ defmodule HologramFeatureTests.E2EIsolationTest do
 
   defp start_other_session(other) do
     in_other_test(other, fn ->
-      start_marked_session(user_agent(""))
+      start_marked_session(marker())
     end)
   end
+
+  # What marks a request as one of the calling process' test.
+  defp marker, do: RequestToken.put("", Instance.current!().id)
 
   # A session of the calling process whose requests carry the given marker.
   defp start_marked_session(marker) do
@@ -321,7 +326,7 @@ defmodule HologramFeatureTests.E2EIsolationTest do
 
   feature "refuses the writes of what an ended test left running", %{session: session} do
     other = start_other_test()
-    marker = in_other_test(other, fn -> user_agent("") end)
+    marker = in_other_test(other, &marker/0)
     test_pid = self()
 
     leftover =

@@ -28,8 +28,10 @@ defmodule HologramFeatureTests.E2ECaseTest do
 
   import Wallaby.Query, only: [button: 1, css: 2]
 
+  alias Hologram.DB.Instance
   alias Hologram.Test.BrowserSession
   alias Hologram.Test.FeatureHelpers
+  alias Hologram.Test.RequestToken
   alias HologramFeatureTests.Entities.Item
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
@@ -194,7 +196,10 @@ defmodule HologramFeatureTests.E2ECaseTest do
     assert Metadata.extract(user_agent) == %{owner: "a test"}
 
     # The marker counts as the one the case adds, not one any test would do with.
-    assert user_agent == user_agent(strip_marker(user_agent))
+    assert user_agent ==
+             user_agent
+             |> strip_marker()
+             |> RequestToken.put(Instance.current!().id)
   end
 
   defp strip_marker(user_agent), do: String.replace(user_agent, ~r/ HologramTest \([^)]*\)$/, "")

@@ -1462,9 +1462,11 @@ defmodule Hologram.Realtime.SSETest do
         with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
 
       assert {:cont, _conn, "session-1", 7, nil} = result
-      assert [_before, _after] = String.split(log, "a live stream that belongs to no test")
-      assert log =~ "Hologram.Test.DatabaseCase"
-      assert log =~ "Hologram.Test.E2ECase"
+
+      expected_msg =
+        "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other browser or client needs async: false"
+
+      assert [_before, _after] = String.split(log, expected_msg)
 
       refute_received {:sync_reload, _reason}
     end
