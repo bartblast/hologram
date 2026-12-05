@@ -224,7 +224,7 @@ describe("Elixir_Hologram_Entity", () => {
             username: "string",
           },
           constraints: {
-            bio: {max_length: 10, optional: true},
+            bio: {max_length: 10, min_length: 1, optional: true},
             count: {max: Type.integer(10), min: Type.integer(1)},
             country_code: {length: 2, optional: true},
             email: {
@@ -2093,6 +2093,18 @@ describe("Elixir_Hologram_Entity", () => {
         violation(
           "username",
           Type.tuple([Type.atom("min_length"), Type.integer(3)]),
+        ),
+      );
+    });
+
+    // The build bakes a min_length of 1 into every text attribute declaring no length rule of its
+    // own, so an empty string is refused by the same check as any other short one.
+    it("reports an empty string below a min_length of 1", () => {
+      assert.deepEqual(
+        item({bio: Type.bitstring("")}),
+        violation(
+          "bio",
+          Type.tuple([Type.atom("min_length"), Type.integer(1)]),
         ),
       );
     });
