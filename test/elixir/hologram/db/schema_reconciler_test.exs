@@ -1088,8 +1088,35 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["op", ~s(hologram_system."oplog_op_$enum"), true],
                ["entity_type", ~s(hologram_system."oplog_entity_type_$enum"), true],
                ["entity_id", "uuid", true],
-               ["data", "jsonb", false],
-               ["old", "jsonb", false]
+               ["new_data", "jsonb", false],
+               ["old_data", "jsonb", false]
+             ]
+    end
+
+    test "says in the database what each operation puts in the oplog's data columns" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT attname, pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."oplog"'::regclass AND attname IN ('new_data', 'old_data')
+      ORDER BY attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               [
+                 "new_data",
+                 "What the change wrote. All fields the app declared for a create, the changed fields for an update, relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity's ID and times are left out."
+               ],
+               [
+                 "old_data",
+                 "What the change replaced or removed. All fields the app declared and the entity's four times for a delete, the old values of the changed references for an update that changed any, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity's ID is left out."
+               ]
              ]
     end
 

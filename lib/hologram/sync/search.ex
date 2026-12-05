@@ -25,6 +25,7 @@ defmodule Hologram.Sync.Search do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Policy.Edges
   alias Hologram.Reflection
@@ -33,7 +34,7 @@ defmodule Hologram.Sync.Search do
   # asks about (see `Hologram.Sync.Live`).
   @max_lazy_step_ids 5_000
 
-  # The fields an update moves beside the ones its data names. A migration's update keeps the row's
+  # The fields an update moves beside the ones its new data names. A migration's update keeps the row's
   # updated_at, and counts as moving it all the same, which only rechecks more.
   @update_system_names [:server_updated_at, :server_updated_seq, :updated_at]
 
@@ -50,11 +51,12 @@ defmodule Hologram.Sync.Search do
   and the users for whom every row of a type may have: `:all` for every user, the anonymous one
   included, which a lazy type has when the rows listed would be too many.
 
-  Effects come as `Hologram.DB.Oplog.read_unsent/2` reads them: data and old references keyed by
-  strings, as stored. A create, an update, a delete or a pair without its data - the shape
-  `read_after/2` returns the first three in - raises when a read, verdict or stand-in edge leads to
-  its type, since a search without the values a write left misses rows. An effect of an entity
-  type or an op this node does not know is passed over, with or without data.
+  Effects come as `Hologram.DB.Oplog.read_unsent/2` reads them: new and old data keyed by strings, as
+  stored. A create, an update, a delete or a pair without the data its op fills (see
+  `Hologram.DB.Oplog.data/1`) - the shape `read_after/2` returns the first three in - raises when a
+  read, verdict or stand-in edge leads to its type, since a search without the values a write left
+  misses rows. An effect of an entity type or an op this node does not know is passed over, with or
+  without data.
 
   Edges are the policy dependency index (see `Hologram.Policy.Edges.index/1`), passed in rather
   than read here. The read rules' edges are followed, and the verdicts' (`{type, {:verdicts}}`): a
@@ -84,9 +86,11 @@ defmodule Hologram.Sync.Search do
 
     entries =
       Enum.flat_map(effects, fn effect ->
+        data = Oplog.data(effect)
+
         triggers
         |> Map.get(effect.entity_type, [])
-        |> Enum.flat_map(&entries(effect, &1))
+        |> Enum.flat_map(&entries(effect, data, &1))
       end)
 
     {walked_rows, unwalked_types} =
@@ -113,16 +117,21 @@ defmodule Hologram.Sync.Search do
 
   # An entry is what one effect asks of the search along one edge: a walk to run (ids at the end of
   # a chain prefix, to be followed back to the rows of the type the prefix starts from), a user for
-  # whom every row of a type may have moved, or the grants naming a row.
+  # whom every row of a type may have moved, or the grants naming a row. The data is the one the
+  # effect's op fills.
   #
   # A row reached through an inverse of a to-one is in the set of whichever row its reference names,
   # so the step back from it reads that reference. As the table now stands it names the set the row
   # is in, which the walk reads - and what the effect recorded names the sets it was in: the row an
   # update moved it away from, and the row a deleted one held, which the table no longer has. Those
   # enter the walk past that step, at the rows the reference names.
-  defp entries(effect, {entity_type, {kind, chain, _target_type, names}, recorded_reference})
+  defp entries(
+         effect,
+         data,
+         {entity_type, {kind, chain, _target_type, names}, recorded_reference}
+       )
        when kind in [:relationship_attributes, :set_attributes] do
-    if touches?(effect, names) do
+    if touches?(effect, data, names) do
       [
         {:walk, entity_type, chain, [effect.entity_id]}
         | recorded_entries(effect, entity_type, recorded_reference)
@@ -136,18 +145,23 @@ defmodule Hologram.Sync.Search do
   # inverse of it - so the chain's last link says which end of the pair is the row holding the set.
   # The pair names both ends whether it was added or removed, so neither needs the table.
   defp entries(
-         %{op: op, data: data} = effect,
+         %{op: op} = effect,
+         data,
          {entity_type, {:set_edges, _chain, _owner_type, relationship_names}, {prefix, side}}
        )
        when op in @pair_ops and is_map(data) do
     if Enum.any?(relationship_names, &(Atom.to_string(&1) == data["relationship"])) do
-      [{:walk, entity_type, prefix, [pair_end(effect, side)]}]
+      [{:walk, entity_type, prefix, [pair_end(effect, data, side)]}]
     else
       []
     end
   end
 
-  defp entries(%{op: op}, {_entity_type, {:set_edges, _chain, _owner_type, _names}, _last_step})
+  defp entries(
+         %{op: op},
+         _data,
+         {_entity_type, {:set_edges, _chain, _owner_type, _names}, _last_step}
+       )
        when op not in @pair_ops,
        do: []
 
@@ -157,14 +171,14 @@ defmodule Hologram.Sync.Search do
   # to): an own role on the row or on its whole type, a type role and a global role held without a
   # row, a role on a related row - or on its whole type, which a delegated own role matches - and
   # the grant store's named role on the row a grant names or on its whole type.
-  defp entries(%{op: op, data: data}, {entity_type, edge, labels})
+  defp entries(%{op: op}, data, {entity_type, edge, labels})
        when elem(edge, 0) in @grant_kinds and op in @whole_row_ops and is_map(data) do
     grant_entries(entity_type, edge, labels, data)
   end
 
   # A grant is never updated (`Hologram.DB.EntityOperations.update/4` refuses it), and an op this
   # node does not know moved nothing it can follow.
-  defp entries(%{op: op}, {_entity_type, edge, _labels})
+  defp entries(%{op: op}, _data, {_entity_type, edge, _labels})
        when elem(edge, 0) in @grant_kinds and op not in @whole_row_ops,
        do: []
 
@@ -351,9 +365,9 @@ defmodule Hologram.Sync.Search do
     |> Map.reject(fn {_entity_type, ids} -> MapSet.size(ids) == 0 end)
   end
 
-  defp pair_end(effect, :source), do: effect.entity_id
+  defp pair_end(effect, _data, :source), do: effect.entity_id
 
-  defp pair_end(effect, :target), do: canonical_id(effect.data["target_id"])
+  defp pair_end(_effect, data, :target), do: canonical_id(data["target_id"])
 
   # Which end of a pair of the to-many the edge names is the row holding the set its chain's last
   # link reads: the source for the to-many itself, the target for an inverse of it. Resolved once
@@ -384,7 +398,7 @@ defmodule Hologram.Sync.Search do
   defp recorded_entries(_effect, _entity_type, nil), do: []
 
   defp recorded_entries(effect, entity_type, {prefix, field}) do
-    ids = [field_value(effect.data, field), field_value(effect.old, field)]
+    ids = [field_value(effect.new_data, field), field_value(effect.old_data, field)]
 
     [{:walk, entity_type, prefix, ids}]
   end
@@ -484,21 +498,20 @@ defmodule Hologram.Sync.Search do
   end
 
   # A create makes the whole row and a delete removes it, so they touch every name. An update
-  # touches the fields in its data and the ones in @update_system_names. No rule reads
+  # touches the fields in its new data and the ones in @update_system_names. No rule reads
   # server_updated_seq, but a stand-in can. Names are matched as the log spells them, so nothing
   # read from it becomes an atom.
-  defp touches?(%{op: op, data: data}, _names) when op in @whole_row_ops and is_map(data),
-    do: true
+  defp touches?(%{op: op}, data, _names) when op in @whole_row_ops and is_map(data), do: true
 
-  defp touches?(%{op: :update, data: data}, names) when is_map(data) do
+  defp touches?(%{op: :update}, data, names) when is_map(data) do
     Enum.any?(names, &(&1 in @update_system_names or Map.has_key?(data, Atom.to_string(&1))))
   end
 
-  defp touches?(%{op: op, data: data}, _names) when op in @pair_ops and is_map(data), do: false
+  defp touches?(%{op: op}, data, _names) when op in @pair_ops and is_map(data), do: false
 
   # An op a newer peer wrote stays the label it was written with, or becomes an atom this node
   # happens to know for something else - either way it moved nothing this build can follow.
-  defp touches?(%{op: op}, _names) when op not in @known_ops, do: false
+  defp touches?(%{op: op}, _data, _names) when op not in @known_ops, do: false
 
   defp trigger_type({kind, _chain, target_type, _names})
        when kind in [:relationship_attributes, :set_attributes],

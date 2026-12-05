@@ -141,18 +141,20 @@ defmodule Hologram.Sync.SessionTest do
   # has filled in its payload - at the given seq, since each chunk of the gap claims the place of its
   # last effect.
   defp logged(op, type, entity_id, data, seq, batch \\ ref(nil, nil)) do
-    Map.merge(batch, %{
+    effect = %{
       actor_id: nil,
-      data: data,
       data_model_id: 0,
       entity_id: entity_id,
       entity_type: type,
       inserted_at: @logged_at,
-      old: nil,
       op: op,
       seq: seq,
       transaction_id: @logged_transaction_id
-    })
+    }
+
+    batch
+    |> Map.merge(effect)
+    |> put_effect_data(data)
   end
 
   # The place of an entry the test logged at the given seq (see `Hologram.DB.Oplog.place/1`), and
@@ -618,6 +620,37 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_deltas, _cursor, deltas, _seq, _final_seq}
       assert deltas == [Frame.unsync_entity(hidden.id, PolicyModule1)]
+    end
+
+    # Read without its payloads, as a returning client's gap is, so the grants name the rows only
+    # once the session has read them back.
+    test "follows the grants of a gap read without its payloads", %{user: user} do
+      opened = DB.create!(PolicyModule1.new())
+      hidden = DB.create!(PolicyModule1.new())
+      Auth.grant_role(user, :viewer, hidden)
+
+      left_at = Oplog.last_serial()
+
+      Auth.grant_role(user, :viewer, opened)
+      Auth.revoke_role(user, :viewer, hidden)
+
+      gap = Oplog.read_after(left_at, 10)
+
+      assert Enum.map(gap, &{&1.op, &1.new_data, &1.old_data}) == [
+               {:create, nil, nil},
+               {:delete, nil, nil}
+             ]
+
+      start_session!(
+        actor_user_id: user.id,
+        gap: gap,
+        read_ids: held_ids(%{PolicyModule1 => [hidden.id]})
+      )
+
+      deltas = await_fill()
+
+      assert Enum.any?(deltas, &(&1.op == :put_entity and &1.id == opened.id))
+      assert Frame.unsync_entity(hidden.id, PolicyModule1) in deltas
     end
 
     test "tells a client that missed nothing that it holds everything, and nothing else" do
@@ -1302,7 +1335,7 @@ defmodule Hologram.Sync.SessionTest do
 
       moved = %{
         live_effect(:update, PolicyModule5, child.id, %{"parent_id" => other_parent.id})
-        | old: %{"parent_id" => parent.id}
+        | old_data: %{"parent_id" => parent.id}
       }
 
       route([moved], 302)
@@ -1463,7 +1496,7 @@ defmodule Hologram.Sync.SessionTest do
     # its user's away - an entry of the gap naming it, at its place.
     defp logged_grant_delete(grant) do
       %{seq: seq} =
-        insert_oplog_row(%{data: grant, entity_id: grant["id"], entity_type: RoleGrant})
+        insert_oplog_row(%{entity_id: grant["id"], entity_type: RoleGrant, old_data: grant})
 
       logged(:delete, RoleGrant, grant["id"], grant, seq)
     end
@@ -3090,13 +3123,9 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     defp live_effect(op, type, entity_id, data, batch \\ ref(nil, nil)) do
-      Map.merge(batch, %{
-        data: data,
-        entity_id: entity_id,
-        entity_type: type,
-        old: nil,
-        op: op
-      })
+      batch
+      |> Map.merge(%{entity_id: entity_id, entity_type: type, op: op})
+      |> put_effect_data(data)
     end
 
     # Waits, inside the session, until the test has routed the batch it is about to send.
@@ -6758,7 +6787,7 @@ defmodule Hologram.Sync.SessionTest do
 
       data = %{"trip_id" => other_trip.id}
       effect = live_effect(:update, RelatedItem, item.id, data)
-      moved = %{effect | old: %{"trip_id" => trip.id}}
+      moved = %{effect | old_data: %{"trip_id" => trip.id}}
 
       counts =
         session

@@ -8,9 +8,10 @@ defmodule Hologram.DB.Oplog do
   # write WHOLE, server-only values included: what may be shown is decided where a row meets the
   # wire, against the model of the moment, rather than by what was stored years earlier.
   #
-  # What an update's to-one references held before it is read from here too. It is never sent
-  # either: it names the rows a move took the row away from, which are rows to look at again, and
-  # those are read afresh like any other.
+  # What an effect wrote is in new_data, and what it replaced or removed is in old_data. What an
+  # update's to-one references held before it is read from here too. It is never sent either: it
+  # names the rows a move took the row away from, which are rows to look at again, and those are
+  # read afresh like any other.
 
   alias Hologram.Auth.Context
   alias Hologram.DB.Authority
@@ -23,17 +24,17 @@ defmodule Hologram.DB.Oplog do
 
   @channel "hologram_oplog"
 
-  @data_ops [:create, :delete, :update]
-
   # The rows go in as a few arrays, so the number of parameters doesn't grow with them. This only
   # bounds how many rows one statement's message carries, for a write appending many effects, like the
   # delete of a row with thousands of edges.
   @max_rows_per_insert 5_000
 
-  # The columns every read of effects ends with, after the seq, op, entity type, entity ID and data.
-  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "old", "replica_id", "write_batch_seq", "inserted_at"|
+  # The columns every read of effects ends with, after the seq, op, entity type, entity ID, new data
+  # and old data.
+  @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "replica_id", "write_batch_seq", "inserted_at"|
 
-  @relationship_ops [:add_relationship, :delete_relationship]
+  # The ops that take something away, which is in old_data. The others' data is in new_data.
+  @removal_ops [:delete, :delete_relationship]
 
   @type log_entry :: %{
           inserted_at: DateTime.t(),
@@ -67,9 +68,10 @@ defmodule Hologram.DB.Oplog do
   reconciliation record the model ahead of the writes.
 
   An effect names its `:op`, the `:entity_type` and `:entity_id` it happened to, and what the op
-  carries: `:data` for `:create` (every field the app declared), `:update` (the changed ones) and
-  `:delete` (every field the app declared and the row's four times, as the row held them when it was
-  removed), `:relationship` and `:target_id` for the relationship ops.
+  carries: `:new_data` for `:create` (every field the app declared) and `:update` (the changed ones),
+  `:old_data` for `:delete` (every field the app declared and the row's four times, as the row held
+  them when it was removed), `:relationship` and `:target_id` for the relationship ops, which are
+  stored as the new data of an `:add_relationship` and the old data of a `:delete_relationship`.
 
   A create says what a row became and a delete says what it was, so a row that is gone stays
   readable for as long as the log keeps its entry.
@@ -78,9 +80,9 @@ defmodule Hologram.DB.Oplog do
   the row's number names its entry in the log. An edge or a delete has no row number to match and
   takes a serial here.
 
-  An `:update` may carry `:old`, the value each to-one reference it changed held before it,
-  keyed by field - what points a reader at the rows the move took the row away from. An effect
-  without it, which is every other op and an update changing no reference, stores none.
+  An `:update` may carry `:old_data` too, the value each to-one reference it changed held before it,
+  keyed by field - what points a reader at the rows the move took the row away from. An update
+  changing no reference stores none.
 
   Every value the write set is stored, values of server_only attributes included: the log is kept
   for good, and what an attribute is allowed to show is a fact about the model NOW, which the wire
@@ -114,7 +116,7 @@ defmodule Hologram.DB.Oplog do
     }
 
     effects
-    |> Stream.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
+    |> Stream.map(&Map.merge(&1, %{new_data: new_data(&1), old_data: old_data(&1)}))
     |> insert_all(written, fn ->
       hologram_version = to_string(Application.spec(:hologram, :vsn))
       ModelHistory.record_model(data_model_digest, model, hologram_version)
@@ -126,9 +128,9 @@ defmodule Hologram.DB.Oplog do
   @doc """
   Appends one oplog entry for each of the given effects of a migration, in the caller's transaction,
   and announces them the way `append/1` does. The effects are shaped as `append/1` takes them, but
-  their `:data` and `:old` are in JSON form already, since a migration's types need no compiled
-  module here that could say how to encode them. The `:data` of a relationship op holds its
-  `:relationship` and its `:target_id`.
+  their `:new_data` and `:old_data` are in JSON form already, since a migration's types need no
+  compiled module here that could say how to encode them. The `:relationship` and the `:target_id` of
+  a relationship op are in the one of the two its op fills (see `data/1`).
 
   The given data model digest is the one of the model the migration leaves, which the running model
   can be past. The caller has recorded that model already, in the same transaction, and this raises
@@ -160,6 +162,16 @@ defmodule Hologram.DB.Oplog do
   """
   @spec channel() :: String.t()
   def channel, do: @channel
+
+  @doc """
+  Returns the data the given effect, as the readers below return it, has in the column its op fills:
+  the new data of a create, an update or an added pair, the old data of a delete or a removed pair. It
+  is nil when the effect was read without it.
+  """
+  @spec data(map) :: map | nil
+  def data(%{op: op, old_data: old_data}) when op in @removal_ops, do: old_data
+
+  def data(%{new_data: new_data}), do: new_data
 
   @doc """
   Returns the advisory lock key a save holds, shared, while it can still commit a serial.
@@ -441,16 +453,17 @@ defmodule Hologram.DB.Oplog do
   from pulling an unbounded tail into memory, and a caller that gets `limit` rows back should treat
   the gap as too big to replay rather than as all of it.
 
-  **`data` is read for edges alone.** History is used as an index of ids: it says which rows
+  **The data is read for edges alone.** History is used as an index of ids: it says which rows
   moved, and the values come from reading those rows as they now stand. Leaving the payload behind
   is what keeps an effect here a FIXED size, so a count is an honest bound on what a gap costs to
   hold - a wide entity's `create` carries several times a narrow one's, and a reader that
   fetched it could not tell from the count how much memory it had asked for. An edge's payload is
   the exception, since it names a second row that moved - the target, whose inverse of the
   relationship holds the edge too - and it is two short strings whatever the entity, so the size
-  stays fixed. Every other effect comes back with `data` nil. The old references come back too, as
-  the edge's payload does: an id per reference the update changed, a few at most, naming rows that
-  moved as surely as the edge's target does.
+  stays fixed. The old references come back too, as the edge's payload does: an id per reference the
+  update changed, a few at most, naming rows that moved as surely as the edge's target does. So
+  `new_data` is read for an added edge alone, and `old_data` for everything but a delete, whose old
+  data is the whole row.
 
   Effects arrive flat rather than grouped, so that the count stays that bound.
   """
@@ -458,7 +471,8 @@ defmodule Hologram.DB.Oplog do
   def read_after(seq, limit) do
     statement = """
     SELECT "seq", "op", "entity_type", "entity_id",
-           CASE WHEN "op" IN ('add_relationship', 'delete_relationship') THEN "data" END AS "data",
+           CASE WHEN "op" = 'add_relationship' THEN "new_data" END AS "new_data",
+           CASE WHEN "op" <> 'delete' THEN "old_data" END AS "old_data",
            #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" > $1
@@ -510,45 +524,49 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Returns the payload of each effect of the given seqs, keyed by seq, as stored: string keys, the
-  values as the write encoded them. Every effect is stored with one (see `append/1`), so only a seq
-  the log doesn't hold is left out.
+  Returns the `:new_data` and the `:old_data` of each effect of the given seqs, keyed by seq, as
+  stored: string keys, the values as the write encoded them, and nil for the one the effect doesn't
+  have. Only a seq the log doesn't hold is left out.
 
   What `read_after/2` leaves behind, read back for a few effects at a time: a caller holding a gap
   counted without its payloads fills them in for the part of it it is working on, so it never holds
   every payload of a long gap at once.
   """
-  @spec read_data(list(pos_integer)) :: %{pos_integer => map}
+  @spec read_data(list(pos_integer)) :: %{
+          pos_integer => %{new_data: map | nil, old_data: map | nil}
+        }
   def read_data([]), do: %{}
 
   def read_data(seqs) do
     statement = """
-    SELECT "seq", "data"
+    SELECT "seq", "new_data", "old_data"
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" = ANY($1::bigint[])
     """
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [seqs])
 
-    Map.new(rows, fn [seq, data] -> {seq, data} end)
+    Map.new(rows, fn [seq, new_data, old_data] ->
+      {seq, %{new_data: new_data, old_data: old_data}}
+    end)
   end
 
   @doc """
-  Returns whether the stored data of any effect of the given seqs holds every pair of the given
-  match, as `read_type_after/3` matches data - without reading any of it back. A seq the log doesn't
-  hold matches nothing, and no seqs match nothing.
+  Returns whether the old data of any effect of the given seqs, like the row a delete removed, holds
+  every pair of the given match, as `read_type_after/3` matches data - without reading any of it back.
+  A seq the log doesn't hold matches nothing, and no seqs match nothing.
 
   For a question about a few effects of a gap of any size, answered without the payloads the gap
   read left behind: the cost follows the seqs asked about, one primary key lookup each.
   """
-  @spec any_data_match?(list(pos_integer), map) :: boolean
-  def any_data_match?([], _match), do: false
+  @spec any_old_data_match?(list(pos_integer), map) :: boolean
+  def any_old_data_match?([], _match), do: false
 
-  def any_data_match?(seqs, match) do
+  def any_old_data_match?(seqs, match) do
     statement = """
     SELECT EXISTS (
       SELECT 1 FROM "#{Mapper.system_schema()}"."oplog"
-      WHERE "seq" = ANY($1::bigint[]) AND "data" @> $2::jsonb
+      WHERE "seq" = ANY($1::bigint[]) AND "old_data" @> $2::jsonb
     )
     """
 
@@ -559,8 +577,8 @@ defmodule Hologram.DB.Oplog do
 
   @doc """
   Returns the effects written to rows of the given entity type with a seq above the given one, whose
-  stored data holds every pair of `data_match` - in seq order, and carrying the data each was
-  written with. An empty match takes every effect of the type.
+  new data or old data holds every pair of `data_match` - in seq order, and carrying the data each
+  was written with. An empty match takes every effect of the type.
 
   What one type's rows have been through since a place, where `read_after/2` answers WHICH rows
   moved across every type. The payload is read here, which `read_after/2` deliberately does not
@@ -581,9 +599,10 @@ defmodule Hologram.DB.Oplog do
   def read_type_after(entity_type, seq, data_match) do
     # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
     statement = """
-    SELECT "seq", "op", "entity_type", "entity_id", "data", #{@event_tail}
+    SELECT "seq", "op", "entity_type", "entity_id", "new_data", "old_data", #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
-    WHERE "entity_type"::text = $1 AND "seq" > $2 AND "data" @> $3::jsonb
+    WHERE "entity_type"::text = $1 AND "seq" > $2
+      AND ("new_data" @> $3::jsonb OR "old_data" @> $3::jsonb)
     ORDER BY "seq"
     """
 
@@ -610,10 +629,9 @@ defmodule Hologram.DB.Oplog do
   which entity types and attributes a save touched, and a reader wanting values reads the rows
   themselves.
 
-  An op or entity type this node does not know stays the label it was written with, and data keys
-  stay strings, as do the keys of the old references, because a peer running a newer build can
-  write names this node has never heard of - names that match nothing here, which is exactly what
-  they should do.
+  An op or entity type this node does not know stays the label it was written with, and the keys of
+  the new and the old data stay strings, because a peer running a newer build can write names this
+  node has never heard of - names that match nothing here, which is exactly what they should do.
   """
   @spec read_unsent(non_neg_integer, list({pos_integer, pos_integer})) :: list(map)
   def read_unsent(sent_through, unsent) do
@@ -623,11 +641,11 @@ defmodule Hologram.DB.Oplog do
     # costs a probe per range beside what it returns: they grow with the serials of saves running
     # while others commit, and with the rollbacks a limit held back hasn't passed yet.
     statement = """
-    SELECT "seq", "op", "entity_type", "entity_id", "data", #{@event_tail}
+    SELECT "seq", "op", "entity_type", "entity_id", "new_data", "old_data", #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" > $1
     UNION ALL
-    SELECT "seq", "op", "entity_type", "entity_id", "data", #{@event_tail}
+    SELECT "seq", "op", "entity_type", "entity_id", "new_data", "old_data", #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
     JOIN unnest($2::bigint[], $3::bigint[]) AS "unsent" ("first", "last")
     ON "seq" BETWEEN "unsent"."first" AND "unsent"."last"
@@ -652,15 +670,10 @@ defmodule Hologram.DB.Oplog do
     end
   end
 
-  defp data(%{op: op, entity_type: entity_type, data: data}) when op in @data_ops do
-    Map.new(data, fn {name, value} ->
+  defp encode_fields(fields, entity_type) do
+    Map.new(fields, fn {name, value} ->
       {name, Codec.encode_json(value, attribute_type(entity_type, name))}
     end)
-  end
-
-  defp data(%{op: op, relationship: relationship, target_id: target_id})
-       when op in @relationship_ops do
-    %{relationship: relationship, target_id: target_id}
   end
 
   defp entity_type(label) do
@@ -669,12 +682,28 @@ defmodule Hologram.DB.Oplog do
     ArgumentError -> label
   end
 
-  # Every old reference is an entity id, or nil for a reference that was unset.
-  defp old(%{old: old}) when is_map(old) do
-    Map.new(old, fn {name, value} -> {name, Codec.encode_json(value, :id)} end)
+  defp new_data(%{op: op, entity_type: entity_type, new_data: new_data})
+       when op in [:create, :update] do
+    encode_fields(new_data, entity_type)
   end
 
-  defp old(_effect), do: nil
+  defp new_data(%{op: :add_relationship} = effect), do: pair(effect)
+
+  defp new_data(%{op: op}) when op in @removal_ops, do: nil
+
+  defp old_data(%{op: :delete, entity_type: entity_type, old_data: old_data}) do
+    encode_fields(old_data, entity_type)
+  end
+
+  defp old_data(%{op: :delete_relationship} = effect), do: pair(effect)
+
+  # The references the update changed, nil for one that was unset.
+  defp old_data(%{op: :update, entity_type: entity_type, old_data: old_data})
+       when is_map(old_data) do
+    encode_fields(old_data, entity_type)
+  end
+
+  defp old_data(%{op: op}) when op in [:add_relationship, :create, :update], do: nil
 
   # An op this build does not know stays the label it was written with, the same as an entity type
   # it has never compiled. A newer peer writing a sixth op is a thing a rolling deploy produces,
@@ -691,23 +720,23 @@ defmodule Hologram.DB.Oplog do
          op,
          entity_type,
          entity_id,
-         data,
+         new_data,
+         old_data,
          transaction_id,
          data_model_id,
          actor_id,
-         old,
          replica_id,
          write_batch_seq,
          inserted_at
        ]) do
     %{
       actor_id: Codec.decode(actor_id, :id),
-      data: data,
       data_model_id: data_model_id,
       entity_id: Codec.decode(entity_id, :id),
       entity_type: entity_type(entity_type),
       inserted_at: inserted_at,
-      old: old,
+      new_data: new_data,
+      old_data: old_data,
       op: operation(op),
       replica_id: Codec.decode(replica_id, :uuid),
       seq: seq,
@@ -743,7 +772,7 @@ defmodule Hologram.DB.Oplog do
     statement = """
     INSERT INTO "#{system_schema}"."oplog" (
       "seq", "actor_id", "replica_id", "write_batch_seq", "authority", "data_model_id", "op",
-      "entity_type", "entity_id", "data", "old"
+      "entity_type", "entity_id", "new_data", "old_data"
     )
     SELECT
       COALESCE("effect"."seq", #{next_seq_sql()}),
@@ -755,15 +784,15 @@ defmodule Hologram.DB.Oplog do
       "effect"."op"::"#{system_schema}"."oplog_op_$enum",
       "effect"."entity_type"::"#{system_schema}"."oplog_entity_type_$enum",
       "effect"."entity_id",
-      "effect"."data",
-      "effect"."old"
+      "effect"."new_data",
+      "effect"."old_data"
     FROM (
       SELECT "given".*, "model"."id" AS "data_model_id"
       FROM "#{system_schema}"."data_model" AS "model"
       CROSS JOIN unnest(
         $6::bigint[], $7::text[], $8::text[], $9::uuid[], $10::jsonb[], $11::jsonb[]
       ) WITH ORDINALITY AS "given" (
-        "seq", "op", "entity_type", "entity_id", "data", "old", "position"
+        "seq", "op", "entity_type", "entity_id", "new_data", "old_data", "position"
       )
       WHERE "model"."digest" = $1
       ORDER BY "given"."position"
@@ -781,8 +810,8 @@ defmodule Hologram.DB.Oplog do
       Enum.map(effects, &Atom.to_string(&1.op)),
       Enum.map(effects, &Codec.encode_enum_value(&1.entity_type)),
       Enum.map(effects, &Codec.encode(&1.entity_id, :id)),
-      Enum.map(effects, &Map.get(&1, :data)),
-      Enum.map(effects, &Map.get(&1, :old))
+      Enum.map(effects, &Map.get(&1, :new_data)),
+      Enum.map(effects, &Map.get(&1, :old_data))
     ]
 
     {:ok, %Postgrex.Result{num_rows: inserted_count}} = Connection.query(statement, params)
@@ -811,6 +840,10 @@ defmodule Hologram.DB.Oplog do
     {:ok, _result} = Connection.query("SELECT pg_notify($1, '')", [@channel])
 
     :ok
+  end
+
+  defp pair(%{relationship: relationship, target_id: target_id}) do
+    %{relationship: relationship, target_id: target_id}
   end
 
   defp read_entry(condition, seq) do

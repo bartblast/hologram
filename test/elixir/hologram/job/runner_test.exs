@@ -91,8 +91,8 @@ defmodule Hologram.Job.RunnerTest do
   # The nodes the log's entries for the given row set, in order.
   defp oplog_nodes(entity_id) do
     statement =
-      ~s|SELECT "data"->>'node' FROM "hologram_system"."oplog" | <>
-        ~s|WHERE "entity_id" = $1 AND "data" ? 'node' ORDER BY "seq"|
+      ~s|SELECT "new_data"->>'node' FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 AND "new_data" ? 'node' ORDER BY "seq"|
 
     {:ok, %Postgrex.Result{rows: rows}} =
       Connection.query(statement, [Codec.encode(entity_id, :id)])

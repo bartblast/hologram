@@ -172,7 +172,7 @@ defmodule Hologram.Migration.ExtractTest do
   defp log do
     {:ok, %{rows: rows}} =
       Connection.query(
-        ~s|SELECT "seq", "op", "entity_type", "entity_id", "data", "old", | <>
+        ~s|SELECT "seq", "op", "entity_type", "entity_id", "new_data", "old_data", | <>
           ~s|encode("digest", 'hex'), "actor_id", "authority", "replica_id", "write_batch_seq" | <>
           ~s|FROM "hologram_system"."oplog" | <>
           ~s|LEFT JOIN "hologram_system"."data_model" ON "data_model"."id" = "data_model_id" | <>
@@ -184,8 +184,8 @@ defmodule Hologram.Migration.ExtractTest do
           op,
           entity_type,
           entity_id,
-          data,
-          old,
+          new_data,
+          old_data,
           data_model_digest,
           actor_id,
           authority,
@@ -195,11 +195,11 @@ defmodule Hologram.Migration.ExtractTest do
       %{
         actor_id: actor_id,
         authority: authority,
-        data: data,
         data_model_digest: data_model_digest,
         entity_id: entity_id,
         entity_type: entity_type,
-        old: old,
+        new_data: new_data,
+        old_data: old_data,
         op: op,
         replica_id: replica_id,
         seq: seq,
@@ -1078,7 +1078,7 @@ defmodule Hologram.Migration.ExtractTest do
         assert [pair] = entries("add_relationship", "MyApp.Address")
         assert pair.entity_id == address_id
 
-        assert pair.data == %{"relationship" => "guide", "target_id" => id_text(trip_id)}
+        assert pair.new_data == %{"relationship" => "guide", "target_id" => id_text(trip_id)}
       end)
     end
 
@@ -1133,11 +1133,11 @@ defmodule Hologram.Migration.ExtractTest do
                  %{
                    actor_id: nil,
                    authority: "migration",
-                   data: %{"city" => nil, "street" => "Main"},
                    data_model_digest: digest,
                    entity_id: address_id,
                    entity_type: "MyApp.Address",
-                   old: nil,
+                   new_data: %{"city" => nil, "street" => "Main"},
+                   old_data: nil,
                    op: "create",
                    replica_id: nil,
                    seq: address_seq,
@@ -1146,11 +1146,11 @@ defmodule Hologram.Migration.ExtractTest do
                  %{
                    actor_id: nil,
                    authority: "migration",
-                   data: %{"address_id" => id_text(address_id)},
                    data_model_digest: digest,
                    entity_id: trip_id,
                    entity_type: "MyApp.Trip",
-                   old: %{"address_id" => nil},
+                   new_data: %{"address_id" => id_text(address_id)},
+                   old_data: %{"address_id" => nil},
                    op: "update",
                    replica_id: nil,
                    seq: trip_seq,
@@ -1187,7 +1187,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        assert [%{data: data}] = entries("create", "MyApp.Address")
+        assert [%{new_data: data}] = entries("create", "MyApp.Address")
 
         assert data == %{
                  "at" => "2026-01-02T03:04:05.000000Z",
@@ -1220,7 +1220,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         [[address_id]] = rows("my_app_address", ["id"], "id")
 
-        assert [%{data: data, entity_id: ^address_id}] = entries("create", "MyApp.Address")
+        assert [%{new_data: data, entity_id: ^address_id}] = entries("create", "MyApp.Address")
         assert data == %{}
       end)
     end
@@ -1275,7 +1275,7 @@ defmodule Hologram.Migration.ExtractTest do
           assert made_seqs == Enum.sort(made_seqs)
 
           updated =
-            for %{data: %{^ref => id}} = entry <- entries("update", "MyApp.Trip"),
+            for %{new_data: %{^ref => id}} = entry <- entries("update", "MyApp.Trip"),
                 do: {entry.entity_id, id}
 
           assert Enum.sort(updated) ==
@@ -1286,7 +1286,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         # The second create's link is the row's last, and the first one's entry stays.
         last_seqs = for [seq] <- rows("my_app_trip", ["server_updated_seq"], "id"), do: seq
-        billing = for %{data: %{"billing_id" => _id}} = entry <- log(), do: entry.seq
+        billing = for %{new_data: %{"billing_id" => _id}} = entry <- log(), do: entry.seq
 
         assert Enum.sort(last_seqs) == Enum.sort(billing)
       end)
@@ -1317,11 +1317,11 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [create] = entries("create", "MyApp.Address")
         assert {create.entity_id, create.seq} == {address_id, created_seq}
-        assert create.data["place_id"] == id_text(place_id)
+        assert create.new_data["place_id"] == id_text(place_id)
 
         assert [update] = entries("update", "MyApp.Address")
         assert {update.entity_id, update.seq} == {address_id, updated_seq}
-        assert update.data["place_id"] == id_text(place_id)
+        assert update.new_data["place_id"] == id_text(place_id)
       end)
     end
 
@@ -1346,12 +1346,12 @@ defmodule Hologram.Migration.ExtractTest do
         assert [create, update] = log()
 
         assert {create.op, create.entity_type} == {"create", "MyApp.Place"}
-        assert %{"rank" => 7, "road" => "Main"} = create.data
-        refute Map.has_key?(create.data, "street")
+        assert %{"rank" => 7, "road" => "Main"} = create.new_data
+        refute Map.has_key?(create.new_data, "street")
 
         assert {update.op, update.entity_type} == {"update", "MyApp.Tour"}
-        assert update.data["stay_id"] == id_text(place_id)
-        assert update.old == %{"stay_id" => nil}
+        assert update.new_data["stay_id"] == id_text(place_id)
+        assert update.old_data == %{"stay_id" => nil}
 
         assert Enum.uniq([create.data_model_digest, update.data_model_digest]) == [
                  post_digest(context, ops)
@@ -1395,7 +1395,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         [[trip_seq]] = rows("my_app_trip", ["server_updated_seq"], "id")
 
-        assert [%{data: %{"billing_id" => _id} = data, seq: ^trip_seq}] =
+        assert [%{new_data: %{"billing_id" => _id} = data, seq: ^trip_seq}] =
                  entries("update", "MyApp.Trip")
 
         refute Map.has_key?(data, "address_id")
@@ -1436,7 +1436,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         logged = entries("add_relationship", "MyApp.Tour")
 
-        assert for(entry <- logged, do: [entry.entity_id, entry.data]) ==
+        assert for(entry <- logged, do: [entry.entity_id, entry.new_data]) ==
                  for(
                    [source_id, target_id] <- made,
                    do: [
@@ -1445,7 +1445,7 @@ defmodule Hologram.Migration.ExtractTest do
                    ]
                  )
 
-        assert %{actor_id: nil, old: nil, replica_id: nil, write_batch_seq: nil} =
+        assert %{actor_id: nil, old_data: nil, replica_id: nil, write_batch_seq: nil} =
                  pair = Enum.find(logged, &(&1.entity_id == trip_id))
 
         assert pair.data_model_digest == post_digest(context, ops)
@@ -1516,8 +1516,8 @@ defmodule Hologram.Migration.ExtractTest do
 
         logged = fn relationship ->
           for entry <- entries("add_relationship", "MyApp.Place"),
-              entry.data["relationship"] == relationship,
-              do: [entry.entity_id, entry.data["target_id"]]
+              entry.new_data["relationship"] == relationship,
+              do: [entry.entity_id, entry.new_data["target_id"]]
         end
 
         pairs = rows("my_app_place_trips_$join", ["source_id", "target_id"], "target_id")
@@ -1559,10 +1559,10 @@ defmodule Hologram.Migration.ExtractTest do
         [[address_id]] = rows("my_app_address", ["id"], "id")
 
         assert [link] = entries("add_relationship", "MyApp.Trip")
-        assert {link.entity_id, link.data["target_id"]} == {trip_id, id_text(address_id)}
+        assert {link.entity_id, link.new_data["target_id"]} == {trip_id, id_text(address_id)}
 
         assert [given] = entries("add_relationship", "MyApp.Address")
-        assert {given.entity_id, given.data["target_id"]} == {address_id, id_text(trip_id)}
+        assert {given.entity_id, given.new_data["target_id"]} == {address_id, id_text(trip_id)}
       end)
     end
 
@@ -1597,7 +1597,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         pairs =
           for pair <- entries("add_relationship", "MyApp.Address"),
-              do: {pair.entity_id, pair.data["target_id"]}
+              do: {pair.entity_id, pair.new_data["target_id"]}
 
         address_rows = rows("my_app_address", ["street", "id"], "id")
         streets = Map.new(address_rows, &List.to_tuple/1)
@@ -1631,7 +1631,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert length(owner_ids) == 2
         assert Enum.sort(owner_ids) == Enum.sort(address_ids)
-        assert Enum.all?(pairs, &(&1.data["target_id"] == id_text(trip_id)))
+        assert Enum.all?(pairs, &(&1.new_data["target_id"] == id_text(trip_id)))
       end)
     end
 
@@ -1665,7 +1665,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [pair] = entries("add_relationship", "MyApp.Address")
         assert pair.entity_id == address_id
-        assert pair.data == %{"relationship" => "guide", "target_id" => id_text(user_id)}
+        assert pair.new_data == %{"relationship" => "guide", "target_id" => id_text(user_id)}
       end)
     end
 
@@ -1764,7 +1764,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        assert [%{data: %{"nick" => "Side"}}] = entries("create", "MyApp.User")
+        assert [%{new_data: %{"nick" => "Side"}}] = entries("create", "MyApp.User")
         assert [%{entity_id: ^trip_id}] = entries("update", "MyApp.Trip")
         assert length(log()) == 2
       end)

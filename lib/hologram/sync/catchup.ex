@@ -37,9 +37,9 @@ defmodule Hologram.Sync.Catchup do
   # The most effects a replay will carry, and past it the client is sent everything instead.
   #
   # A COUNT is an honest bound here only because the history read leaves a row's payload behind:
-  # an effect it returns is 33 words whatever the row was, where one carrying the row's `data` runs
-  # from 33 for a delete to 337 for a wide entity's create - a tenfold spread a count cannot see. An
-  # edge keeps its payload, a relationship name and an id, at about 60 words whatever the entity.
+  # an effect it returns is 33 words whatever the row was, where one carrying the row's values runs
+  # up to 337 for a wide entity's create - a tenfold spread a count cannot see. An edge keeps its
+  # payload, a relationship name and an id, at about 60 words whatever the entity.
   # The session reads the gap without payloads and fills them in a chunk at a time, so 5,000 of
   # them is 1.3 MB, and 2.4 MB were every one an edge, however wide the app's entities are - and
   # the stream deciding whether a client resumes only counts them.

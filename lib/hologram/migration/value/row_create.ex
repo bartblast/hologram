@@ -139,7 +139,7 @@ defmodule Hologram.Migration.Value.RowCreate do
       columns: columns,
       entity_type: entity_type,
       number: created.number,
-      old: nil,
+      old_data: nil,
       op: :create,
       sql: read_sql(entry.table, ~s("$w"."id"), ~s("$t"."server_created_seq"), columns)
     }
@@ -266,7 +266,7 @@ defmodule Hologram.Migration.Value.RowCreate do
       op: read.op,
       entity_type: read.entity_type,
       entity_id: Codec.decode(owner_id, :id),
-      data: %{relationship: read.relationship, target_id: Codec.decode(target_id, :id)}
+      new_data: %{relationship: read.relationship, target_id: Codec.decode(target_id, :id)}
     }
   end
 
@@ -275,11 +275,11 @@ defmodule Hologram.Migration.Value.RowCreate do
       op: read.op,
       entity_type: read.entity_type,
       entity_id: Codec.decode(id, :id),
-      data:
+      new_data:
         read.columns
         |> Enum.zip(values)
         |> Map.new(fn {column, value} -> {field_name(column), json(value, column)} end),
-      old: read.old,
+      old_data: read.old_data,
       seq: seq
     }
   end
@@ -518,7 +518,7 @@ defmodule Hologram.Migration.Value.RowCreate do
       columns: [link],
       entity_type: entity_type,
       number: created.number,
-      old: %{field_name(link) => nil},
+      old_data: %{field_name(link) => nil},
       op: :update,
       sql: read_sql(entry.table, ~s("$w"."source_id"), ~s("$w"."link_seq"), [link])
     }

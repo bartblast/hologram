@@ -458,12 +458,12 @@ defmodule Hologram.Sync.Live do
 
   defp own_row_moved?(%{op: op}, _read_names) when op in [:create, :delete], do: true
 
-  defp own_row_moved?(%{data: data, entity_type: entity_type, op: :update}, read_names)
-       when is_map(data) do
+  defp own_row_moved?(%{entity_type: entity_type, new_data: new_data, op: :update}, read_names)
+       when is_map(new_data) do
     names = Map.get(read_names, entity_type, MapSet.new())
 
     :update
-    |> written_names(data)
+    |> written_names(new_data)
     |> Enum.any?(&MapSet.member?(names, &1))
   end
 
@@ -506,11 +506,11 @@ defmodule Hologram.Sync.Live do
   defp pair_effects(effects, synced) do
     effects
     |> Enum.filter(fn effect ->
-      effect.op in @pair_ops and is_map(effect.data) and
+      effect.op in @pair_ops and is_map(Oplog.data(effect)) and
         MapSet.member?(synced, effect.entity_type)
     end)
-    |> Enum.flat_map(fn %{data: data, entity_id: source_id, entity_type: source_type} ->
-      %{"relationship" => label, "target_id" => target_id} = data
+    |> Enum.flat_map(fn %{entity_id: source_id, entity_type: source_type} = effect ->
+      %{"relationship" => label, "target_id" => target_id} = Oplog.data(effect)
 
       with {name, target_type} <- to_many(source_type, label),
            true <- MapSet.member?(synced, target_type) do
@@ -587,7 +587,7 @@ defmodule Hologram.Sync.Live do
     end)
   end
 
-  # The fields Hologram itself writes with each op. The data of a create or an update holds only
+  # The fields Hologram itself writes with each op. The new data of a create or an update holds only
   # fields the app declared, so the others are named here. A migration's update keeps the row's
   # updated_at, and naming it all the same only sends and rechecks more.
   defp system_names(:create) do
@@ -672,9 +672,9 @@ defmodule Hologram.Sync.Live do
   # The names the effects wrote of each row, with the highest number they gave it.
   defp written(effects) do
     Enum.reduce(effects, %{}, fn
-      %{op: op, data: data, entity_id: id, seq: seq}, written
-      when op in @written_ops and is_map(data) ->
-        names = MapSet.new(written_names(op, data))
+      %{entity_id: id, new_data: new_data, op: op, seq: seq}, written
+      when op in @written_ops and is_map(new_data) ->
+        names = MapSet.new(written_names(op, new_data))
 
         Map.update(written, id, {names, seq}, fn {more_names, other_seq} ->
           {MapSet.union(more_names, names), max(other_seq, seq)}
@@ -698,6 +698,6 @@ defmodule Hologram.Sync.Live do
     end
   end
 
-  # The name of every field an effect of the given op and data wrote, as the log spells it.
-  defp written_names(op, data), do: Map.keys(data) ++ system_names(op)
+  # The name of every field an effect of the given op and new data wrote, as the log spells it.
+  defp written_names(op, new_data), do: Map.keys(new_data) ++ system_names(op)
 end

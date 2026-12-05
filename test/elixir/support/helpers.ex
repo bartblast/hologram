@@ -416,6 +416,22 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Puts the given data into the given oplog effect the way the log reads it back: in `:old_data` when
+  the effect's op takes something away, and in `:new_data` otherwise, beside an update's old
+  references when it has any.
+  """
+  @spec put_effect_data(map, map | nil, map | nil) :: map
+  def put_effect_data(effect, data, old_references \\ nil)
+
+  def put_effect_data(%{op: op} = effect, data, nil) when op in [:delete, :delete_relationship] do
+    Map.merge(effect, %{new_data: nil, old_data: data})
+  end
+
+  def put_effect_data(effect, data, old_references) do
+    Map.merge(effect, %{new_data: data, old_data: old_references})
+  end
+
+  @doc """
   Puts the given value under the given key of the :hologram application env for the rest of the
   test, putting back what the key held before, set or not, when the test exits.
   """

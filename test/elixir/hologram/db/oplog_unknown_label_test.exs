@@ -34,9 +34,9 @@ defmodule Hologram.DB.OplogUnknownLabelTest do
         SchemaReconciler.add_oplog_entity_types([MyApp.NeverCompiled])
 
         effect = %{
-          data: %{"state" => "live"},
           entity_id: @entity_id,
           entity_type: MyApp.NeverCompiled,
+          new_data: %{"state" => "live"},
           op: :create
         }
 
@@ -46,7 +46,9 @@ defmodule Hologram.DB.OplogUnknownLabelTest do
         assert append_encoded([effect], data_model_digest) == :ok
 
         assert {:ok, %{rows: [["MyApp.NeverCompiled", %{"state" => "live"}]]}} =
-                 Connection.query(~s|SELECT "entity_type", "data" FROM "hologram_system"."oplog"|)
+                 Connection.query(
+                   ~s|SELECT "entity_type", "new_data" FROM "hologram_system"."oplog"|
+                 )
       end)
     end
   end

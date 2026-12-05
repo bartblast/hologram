@@ -156,11 +156,11 @@ defmodule Hologram.DB.WriterTest do
   end
 
   defp last_old_references do
-    statement = ~s|SELECT "old" FROM "hologram_system"."oplog" ORDER BY "seq" DESC LIMIT 1|
+    statement = ~s|SELECT "old_data" FROM "hologram_system"."oplog" ORDER BY "seq" DESC LIMIT 1|
 
-    {:ok, %Postgrex.Result{rows: [[old]]}} = Connection.query(statement)
+    {:ok, %Postgrex.Result{rows: [[old_data]]}} = Connection.query(statement)
 
-    old
+    old_data
   end
 
   defp last_oplog_authority(entity_id) do

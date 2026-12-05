@@ -151,7 +151,7 @@ defmodule Hologram.AuthTest do
     statement = """
     SELECT "op", "authority", "actor_id"
     FROM "hologram_system"."oplog"
-    WHERE "entity_type" = 'Hologram.Auth.RoleGrant' AND "data"->>'user_id' = $1
+    WHERE "entity_type" = 'Hologram.Auth.RoleGrant' AND COALESCE("new_data", "old_data")->>'user_id' = $1
     ORDER BY "seq"
     """
 
@@ -2891,7 +2891,7 @@ defmodule Hologram.AuthTest do
 
       Context.with_actor(actor.id, fn -> grant_role(user, :owner, resource, trust: true) end)
 
-      assert [%{actor_id: actor_id, data: %{"granted_by_id" => nil}}] =
+      assert [%{actor_id: actor_id, new_data: %{"granted_by_id" => nil}}] =
                Oplog.read_type_after(RoleGrant, 0, %{"user_id" => user.id})
 
       assert actor_id == actor.id

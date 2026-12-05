@@ -910,7 +910,7 @@ defmodule Hologram.Sync.Session do
   defp grant_lost?(gap, actor_user_id) do
     seqs = for %{entity_type: RoleGrant, op: :delete, seq: seq} <- gap, do: seq
 
-    Oplog.any_data_match?(seqs, %{"user_id" => Auth.canonical_id(actor_user_id)})
+    Oplog.any_old_data_match?(seqs, %{"user_id" => Auth.canonical_id(actor_user_id)})
   end
 
   # The chunk's rows are read after the gap, so they can hold a batch of this client's in a save
@@ -967,15 +967,16 @@ defmodule Hologram.Sync.Session do
   end
 
   # The gap is read without payloads, which keeps its size a count (see `Hologram.Sync.Catchup`),
-  # and the backwards search reads them, so they are read for one chunk at a time.
+  # and the backwards search reads them, so they are read for one chunk at a time. A pair's came with
+  # the gap.
   defp with_data(chunk) do
     data =
       chunk
-      |> Enum.filter(&is_nil(&1.data))
+      |> Enum.reject(&(&1.op in [:add_relationship, :delete_relationship]))
       |> Enum.map(& &1.seq)
       |> Oplog.read_data()
 
-    Enum.map(chunk, fn effect -> %{effect | data: Map.get(data, effect.seq, effect.data)} end)
+    Enum.map(chunk, fn effect -> Map.merge(effect, Map.get(data, effect.seq, %{})) end)
   end
 
   # The place of a chunk's last effect, or the edge when that is lower: a save with an entry below

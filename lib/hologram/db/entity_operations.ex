@@ -420,9 +420,9 @@ defmodule Hologram.DB.EntityOperations do
           # The transaction's reason is whatever refused the write, the way create/1's is - a
           # refusal rolls the update back rather than raising.
           Connection.transaction(fn ->
-            old = prepare_update!(entity_type, id, changes_map, reference_fields)
+            old_data = prepare_update!(entity_type, id, changes_map, reference_fields)
 
-            run_update!(statement, params, entity_type, id, changes_map, old, delta_columns)
+            run_update!(statement, params, entity_type, id, changes_map, old_data, delta_columns)
           end)
 
         {:error, violations} ->
@@ -1071,7 +1071,7 @@ defmodule Hologram.DB.EntityOperations do
       op: :create,
       entity_type: entity.__struct__,
       entity_id: entity.id,
-      data: declared_data(entity),
+      new_data: declared_data(entity),
       seq: seq
     }
   end
@@ -1084,7 +1084,7 @@ defmodule Hologram.DB.EntityOperations do
       op: :delete,
       entity_type: entity.__struct__,
       entity_id: entity.id,
-      data:
+      old_data:
         entity
         |> declared_data()
         |> Map.merge(
@@ -1134,7 +1134,7 @@ defmodule Hologram.DB.EntityOperations do
 
   # The effect records the changed fields alone. The derived companions are left out, since they're
   # derived from the values beside them.
-  defp run_update!(statement, params, entity_type, id, changes, old, delta_columns) do
+  defp run_update!(statement, params, entity_type, id, changes, old_data, delta_columns) do
     case Connection.query(statement, params) do
       {:ok, %Postgrex.Result{num_rows: 1, rows: [[seq | returned_values]]}} ->
         results =
@@ -1154,8 +1154,8 @@ defmodule Hologram.DB.EntityOperations do
                 op: :update,
                 entity_type: entity_type,
                 entity_id: id,
-                data: Map.merge(changes, results),
-                old: old,
+                new_data: Map.merge(changes, results),
+                old_data: old_data,
                 seq: seq
               }
             ])

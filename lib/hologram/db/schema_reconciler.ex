@@ -1082,10 +1082,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
   # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
   #
-  # The oplog's old column holds what the to-one references an update changed held before it,
-  # which is what points sync at the rows a move took a row away from. It is NULL for an update
-  # that changed no reference and for every other effect: a create has no before, a delete keeps
-  # what the row held in data, and an edge names both ends.
+  # The oplog's new_data column holds what a change wrote, and old_data what it replaced or removed.
+  # An update has only its changed to-one references in old_data, which is what points sync at the
+  # rows a move took a row away from, so it's NULL for an update that changed none.
   #
   # The oplog's replica_id and write_batch_seq columns name the batch of client writes that wrote the
   # row, by the replica_id and seq of its write_batch row. Both are NULL for a change made outside a
@@ -1240,8 +1239,8 @@ defmodule Hologram.DB.SchemaReconciler do
         "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
         "entity_type" "#{system_schema}"."oplog_entity_type_$enum" NOT NULL,
         "entity_id" uuid NOT NULL,
-        "data" jsonb,
-        "old" jsonb,
+        "new_data" jsonb,
+        "old_data" jsonb,
         CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq"),
         CONSTRAINT "oplog_write_batch_$check"
           CHECK (num_nulls("replica_id", "write_batch_seq") IN (0, 2))
@@ -1261,6 +1260,14 @@ defmodule Hologram.DB.SchemaReconciler do
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."write_batch_seq" IS
       'The batch''s number among its replica''s batches, which is seq in write_batch. Empty for a change made outside a batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."new_data" IS
+      'What the change wrote. All fields the app declared for a create, the changed fields for an update, relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity''s ID and times are left out.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
+      'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
       """,
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost

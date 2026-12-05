@@ -76,20 +76,21 @@ defmodule Hologram.Sync.LiveTest do
     |> DB.create!()
   end
 
-  # An effect as the log reads it back: data and old references keyed by strings.
+  # An effect as the log reads it back: new and old data keyed by strings. The given data is the one
+  # its op fills, and an update's old references are given as `old_data:`.
   defp effect(op, entity_type, entity_id, data, opts \\ []) do
-    %{
-      data: data,
+    effect = %{
       entity_id: entity_id,
       entity_type: entity_type,
       inserted_at: ~U[2026-11-24 00:00:00Z],
-      old: Keyword.get(opts, :old),
       op: op,
       replica_id: Keyword.get(opts, :replica_id),
       seq: Keyword.get(opts, :seq, 100),
       transaction_id: Keyword.get(opts, :transaction_id, 1_000),
       write_batch_seq: Keyword.get(opts, :write_batch_seq)
     }
+
+    put_effect_data(effect, data, Keyword.get(opts, :old_data))
   end
 
   defp log_batch(row, transaction_id, replica_id, seq) do
@@ -425,7 +426,7 @@ defmodule Hologram.Sync.LiveTest do
         effect(:create, MyApp.KnownOnlyAsAtom, id, %{"id" => id, "street" => "Main"}),
         effect(:create, "MyApp.Unknown", id, %{"id" => id, "street" => "Main"}),
         effect(:update, PolicyModule17, project.id, %{"unknown_address_id" => id},
-          old: %{"unknown_address_id" => nil}
+          old_data: %{"unknown_address_id" => nil}
         )
       ]
 

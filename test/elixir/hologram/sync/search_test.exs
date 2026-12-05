@@ -84,9 +84,10 @@ defmodule Hologram.Sync.SearchTest do
     ]
   }
 
-  # An effect as the log reads it back: data and old references keyed by strings.
-  defp effect(op, type, entity_id, data, old \\ nil) do
-    %{data: data, entity_id: entity_id, entity_type: type, old: old, op: op}
+  # An effect as the log reads it back: new and old data keyed by strings. The given data is the one
+  # its op fills.
+  defp effect(op, type, entity_id, data, old_references \\ nil) do
+    put_effect_data(%{entity_id: entity_id, entity_type: type, op: op}, data, old_references)
   end
 
   defp create!(entity_type, values \\ []) do
