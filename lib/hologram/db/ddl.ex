@@ -175,8 +175,9 @@ defmodule Hologram.DB.DDL do
   the duplicates a type change would make under a unique index, where two values can convert
   to one, as the texts '1' and '01' do to int8.
 
-  Nulls compare as values when nulls_distinct is false, matching the index. Every row has to
-  convert: the statement casts as the type change does, so it follows the checks of
+  Only the rows holding a value in each of the given not-null columns count, as
+  not_null_columns/1 gives them for the index, read before the cast. Every row has to convert:
+  the statement casts as the type change does, so it follows the checks of
   cast_check_statement/4.
   """
   @spec cast_duplicate_check_statement(
@@ -184,25 +185,16 @@ defmodule Hologram.DB.DDL do
           list(String.t()),
           String.t(),
           String.t(),
-          boolean
+          list(String.t())
         ) :: String.t()
-  def cast_duplicate_check_statement(table, columns, cast_column, type, nulls_distinct) do
-    quoted_columns = Enum.map(columns, &Mapper.quote_identifier/1)
-
+  def cast_duplicate_check_statement(table, columns, cast_column, type, not_null_columns) do
     grouped =
       Enum.map_join(columns, ", ", fn
         ^cast_column -> "#{Mapper.quote_identifier(cast_column)}::#{type_sql(type)}"
         column -> Mapper.quote_identifier(column)
       end)
 
-    not_null_part =
-      if nulls_distinct do
-        " WHERE " <> Enum.map_join(quoted_columns, " AND ", &"#{&1} IS NOT NULL")
-      else
-        ""
-      end
-
-    "SELECT COUNT(*) FROM (SELECT 1 FROM #{qualified(table)}#{not_null_part} " <>
+    "SELECT COUNT(*) FROM (SELECT 1 FROM #{qualified(table)}#{not_null_part(not_null_columns)} " <>
       "GROUP BY #{grouped} HAVING COUNT(*) > 1) AS duplicates"
   end
 
@@ -296,22 +288,18 @@ defmodule Hologram.DB.DDL do
   Returns the pre-flight check statement counting the key groups of the given table's
   columns that hold more than one row - the duplicates that block a unique index build.
 
-  Nulls compare as values when nulls_distinct is false, matching the index being built. Given
-  a written condition, only the groups holding a row that meets it count - the rows a change
-  writes.
+  Only the rows holding a value in each of the given not-null columns count, as
+  not_null_columns/1 gives them for the index being built. Given a written condition, only the
+  groups holding a row that meets it count - the rows a change writes.
   """
-  @spec duplicate_check_statement(String.t(), list(String.t()), boolean, String.t() | nil) ::
-          String.t()
-  def duplicate_check_statement(table, columns, nulls_distinct, written_condition \\ nil) do
-    quoted_columns = Enum.map(columns, &Mapper.quote_identifier/1)
-    grouped = Enum.join(quoted_columns, ", ")
-
-    not_null_part =
-      if nulls_distinct do
-        " WHERE " <> Enum.map_join(quoted_columns, " AND ", &"#{&1} IS NOT NULL")
-      else
-        ""
-      end
+  @spec duplicate_check_statement(
+          String.t(),
+          list(String.t()),
+          list(String.t()),
+          String.t() | nil
+        ) :: String.t()
+  def duplicate_check_statement(table, columns, not_null_columns, written_condition \\ nil) do
+    grouped = Enum.map_join(columns, ", ", &Mapper.quote_identifier/1)
 
     written_part =
       if written_condition do
@@ -320,7 +308,7 @@ defmodule Hologram.DB.DDL do
         ""
       end
 
-    "SELECT COUNT(*) FROM (SELECT 1 FROM #{qualified(table)}#{not_null_part} " <>
+    "SELECT COUNT(*) FROM (SELECT 1 FROM #{qualified(table)}#{not_null_part(not_null_columns)} " <>
       "GROUP BY #{grouped} HAVING COUNT(*) > 1#{written_part}) AS duplicates"
   end
 
@@ -330,31 +318,26 @@ defmodule Hologram.DB.DDL do
   bound as $1 - the duplicates a fill of that column would make under a unique index. A group
   with no NULL in the column is not counted: the fill does not touch its rows.
 
-  Nulls in the other columns compare as values when nulls_distinct is false, matching the
-  index.
+  Only the rows holding a value in each of the given not-null columns count, as
+  not_null_columns/1 gives them for the index. The filled column is left out of them: the fill
+  gives it a value.
   """
-  @spec filled_duplicate_check_statement(String.t(), list(String.t()), String.t(), boolean) ::
-          String.t()
-  def filled_duplicate_check_statement(table, columns, filled_column, nulls_distinct) do
-    other_columns =
-      columns
-      |> List.delete(filled_column)
-      |> Enum.map(&Mapper.quote_identifier/1)
-
+  @spec filled_duplicate_check_statement(
+          String.t(),
+          list(String.t()),
+          String.t(),
+          list(String.t())
+        ) :: String.t()
+  def filled_duplicate_check_statement(table, columns, filled_column, not_null_columns) do
     grouped =
       Enum.map_join(columns, ", ", fn
         ^filled_column -> "COALESCE(#{Mapper.quote_identifier(filled_column)}, $1)"
         column -> Mapper.quote_identifier(column)
       end)
 
-    not_null_part =
-      if nulls_distinct and other_columns != [] do
-        " WHERE " <> Enum.map_join(other_columns, " AND ", &"#{&1} IS NOT NULL")
-      else
-        ""
-      end
+    not_null_sql = not_null_part(List.delete(not_null_columns, filled_column))
 
-    "SELECT COUNT(*) FROM (SELECT 1 FROM #{qualified(table)}#{not_null_part} " <>
+    "SELECT COUNT(*) FROM (SELECT 1 FROM #{qualified(table)}#{not_null_sql} " <>
       "GROUP BY #{grouped} HAVING COUNT(*) > 1 " <>
       "AND COUNT(*) FILTER (WHERE #{Mapper.quote_identifier(filled_column)} IS NULL) > 0) " <>
       "AS duplicates"
@@ -366,16 +349,17 @@ defmodule Hologram.DB.DDL do
   insert would make under a unique index. The relation is a query giving the named columns of the
   rows, which hold NULL in the others. A group with none of them is not counted.
 
-  Nulls compare as values when nulls_distinct is false, matching the index.
+  Only the rows holding a value in each of the given not-null columns count, as
+  not_null_columns/1 gives them for the index.
   """
   @spec inserted_duplicate_check_statement(
           String.t(),
           list(String.t()),
-          boolean,
+          list(String.t()),
           String.t(),
           list(String.t())
         ) :: String.t()
-  def inserted_duplicate_check_statement(table, columns, nulls_distinct, relation, given) do
+  def inserted_duplicate_check_statement(table, columns, not_null_columns, relation, given) do
     grouped = Enum.map_join(columns, ", ", &Mapper.quote_identifier/1)
 
     # A bare NULL takes the type the column has in the rows it's put under.
@@ -384,19 +368,22 @@ defmodule Hologram.DB.DDL do
         if column in given, do: Mapper.quote_identifier(column), else: "NULL"
       end)
 
-    not_null_part =
-      if nulls_distinct do
-        " WHERE " <>
-          Enum.map_join(columns, " AND ", &"#{Mapper.quote_identifier(&1)} IS NOT NULL")
-      else
-        ""
-      end
-
     ~s|SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT #{grouped}, FALSE AS "$inserted" | <>
       ~s|FROM #{qualified(table)} UNION ALL SELECT #{inserted}, TRUE FROM (#{relation}) AS "$new") | <>
-      ~s|AS "$rows"#{not_null_part} GROUP BY #{grouped} | <>
+      ~s|AS "$rows"#{not_null_part(not_null_columns)} GROUP BY #{grouped} | <>
       ~s|HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates|
   end
+
+  @doc """
+  Returns the columns of the given index definition that must hold a value for a row to hold a
+  key of the index - the columns whose NULL leaves a row out of the duplicate checks. That's every
+  column when the index keeps nulls distinct, and otherwise the columns its condition asks to be
+  NOT NULL, none without a condition.
+  """
+  @spec not_null_columns(%{atom => any}) :: list(String.t())
+  def not_null_columns(%{nulls_distinct: true, columns: columns}), do: columns
+
+  def not_null_columns(index), do: Map.get(index, :not_null, [])
 
   @doc """
   Returns the check statement counting the VALID indexes carrying the given name - the ones
@@ -806,6 +793,12 @@ defmodule Hologram.DB.DDL do
 
   defp literal(value) do
     "'#{String.replace(value, "'", "''")}'"
+  end
+
+  defp not_null_part([]), do: ""
+
+  defp not_null_part(columns) do
+    " WHERE " <> Enum.map_join(columns, " AND ", &"#{Mapper.quote_identifier(&1)} IS NOT NULL")
   end
 
   defp qualified(name) do
