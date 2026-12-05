@@ -23,8 +23,20 @@ defmodule Hologram.Sync.Lens.Term.WithholdTest do
   alias Hologram.Test.Fixtures.Entity.Module63, as: LazyOrder
   alias Hologram.Test.Fixtures.Role.Module1, as: GlobalRole
 
-  @add_high %{op: :add_enum_value, entity: Item, attribute: :priority, value: :high, opts: []}
-  @add_staff %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+  @add_high %{
+    op: :add_enum_value,
+    entity_type: Item,
+    attribute: :priority,
+    value: :high,
+    opts: []
+  }
+  @add_staff %{
+    op: :add_enum_value,
+    entity_type: Module39,
+    attribute: :kind,
+    value: :staff,
+    opts: []
+  }
 
   defp lens!(ops) do
     {:ok, lens} = Lens.build(Model.empty(), ops)
@@ -151,13 +163,13 @@ defmodule Hologram.Sync.Lens.Term.WithholdTest do
 
     chains = [
       {[], 4},
-      {[%{op: :add_role, entity: Module11, name: :editor, opts: []}], 3},
-      {[%{op: :create_entity, entity: Module11}], 2},
-      {[%{op: :add_role, role: GlobalRole, opts: []}], 3},
+      {[%{op: :add_role, entity_type: Module11, name: :editor, opts: []}], 3},
+      {[%{op: :create_entity_type, entity_type: Module11}], 2},
+      {[%{op: :create_role, role: GlobalRole, opts: []}], 3},
       {[
-         %{op: :create_entity, entity: Module12},
-         %{op: :add_role, entity: Module11, name: :owner, opts: []},
-         %{op: :add_role, role: GlobalRole, opts: []}
+         %{op: :create_entity_type, entity_type: Module12},
+         %{op: :add_role, entity_type: Module11, name: :owner, opts: []},
+         %{op: :create_role, role: GlobalRole, opts: []}
        ], 1}
     ]
 
@@ -193,7 +205,7 @@ defmodule Hologram.Sync.Lens.Term.WithholdTest do
       type: LazyOrder
     }
 
-    built = lens!([%{op: :add_role, entity: LazyOrder, name: :viewer, opts: []}])
+    built = lens!([%{op: :add_role, entity_type: LazyOrder, name: :viewer, opts: []}])
     lens = put_in(built.types[LazyOrder].given, %{origin: origin})
 
     rows =

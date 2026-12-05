@@ -17,21 +17,21 @@ defmodule Hologram.Migration.LoaderTest do
 
   describe "from_modules!/1" do
     test "returns the migrations of the given modules ordered by version" do
-      later = compile_migration("20260813142237", "delete_entity MyApp.Archive")
-      earlier = compile_migration("20260813091522", "create_entity MyApp.Task")
+      later = compile_migration("20260813142237000", "delete_entity_type MyApp.Archive")
+      earlier = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
 
       assert from_modules!([later, earlier]) == [
                %{
-                 version: "20260813091522",
-                 path: "app/migrations/20260813091522.ex",
-                 ops: [%{op: :create_entity, entity: MyApp.Task, line: 4}],
+                 version: "20260813091522000",
+                 path: "app/migrations/20260813091522000.ex",
+                 ops: [%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}],
                  source_code: nil,
                  module: earlier
                },
                %{
-                 version: "20260813142237",
-                 path: "app/migrations/20260813142237.ex",
-                 ops: [%{op: :delete_entity, entity: MyApp.Archive, line: 4}],
+                 version: "20260813142237000",
+                 path: "app/migrations/20260813142237000.ex",
+                 ops: [%{op: :delete_entity_type, entity_type: MyApp.Archive, line: 4}],
                  source_code: nil,
                  module: later
                }
@@ -43,16 +43,43 @@ defmodule Hologram.Migration.LoaderTest do
     end
 
     test "rejects two modules defining the same version" do
-      first = compile_migration("20260813091522", "create_entity MyApp.Task")
-      second = compile_migration("20260813091522", "delete_entity MyApp.Archive")
+      first = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
+      second = compile_migration("20260813091522000", "delete_entity_type MyApp.Archive")
 
       expected_msg =
-        "migration version 20260813091522 is defined twice - " <>
-          "#{inspect(first)} (app/migrations/20260813091522.ex) and " <>
-          "#{inspect(second)} (app/migrations/20260813091522.ex)"
+        "migration version 20260813091522000 is defined twice - " <>
+          "#{inspect(first)} (app/migrations/20260813091522000.ex) and " <>
+          "#{inspect(second)} (app/migrations/20260813091522000.ex)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         from_modules!([first, second])
+      end
+    end
+
+    test "rejects a library's migration and the app's defining the same version" do
+      app_module = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      library_module = Module.concat(random_module(), "V20260813091522000")
+
+      library_code = """
+      defmodule #{inspect(library_module)} do
+        use Hologram.Migration
+
+        create_entity_type MyLibrary.Tag
+      end
+      """
+
+      library_path = "deps/my_library/app/migrations/20260813091522000.ex"
+      Code.compile_string(library_code, library_path)
+
+      expected_msg =
+        "migration version 20260813091522000 is defined twice - " <>
+          "#{inspect(library_module)} (#{library_path}) and " <>
+          "#{inspect(app_module)} (app/migrations/20260813091522000.ex)"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        from_modules!([library_module, app_module])
       end
     end
   end
@@ -77,7 +104,7 @@ defmodule Hologram.Migration.LoaderTest do
     test "returns the resolve! ops" do
       resolve_op = %{
         op: :resolve!,
-        entity: MyApp.Task,
+        entity_type: MyApp.Task,
         kind: :attributes,
         payload: [deleted: [:name], added: [:title]],
         line: 5
@@ -86,7 +113,7 @@ defmodule Hologram.Migration.LoaderTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [backfill: 0],
@@ -99,28 +126,36 @@ defmodule Hologram.Migration.LoaderTest do
     end
 
     test "returns an empty list when no op demands resolution" do
-      assert unresolved([%{op: :delete_entity, entity: MyApp.Archive, line: 3}]) == []
+      assert unresolved([%{op: :delete_entity_type, entity_type: MyApp.Archive, line: 3}]) == []
     end
   end
 
   describe "unresolved_entries/1" do
     test "returns the resolve! ops of the migrations with their paths, in history order" do
-      first_op = %{op: :resolve!, kind: :entities, payload: [], line: 4}
-      second_op = %{op: :resolve!, entity: MyApp.Task, kind: :fill, payload: [], line: 5}
+      first_op = %{op: :resolve!, kind: :entity_types, payload: [], line: 4}
+      second_op = %{op: :resolve!, entity_type: MyApp.Task, kind: :fill, payload: [], line: 5}
 
       migrations = [
         %{
-          version: "20260813091522",
-          path: "app/migrations/20260813091522.ex",
-          ops: [%{op: :create_entity, entity: MyApp.Task, line: 4}]
+          version: "20260813091522000",
+          path: "app/migrations/20260813091522000.ex",
+          ops: [%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}]
         },
-        %{version: "20260813142237", path: "app/migrations/20260813142237.ex", ops: [first_op]},
-        %{version: "20260814080000", path: "app/migrations/20260814080000.ex", ops: [second_op]}
+        %{
+          version: "20260813142237000",
+          path: "app/migrations/20260813142237000.ex",
+          ops: [first_op]
+        },
+        %{
+          version: "20260814080000000",
+          path: "app/migrations/20260814080000000.ex",
+          ops: [second_op]
+        }
       ]
 
       assert unresolved_entries(migrations) == [
-               {"app/migrations/20260813142237.ex", first_op},
-               {"app/migrations/20260814080000.ex", second_op}
+               {"app/migrations/20260813142237000.ex", first_op},
+               {"app/migrations/20260814080000000.ex", second_op}
              ]
     end
   end
@@ -128,13 +163,13 @@ defmodule Hologram.Migration.LoaderTest do
   describe "unresolved_lines/1" do
     test "returns one line per entry with its location and kind" do
       entries = [
-        {"app/migrations/20260813142237.ex", %{op: :resolve!, kind: :entities, line: 4}},
-        {"app/migrations/20260814080000.ex", %{op: :resolve!, kind: :fill, line: 5}}
+        {"app/migrations/20260813142237000.ex", %{op: :resolve!, kind: :entity_types, line: 4}},
+        {"app/migrations/20260814080000000.ex", %{op: :resolve!, kind: :fill, line: 5}}
       ]
 
       assert unresolved_lines(entries) ==
-               "  app/migrations/20260813142237.ex:4 - :entities\n" <>
-                 "  app/migrations/20260814080000.ex:5 - :fill"
+               "  app/migrations/20260813142237000.ex:4 - :entity_types\n" <>
+                 "  app/migrations/20260814080000000.ex:5 - :fill"
     end
   end
 
@@ -143,14 +178,14 @@ defmodule Hologram.Migration.LoaderTest do
       [
         migrations: [
           %{
-            version: "20260813091522",
-            path: "app/migrations/20260813091522.ex",
-            ops: [%{op: :create_entity, entity: MyApp.Task, line: 4}]
+            version: "20260813091522000",
+            path: "app/migrations/20260813091522000.ex",
+            ops: [%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}]
           },
           %{
-            version: "20260813142237",
-            path: "app/migrations/20260813142237.ex",
-            ops: [%{op: :resolve!, kind: :entities, payload: [], line: 4}]
+            version: "20260813142237000",
+            path: "app/migrations/20260813142237000.ex",
+            ops: [%{op: :resolve!, kind: :entity_types, payload: [], line: 4}]
           }
         ]
       ]
@@ -160,7 +195,7 @@ defmodule Hologram.Migration.LoaderTest do
       expected_msg =
         normalize_newlines("""
         the migration draft is not resolved yet, and a prod build refuses it:
-          app/migrations/20260813142237.ex:4 - :entities
+          app/migrations/20260813142237000.ex:4 - :entity_types
         Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
         """)
 
@@ -199,7 +234,7 @@ defmodule Hologram.Migration.LoaderTest do
     end
 
     test "refuses migration files the given elixirc_paths leave out", %{app_dir: app_dir} do
-      write_migrations_dir_file!(app_dir, "20260813091522.ex")
+      write_migrations_dir_file!(app_dir, "20260813091522000.ex")
 
       expected_msg =
         "app/migrations/ holds migration files, but this build does not compile the " <>
@@ -212,13 +247,13 @@ defmodule Hologram.Migration.LoaderTest do
     end
 
     test "passes migration files compiled through app/", %{app_dir: app_dir} do
-      write_migrations_dir_file!(app_dir, "20260813091522.ex")
+      write_migrations_dir_file!(app_dir, "20260813091522000.ex")
 
       assert validate_migrations_compiled!(app_dir, ["app", "lib"]) == :ok
     end
 
     test "passes migration files compiled through app/migrations/ itself", %{app_dir: app_dir} do
-      write_migrations_dir_file!(app_dir, "20260813091522.ex")
+      write_migrations_dir_file!(app_dir, "20260813091522000.ex")
 
       assert validate_migrations_compiled!(app_dir, ["app/migrations/", "lib"]) == :ok
     end
@@ -245,7 +280,7 @@ defmodule Hologram.Migration.LoaderTest do
     end
 
     test "refuses migration files the project's elixirc_paths leave out", %{app_dir: app_dir} do
-      write_migrations_dir_file!(app_dir, "20260813091522.ex")
+      write_migrations_dir_file!(app_dir, "20260813091522000.ex")
 
       assert_raise Hologram.CompileError, ~r/app\/migrations\/ holds migration files/, fn ->
         validate_migrations_compiled!(app_dir)
@@ -260,70 +295,70 @@ defmodule Hologram.Migration.LoaderTest do
   describe "verify_rename_order!/2" do
     test "passes a file whose rename precedes every reference to the renamed entity" do
       ops = [
-        %{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Sketch,
+          entity_type: MyApp.Sketch,
           name: :summary,
           type: :string,
           opts: [],
           line: 4
         },
-        %{op: :delete_entity, entity: MyApp.Archive, line: 5}
+        %{op: :delete_entity_type, entity_type: MyApp.Archive, line: 5}
       ]
 
-      assert verify_rename_order!(ops, "app/migrations/20260813091522.ex") == :ok
+      assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
     test "passes a file without renames" do
-      ops = [%{op: :delete_entity, entity: MyApp.Archive, line: 3}]
+      ops = [%{op: :delete_entity_type, entity_type: MyApp.Archive, line: 3}]
 
-      assert verify_rename_order!(ops, "app/migrations/20260813091522.ex") == :ok
+      assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
     test "rejects an op scoped to the pre-rename name" do
       ops = [
         %{
           op: :add_attribute,
-          entity: MyApp.Draft,
+          entity_type: MyApp.Draft,
           name: :summary,
           type: :string,
           opts: [],
           line: 3
         },
-        %{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 4}
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 4}
       ]
 
       expected_msg =
-        "app/migrations/20260813091522.ex:3 references MyApp.Draft, renamed on line 4 - " <>
+        "app/migrations/20260813091522000.ex:3 references MyApp.Draft, renamed on line 4 - " <>
           "move the rename first and use MyApp.Sketch"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        verify_rename_order!(ops, "app/migrations/20260813091522.ex")
+        verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
       end
     end
 
-    test "rejects a designation naming the pre-rename name" do
+    test "rejects a user entity type op naming the pre-rename name" do
       ops = [
-        %{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
-        %{op: :designate_user_entity, entity: MyApp.Draft, line: 4}
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Draft, line: 4}
       ]
 
       expected_msg =
-        "app/migrations/20260813091522.ex:4 references MyApp.Draft, renamed on line 3 - " <>
+        "app/migrations/20260813091522000.ex:4 references MyApp.Draft, renamed on line 3 - " <>
           "move the rename first and use MyApp.Sketch"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        verify_rename_order!(ops, "app/migrations/20260813091522.ex")
+        verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
       end
     end
 
     test "rejects a relationship targeting the pre-rename name" do
       ops = [
-        %{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :drafts,
           type: [MyApp.Draft],
           opts: [],
@@ -332,11 +367,11 @@ defmodule Hologram.Migration.LoaderTest do
       ]
 
       expected_msg =
-        "app/migrations/20260813091522.ex:4 references MyApp.Draft, renamed on line 3 - " <>
+        "app/migrations/20260813091522000.ex:4 references MyApp.Draft, renamed on line 3 - " <>
           "move the rename first and use MyApp.Sketch"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        verify_rename_order!(ops, "app/migrations/20260813091522.ex")
+        verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
       end
     end
   end
