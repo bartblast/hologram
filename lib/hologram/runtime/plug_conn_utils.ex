@@ -3,6 +3,8 @@ defmodule Hologram.Runtime.PlugConnUtils do
 
   # TODO: consider moving to Hologram.Transport (transport/adapter layer) when splitting up Hologram.Runtime
 
+  require Logger
+
   alias Hologram.Runtime.Cookie
 
   @doc """
@@ -15,6 +17,11 @@ defmodule Hologram.Runtime.PlugConnUtils do
   The "hologram_session" cookie is automatically excluded
   from the cookies map.
 
+  A cookie that can't be decoded, or holds a value Cookie.decode/1 refuses, is left out of the
+  cookies map and a warning naming the cookie is logged, never its value, since it can hold a
+  secret. The browser can forge any cookie, so a raise here would fail every request of that
+  browser before any app code runs. The other cookies are kept.
+
   ## Parameters
 
     * `conn` - A Plug connection struct
@@ -24,8 +31,12 @@ defmodule Hologram.Runtime.PlugConnUtils do
     conn
     |> Map.fetch!(:cookies)
     |> Map.delete("hologram_session")
-    |> Enum.map(fn {key, value} -> {key, Cookie.decode(value)} end)
-    |> Enum.into(%{})
+    |> Enum.reduce(%{}, fn {key, value}, acc ->
+      case decode_cookie(key, value) do
+        {:ok, decoded} -> Map.put(acc, key, decoded)
+        :error -> acc
+      end
+    end)
   end
 
   @doc """
@@ -37,5 +48,16 @@ defmodule Hologram.Runtime.PlugConnUtils do
     conn
     |> Plug.Conn.fetch_cookies()
     |> Plug.Conn.fetch_session()
+  end
+
+  defp decode_cookie(key, value) do
+    {:ok, Cookie.decode(value)}
+  rescue
+    error ->
+      Logger.warning(
+        "cookie #{inspect(key)} was left out, since it can't be decoded: #{Exception.message(error)}"
+      )
+
+      :error
   end
 end

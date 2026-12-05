@@ -4,6 +4,7 @@ defmodule Hologram.Runtime.Cookie do
   # TODO: consider moving to Hologram.Server (Server-struct concept) when splitting up Hologram.Runtime
 
   alias Hologram.Commons.StringUtils
+  alias Hologram.Runtime.ClientTerm
 
   defstruct value: nil,
             domain: nil,
@@ -30,7 +31,9 @@ defmodule Hologram.Runtime.Cookie do
 
   If the input string starts with the Hologram-specific "%H" prefix, it removes
   the prefix, Base64-decodes the remaining string, and safely converts it back to the
-  original Elixir term using binary_to_term/2 with the :safe option.
+  original Elixir term using binary_to_term/2 with the :safe option. The browser can forge the
+  value, so the term then goes through ClientTerm.sanitize_deep/1: an entity in it carries no
+  trust claim or stamp, and a query, a file, trusted HTML or a function raises.
 
   If the input string does not have the "%H" prefix, it returns the string unchanged,
   treating it as a plain cookie value.
@@ -54,6 +57,7 @@ defmodule Hologram.Runtime.Cookie do
     encoded
     |> Base.decode64!(padding: false)
     |> :erlang.binary_to_term([:safe])
+    |> ClientTerm.sanitize_deep()
   end
 
   def decode(plain_string), do: plain_string
