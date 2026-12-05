@@ -1558,6 +1558,22 @@ defmodule Hologram.DBTest do
       assert read(Module1, Process.get(:entity_id)) == nil
     end
 
+    test "stays usable after an update of an entity that isn't there" do
+      {:ok, entity} =
+        %{c: "before"}
+        |> Module2.new()
+        |> create()
+
+      result =
+        transaction(fn ->
+          {:error, :entity_not_found} = update(Module2, Entity.generate_id(), c: "missing")
+          update(Module2, entity.id, c: "after")
+        end)
+
+      assert result == :ok
+      assert read(Module2, entity.id).c == "after"
+    end
+
     test "raises naming the value and rolls back when the function returns another value" do
       expected_msg =
         "DB.transaction/2 takes a function that returns :ok, {:ok, value} or {:error, reason} - " <>
@@ -1933,6 +1949,10 @@ defmodule Hologram.DBTest do
   end
 
   describe "update/3" do
+    test "returns {:error, :entity_not_found} when no entity has the id" do
+      assert update(Module2, Entity.generate_id(), c: "after") == {:error, :entity_not_found}
+    end
+
     test "returns the unique violation from the write itself" do
       {:ok, first} =
         %{slug: "held"}
@@ -2013,6 +2033,24 @@ defmodule Hologram.DBTest do
   end
 
   describe "update!/1" do
+    test "raises a write error when no entity has the struct's id" do
+      entity = put_attribute(Module2.new(), :c, "after")
+
+      expected_msg =
+        ~s(cannot update Hologram.Test.Fixtures.Entity.Module2 "#{entity.id}" - no entity with that id)
+
+      assert_error Hologram.WriteError, expected_msg, fn -> update!(entity) end
+
+      error =
+        try do
+          update!(entity)
+        rescue
+          error in Hologram.WriteError -> error
+        end
+
+      assert error.reason == :entity_not_found
+    end
+
     test "writes the changes recorded on the struct" do
       {:ok, entity} =
         %{c: "before"}
@@ -2176,6 +2214,24 @@ defmodule Hologram.DBTest do
   end
 
   describe "update!/3" do
+    test "raises a write error when no entity has the id" do
+      id = Entity.generate_id()
+
+      expected_msg =
+        ~s(cannot update Hologram.Test.Fixtures.Entity.Module2 "#{id}" - no entity with that id)
+
+      assert_error Hologram.WriteError, expected_msg, fn -> update!(Module2, id, c: "after") end
+
+      error =
+        try do
+          update!(Module2, id, c: "after")
+        rescue
+          error in Hologram.WriteError -> error
+        end
+
+      assert error.reason == :entity_not_found
+    end
+
     test "returns :ok" do
       {:ok, entity} =
         %{slug: "before"}
@@ -2278,6 +2334,15 @@ defmodule Hologram.DBTest do
   end
 
   describe "update/1" do
+    test "returns {:error, :entity_not_found} when no entity has the struct's id" do
+      result =
+        Module2.new()
+        |> put_attribute(:c, "after")
+        |> update()
+
+      assert result == {:error, :entity_not_found}
+    end
+
     test "writes the changes recorded on the struct" do
       {:ok, entity} =
         %{c: "before"}

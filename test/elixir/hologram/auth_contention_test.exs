@@ -59,7 +59,6 @@ defmodule Hologram.AuthContentionTest do
   alias Hologram.DB.SetLock
   alias Hologram.Entity
   alias Hologram.Entity.Model
-  alias Hologram.MisuseError
   alias Hologram.Mutation
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
@@ -1212,8 +1211,8 @@ defmodule Hologram.AuthContentionTest do
   end
 
   # A row inserted with the id while the update waited on the set would be the row the update then
-  # changed, with nothing read of what its reference held - so a row that isn't there is refused
-  # before any set is entered.
+  # changed, with nothing read of what its reference held - so a row that isn't there is answered
+  # for before any set is entered.
   test "an update moving a row that isn't there into a set doesn't wait for a write resting on that set",
        %{scratch: scratch, scratch_opts: scratch_opts} do
     space = create_space(scratch)
@@ -1224,15 +1223,10 @@ defmodule Hologram.AuthContentionTest do
 
     updating =
       start_entering_write(scratch_opts, fn ->
-        try do
-          DB.update(Module27, nonexistent_id, space_id: space.id)
-        rescue
-          error in MisuseError -> error.message
-        end
+        DB.update(Module27, nonexistent_id, space_id: space.id)
       end)
 
-    assert Task.await(updating, 5_000) ==
-             "cannot update Hologram.Test.Fixtures.Policy.Module27 - no entity with id #{inspect(nonexistent_id)}"
+    assert Task.await(updating, 5_000) == {:error, :entity_not_found}
 
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)

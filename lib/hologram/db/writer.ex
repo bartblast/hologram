@@ -126,7 +126,8 @@ defmodule Hologram.DB.Writer do
   end
 
   @doc false
-  @spec update(struct) :: :ok | {:error, %{atom => list(atom | {atom, any})}}
+  @spec update(struct) ::
+          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity) do
     %Metadata{attribute_ops: attribute_ops, relationship_ops: relationship_ops, stamp: stamp} =
       entity.__meta__
@@ -158,9 +159,7 @@ defmodule Hologram.DB.Writer do
     }
 
     {:ok, applied} =
-      Connection.retry_on_deadlock(fn ->
-        row = lock_row!(entity_type, entity.id, "update")
-
+      with_locked_row(entity_type, entity.id, fn row ->
         authority = authority(entity)
         judged = evaluate_update!(authority, row, fields, change)
 
@@ -188,7 +187,7 @@ defmodule Hologram.DB.Writer do
   # it is rerun like any other.
   @doc false
   @spec update(module, String.t(), map | keyword) ::
-          :ok | {:error, %{atom => list(atom | {atom, any})}}
+          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes) do
     # Before the names are judged, which calls a job's framework field unknown when the model gives
     # it no column.
@@ -207,9 +206,7 @@ defmodule Hologram.DB.Writer do
       change = %{deltas: %{}, edges: %{}, stamp: nil, values: Map.new(changes)}
 
       {:ok, applied} =
-        Connection.retry_on_deadlock(fn ->
-          row = lock_row!(entity_type, id, "update")
-
+        with_locked_row(entity_type, id, fn row ->
           judged = check_fields!(row, fields, change)
 
           entity_type
@@ -526,19 +523,6 @@ defmodule Hologram.DB.Writer do
     Authority.with_authority(authority, fn -> EntityOperations.create(cleaned, revisions) end)
   end
 
-  # Read as the transaction will commit it: nothing can change the row between the claim's
-  # evaluation and the write, because the row is locked from here to the commit.
-  defp lock_row!(entity_type, id, verb) do
-    case EntityOperations.get(entity_type, id, lock: :update) do
-      nil ->
-        raise MisuseError,
-          message: "cannot #{verb} #{inspect(entity_type)} - no entity with id #{inspect(id)}"
-
-      row ->
-        row
-    end
-  end
-
   # The row the given change leaves, for the rules covering the given fields that read it, with the
   # columns whose stated value can't be on it and the clock reading the write is to be stored under:
   # read once, after the row's lock, so what a rule ranks by a write's timestamp is what lands.
@@ -645,5 +629,18 @@ defmodule Hologram.DB.Writer do
       if attribute_deltas == %{}, do: stamp_opts, else: [{:deltas, attribute_deltas} | stamp_opts]
 
     EntityOperations.update(entity_type, id, attribute_changes, opts)
+  end
+
+  # Runs the function on the row in a transaction rerun on deadlock, the row read as the
+  # transaction will commit it: nothing can change it between the claim's evaluation and the
+  # write, because it is locked from here to the commit. Nothing is written before the lock, so a
+  # row that isn't there is answered for with no rollback.
+  defp with_locked_row(entity_type, id, fun) do
+    Connection.retry_on_deadlock(fn ->
+      case EntityOperations.get(entity_type, id, lock: :update) do
+        nil -> {:error, :entity_not_found}
+        row -> fun.(row)
+      end
+    end)
   end
 end

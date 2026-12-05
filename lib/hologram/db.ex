@@ -640,11 +640,11 @@ defmodule Hologram.DB do
   reference fields
   (`<relationship name>_id`) - a to-one reference is set, reassigned, or cleared (nil) through
   its reference field. Changing any other name, system attributes and the fields the framework
-  sets on a job included, raises Hologram.MisuseError - as do empty changes, an id that names no
-  entity and a change to `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and
-  isn't one.
+  sets on a job included, raises Hologram.MisuseError - as do empty changes and a change to
+  `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one.
 
-  Returns :ok, or {:error, violations} - the map Entity.validate/2 returns, naming each
+  Returns :ok, {:error, :entity_not_found} when no entity has the given id, or
+  {:error, violations} - the map Entity.validate/2 returns, naming each
   field the changes leave breaking a declaration: the declared constraints a changed value
   breaks (type, enum values, the required-nil rule, the constraint options), :unique for a
   changed unique
@@ -683,7 +683,7 @@ defmodule Hologram.DB do
   instead, and the caller's transaction is the one to retry.
   """
   @spec update(module, Entity.id(), map | keyword) ::
-          :ok | {:error, %{atom => list(atom | {atom, any})}}
+          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes) do
     Validator.validate_writable!(entity_type)
 
@@ -696,8 +696,8 @@ defmodule Hologram.DB do
   add_relationship and delete_relationship - in one transaction, and returns :ok.
 
   Only recorded changes are written: a field set directly on the struct is not among them, and a
-  struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity,
-  a change to a field the framework sets on a job and a put of
+  struct carrying nothing recorded raises Hologram.MisuseError, as do a change to a field the
+  framework sets on a job and a put of
   `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one, whatever the
   claim. One the entity holds in a field the update doesn't change is left alone.
   The attribute changes go first and the edges follow, so a refused value leaves the edges unapplied
@@ -724,12 +724,14 @@ defmodule Hologram.DB do
   Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
   instead, and the caller's transaction is the one to retry.
 
-  Returns {:error, violations} for a refused value exactly as update/3 does. A moved attribute is
+  Returns {:error, :entity_not_found} when no entity has the struct's id, and {:error, violations}
+  for a refused value, exactly as update/3 does. A moved attribute is
   judged on the value the write leaves, so a move that would cross a declared bound is reported
   the same way. In the browser only the server can judge that value: the call answers :ok and the
   move applies at once, and if the server refuses it, all of the action's writes roll back.
   """
-  @spec update(Entity.t()) :: :ok | {:error, %{atom => list(atom | {atom, any})}}
+  @spec update(Entity.t()) ::
+          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
 
@@ -747,6 +749,9 @@ defmodule Hologram.DB do
     case update(entity) do
       :ok ->
         :ok
+
+      {:error, :entity_not_found} ->
+        raise_entity_not_found!(entity.__struct__, entity.id)
 
       {:error, violations} ->
         entity_type = entity.__struct__
@@ -770,6 +775,9 @@ defmodule Hologram.DB do
     case update(entity_type, id, changes) do
       :ok ->
         :ok
+
+      {:error, :entity_not_found} ->
+        raise_entity_not_found!(entity_type, id)
 
       {:error, violations} ->
         raise WriteError,
@@ -1295,6 +1303,12 @@ defmodule Hologram.DB do
   # In dev the reset creates the database along with Hologram's tables, so the error names it.
   # A test run makes its own database, and every other env's is the deploy's to create, so the
   # reset is no way out there.
+  defp raise_entity_not_found!(entity_type, id) do
+    raise WriteError,
+      message: "cannot update #{inspect(entity_type)} #{inspect(id)} - no entity with that id",
+      reason: :entity_not_found
+  end
+
   defp raise_missing_database!(error, database) do
     if Hologram.env() == :dev do
       raise ~s(database "#{database}" does not exist - create it, or run mix holo.db.reset to ) <>
