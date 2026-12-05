@@ -261,6 +261,36 @@ defmodule HologramFeatureTests.ActionWritesTest do
     assert await_server_todos(0) == []
   end
 
+  feature "answers an update with the row as the client now holds it", %{session: session} do
+    session = visit(session, ActionWritesPage)
+
+    session
+    |> click(button("Add one todo"))
+    |> assert_text(css("#todos"), "alpha 0")
+    |> click(button("Update and show the answer"))
+    |> assert_text(css("#result"), "answered_gamma_2")
+
+    assert %Todo{title: "gamma", votes: 2} = await_server_votes(2)
+  end
+
+  feature "answers an update of a row the client doesn't hold with entity_not_found", %{
+    session: session
+  } do
+    session
+    |> visit(ActionWritesPage)
+    |> click(button("Update an unheld todo"))
+    |> assert_text(css("#result"), "updated_unheld_{:error, :entity_not_found}")
+  end
+
+  feature "answers a delete of a row the client doesn't hold with entity_not_found", %{
+    session: session
+  } do
+    session
+    |> visit(ActionWritesPage)
+    |> click(button("Delete an unheld todo"))
+    |> assert_text(css("#result"), "deleted_unheld_{:error, :entity_not_found}")
+  end
+
   feature "discards the writes of an action that raises", %{session: session} do
     session = visit(session, ActionWritesPage)
 
