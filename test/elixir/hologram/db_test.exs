@@ -22,7 +22,6 @@ defmodule Hologram.DBTest do
   alias Hologram.DB.ModelHistory
   alias Hologram.DB.Schema
   alias Hologram.Entity
-  alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.Validator
@@ -2002,7 +2001,8 @@ defmodule Hologram.DBTest do
       assert updated.channel_id == message.channel_id
       assert %NotIncluded{} = updated.channel
       assert %NotIncluded{} = updated.channel_name
-      assert %Metadata{attribute_ops: %{}, relationship_ops: %{}} = updated.__meta__
+      assert updated.__meta__.attribute_ops == %{}
+      assert updated.__meta__.relationship_ops == %{}
     end
 
     test "returns the entity with the transaction's own writes inside a transaction" do
@@ -2481,7 +2481,8 @@ defmodule Hologram.DBTest do
       assert updated.channel_id == message.channel_id
       assert %NotIncluded{} = updated.channel
       assert %NotIncluded{} = updated.channel_name
-      assert %Metadata{attribute_ops: %{}, relationship_ops: %{}} = updated.__meta__
+      assert updated.__meta__.attribute_ops == %{}
+      assert updated.__meta__.relationship_ops == %{}
     end
 
     test "returns the value the database holds after an increment, not the struct's preview" do
