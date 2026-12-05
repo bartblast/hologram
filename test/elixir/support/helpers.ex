@@ -294,10 +294,10 @@ defmodule Hologram.Test.Helpers do
   Writes an oplog row directly, for tests needing an entry no write of theirs leaves, and returns
   the entry (see `Hologram.DB.Oplog.place/1`).
 
-  The values are keyed by column, and a column given none, or nil, takes its default. The entity type
-  can be a module or the label the log holds, and the entity ID is given as an entity holds it, as is
-  the replica ID, as text. The data model ID is 0 by default, which no recorded model has, and both
-  times are now.
+  The values are keyed by column, and a column given none, or nil, takes its default: the one below,
+  or else the table's. The entity type can be a module or the label the log holds, and the entity ID
+  is given as an entity holds it, as is the replica ID, as text. The data model ID is 0 by default,
+  which no recorded model has, and both times are now.
   """
   @spec insert_oplog_row(%{optional(atom) => term}) :: Oplog.log_entry()
   def insert_oplog_row(values \\ %{}) do
@@ -313,10 +313,11 @@ defmodule Hologram.Test.Helpers do
       written_at: now
     }
 
+    overrides = Map.reject(values, fn {_column, value} -> value == nil end)
+
     {columns, params} =
       defaults
-      |> Map.merge(values)
-      |> Enum.reject(fn {_column, value} -> value == nil end)
+      |> Map.merge(overrides)
       |> Enum.map(fn {column, value} -> {column, encode_oplog_value(column, value)} end)
       |> Enum.unzip()
 
