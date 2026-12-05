@@ -699,8 +699,8 @@ defmodule Hologram.Test.Databases do
   # Before anything connects, since an app without entities needs no server.
   defp request_lease(server, kind) do
     if not Model.exists?() do
-      raise "there's no database to give the test, because the app has no entities. Use the app's own " <>
-              "test setup, like Ecto's sandbox"
+      raise "there's no database to give the test, because the app has no entity types. Use " <>
+              "the app's own test setup, like Ecto's sandbox"
     end
 
     if is_nil(GenServer.whereis(server)) do
@@ -722,8 +722,8 @@ defmodule Hologram.Test.Databases do
 
   defp run(opts) do
     opts[:run] || DatabaseBootstrap.run() ||
-      raise "no database can be leased: the test run has none. An app with entities gets one from " <>
-              "Hologram.Test.setup/0, called from its test helper"
+      raise "no database can be leased: the test run has none. An app with entity types gets " <>
+              "one from Hologram.Test.setup/0, called from its test helper"
   end
 
   defp sandbox_connection_opts(state) do

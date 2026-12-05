@@ -1292,8 +1292,8 @@ defmodule Hologram.DBTest do
     test "raises for a to-one relationship" do
       expected_msg =
         "relationship :c of Hologram.Test.Fixtures.Entity.Module3 is a to-one relationship, " <>
-          "stored as the c_id column of the entity's own table - a join table backs a to-many " <>
-          "relationship only"
+          "stored as the c_id column of the entity type's own table - a join table backs a " <>
+          "to-many relationship only"
 
       assert_error MisuseError, expected_msg, fn -> join_table_name(Module3, :c) end
     end

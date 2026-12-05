@@ -1254,8 +1254,8 @@ defmodule Hologram.DB do
 
       declared? ->
         "relationship #{inspect(relationship)} of #{inspect(entity_type)} is a to-one " <>
-          "relationship, stored as the #{relationship}_id column of the entity's own table - a " <>
-          "join table backs a to-many relationship only"
+          "relationship, stored as the #{relationship}_id column of the entity type's own " <>
+          "table - a join table backs a to-many relationship only"
 
       true ->
         "#{inspect(entity_type)} declares no relationship #{inspect(relationship)}"
