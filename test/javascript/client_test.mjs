@@ -1481,7 +1481,7 @@ describe("Client", () => {
     describe("following the identity the reply names", () => {
       const identity = {
         actorEntityId: "entity-2",
-        actorUserId: "u2",
+        actorKey: "u2",
         identityTag: "2.tag-2",
         userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
       };

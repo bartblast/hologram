@@ -157,9 +157,9 @@ defmodule Hologram.JobWithoutUserEntityTest do
     for field <- ["actor", "actor_id"] do
       write = %{
         "op" => "create",
-        "type" => "Hologram.Test.Fixtures.Job.Module1",
-        "id" => "02wTiQpCtbKJxz7pUTfNFB",
-        "data" => %{field => nil},
+        "entity_type" => "Hologram.Test.Fixtures.Job.Module1",
+        "entity_id" => "02wTiQpCtbKJxz7pUTfNFB",
+        "new_data" => %{field => nil},
         "claim" => nil,
         "stamp" => 5
       }

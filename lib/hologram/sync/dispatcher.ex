@@ -443,7 +443,7 @@ defmodule Hologram.Sync.Dispatcher do
     # A data model under a hold can't be routed against until it is released (see
     # Hologram.Entity.Model.hold/0). The round is skipped rather than crashed, which would restart
     # this process on every round for as long as the hold stands.
-    Hologram.StaleModelError -> state
+    Hologram.StaleDataModelError -> state
   end
 
   # The edge is cleared first, so a session joining from here on finds none and stops (see

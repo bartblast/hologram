@@ -134,14 +134,24 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  # The operations on attributes, keyed the way new_data is. A write that only moves a counter carries
+  # no new_data at all, so both are optional and at least one has to name a field.
+  defp attribute_ops(entry, entity_type) do
+    case Map.get(entry, "attribute_ops") do
+      nil -> {:ok, %{}}
+      ops when is_map(ops) -> decode_attribute_ops(ops, entity_type)
+      _other -> {:error, "attribute_ops must be an object"}
+    end
+  end
+
   # What the writer saw: the revision of each column the write touches, as of when it decided. An
   # entry missing altogether reads as no revisions, which is a write based on nothing having been
   # seen - the merge reads revision 0 for each of its columns, so only its stamp can win them.
-  defp based_on(entry, entity_type) do
-    case Map.get(entry, "based_on") do
+  defp base_revisions(entry, entity_type) do
+    case Map.get(entry, "base_revisions") do
       nil -> {:ok, %{}}
-      revisions when is_map(revisions) -> decode_based_on(revisions, entity_type)
-      _other -> {:error, "based_on must be an object"}
+      revisions when is_map(revisions) -> decode_base_revisions(revisions, entity_type)
+      _other -> {:error, "base_revisions must be an object"}
     end
   end
 
@@ -166,10 +176,10 @@ defmodule Hologram.Mutation.Envelope do
     {:error, "same_call joins only an edge to the write before it"}
   end
 
-  defp call_position(%Write{entity_type: entity_type, id: id}, %Write{
-         op: op,
+  defp call_position(%Write{entity_id: entity_id, entity_type: entity_type}, %Write{
+         entity_id: entity_id,
          entity_type: entity_type,
-         id: id
+         op: op
        })
        when op in [:update | @edge_ops],
        do: :ok
@@ -203,19 +213,21 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  defp data(entry, entity_type) do
-    case Map.get(entry, "data") do
-      values when is_map(values) -> decode_data(values, entity_type)
-      _other -> {:error, "data must be an object"}
-    end
-  end
-
   # The role a grant carries has to be one the entity's own type declares, which is the check
   # grant_role/3 runs before it writes. A row naming no entity type is a type-wide or a global
   # grant: there is no type here to read declarations from, and the applier refuses both outright.
-  defp declared_role(%Write{data: %{entity_type: label} = data}) when label != nil do
+  defp declared_role(write) do
+    case grant(write) do
+      %{entity_type: label} = grant when label != nil ->
+        declared_role(label, Map.get(grant, :role))
+
+      _no_entity_type ->
+        :ok
+    end
+  end
+
+  defp declared_role(label, role) do
     with {:ok, entity_type} <- grant_entity_type(label) do
-      role = Map.get(data, :role)
       declared = Enum.map(entity_type.__roles__(), fn {name, _opts} -> name end)
 
       if role in declared do
@@ -226,24 +238,10 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  defp declared_role(_write), do: :ok
-
-  defp decode_based_on(revisions, entity_type) do
-    fields = settable_fields(entity_type)
-
-    Enum.reduce_while(revisions, {:ok, %{}}, &decode_revision_into(&1, &2, fields, entity_type))
-  end
-
-  defp decode_data(values, entity_type) do
-    fields = settable_fields(entity_type)
-
-    Enum.reduce_while(values, {:ok, %{}}, &decode_field_into(&1, &2, fields, entity_type))
-  end
-
-  defp decode_delta(name, amount, fields, entity_type) do
+  defp decode_attribute_op(name, op, fields, entity_type) do
     case Map.fetch(fields, name) do
       {:ok, {field, _type}} ->
-        with {:ok, decoded} <- decode_delta_amount(name, amount) do
+        with {:ok, decoded} <- decode_operation(name, op) do
           {:ok, {field, decoded}}
         end
 
@@ -253,33 +251,29 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  defp decode_delta_amount(name, amount) do
-    case Codec.decode_wire(amount, :integer) do
-      {:ok, decoded} when is_integer(decoded) and decoded != 0 ->
-        # Bounded here, to the range a put's value is judged against, so an amount no column can
-        # hold is refused with the rest of a malformed entry, before any row is read.
-        if Validator.attribute_value_valid?(decoded, :integer) do
-          {:ok, decoded}
-        else
-          {:error, ~s(deltas."#{name}" is out of range for an integer attribute)}
-        end
-
-      _other ->
-        {:error, ~s(deltas."#{name}" must be a non-zero integer)}
-    end
-  end
-
-  defp decode_delta_into({name, amount}, {:ok, decoded}, fields, entity_type) do
-    case decode_delta(name, amount, fields, entity_type) do
+  defp decode_attribute_op_into({name, op}, {:ok, decoded}, fields, entity_type) do
+    case decode_attribute_op(name, op, fields, entity_type) do
       {:ok, {field, value}} -> {:cont, {:ok, Map.put(decoded, field, value)}}
       {:error, message} -> {:halt, {:error, message}}
     end
   end
 
-  defp decode_deltas(amounts, entity_type) do
+  defp decode_attribute_ops(ops, entity_type) do
     fields = movable_fields(entity_type)
 
-    Enum.reduce_while(amounts, {:ok, %{}}, &decode_delta_into(&1, &2, fields, entity_type))
+    Enum.reduce_while(ops, {:ok, %{}}, &decode_attribute_op_into(&1, &2, fields, entity_type))
+  end
+
+  defp decode_base_revisions(revisions, entity_type) do
+    fields = settable_fields(entity_type)
+
+    Enum.reduce_while(revisions, {:ok, %{}}, &decode_revision_into(&1, &2, fields, entity_type))
+  end
+
+  defp decode_data(values, entity_type) do
+    fields = settable_fields(entity_type)
+
+    Enum.reduce_while(values, {:ok, %{}}, &decode_field_into(&1, &2, fields, entity_type))
   end
 
   defp decode_field(name, value, fields, entity_type) do
@@ -300,13 +294,36 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  defp decode_increment(name, amount) do
+    case Codec.decode_wire(amount, :integer) do
+      {:ok, decoded} when is_integer(decoded) and decoded != 0 ->
+        # Bounded here, to the range a put's value is judged against, so an amount no column can
+        # hold is refused with the rest of a malformed entry, before any row is read.
+        if Validator.attribute_value_valid?(decoded, :integer) do
+          {:ok, {:increment, decoded}}
+        else
+          {:error, ~s(attribute_ops."#{name}" is out of range for an integer attribute)}
+        end
+
+      _other ->
+        {:error, ~s(attribute_ops."#{name}" must increment by a non-zero integer)}
+    end
+  end
+
+  # A decrement is an increment by a negative number.
+  defp decode_operation(name, %{"increment" => amount} = op) when map_size(op) == 1,
+    do: decode_increment(name, amount)
+
+  defp decode_operation(name, _op),
+    do: {:error, ~s(attribute_ops."#{name}" must be an object with one operation, increment)}
+
   defp decode_revision(name, revision, fields, entity_type) do
     case Map.fetch(fields, name) do
       {:ok, {field, _type}} when is_integer(revision) and revision > 0 ->
         {:ok, {field, revision}}
 
       {:ok, _field} ->
-        {:error, ~s(based_on."#{name}" must be a positive integer)}
+        {:error, ~s(base_revisions."#{name}" must be a positive integer)}
 
       :error ->
         {:error, ~s("#{name}" is not a field of #{inspect(entity_type)} a client can write)}
@@ -333,14 +350,19 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  # The amounts to move counters by, keyed the way data is. A write that only moves one carries no
-  # data at all, so both are optional and at least one has to name a field.
-  defp deltas(entry, entity_type) do
-    case Map.get(entry, "deltas") do
-      nil -> {:ok, %{}}
-      amounts when is_map(amounts) -> decode_deltas(amounts, entity_type)
-      _other -> {:error, "deltas must be an object"}
+  # A delete takes the whole row, so there is nothing for it to carry values for - except a
+  # revocation, which carries the grant it revokes: the gate is asked about the grant the write
+  # states, whether or not the row is there to read it from, so a row that is not there answers
+  # nothing a row that is would not.
+  defp delete_old_data(entry, RoleGrant) do
+    case Map.get(entry, "old_data") do
+      values when is_map(values) and values != %{} -> decode_data(values, RoleGrant)
+      _other -> {:error, "a role grant is revoked by the grant it states"}
     end
+  end
+
+  defp delete_old_data(entry, _entity_type) do
+    with :ok <- no_old_data(entry), do: {:ok, %{}}
   end
 
   # A grant's id is a function of the grant - the browser derives it from the same four columns
@@ -349,41 +371,38 @@ defmodule Hologram.Mutation.Envelope do
   # forged one would name a row that is not the grant the columns describe. A column that is
   # absent derives to a different id and lands here too, which is a bad request where the
   # writer's own validation would be a raise.
-  # A delete takes the whole row, so there is nothing for it to carry values for - except a
-  # revocation, which carries the grant it revokes: the gate is asked about the grant the write
-  # states, whether or not the row is there to read it from, so a row that is not there answers
-  # nothing a row that is would not.
-  defp delete_data(entry, RoleGrant) do
-    case Map.get(entry, "data") do
-      values when is_map(values) and values != %{} -> decode_data(values, RoleGrant)
-      _other -> {:error, "a role grant is revoked by the grant it states"}
-    end
-  end
-
-  defp delete_data(entry, _entity_type) do
-    with :ok <- no_data(entry, "a delete"), do: {:ok, %{}}
-  end
-
+  #
   # The derivation reads the number an id spells, so an id that is not one derives nothing - and
   # no id could have been derived from it either.
-  defp derived_id(%Write{data: data} = write) do
-    user_id = Map.get(data, :user_id)
-    entity_type = Map.get(data, :entity_type)
-    entity_id = Map.get(data, :entity_id)
-    role = Map.get(data, :role)
+  defp derived_id(write) do
+    grant = grant(write)
+    user_id = Map.get(grant, :user_id)
+    entity_type = Map.get(grant, :entity_type)
+    entity_id = Map.get(grant, :entity_id)
+    role = Map.get(grant, :role)
 
     if Enum.all?([user_id, entity_id], &(&1 == nil or Validator.attribute_value_valid?(&1, :id))) and
-         write.id == RoleGrant.derive_id(user_id, entity_type, entity_id, role) do
+         write.entity_id == RoleGrant.derive_id(user_id, entity_type, entity_id, role) do
       :ok
     else
       {:error, "a role grant's id is derived from the grant it names"}
     end
   end
 
+  defp entity_id(entry) do
+    value = Map.get(entry, "entity_id")
+
+    cond do
+      Validator.attribute_value_valid?(value, :id) -> {:ok, value}
+      is_binary(value) -> {:refused, %{id: [{:type, :id}]}}
+      true -> {:error, "entity_id must be an entity id"}
+    end
+  end
+
   defp entity_type(entry) do
-    case Map.get(entry, "type") do
+    case Map.get(entry, "entity_type") do
       label when is_binary(label) -> resolve_entity_type(label)
-      _other -> {:error, "type must be a string"}
+      _other -> {:error, "entity_type must be a string"}
     end
   end
 
@@ -393,6 +412,11 @@ defmodule Hologram.Mutation.Envelope do
   defp framework_owned(entity_type) do
     if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
   end
+
+  # The grant a write of the store states: the one a create puts in, or the one a delete takes.
+  defp grant(%Write{op: :create, new_data: grant}), do: grant
+
+  defp grant(%Write{op: :delete, old_data: grant}), do: grant
 
   # A grant row is put in whole by grant_role and taken out whole by revoke_role, so those are the
   # two things a client naming the store has to say. An update or an edge is refused rather than
@@ -418,8 +442,10 @@ defmodule Hologram.Mutation.Envelope do
   # and an id with no type is none of them, whether the type is sent as nil or not sent at all.
   # Refused here rather than in the applier, which resolves the type first and would raise on
   # nothing to resolve.
-  defp grant_scope(%Write{data: data}) do
-    if Map.get(data, :entity_type) == nil and Map.get(data, :entity_id) != nil do
+  defp grant_scope(write) do
+    grant = grant(write)
+
+    if Map.get(grant, :entity_type) == nil and Map.get(grant, :entity_id) != nil do
       {:error, "a role grant naming an entity id names its entity type too"}
     else
       :ok
@@ -429,20 +455,12 @@ defmodule Hologram.Mutation.Envelope do
   # A grant is granted TO someone: the reference is required on the store, and the grant path
   # validates by raising rather than answering, so an absent user is refused here where a client
   # can be told - the id derives for the shape either way.
-  defp grant_user(%Write{data: data}) do
-    case Map.get(data, :user_id) do
+  defp grant_user(write) do
+    grant = grant(write)
+
+    case Map.get(grant, :user_id) do
       nil -> {:error, "a role grant names the user it is granted to"}
       _user_id -> :ok
-    end
-  end
-
-  defp id(entry) do
-    value = Map.get(entry, "id")
-
-    cond do
-      Validator.attribute_value_valid?(value, :id) -> {:ok, value}
-      is_binary(value) -> {:refused, %{id: [{:type, :id}]}}
-      true -> {:error, "id must be an entity id"}
     end
   end
 
@@ -454,8 +472,8 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  # The counters a client may move: the settable fields narrowed to the attributes a delta can
-  # apply to - a required integer, which is the one shape that always holds a number to add to.
+  # The counters a client may move: the settable fields narrowed to the attributes an increment
+  # can apply to - a required integer, which is the one shape that always holds a number to add to.
   defp movable_fields(entity_type) do
     optional_names =
       entity_type.__attributes__()
@@ -470,43 +488,60 @@ defmodule Hologram.Mutation.Envelope do
     |> Map.new()
   end
 
-  # A cancel isn't merged: whether it comes too late is for the job's status to say, so what its
-  # writer had seen of the row decides nothing.
-  defp no_based_on(entry) do
-    case Map.get(entry, "based_on") do
-      nil -> :ok
-      revisions when revisions == %{} -> :ok
-      _other -> {:error, "a cancel carries no based_on"}
-    end
-  end
-
-  # A delete takes the whole row and a cancel sets what the server says, so there is nothing for
-  # either to carry values for - one that does was built by something that does not know what it is.
-  defp no_data(entry, noun) do
-    case Map.get(entry, "data") do
-      nil -> :ok
-      values when values == %{} -> :ok
-      _other -> {:error, "#{noun} carries no data"}
+  defp new_data(entry, entity_type) do
+    case Map.get(entry, "new_data") do
+      values when is_map(values) -> decode_data(values, entity_type)
+      _other -> {:error, "new_data must be an object"}
     end
   end
 
   # Only an update moves a counter: a create sets every field outright, a delete takes the row, a
   # cancel sets only what the server says, and an edge changes no column.
-  defp no_deltas(entry) do
-    case Map.get(entry, "deltas") do
+  defp no_attribute_ops(entry) do
+    case Map.get(entry, "attribute_ops") do
       nil -> :ok
-      amounts when amounts == %{} -> :ok
-      _other -> {:error, "only an update carries deltas"}
+      ops when ops == %{} -> :ok
+      _other -> {:error, "only an update carries attribute_ops"}
+    end
+  end
+
+  # A cancel isn't merged: whether it comes too late is for the job's status to say, so what its
+  # writer had seen of the row decides nothing.
+  defp no_base_revisions(entry) do
+    case Map.get(entry, "base_revisions") do
+      nil -> :ok
+      revisions when revisions == %{} -> :ok
+      _other -> {:error, "a cancel carries no base_revisions"}
+    end
+  end
+
+  # A delete takes the whole row and a cancel sets what the server says, so there is nothing for
+  # either to set - one that does was built by something that does not know what it is.
+  defp no_new_data(entry, noun) do
+    case Map.get(entry, "new_data") do
+      nil -> :ok
+      values when values == %{} -> :ok
+      _other -> {:error, "#{noun} carries no new_data"}
+    end
+  end
+
+  # Only an update replaces a target, and only a revocation states the row it takes: a create has
+  # none before it, and any other delete, a cancel or an edge sets no reference.
+  defp no_old_data(entry) do
+    case Map.get(entry, "old_data") do
+      nil -> :ok
+      targets when targets == %{} -> :ok
+      _other -> {:error, "only an update or a revocation carries old_data"}
     end
   end
 
   # A field set and moved by one write would be assigned twice in one statement, and the two say
   # different things about the same column.
-  defp no_overlap(data, deltas) do
+  defp no_overlap(new_data, attribute_ops) do
     both =
-      data
+      new_data
       |> Map.keys()
-      |> Enum.filter(&Map.has_key?(deltas, &1))
+      |> Enum.filter(&Map.has_key?(attribute_ops, &1))
       |> Enum.sort()
 
     case both do
@@ -523,43 +558,51 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  # Only an update replaces a target: a create has none before it, and a delete or a cancel sets no
-  # reference.
-  defp no_was(entry) do
-    case Map.get(entry, "was") do
-      nil -> :ok
-      targets when targets == %{} -> :ok
-      _other -> {:error, "only an update carries was"}
+  defp old_target({name, target_id}, :ok, fields, new_data) do
+    {field, _type} = Map.get(fields, name, {nil, nil})
+
+    cond do
+      not is_map_key(new_data, field) ->
+        {:halt, {:error, ~s(old_data."#{name}" is not a to-one reference the update sets)}}
+
+      target_id == nil or Validator.attribute_value_valid?(target_id, :id) ->
+        {:cont, :ok}
+
+      is_binary(target_id) ->
+        {:halt, {:refused, %{field => [{:type, :id}]}}}
+
+      true ->
+        {:halt, {:error, ~s(old_data."#{name}" must be an entity id or null)}}
     end
   end
 
   defp parse_cancel(entry) do
     with {:ok, entity_type} <- entity_type(entry),
          :ok <- job_type(entity_type),
-         {:ok, id} <- id(entry),
-         :ok <- no_data(entry, "a cancel"),
-         :ok <- no_deltas(entry),
-         :ok <- no_was(entry),
-         :ok <- no_based_on(entry),
+         {:ok, entity_id} <- entity_id(entry),
+         :ok <- no_new_data(entry, "a cancel"),
+         :ok <- no_attribute_ops(entry),
+         :ok <- no_old_data(entry),
+         :ok <- no_base_revisions(entry),
          :ok <- no_claim(entry),
          :ok <- no_stamp(entry) do
-      {:ok, %Write{entity_type: entity_type, id: id, op: :cancel}}
+      {:ok, %Write{entity_id: entity_id, entity_type: entity_type, op: :cancel}}
     end
   end
 
   defp parse_create(entry) do
     with {:ok, entity_type} <- entity_type(entry),
-         {:ok, id} <- id(entry),
-         {:ok, data} <- data(entry, entity_type),
-         :ok <- no_deltas(entry),
-         :ok <- no_was(entry),
+         {:ok, entity_id} <- entity_id(entry),
+         {:ok, new_data} <- new_data(entry, entity_type),
+         :ok <- no_attribute_ops(entry),
+         :ok <- no_old_data(entry),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
       {:ok,
        %Write{
-         data: data,
+         entity_id: entity_id,
          entity_type: entity_type,
-         id: id,
+         new_data: new_data,
          op: :create,
          stamp: stamp
        }}
@@ -568,19 +611,19 @@ defmodule Hologram.Mutation.Envelope do
 
   defp parse_delete(entry) do
     with {:ok, entity_type} <- entity_type(entry),
-         {:ok, id} <- id(entry),
-         {:ok, data} <- delete_data(entry, entity_type),
-         :ok <- no_deltas(entry),
-         :ok <- no_was(entry),
-         {:ok, based_on} <- based_on(entry, entity_type),
+         {:ok, entity_id} <- entity_id(entry),
+         :ok <- no_new_data(entry, "a delete"),
+         {:ok, old_data} <- delete_old_data(entry, entity_type),
+         :ok <- no_attribute_ops(entry),
+         {:ok, base_revisions} <- base_revisions(entry, entity_type),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
       {:ok,
        %Write{
-         based_on: based_on,
-         data: data,
+         base_revisions: base_revisions,
+         entity_id: entity_id,
          entity_type: entity_type,
-         id: id,
+         old_data: old_data,
          op: :delete,
          stamp: stamp
        }}
@@ -589,22 +632,22 @@ defmodule Hologram.Mutation.Envelope do
 
   defp parse_update(entry) do
     with {:ok, entity_type} <- entity_type(entry),
-         {:ok, id} <- id(entry),
-         {:ok, data} <- update_data(entry, entity_type),
-         {:ok, deltas} <- deltas(entry, entity_type),
-         :ok <- some_change(data, deltas),
-         :ok <- no_overlap(data, deltas),
-         {:ok, based_on} <- based_on(entry, entity_type),
-         :ok <- was(entry, entity_type, data),
+         {:ok, entity_id} <- entity_id(entry),
+         {:ok, new_data} <- update_new_data(entry, entity_type),
+         {:ok, attribute_ops} <- attribute_ops(entry, entity_type),
+         :ok <- some_change(new_data, attribute_ops),
+         :ok <- no_overlap(new_data, attribute_ops),
+         {:ok, base_revisions} <- base_revisions(entry, entity_type),
+         :ok <- update_old_data(entry, entity_type, new_data),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
       {:ok,
        %Write{
-         based_on: based_on,
-         data: data,
-         deltas: deltas,
+         attribute_ops: attribute_ops,
+         base_revisions: base_revisions,
+         entity_id: entity_id,
          entity_type: entity_type,
-         id: id,
+         new_data: new_data,
          op: :update,
          stamp: stamp
        }}
@@ -613,17 +656,17 @@ defmodule Hologram.Mutation.Envelope do
 
   defp parse_edge(entry, op) do
     with {:ok, entity_type} <- entity_type(entry),
-         {:ok, id} <- id(entry),
+         {:ok, entity_id} <- entity_id(entry),
          {:ok, relationship} <- relationship(entry, entity_type),
          {:ok, target_id} <- target_id(entry, relationship),
-         :ok <- no_deltas(entry),
-         :ok <- no_was(entry),
+         :ok <- no_attribute_ops(entry),
+         :ok <- no_old_data(entry),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
       {:ok,
        %Write{
+         entity_id: entity_id,
          entity_type: entity_type,
-         id: id,
          op: op,
          relationship: relationship,
          stamp: stamp,
@@ -732,11 +775,11 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  defp some_change(data, deltas) when data == %{} and deltas == %{} do
+  defp some_change(new_data, attribute_ops) when new_data == %{} and attribute_ops == %{} do
     {:error, "an update must change at least one field"}
   end
 
-  defp some_change(_data, _deltas), do: :ok
+  defp some_change(_new_data, _attribute_ops), do: :ok
 
   # A to-ONE is not an edge: it is set through its reference field like any other value, so naming
   # one here is refused the same way naming no relationship at all is.
@@ -817,15 +860,33 @@ defmodule Hologram.Mutation.Envelope do
   defp type_word(type), do: Atom.to_string(type)
 
   defp unknown_type_message(label) do
-    ~s(type "#{label}" is not an entity type of this build)
+    ~s(entity_type "#{label}" is not an entity type of this build)
   end
 
-  # An update carrying only deltas has no data at all, which reads as no values rather than as a
-  # malformed entry - a create's still must be there.
-  defp update_data(entry, entity_type) do
-    case Map.get(entry, "data") do
+  # An update carrying only attribute_ops has no new_data at all, which reads as no values rather than
+  # as a malformed entry - a create's still must be there.
+  defp update_new_data(entry, entity_type) do
+    case Map.get(entry, "new_data") do
       nil -> {:ok, %{}}
-      _values -> data(entry, entity_type)
+      _values -> new_data(entry, entity_type)
+    end
+  end
+
+  # The target each to-one reference the update sets had in the row its writer held. Only checked:
+  # setting a reference replaces the target it had, so a write that still sets one has no use for
+  # this.
+  defp update_old_data(entry, entity_type, new_data) do
+    case Map.get(entry, "old_data") do
+      nil ->
+        :ok
+
+      targets when is_map(targets) ->
+        fields = reference_fields(entity_type)
+
+        Enum.reduce_while(targets, :ok, &old_target(&1, &2, fields, new_data))
+
+      _other ->
+        {:error, "old_data must be an object"}
     end
   end
 
@@ -833,8 +894,8 @@ defmodule Hologram.Mutation.Envelope do
   # writer, so a batch naming it is putting one grant in or taking one out. What it cannot be is
   # refused here, where whoever is building a client is told what they built - leaving the applier
   # the two shapes it routes, and its own refusals about authority rather than about shape. Both
-  # shapes state the grant - a revocation carries the grant it revokes - so every step reads the
-  # data, and the id has to derive from it either way.
+  # shapes state the grant - a revocation carries the grant it revokes - so every step reads it, and
+  # the id has to derive from it either way.
   defp validate_grant_write(%Write{entity_type: RoleGrant} = write) do
     with :ok <- grant_op(write.op),
          :ok <- grant_scope(write),
@@ -846,42 +907,6 @@ defmodule Hologram.Mutation.Envelope do
   end
 
   defp validate_grant_write(write), do: {:ok, write}
-
-  # The target each to-one reference the update sets had in the row its writer held. Only checked:
-  # setting a reference replaces the target it had, so a write that still sets one has no use for
-  # this.
-  defp was(entry, entity_type, data) do
-    case Map.get(entry, "was") do
-      nil ->
-        :ok
-
-      targets when is_map(targets) ->
-        fields = reference_fields(entity_type)
-
-        Enum.reduce_while(targets, :ok, &was_target(&1, &2, fields, data))
-
-      _other ->
-        {:error, "was must be an object"}
-    end
-  end
-
-  defp was_target({name, target_id}, :ok, fields, data) do
-    {field, _type} = Map.get(fields, name, {nil, nil})
-
-    cond do
-      not is_map_key(data, field) ->
-        {:halt, {:error, ~s(was."#{name}" is not a to-one reference the update sets)}}
-
-      target_id == nil or Validator.attribute_value_valid?(target_id, :id) ->
-        {:cont, :ok}
-
-      is_binary(target_id) ->
-        {:halt, {:refused, %{field => [{:type, :id}]}}}
-
-      true ->
-        {:halt, {:error, ~s(was."#{name}" must be an entity id or null)}}
-    end
-  end
 
   defp writes(raw) do
     case Map.get(raw, "writes") do

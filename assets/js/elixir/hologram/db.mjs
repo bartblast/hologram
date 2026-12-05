@@ -82,7 +82,7 @@ function currentBatch(verb) {
   // write built from that would go into the previous user's batch, and be sent as theirs. Counted
   // rather than compared, since the previous user may be back by now, after the action read
   // somebody else's rows.
-  if (batch.actorUserChanges !== LocalDatabase.actorUserChanges) {
+  if (batch.actorKeyChanges !== LocalDatabase.actorKeyChanges) {
     Interpreter.raiseMisuseError(
       `${verb} was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action`,
     );
@@ -120,9 +120,9 @@ function entityTypeOf(entity, verb) {
 }
 
 // The revisions the client last saw for the fields this write sets - what the server compares
-// against to decide whether the column moved under it. A moved counter is deliberately absent: a
-// delta is never merged, so there is nothing for it to be based on.
-function basedOn(held, changes) {
+// against to decide whether the column moved under it. A moved counter is deliberately absent: an
+// increment is never merged, so there is nothing for it to be based on.
+function baseRevisions(held, changes) {
   const revisions = held["$revisions"] ?? {};
 
   return Object.fromEntries(
@@ -142,11 +142,11 @@ function edgeEntries(entity, entityType, relationshipOps) {
       validateId(key.data[1]);
 
       return {
-        id: Bitstring.toText(structField(entity, "id")),
+        entity_id: Bitstring.toText(structField(entity, "id")),
+        entity_type: entityType,
         op: `${op.value}_relationship`,
         relationship: key.data[0].value,
         target_id: Bitstring.toText(key.data[1]),
-        type: entityType,
       };
     })
     .sort((left, right) =>
@@ -415,7 +415,10 @@ export function createEntity(entity, entityType) {
   const stamp = Clock.stamp();
   const entry = writeEntry(entity, entityType, stamp);
 
-  appendWrites(batch, [entry, ...creatorGrantEntries(entityType, entry.id)]);
+  appendWrites(batch, [
+    entry,
+    ...creatorGrantEntries(entityType, entry.entity_id),
+  ]);
 
   return Type.tuple([Type.atom("ok"), storedEntity(entity, entityType, stamp)]);
 }
@@ -595,11 +598,11 @@ function settableFieldNames(entityType) {
 // unsent writes included. It's for a deploy that turns the reference into a to-many while the write
 // is queued: the write becomes edges then, and nothing else names the edge to take out. A field the
 // row has no value for says nothing, since null would say it was unset.
-function previousTargets(entityType, held, data) {
+function previousTargets(entityType, held, newData) {
   return Object.fromEntries(
     referenceFieldNames(entityType)
       .filter(
-        (field) => Object.hasOwn(data, field) && held[field] !== undefined,
+        (field) => Object.hasOwn(newData, field) && held[field] !== undefined,
       )
       .map((field) => [field, held[field]]),
   );
@@ -662,30 +665,30 @@ function validateEntityType(query) {
 
 // One entry for the columns an update sets and moves - the values it puts, the amounts it moves,
 // the revisions it saw for what it puts, and the targets the references it puts had before.
-function updateEntry(entity, entityType, id, held, data, deltas, stamp) {
+function updateEntry(entity, entityType, id, held, newData, deltas, stamp) {
   const entry = {
-    id,
+    entity_id: id,
+    entity_type: entityType,
     op: "update",
     stamp,
-    type: entityType,
   };
 
-  if (Object.keys(data).length > 0) {
-    entry.based_on = basedOn(held, data);
-    entry.data = data;
+  if (Object.keys(newData).length > 0) {
+    entry.base_revisions = baseRevisions(held, newData);
+    entry.new_data = newData;
 
-    const was = previousTargets(entityType, held, data);
+    const oldData = previousTargets(entityType, held, newData);
 
-    if (Object.keys(was).length > 0) {
-      entry.was = was;
+    if (Object.keys(oldData).length > 0) {
+      entry.old_data = oldData;
     }
   }
 
   if (Object.keys(deltas).length > 0) {
-    entry.deltas = Object.fromEntries(
+    entry.attribute_ops = Object.fromEntries(
       Object.entries(deltas).map(([name, amount]) => [
         name,
-        Model.unbox(amount, "integer"),
+        {increment: Model.unbox(amount, "integer")},
       ]),
     );
   }
@@ -695,7 +698,7 @@ function updateEntry(entity, entityType, id, held, data, deltas, stamp) {
 
 // The held row's revisions less those of the fields the framework sets on a job, which is none of
 // them on any other type.
-function deleteBasedOn(entityType, held) {
+function deleteBaseRevisions(entityType, held) {
   const frameworkFields = Model.entry(entityType).frameworkFields;
 
   return Object.fromEntries(
@@ -728,11 +731,11 @@ function deleteRow(entityType, id) {
   const batch = currentBatch("delete");
 
   appendWrites(batch, {
-    based_on: deleteBasedOn(entityType, held),
-    id: rowId,
+    base_revisions: deleteBaseRevisions(entityType, held),
+    entity_id: rowId,
+    entity_type: entityType,
     op: "delete",
     stamp: Clock.stamp(),
-    type: entityType,
   });
 
   return Type.atom("ok");
@@ -743,11 +746,13 @@ function deleteRow(entityType, id) {
 // stores are the same instant derived from one number.
 function writeEntry(entity, entityType, stamp) {
   return {
-    data: Model.unboxRow(entityType, entity),
-    id: Bitstring.toText(entity.data[Type.encodeMapKey(Type.atom("id"))][1]),
+    entity_id: Bitstring.toText(
+      entity.data[Type.encodeMapKey(Type.atom("id"))][1],
+    ),
+    entity_type: entityType,
+    new_data: Model.unboxRow(entityType, entity),
     op: "create",
     stamp,
-    type: entityType,
   };
 }
 
@@ -1005,8 +1010,8 @@ const Elixir_Hologram_DB = {
     const held = LocalDatabase.getRow(entityType, id);
 
     // The server locks the row and refuses when there is none. This client can only answer for
-    // the rows it holds - which is also what makes a move meaningful, since a delta needs a value
-    // to preview against.
+    // the rows it holds - which is also what makes a move meaningful, since an increment needs
+    // a value to preview against.
     if (held === null) {
       Interpreter.raiseMisuseError(
         `cannot update ${entityType} - no entity with id "${id}"`,
@@ -1051,7 +1056,7 @@ const Elixir_Hologram_DB = {
       return validation;
     }
 
-    const data = Model.unboxChanges(entityType, changes);
+    const newData = Model.unboxChanges(entityType, changes);
     const edges = edgeEntries(entity, entityType, relationshipOps);
 
     // One stamp for the whole call, since it's one change made at one moment. Taken once nothing is
@@ -1061,7 +1066,7 @@ const Elixir_Hologram_DB = {
 
     if (Object.keys(changes).length > 0 || Object.keys(deltas).length > 0) {
       entries.unshift(
-        updateEntry(entity, entityType, id, held, data, deltas, stamp),
+        updateEntry(entity, entityType, id, held, newData, deltas, stamp),
       );
     }
 

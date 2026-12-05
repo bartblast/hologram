@@ -168,7 +168,7 @@ describe("Job actors", () => {
   // A batch belongs to the user it opened for, so each sign-in opens its own.
   const signIn = (userId) => {
     Batches.reset();
-    LocalDatabase.actorUserId = userId;
+    LocalDatabase.actorKey = userId;
     LocalDatabase.actorEntityId = userId;
     Batches.open("jobs");
   };
@@ -282,7 +282,7 @@ describe("Job actors", () => {
   afterEach(() => {
     Batches.reset();
     LocalDatabase.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
   });
 

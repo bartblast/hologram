@@ -10,6 +10,7 @@ defmodule Hologram.Auth do
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.DriverError
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Mapper
   alias Hologram.DB.QueryRunner
@@ -34,6 +35,28 @@ defmodule Hologram.Auth do
   # than in its metadata, whose fields travel to the browser with every entity: a marked row lives
   # only for the length of a rule's evaluation.
   @after_change :__after_change__
+
+  @doc false
+  # The text that names a session's user in the browser, or nil for a visitor: i and the digits for
+  # an integer, u and 22 base62 characters for an entity id, s and the text for any other string.
+  # As a JSON number, an integer past 2^53 would round into its neighbor, and the type letter keeps
+  # the id 1 and the id "1" apart, so two users never read as one owner. Browsers store this text
+  # across deploys, so its format must never change, which rules out inspect/1 and the term
+  # serializer, whose output can move between versions.
+  @spec actor_key(Server.identity_id() | nil) :: String.t() | nil
+  def actor_key(nil), do: nil
+
+  def actor_key(user_id) when is_integer(user_id), do: "i#{user_id}"
+
+  def actor_key(user_id) when is_binary(user_id) do
+    case canonical_id(user_id) do
+      nil ->
+        "s" <> user_id
+
+      entity_id ->
+        "u" <> entity_id
+    end
+  end
 
   # The checker a rule's exact clauses are evaluated with (see Hologram.Policy.Evaluator): what it
   # reads from a row marked by after_row/4, and from the rows reached from one, is the database as
@@ -124,7 +147,9 @@ defmodule Hologram.Auth do
   @spec can?(struct | Server.identity_id() | nil, atom | {atom, atom | list(atom)}, struct) ::
           boolean
   def can?(user_or_id, operation, entity) do
-    evaluate(user_or_id, operation, with_stored_server_only(entity, operation), :stored)
+    DriverError.convert(fn ->
+      evaluate(user_or_id, operation, with_stored_server_only(entity, operation), :stored)
+    end)
   end
 
   # The same evaluation with the grants taken from the given source rather than read plainly from
@@ -167,15 +192,17 @@ defmodule Hologram.Auth do
         ) ::
           boolean
   def can?(user_or_id, operation, %entity_type{} = row, values) do
-    row = with_stored_server_only(row, operation)
+    DriverError.convert(fn ->
+      row = with_stored_server_only(row, operation)
 
-    validate_change_row!(row)
-    validate_change_values!(entity_type, values)
+      validate_change_row!(row)
+      validate_change_values!(entity_type, values)
 
-    changes = Map.new(values)
-    new_row = if reads_changed_row?(entity_type), do: row_with_values(row, changes)
+      changes = Map.new(values)
+      new_row = if reads_changed_row?(entity_type), do: row_with_values(row, changes)
 
-    evaluate_change(user_or_id, operation, row, changes, new_row)
+      evaluate_change(user_or_id, operation, row, changes, new_row)
+    end)
   end
 
   # The fields among the given ones of an update of the given row that no update rule holding for the
@@ -298,18 +325,19 @@ defmodule Hologram.Auth do
 
     # Gate and write in one transaction, so the authority the gate read is still there when the
     # write lands - the gate holds the grant rows its answer rests on until the transaction ends.
-    {:ok, :ok} =
-      Connection.transaction(fn ->
-        if not trust?, do: authorize_grant!(entity_type, entity_id, role)
+    grant = fn ->
+      if not trust?, do: authorize_grant!(entity_type, entity_id, role)
 
-        granter_id = if not trust?, do: Context.actor_entity_id()
+      granter_id = if not trust?, do: Context.actor_entity_id()
 
-        trust?
-        |> claimed_authority()
-        |> Authority.with_authority(fn ->
-          write_grant(user_id, entity_type, entity_id, role, granter_id)
-        end)
+      trust?
+      |> claimed_authority()
+      |> Authority.with_authority(fn ->
+        write_grant(user_id, entity_type, entity_id, role, granter_id)
       end)
+    end
+
+    {:ok, :ok} = DriverError.convert(fn -> Connection.transaction(grant) end)
 
     :ok
   end
@@ -385,9 +413,11 @@ defmodule Hologram.Auth do
   def has_role?(user_or_id, role) do
     validate_global_role!(role)
 
-    user_or_id
-    |> acting_user_id()
-    |> grant_exists?(:global, Policy.expand_global_role(role), :stored)
+    DriverError.convert(fn ->
+      user_or_id
+      |> acting_user_id()
+      |> grant_exists?(:global, Policy.expand_global_role(role), :stored)
+    end)
   end
 
   @doc """
@@ -415,9 +445,11 @@ defmodule Hologram.Auth do
 
     validate_declared_role!(entity_type, role)
 
-    user_or_id
-    |> acting_user_id()
-    |> grant_exists?(scope, Entity.expand_role(entity_type, role), :stored)
+    DriverError.convert(fn ->
+      user_or_id
+      |> acting_user_id()
+      |> grant_exists?(scope, Entity.expand_role(entity_type, role), :stored)
+    end)
   end
 
   @doc """
@@ -452,8 +484,9 @@ defmodule Hologram.Auth do
   rather than slipping in between the two.
 
   Two revocations taking each other's authority away at the same moment land one and refuse the
-  other, as they would a moment apart. Inside a caller's transaction, PostgreSQL's deadlock error
-  propagates instead, and the caller's transaction is the one to retry.
+  other, as they would a moment apart. Inside a caller's transaction, the one PostgreSQL
+  aborts as a deadlock victim raises Hologram.DatabaseError with the code :deadlock_detected instead,
+  and the caller's transaction is the one to retry.
   """
   @spec revoke_role(struct | String.t(), atom, struct | module | :global) :: :ok
   def revoke_role(user_or_id, role, entity), do: revoke_role(user_or_id, role, entity, [])
@@ -489,19 +522,20 @@ defmodule Hologram.Auth do
 
     # Gate and write in one transaction, so the authority the gate read is still there when the
     # write lands - the gate holds the grant rows its answer rests on until the transaction ends.
+    revoke = fn ->
+      if not trust?, do: authorize_revoke!(entity_type, entity_id, user_id, role)
+
+      trust?
+      |> claimed_authority()
+      |> Authority.with_authority(fn ->
+        delete_grant(user_id, entity_type, entity_id, role)
+      end)
+    end
+
     # Two gated revocations taking each other's authority away each hold the row the other
     # wants, and PostgreSQL aborts one as a deadlock victim: rerun, its gate finds the role gone
     # and refuses, the answer it would have given a moment later.
-    {:ok, :ok} =
-      Connection.retry_on_deadlock(fn ->
-        if not trust?, do: authorize_revoke!(entity_type, entity_id, user_id, role)
-
-        trust?
-        |> claimed_authority()
-        |> Authority.with_authority(fn ->
-          delete_grant(user_id, entity_type, entity_id, role)
-        end)
-      end)
+    {:ok, :ok} = DriverError.convert(fn -> Connection.retry_on_deadlock(revoke) end)
 
     :ok
   end
@@ -559,28 +593,6 @@ defmodule Hologram.Auth do
   @spec canonical_id(any) :: Entity.id() | nil
   def canonical_id(id) do
     if Validator.attribute_value_valid?(id, :id), do: id
-  end
-
-  @doc false
-  # The text that names a session's user in the browser, or nil for a visitor: i and the digits for
-  # an integer, u and 22 base62 characters for an entity id, s and the text for any other string.
-  # As a JSON number, an integer past 2^53 would round into its neighbor, and the type letter keeps
-  # the id 1 and the id "1" apart, so two users never read as one owner. Browsers store this text
-  # across deploys, so its format must never change, which rules out inspect/1 and the term
-  # serializer, whose output can move between versions.
-  @spec owner_key(Server.identity_id() | nil) :: String.t() | nil
-  def owner_key(nil), do: nil
-
-  def owner_key(user_id) when is_integer(user_id), do: "i#{user_id}"
-
-  def owner_key(user_id) when is_binary(user_id) do
-    case canonical_id(user_id) do
-      nil ->
-        "s" <> user_id
-
-      entity_id ->
-        "u" <> entity_id
-    end
   end
 
   @doc """
@@ -1448,9 +1460,11 @@ defmodule Hologram.Auth do
 
     if not trust?, do: authorize_trusted_write!("global", "granted")
 
-    trust?
-    |> claimed_authority()
-    |> Authority.with_authority(fn -> write_grant(user_id, nil, nil, role, nil) end)
+    DriverError.convert(fn ->
+      trust?
+      |> claimed_authority()
+      |> Authority.with_authority(fn -> write_grant(user_id, nil, nil, role, nil) end)
+    end)
   end
 
   defp grant_group_key({user_id, {:own, entity_type, _entity_id}}), do: {user_id, entity_type}
@@ -1650,9 +1664,11 @@ defmodule Hologram.Auth do
 
     if not trust?, do: authorize_trusted_write!("global", "revoked")
 
-    trust?
-    |> claimed_authority()
-    |> Authority.with_authority(fn -> delete_grant(user_id, nil, nil, role) end)
+    DriverError.convert(fn ->
+      trust?
+      |> claimed_authority()
+      |> Authority.with_authority(fn -> delete_grant(user_id, nil, nil, role) end)
+    end)
   end
 
   # What a role check reads. A struct asks about its row and the type-wide grant beside it - the
@@ -1765,13 +1781,14 @@ defmodule Hologram.Auth do
     do: "#{join_role_names(covered)} but not #{inspect(role)}"
 
   # The declared roles the acting user may grant (or revoke) on the entity - the same question
-  # the gate asked, once per role.
+  # the gate asked, once per role. Not through can?/3, which raises the database's failure as the
+  # app gets it, while the callers match the driver's errors.
   defp covered_role_names(entity_type, entity_id, actor_user_id, operation) do
     entity = gate_entity(entity_type, entity_id)
 
     entity_type.__roles__()
     |> Enum.map(fn {name, _opts} -> name end)
-    |> Enum.filter(&can?(actor_user_id, {operation, &1}, entity))
+    |> Enum.filter(&can_from?(actor_user_id, {operation, &1}, entity, :stored))
   end
 
   # Named when the role asked for extends a held own role - the case the derived default exists

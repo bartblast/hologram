@@ -1312,7 +1312,7 @@ export default class Tabs {
     // whatever next wakes the leader. And the tab can have left meanwhile.
     const foreign =
       base !== null &&
-      (base.owner ?? null) !== (LocalDatabase.actorUserId ?? null);
+      (base.owner ?? null) !== (LocalDatabase.actorKey ?? null);
 
     if (base === null || foreign) {
       await Batches.recorded();

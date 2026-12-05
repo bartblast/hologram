@@ -1128,7 +1128,7 @@ defmodule Hologram.ControllerTest do
              |> Map.keys()
              |> Enum.sort() == [
                :actorEntityId,
-               :actorUserId,
+               :actorKey,
                :assetManifest,
                :chunks,
                :componentRegistry,
@@ -1157,7 +1157,7 @@ defmodule Hologram.ControllerTest do
       boot_data = build_boot_data(put_in(fields.mount_data.actor_user_id, 7))
 
       assert boot_data.actorEntityId == nil
-      assert boot_data.actorUserId == "i7"
+      assert boot_data.actorKey == "i7"
     end
 
     test "sends no digest of the sync tokens as null", %{fields: fields} do
@@ -1215,7 +1215,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["actorEntityId"] == "02x9QDX4pOzriCIlt0xKjn"
 
-      assert decoded["actorUserId"] == "u02x9QDX4pOzriCIlt0xKjn"
+      assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
       assert decoded["chunks"] == ["AAAAAAAA"]
       assert decoded["csrfToken"] == "my_csrf_token"
@@ -1313,7 +1313,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["actorEntityId"] == "02x9QDX4pOzriCIlt0xKjn"
 
-      assert decoded["actorUserId"] == "u02x9QDX4pOzriCIlt0xKjn"
+      assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
@@ -1328,11 +1328,11 @@ defmodule Hologram.ControllerTest do
     # entity can have goes as no entity id, while the id's exact text still says whose rows and
     # writes they are.
     test "sends a user id no user entity can have as text, with no entity id", %{fields: fields} do
-      for {user_id, owner_key} <- [{7, "i7"}, {"abc", "sabc"}] do
+      for {user_id, actor_key} <- [{7, "i7"}, {"abc", "sabc"}] do
         payload = build_page_data_payload(put_in(fields.mount_data.actor_user_id, user_id))
 
         assert payload.actorEntityId == nil
-        assert payload.actorUserId == owner_key
+        assert payload.actorKey == actor_key
       end
     end
 
@@ -1345,7 +1345,7 @@ defmodule Hologram.ControllerTest do
           |> build_page_data_payload()
           |> Jason.encode!()
           |> Jason.decode!()
-          |> Map.fetch!("actorUserId")
+          |> Map.fetch!("actorKey")
         end
 
       assert first == "i9007199254740992"
@@ -1356,7 +1356,7 @@ defmodule Hologram.ControllerTest do
       payload = build_page_data_payload(put_in(fields.mount_data.actor_user_id, nil))
 
       assert payload.actorEntityId == nil
-      assert payload.actorUserId == nil
+      assert payload.actorKey == nil
     end
 
     test "sends no digest of the sync tokens as null", %{fields: fields} do
@@ -1376,7 +1376,7 @@ defmodule Hologram.ControllerTest do
              |> Map.keys()
              |> Enum.sort() == [
                :actorEntityId,
-               :actorUserId,
+               :actorKey,
                :chunks,
                :componentRegistry,
                :pageDigest,
@@ -4058,7 +4058,7 @@ defmodule Hologram.ControllerTest do
         |> Plug.Test.init_test_session(%{})
         |> handle_initial_page_request(Module108)
 
-      assert boot_data(conn.resp_body)["actorUserId"] == "i7"
+      assert boot_data(conn.resp_body)["actorKey"] == "i7"
     end
 
     test "mints a fresh replica id on each initial page request" do
@@ -6394,7 +6394,7 @@ defmodule Hologram.ControllerTest do
       assert {:ok,
               %{
                 "actorEntityId" => nil,
-                "actorUserId" => "i7",
+                "actorKey" => "i7",
                 "identityTag" => ^expected_tag
               }} = Jason.decode(conn.resp_body)
 
@@ -6410,14 +6410,14 @@ defmodule Hologram.ControllerTest do
           hologram_user_id: user_id
         })
 
-      assert {:ok, %{"actorEntityId" => ^user_id, "actorUserId" => "u" <> _base62}} =
+      assert {:ok, %{"actorEntityId" => ^user_id, "actorKey" => "u" <> _base62}} =
                Jason.decode(conn.resp_body)
     end
 
     test "names no actor for a visitor" do
       conn = post_handshake("test-instance-id", %{hologram_session_id: "test-session-id"})
 
-      assert {:ok, %{"actorEntityId" => nil, "actorUserId" => nil}} =
+      assert {:ok, %{"actorEntityId" => nil, "actorKey" => nil}} =
                Jason.decode(conn.resp_body)
     end
 

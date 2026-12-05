@@ -175,7 +175,7 @@ defmodule HologramSyncTests.Consistency.Plan do
   naming a row that never existed among them.
   """
   @spec conflict?(Exception.t()) :: boolean
-  def conflict?(%Postgrex.Error{postgres: %{code: :deadlock_detected}}), do: true
+  def conflict?(%Hologram.DatabaseError{code: :deadlock_detected}), do: true
 
   # A tag or an untag reading the card finds none.
   def conflict?(%Hologram.MisuseError{

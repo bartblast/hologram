@@ -7,6 +7,7 @@ defmodule Hologram.JobCreateTest do
 
   alias Hologram.AccessDeniedError
   alias Hologram.Auth.Context
+  alias Hologram.DatabaseError
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -337,6 +338,26 @@ defmodule Hologram.JobCreateTest do
       assert Context.in_render(fn -> create(Module2, label: "a", token: @placeholder) end) ==
                {:error, %{label: [unique: [:label, :token]], token: [unique: [:label, :token]]}}
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> create(Module1) end)
+    end
+
+    test "raises DatabaseError with the server's code and whole text" do
+      error =
+        assert_raise DatabaseError, fn ->
+          DB.transaction(fn ->
+            {:error, _error} = Connection.query("SELECT 1 / 0")
+            create(Module1)
+          end)
+        end
+
+      assert error.code == :in_failed_sql_transaction
+
+      assert error.message =~
+               "ERROR 25P02 (in_failed_sql_transaction) current transaction is aborted, " <>
+                 "commands ignored until end of transaction block"
+    end
   end
 
   describe "create!/3" do
@@ -417,6 +438,10 @@ defmodule Hologram.JobCreateTest do
       assert_error WriteError, expected_msg, fn ->
         Context.in_render(fn -> create!(Module2, label: "a", token: @placeholder) end)
       end
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> create!(Module1) end)
     end
   end
 end

@@ -171,7 +171,7 @@ describe("Elixir_Hologram_Job", () => {
       ["cancel/2", (id) => cancelById(notify, Type.bitstring(id))],
     ];
 
-    const write = {id: JOB_ID, op: "cancel", type: NOTIFY};
+    const write = {entity_id: JOB_ID, entity_type: NOTIFY, op: "cancel"};
 
     for (const [name, cancelling] of forms) {
       describe(name, () => {
@@ -257,9 +257,9 @@ describe("Elixir_Hologram_Job", () => {
       assert.deepStrictEqual(cancel(job), Type.atom("ok"));
 
       assert.deepStrictEqual(Batches.current().writes[1], {
-        id,
+        entity_id: id,
+        entity_type: NOTIFY,
         op: "cancel",
-        type: NOTIFY,
       });
 
       assert.equal(LocalDatabase.getRow(NOTIFY, id).status, "cancelled");
@@ -324,9 +324,9 @@ describe("Elixir_Hologram_Job", () => {
       const [write] = Batches.current().writes;
 
       assert.equal(write.op, "create");
-      assert.equal(write.type, NOTIFY);
+      assert.equal(write.entity_type, NOTIFY);
       assert.equal(write.stamp, STAMP);
-      assert.deepStrictEqual(write.data, {reason: "x"});
+      assert.deepStrictEqual(write.new_data, {reason: "x"});
     });
 
     it("leaves the framework's own attributes out of the write", () => {
@@ -334,15 +334,15 @@ describe("Elixir_Hologram_Job", () => {
 
       const [write] = Batches.current().writes;
 
-      assert.notProperty(write.data, "actor_id");
-      assert.notProperty(write.data, "actor_kind");
-      assert.notProperty(write.data, "attempt");
-      assert.notProperty(write.data, "ended_at");
-      assert.notProperty(write.data, "error");
-      assert.notProperty(write.data, "node");
-      assert.notProperty(write.data, "scheduled_at");
-      assert.notProperty(write.data, "started_at");
-      assert.notProperty(write.data, "status");
+      assert.notProperty(write.new_data, "actor_id");
+      assert.notProperty(write.new_data, "actor_kind");
+      assert.notProperty(write.new_data, "attempt");
+      assert.notProperty(write.new_data, "ended_at");
+      assert.notProperty(write.new_data, "error");
+      assert.notProperty(write.new_data, "node");
+      assert.notProperty(write.new_data, "scheduled_at");
+      assert.notProperty(write.new_data, "started_at");
+      assert.notProperty(write.new_data, "status");
     });
 
     it("sends no claim", () => {
@@ -412,7 +412,9 @@ describe("Elixir_Hologram_Job", () => {
 
       create(notify, values([["reason", Type.bitstring("x")]]));
 
-      assert.deepStrictEqual(Batches.current().writes[0].data, {reason: "x"});
+      assert.deepStrictEqual(Batches.current().writes[0].new_data, {
+        reason: "x",
+      });
     });
 
     // The arity-one form is the arity-two one with no values, which is all it claims - this job

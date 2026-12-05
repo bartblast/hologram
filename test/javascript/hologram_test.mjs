@@ -738,10 +738,10 @@ describe("Hologram", () => {
     const writing = (id) =>
       callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
         Batches.current().append({
-          id,
+          entity_id: id,
+          entity_type: "MyApp.Task",
           op: "delete",
           stamp: 1,
-          type: "MyApp.Task",
         });
 
         return Type.componentStruct({state: Type.map()});
@@ -1163,10 +1163,10 @@ describe("Hologram", () => {
       it("takes back what an action wrote before it raised", () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           throw new Error("boom");
@@ -1185,10 +1185,10 @@ describe("Hologram", () => {
       it("seals an async action's batch when its promise resolves", async () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return Promise.resolve(Type.componentStruct({state: Type.map()}));
@@ -1209,10 +1209,10 @@ describe("Hologram", () => {
 
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return new Promise((resolve) => (settle = resolve));
@@ -1241,10 +1241,10 @@ describe("Hologram", () => {
       it("takes back what an async action wrote before it rejected", async () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return Promise.reject(new Error("boom"));
@@ -1274,10 +1274,10 @@ describe("Hologram", () => {
           await Elixir_Task["await/1"](ERTS.registerPromise(awaited));
 
           Batches.current().append({
-            id,
+            entity_id: id,
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return Type.componentStruct({state: Type.map()});
@@ -1303,7 +1303,10 @@ describe("Hologram", () => {
         await waitForEventLoop();
 
         assert.deepStrictEqual(
-          Batches.pending.map((batch) => [batch.target, batch.writes[0].id]),
+          Batches.pending.map((batch) => [
+            batch.target,
+            batch.writes[0].entity_id,
+          ]),
           [
             [cid1, "t1"],
             [cid2, "t2"],
@@ -5723,7 +5726,7 @@ describe("Hologram", () => {
         const showPage = async (pageDigest, fields = {}) => {
           await Hologram.loadNewPage("/target", {
             ...payloadFor(pageDigest),
-            actorUserId: "u1",
+            actorKey: "u1",
             identityPeriod: IdentityTracker.period,
             syncRows: {},
             ...fields,
@@ -5991,7 +5994,7 @@ describe("Hologram", () => {
 
             await fetchPageStub.firstCall.args[1]({
               ...payloadFor("restored-answer-4"),
-              actorUserId: "u2",
+              actorKey: "u2",
               identityPeriod: IdentityTracker.period,
               syncRows: {},
             });
@@ -6020,7 +6023,7 @@ describe("Hologram", () => {
 
             await fetchPageStub.firstCall.args[1]({
               ...payloadFor("restored-answer"),
-              actorUserId: "u2",
+              actorKey: "u2",
               identityPeriod: IdentityTracker.period,
               syncRows: freshRows,
             });
@@ -6042,7 +6045,7 @@ describe("Hologram", () => {
             }
 
             sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
-              actorUserId: "u2",
+              actorKey: "u2",
               pageDigest: "restored-answer",
               syncRows: freshRows,
             });
@@ -6056,7 +6059,7 @@ describe("Hologram", () => {
 
           await Hologram.loadNewPage("/target", {
             ...payloadFor("pointed-1"),
-            actorUserId: "u1",
+            actorKey: "u1",
             identityPeriod: IdentityTracker.period,
             syncPoint: "9007199254740993",
             syncRebuildSeq: 3,
@@ -7616,7 +7619,7 @@ describe("Hologram", () => {
 
         block.textContent = JSON.stringify({
           actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-          actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
+          actorKey: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
           syncLazyKeys,
@@ -7693,7 +7696,7 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithExactly(dataLayer.ingestMountData, {
           actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-          actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
+          actorKey: "u02x9QDX4pOzriCIlt0xKjn",
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
@@ -12085,7 +12088,7 @@ describe("Hologram", () => {
 
       block.textContent = JSON.stringify({
         actorEntityId: null,
-        actorUserId: null,
+        actorKey: null,
         componentRegistry: serialized(Type.map()),
         pageDigest: "first-page",
         pageModule: serialized(pageModule),
@@ -13395,7 +13398,7 @@ describe("Hologram", () => {
 
       block.textContent = JSON.stringify({
         actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-        actorUserId: "02x9QDX4pOzriCIlt0xKjn",
+        actorKey: "02x9QDX4pOzriCIlt0xKjn",
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
@@ -13454,7 +13457,7 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnceWithExactly(ingestMountDataSpy, {
         actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
-        actorUserId: "02x9QDX4pOzriCIlt0xKjn",
+        actorKey: "02x9QDX4pOzriCIlt0xKjn",
         identityPeriod: IdentityTracker.documentPeriod,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},

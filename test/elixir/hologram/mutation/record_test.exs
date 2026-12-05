@@ -8,13 +8,17 @@ defmodule Hologram.Mutation.RecordTest do
   alias Hologram.Entity
   alias Hologram.Runtime.Serializer
 
-  @answer %{"reason" => ~s'[4,"anot_found"]', "status" => "rejected", "write" => 0}
-  @confirmed %{"dropped" => %{}, "kept" => %{}, "status" => "confirmed"}
+  @answer %{
+    "rejection_reason" => ~s'[4,"aentity_not_found"]',
+    "rejection_write_index" => 0,
+    "status" => "rejected"
+  }
+  @confirmed %{"overridden_values" => %{}, "replacement_values" => %{}, "status" => "confirmed"}
   @digest "0123456789abcdef0123456789abcdef"
   @other_replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e10"
   @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
   @translation %{"names" => %{"0" => %{"phase" => "stage"}}, "positions" => [0]}
-  @writes [%{"data" => %{"a" => 1}, "op" => "create"}]
+  @writes [%{"new_data" => %{"a" => 1}, "op" => "create"}]
 
   defp claim(replica_id, seq, opts \\ []) do
     batch_id = Keyword.get(opts, :batch_id, Entity.generate_id())
@@ -148,10 +152,10 @@ defmodule Hologram.Mutation.RecordTest do
       claim(@replica_id, 1)
 
       answer = %{
-        "dropped" => %{"0" => %{"a" => 1}},
-        "kept" => %{"0" => %{"a" => 2}},
-        "left_out" => %{"0" => %{"b" => 3}},
-        "status" => "confirmed"
+        "overridden_values" => %{"0" => %{"a" => 1}},
+        "replacement_values" => %{"0" => %{"a" => 2}},
+        "status" => "confirmed",
+        "untranslated_values" => %{"0" => %{"b" => 3}}
       }
 
       assert complete!(@replica_id, 1, answer, @translation) == :ok
@@ -173,7 +177,7 @@ defmodule Hologram.Mutation.RecordTest do
     test "records an empty map as NULL" do
       claim(@replica_id, 1)
 
-      complete!(@replica_id, 1, Map.put(@confirmed, "left_out", %{}))
+      complete!(@replica_id, 1, Map.put(@confirmed, "untranslated_values", %{}))
 
       assert [
                %{
@@ -192,10 +196,10 @@ defmodule Hologram.Mutation.RecordTest do
       values = %{"0" => %{"a\0b" => "c\0d"}}
 
       answer = %{
-        "dropped" => values,
-        "kept" => values,
-        "left_out" => values,
-        "status" => "confirmed"
+        "overridden_values" => values,
+        "replacement_values" => values,
+        "status" => "confirmed",
+        "untranslated_values" => values
       }
 
       complete!(@replica_id, 1, answer, values)
@@ -269,10 +273,10 @@ defmodule Hologram.Mutation.RecordTest do
       batch_id = Entity.generate_id()
 
       answer = %{
-        "dropped" => %{"0" => %{"a" => 1}},
-        "kept" => %{"0" => %{"a" => 2}},
-        "left_out" => %{"0" => %{"b" => 3}},
-        "status" => "confirmed"
+        "overridden_values" => %{"0" => %{"a" => 1}},
+        "replacement_values" => %{"0" => %{"a" => 2}},
+        "status" => "confirmed",
+        "untranslated_values" => %{"0" => %{"b" => 3}}
       }
 
       claim(@replica_id, 1, batch_id: batch_id)
@@ -316,7 +320,7 @@ defmodule Hologram.Mutation.RecordTest do
 
     test "returns no write index for a refusal of the whole batch" do
       batch_id = Entity.generate_id()
-      answer = %{@answer | "write" => nil}
+      answer = %{@answer | "rejection_write_index" => nil}
 
       refuse(@replica_id, 1, Entity.generate_id(), answer: answer, batch_id: batch_id)
 
@@ -325,7 +329,7 @@ defmodule Hologram.Mutation.RecordTest do
 
     test "returns a reason holding a NUL as it was" do
       batch_id = Entity.generate_id()
-      answer = %{@answer | "reason" => Serializer.serialize!(%{name: "a\0b"})}
+      answer = %{@answer | "rejection_reason" => Serializer.serialize!(%{name: "a\0b"})}
 
       refuse(@replica_id, 1, Entity.generate_id(), answer: answer, batch_id: batch_id)
 
@@ -435,7 +439,7 @@ defmodule Hologram.Mutation.RecordTest do
       before = DateTime.utc_now(:microsecond)
 
       assert refuse(@replica_id, 1, user_id,
-               answer: %{@answer | "write" => 2},
+               answer: %{@answer | "rejection_write_index" => 2},
                batch_id: batch_id
              ) == :ok
 
@@ -447,7 +451,7 @@ defmodule Hologram.Mutation.RecordTest do
                id: batch_id,
                overridden_values: nil,
                rejected_writes: @writes,
-               rejection_reason: @answer["reason"],
+               rejection_reason: @answer["rejection_reason"],
                rejection_write_index: 2,
                replacement_values: nil,
                replica_id: @replica_id,
@@ -461,7 +465,9 @@ defmodule Hologram.Mutation.RecordTest do
     end
 
     test "records no write index for a refusal of the whole batch" do
-      refuse(@replica_id, 1, Entity.generate_id(), answer: %{@answer | "write" => nil})
+      refuse(@replica_id, 1, Entity.generate_id(),
+        answer: %{@answer | "rejection_write_index" => nil}
+      )
 
       assert [%{rejection_write_index: nil, status: "rejected"}] = rows()
     end
@@ -473,27 +479,27 @@ defmodule Hologram.Mutation.RecordTest do
     end
 
     test "spells a NUL as U+FFFD in every string of the kept writes, keys included" do
-      writes = [%{"data" => %{"a\0b" => "c\0d\0", "n" => 1, "x" => nil}}]
+      writes = [%{"new_data" => %{"a\0b" => "c\0d\0", "n" => 1, "x" => nil}}]
 
       assert refuse(@replica_id, 1, Entity.generate_id(), writes: writes) == :ok
 
       assert [%{rejected_writes: kept}] = rows()
-      assert kept == [%{"data" => %{"a�b" => "c�d�", "n" => 1, "x" => nil}}]
+      assert kept == [%{"new_data" => %{"a�b" => "c�d�", "n" => 1, "x" => nil}}]
     end
 
     test "keeps a struct the host app's JSON decoder put in the batch" do
-      writes = [%{"data" => %{"on" => ~D[2026-01-02]}}]
+      writes = [%{"new_data" => %{"on" => ~D[2026-01-02]}}]
 
       assert refuse(@replica_id, 1, Entity.generate_id(), writes: writes) == :ok
 
-      assert [%{rejected_writes: [%{"data" => %{"on" => "2026-01-02"}}]}] = rows()
+      assert [%{rejected_writes: [%{"new_data" => %{"on" => "2026-01-02"}}]}] = rows()
     end
 
     test "keeps the first of two refusals of one batch" do
       user_id = Entity.generate_id()
 
       refuse(@replica_id, 1, user_id)
-      refuse(@replica_id, 1, user_id, answer: %{@answer | "write" => 1})
+      refuse(@replica_id, 1, user_id, answer: %{@answer | "rejection_write_index" => 1})
 
       assert [%{rejection_write_index: 0}] = rows()
     end
@@ -505,7 +511,7 @@ defmodule Hologram.Mutation.RecordTest do
       refuse(@replica_id, 1, user_id, batch_id: batch_id)
 
       assert refuse(@other_replica_id, 2, user_id,
-               answer: %{@answer | "write" => 1},
+               answer: %{@answer | "rejection_write_index" => 1},
                batch_id: batch_id
              ) == :ok
 

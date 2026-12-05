@@ -20,6 +20,7 @@ defmodule Hologram.Job.Worker do
 
   require Logger
 
+  alias Hologram.DatabaseError
   alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.DB.Oplog
@@ -280,6 +281,14 @@ defmodule Hologram.Job.Worker do
     %{state | timed_out: MapSet.delete(state.timed_out, ref), timers: timers}
   end
 
+  # A connection the pool couldn't hand over, or one that was lost, comes as a DatabaseError with no
+  # code from the data layer's public functions, and as the driver's error from Connection.
+  defp connection_error?(%DatabaseError{code: nil}), do: true
+
+  defp connection_error?(%DBConnection.ConnectionError{}), do: true
+
+  defp connection_error?(_error), do: false
+
   defp default_max_concurrency(job_type) do
     job_type
     |> Job.options()
@@ -377,29 +386,15 @@ defmodule Hologram.Job.Worker do
   defp guard(fun, logging \\ :logged) do
     {:ok, fun.()}
   rescue
-    Hologram.StaleModelError ->
-      :stop
-
-    error in DBConnection.ConnectionError ->
-      if logging == :logged do
-        Logger.warning(
-          "Hologram: the job worker couldn't get a database connection, and tries again by " <>
-            "the next poll: " <> Exception.message(error)
-        )
-      end
-
+    Hologram.StaleDataModelError ->
       :stop
 
     error ->
-      if logging == :logged do
-        Logger.error(
-          "Hologram: the job worker failed to look for jobs, to fail the runs cut short or to " <>
-            "stop the runs of cancelled jobs, and tries again by the next poll: " <>
-            Exception.format(:error, error, __STACKTRACE__)
-        )
-      end
+      answer = if connection_error?(error), do: :stop, else: :skip
 
-      :skip
+      if logging == :logged, do: log_failure(answer, error, __STACKTRACE__)
+
+      answer
   end
 
   # Synchronous, and untrappable, since the runs are started with :brutal_kill: once this returns
@@ -432,6 +427,21 @@ defmodule Hologram.Job.Worker do
     :ok
   end
 
+  defp log_failure(:skip, error, stacktrace) do
+    Logger.error(
+      "Hologram: the job worker failed to look for jobs, to fail the runs cut short or to " <>
+        "stop the runs of cancelled jobs, and tries again by the next poll: " <>
+        Exception.format(:error, error, stacktrace)
+    )
+  end
+
+  defp log_failure(:stop, error, _stacktrace) do
+    Logger.warning(
+      "Hologram: the job worker couldn't get a database connection, and tries again by " <>
+        "the next poll: " <> Exception.message(error)
+    )
+  end
+
   defp pass_over(state, job_type, id) do
     %{state | passed_over: MapSet.put(state.passed_over, {job_type, id})}
   end
@@ -442,7 +452,7 @@ defmodule Hologram.Job.Worker do
   defp run(run, job_type, id) do
     run.(job_type, id)
   rescue
-    Hologram.StaleModelError -> :held
+    Hologram.StaleDataModelError -> :held
   end
 
   defp running_count(state, job_type) do

@@ -819,7 +819,7 @@ defmodule Hologram.Server do
 
   @doc false
   # A user id is sent to the browser and kept there, so it has to be a value JSON can carry exactly
-  # once it is written as text (see Hologram.Auth.owner_key/1).
+  # once it is written as text (see Hologram.Auth.actor_key/1).
   @spec valid_user_id?(any) :: boolean
   def valid_user_id?(user_id) when is_integer(user_id), do: true
 

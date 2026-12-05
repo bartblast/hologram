@@ -2181,17 +2181,17 @@ const Elixir_Hologram_Auth = {
     // The delete carries the grant it revokes: the server's gate is asked about the grant the
     // write states, so a row it no longer holds is refused or confirmed the same as one it does.
     appendWrites(batch, {
-      based_on: {...(held["$revisions"] ?? {})},
-      data: {
+      base_revisions: {...(held["$revisions"] ?? {})},
+      entity_id: held.id,
+      entity_type: GRANT_TYPE,
+      old_data: {
         entity_id: entityId,
         entity_type: entityType,
         role: roleName,
         user_id: userId,
       },
-      id: held.id,
       op: "delete",
       stamp: Clock.stamp(),
-      type: GRANT_TYPE,
     });
 
     return Type.atom("ok");
@@ -2353,17 +2353,17 @@ export function grantEntry(
   actorUserId,
 ) {
   return {
-    data: {
+    entity_id: grantId(userId, entityType, entityId, roleName),
+    entity_type: GRANT_TYPE,
+    new_data: {
       entity_id: entityId,
       entity_type: entityType,
       granted_by_id: actorUserId,
       role: roleName,
       user_id: userId,
     },
-    id: grantId(userId, entityType, entityId, roleName),
     op: "create",
     stamp: Clock.stamp(),
-    type: GRANT_TYPE,
   };
 }
 

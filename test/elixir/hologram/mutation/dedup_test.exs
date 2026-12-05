@@ -28,7 +28,7 @@ defmodule Hologram.Mutation.DedupTest do
     env: "test"
   }
 
-  @confirmed %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+  @confirmed %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}
 
   defp batch(opts \\ []) do
     %{
@@ -81,7 +81,11 @@ defmodule Hologram.Mutation.DedupTest do
   end
 
   defp rejected(index, reason) do
-    %{"reason" => Serializer.serialize!(reason), "status" => "rejected", "write" => index}
+    %{
+      "rejection_reason" => Serializer.serialize!(reason),
+      "rejection_write_index" => index,
+      "status" => "rejected"
+    }
   end
 
   defp start_arrival(batch, scratch_opts, user_id \\ nil) do
@@ -103,9 +107,9 @@ defmodule Hologram.Mutation.DedupTest do
   defp unread_write do
     %{
       "op" => "create",
-      "type" => inspect(Module8),
-      "id" => "not-an-entity-id",
-      "data" => %{"title" => "x"},
+      "entity_type" => inspect(Module8),
+      "entity_id" => "not-an-entity-id",
+      "new_data" => %{"title" => "x"},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -233,7 +237,7 @@ defmodule Hologram.Mutation.DedupTest do
     send(first.pid, :go)
 
     assert Task.await(first) == {:ok, :ok}
-    assert Task.await(second) == {:ok, rejected(nil, :forged_client)}
+    assert Task.await(second) == {:ok, rejected(nil, :taken_by_another_actor)}
   end
 
   test "another batch under the same number waits for the first arrival and is refused", %{
@@ -253,7 +257,7 @@ defmodule Hologram.Mutation.DedupTest do
     send(first.pid, :go)
 
     assert Task.await(first) == {:ok, :ok}
-    assert Task.await(second) == {:ok, rejected(nil, :number_taken)}
+    assert Task.await(second) == {:ok, rejected(nil, :seq_taken)}
 
     assert route(scratch, fn -> find(batch) end).result == @confirmed
     assert route(scratch, fn -> record_row_count() end) == 1
@@ -328,7 +332,7 @@ defmodule Hologram.Mutation.DedupTest do
     send(landing.pid, :go)
 
     assert Task.await(landing) == {:ok, :ok}
-    assert Task.await(refused) == {:ok, rejected(nil, :number_taken)}
+    assert Task.await(refused) == {:ok, rejected(nil, :seq_taken)}
 
     assert route(scratch, fn -> find(batch) end).result == @confirmed
     assert route(scratch, fn -> record_row_count() end) == 1

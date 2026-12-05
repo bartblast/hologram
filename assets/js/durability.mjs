@@ -313,7 +313,7 @@ export default class Durability {
       [ENTITIES, META],
       (transaction) => {
         const meta = transaction.objectStore(META);
-        const stored = meta.get("actorUserId");
+        const stored = meta.get("actorKey");
         const storedClaim = meta.get("claim");
 
         storedClaim.onsuccess = () => {
@@ -322,7 +322,7 @@ export default class Durability {
           } else {
             Durability.#wipe(transaction);
 
-            meta.put(owner, "actorUserId");
+            meta.put(owner, "actorKey");
             meta.put(claimId, "claim");
 
             Durability.#claimId = claimId;
@@ -482,7 +482,7 @@ export default class Durability {
     // since filings of another user can come in between. Held back like that, it is no failure of
     // the store, and the filings of the new visit's user behind it still go in. Unless the tab is
     // back with the user it held back.
-    const owner = batch.actorUserId ?? null;
+    const owner = batch.actorKey ?? null;
 
     const stored = await Durability.#write([META, QUEUE], (transaction) => {
       const earlier = Durability.#lastFiling;
@@ -534,7 +534,7 @@ export default class Durability {
             if (
               !followsFailure &&
               ((filing.visit !== null && !Tabs.isVisit(filing.visit)) ||
-                owner !== (LocalDatabase.actorUserId ?? null))
+                owner !== (LocalDatabase.actorKey ?? null))
             ) {
               filing.heldBack = true;
               Durability.#heldBack.add(transaction);
@@ -628,9 +628,9 @@ export default class Durability {
 
   // The same, for a tab that has let go of the store, or just did because this delete failed, and
   // is still sending the batches it holds. Not every verdict is on the server's record: a refusal
-  // of a signed-out visitor's batch isn't, and neither is a `:clock` refusal or a 413. A batch left
-  // in the queue would go out again on the next load and be judged afresh, so a write the person
-  // watched fail could apply.
+  // of a signed-out visitor's batch isn't, and neither is an `:invalid_stamp` refusal or a 413. A
+  // batch left in the queue would go out again on the next load and be judged afresh, so a write the
+  // person watched fail could apply.
   //
   // Over a connection of its own, for this one delete, which usually works on a full disk too. If
   // it doesn't, the next load sends the batch again and that risk stands.
@@ -871,7 +871,7 @@ export default class Durability {
     const marks = Number.isInteger(landing?.appliedSeq)
       ? {
           appliedSeq: landing.appliedSeq,
-          owner: LocalDatabase.actorUserId ?? null,
+          owner: LocalDatabase.actorKey ?? null,
           rowKeys: new Set(landing.rowKeys),
         }
       : null;
@@ -978,14 +978,16 @@ export default class Durability {
         }
 
         // A record can predate the marks (see Batch#record): none stored is none landed.
-        const landed = new Set([
-          ...(stored.result.landed ?? []),
-          ...record.landed,
+        const syncedWriteIndexes = new Set([
+          ...(stored.result.syncedWriteIndexes ?? []),
+          ...record.syncedWriteIndexes,
         ]);
 
         queue.put({
           ...record,
-          landed: Array.from(landed).sort((left, right) => left - right),
+          syncedWriteIndexes: Array.from(syncedWriteIndexes).sort(
+            (left, right) => left - right,
+          ),
         });
       };
     });
@@ -998,7 +1000,7 @@ export default class Durability {
 
     stored.onsuccess = () => {
       for (const record of stored.result) {
-        if (record.actorUserId !== owner) {
+        if (record.actorKey !== owner) {
           continue;
         }
 
@@ -1006,7 +1008,10 @@ export default class Durability {
         const batch = Batch.fromRecord(record);
 
         if (batch.land(rowKeys)) {
-          queue.put({...record, landed: batch.record().landed});
+          queue.put({
+            ...record,
+            syncedWriteIndexes: batch.record().syncedWriteIndexes,
+          });
         }
       }
     };
@@ -1229,7 +1234,7 @@ export default class Durability {
 
         // Requests on one transaction answer in the order they were made, so the rest is in by the
         // time the place's callback runs.
-        const owned = meta.get("actorUserId");
+        const owned = meta.get("actorKey");
         const final = meta.get("finalSeq");
         const lazy = meta.get("lazyTypes");
         const tokensDigest = meta.get("syncTokensDigest");
@@ -1266,9 +1271,9 @@ export default class Durability {
                   cursor: place,
                   finalSeq: final.result ?? null,
                   // A record can predate the marks (see Batch#record).
-                  landed: (queued ?? []).map(({landed, seq}) => ({
-                    landed: landed ?? [],
+                  landed: (queued ?? []).map(({seq, syncedWriteIndexes}) => ({
                     seq,
+                    syncedWriteIndexes: syncedWriteIndexes ?? [],
                   })),
                   owner,
                   // A store this bundle's leader hasn't written its set into yet, like one a
@@ -1490,12 +1495,11 @@ export default class Durability {
     // every stamp it issued or was told about on any earlier load.
     Clock.observe(loaded.clock);
 
-    const ownerChanged =
-      loaded.actorUserId !== (LocalDatabase.actorUserId ?? null);
+    const ownerChanged = loaded.actorKey !== (LocalDatabase.actorKey ?? null);
 
     const refusal = leader ? Durability.#refusal(loaded, ownerChanged) : null;
     const takesRows = refusal === null && !ownerChanged;
-    const owner = LocalDatabase.actorUserId ?? null;
+    const owner = LocalDatabase.actorKey ?? null;
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
     // The rows of a type declared lazy since they were stored go, with the pairs naming them: the
@@ -1585,7 +1589,7 @@ export default class Durability {
     Durability.#storedReplicaId = storedPair?.id ?? null;
 
     return {
-      batches: loaded.queue.filter((record) => record.actorUserId === owner),
+      batches: loaded.queue.filter((record) => record.actorKey === owner),
       cursor: takesRows ? loaded.cursor : null,
       readForeign: !leader && ownerChanged,
       seq,
@@ -1769,7 +1773,7 @@ export default class Durability {
       request.onsuccess = () => {
         const cursor = request.result;
 
-        if (cursor === null || cursor.value.actorUserId === owner) {
+        if (cursor === null || cursor.value.actorKey === owner) {
           resolve(cursor?.value ?? null);
         } else {
           cursor.continue();
@@ -1978,7 +1982,7 @@ export default class Durability {
     );
 
     const [
-      actorUserId,
+      actorKey,
       claim,
       clock,
       cursor,
@@ -1992,7 +1996,7 @@ export default class Durability {
       syncTokensDigest,
       writeId,
     ] = await Promise.all([
-      Durability.#request(meta.get("actorUserId")),
+      Durability.#request(meta.get("actorKey")),
       Durability.#request(meta.get("claim")),
       Durability.#request(meta.get("clock")),
       Durability.#request(meta.get("cursor")),
@@ -2008,7 +2012,7 @@ export default class Durability {
     ]);
 
     return {
-      actorUserId: actorUserId ?? null,
+      actorKey: actorKey ?? null,
       claim: claim ?? null,
       clock: clock ?? 0,
       cursor: cursor ?? null,
@@ -2109,7 +2113,7 @@ export default class Durability {
   }
 
   // The text naming an owner in a key or a group name. A user's is the server's exact text (see
-  // Hologram.Auth.owner_key/1), which starts with i, s or u, so it is never the word for a visitor.
+  // Hologram.Auth.actor_key/1), which starts with i, s or u, so it is never the word for a visitor.
   static #ownerKey(owner) {
     return owner ?? "anonymous";
   }
@@ -2122,7 +2126,7 @@ export default class Durability {
   // this document took up, and written under the new actor it would replace that user's own.
   static #pairOwner() {
     return Replica.owner === undefined
-      ? (LocalDatabase.actorUserId ?? null)
+      ? (LocalDatabase.actorKey ?? null)
       : Replica.owner;
   }
 
@@ -2262,9 +2266,9 @@ export default class Durability {
     write,
     {asOf = null, settlesStore = false} = {},
   ) {
-    const owner = LocalDatabase.actorUserId ?? null;
+    const owner = LocalDatabase.actorKey ?? null;
     const meta = transaction.objectStore(META);
-    const storedOwner = meta.get("actorUserId");
+    const storedOwner = meta.get("actorKey");
     const storedClaim = meta.get("claim");
 
     storedClaim.onsuccess = () => {
