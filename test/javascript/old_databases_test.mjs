@@ -219,8 +219,8 @@ describe("OldDatabases", () => {
   const record = (id, seq, {actorKey = "u1", stamp = 5_000 + seq} = {}) => ({
     actorKey,
     id,
-    landed: [],
     seq,
+    syncedWriteIndexes: [],
     writes: [
       {entity_id: "t1", entity_type: "MyApp.OldTask", op: "delete", stamp},
     ],

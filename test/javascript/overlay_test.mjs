@@ -189,7 +189,7 @@ describe("Overlay", () => {
 
     it("answers a batch whose write's frame has come back", () => {
       const batch = pushed(createWrite());
-      batch.landed.add(0);
+      batch.syncedWriteIndexes.add(0);
 
       const batches = Overlay.batchesOf([TODO]);
 
@@ -230,7 +230,7 @@ describe("Overlay", () => {
           batch.append(createWrite({entity_id: "t3"}));
         },
       ],
-      ["a write lands", (batch) => batch.landed.add(0)],
+      ["a write lands", (batch) => batch.syncedWriteIndexes.add(0)],
     ]) {
       it(`differs once ${what}`, () => {
         const batch = pushed(createWrite());
@@ -567,8 +567,8 @@ describe("Overlay", () => {
 
     // A move is not a claim about the value, so there is nothing for it to lose and no revision to
     // judge it by. What keeps a move that has already landed from counting twice is the batch's
-    // landed set - the server advances a contended counter's revision by one rather than to the
-    // mover's stamp, so the revision cannot answer that question at all.
+    // syncedWriteIndexes - the server advances a contended counter's revision by one rather than to
+    // the mover's stamp, so the revision cannot answer that question at all.
     it("moves a counter whatever revision the base holds for it", () => {
       pushed(updateWrite({attribute_ops: {votes: {increment: 2}}}));
 
@@ -1754,7 +1754,7 @@ describe("Overlay", () => {
           labelEdge("add_relationship", {target_id: "l3"}),
         );
 
-        batch.landed.add(1);
+        batch.syncedWriteIndexes.add(1);
 
         Overlay.promote(batch, {});
 

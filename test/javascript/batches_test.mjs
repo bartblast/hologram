@@ -100,10 +100,10 @@ describe("Batches", () => {
       sinon.stub(SyncStream, "scheduleRender");
     });
 
-    const held = (seq, landed = []) => ({
+    const held = (seq, syncedWriteIndexes = []) => ({
       actorKey: null,
-      landed,
       seq,
+      syncedWriteIndexes,
       writes: [write("t1"), write("t2")],
     });
 
@@ -111,9 +111,12 @@ describe("Batches", () => {
     it("adds the marks the store records to a batch this tab holds", () => {
       Batches.adopt([held(7, [1])]);
 
-      Batches.takeLanded([{landed: [0], seq: 7}]);
+      Batches.takeLanded([{seq: 7, syncedWriteIndexes: [0]}]);
 
-      assert.deepStrictEqual(Batches.pending[0].record().landed, [0, 1]);
+      assert.deepStrictEqual(
+        Batches.pending[0].record().syncedWriteIndexes,
+        [0, 1],
+      );
     });
 
     it("takes a record stored without marks as having none", () => {
@@ -121,15 +124,21 @@ describe("Batches", () => {
 
       Batches.takeLanded([{seq: 7}]);
 
-      assert.deepStrictEqual(Batches.pending[0].record().landed, [1]);
+      assert.deepStrictEqual(
+        Batches.pending[0].record().syncedWriteIndexes,
+        [1],
+      );
     });
 
     it("passes over a batch this tab does not hold", () => {
       Batches.adopt([held(7)]);
 
-      Batches.takeLanded([{landed: [0], seq: 8}]);
+      Batches.takeLanded([{seq: 8, syncedWriteIndexes: [0]}]);
 
-      assert.deepStrictEqual(Batches.pending[0].record().landed, []);
+      assert.deepStrictEqual(
+        Batches.pending[0].record().syncedWriteIndexes,
+        [],
+      );
     });
   });
 
@@ -235,8 +244,8 @@ describe("Batches", () => {
 
       const record = (seq) => ({
         actorKey: null,
-        landed: [],
         seq,
+        syncedWriteIndexes: [],
         writes: [creating("t1", "stored")],
       });
 
@@ -450,8 +459,8 @@ describe("Batches", () => {
         Batches.adopt([
           {
             actorKey: "u1",
-            landed: [],
             seq: 5,
+            syncedWriteIndexes: [],
             writes: [creating("t1", "first")],
           },
         ]);
@@ -688,8 +697,8 @@ describe("Batches", () => {
       sinon.stub(Durability, "queuedBatches").resolves([
         {
           actorKey: null,
-          landed: [],
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [creating("t3", "filed elsewhere")],
         },
       ]);
@@ -860,8 +869,8 @@ describe("Batches", () => {
     it("takes up what the store holds, before sending", async () => {
       const filed = {
         actorKey: null,
-        landed: [],
         seq: 3,
+        syncedWriteIndexes: [],
         writes: [creating("t3", "filed elsewhere")],
       };
 
@@ -885,8 +894,8 @@ describe("Batches", () => {
 
       const record = {
         actorKey: null,
-        landed: [],
         seq: 3,
+        syncedWriteIndexes: [],
         writes: [creating("t3", "filed elsewhere")],
       };
 
@@ -1744,8 +1753,8 @@ describe("Batches", () => {
           await anotherTabWaits();
 
           const row = (id) => ({
+            facts: {},
             id,
-            landed: [],
             row: {id, title: "Draft copy"},
             type: "MyApp.Task",
           });
@@ -1855,8 +1864,8 @@ describe("Batches", () => {
 
       const record = (seq) => ({
         actorKey: null,
-        landed: [],
         seq,
+        syncedWriteIndexes: [],
         writes: [creating(`t${seq}`, "stored")],
       });
 
@@ -3628,8 +3637,8 @@ describe("Batches", () => {
         Batches.adopt([
           {
             actorKey: null,
-            landed: [],
             seq: 3,
+            syncedWriteIndexes: [],
             writes: [creating("t1", "stored")],
           },
         ]);
@@ -4091,7 +4100,7 @@ describe("Batches", () => {
     });
 
     const queued = (seq, ...writes) => {
-      Batches.adopt([{actorKey: null, landed: [], seq, writes}]);
+      Batches.adopt([{actorKey: null, seq, syncedWriteIndexes: [], writes}]);
 
       return Batches.pending.find((batch) => batch.seq === seq);
     };
@@ -4405,8 +4414,8 @@ describe("Batches", () => {
     const queued = (seq, id) => {
       const record = {
         actorKey: null,
-        landed: [],
         seq,
+        syncedWriteIndexes: [],
         writes: [
           {
             entity_id: id,
@@ -4563,7 +4572,7 @@ describe("Batches", () => {
       };
 
       const adopted = (seq, ...writes) => {
-        Batches.adopt([{actorKey: null, landed: [], seq, writes}]);
+        Batches.adopt([{actorKey: null, seq, syncedWriteIndexes: [], writes}]);
 
         return Batches.pending.find((batch) => batch.seq === seq);
       };
@@ -5322,7 +5331,7 @@ describe("Batches", () => {
         .callsFake((batch) => filing.then(() => batch.seal(4)));
 
       Batches.adopt([
-        {actorKey: null, landed: [], seq: 9, writes: [write("t9")]},
+        {actorKey: null, seq: 9, syncedWriteIndexes: [], writes: [write("t9")]},
       ]);
 
       Batches.open("todos");
@@ -5932,8 +5941,8 @@ describe("Batches", () => {
       Batches.adopt([
         {
           actorKey: null,
-          landed: [],
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [
             {
               entity_id: "t1",
@@ -5958,7 +5967,7 @@ describe("Batches", () => {
     // to be above them whatever identity it is making it under.
     it("leaves the numbers it has seen alone", () => {
       Batches.adopt([
-        {actorKey: null, landed: [], seq: 9, writes: [write("t9")]},
+        {actorKey: null, seq: 9, syncedWriteIndexes: [], writes: [write("t9")]},
       ]);
 
       Batches.disown();
@@ -6235,10 +6244,10 @@ describe("Batches", () => {
   describe("adopt()", () => {
     const STAMP = 1_756_100_000_123_000;
 
-    const stored = (seq, id, landed = []) => ({
+    const stored = (seq, id, syncedWriteIndexes = []) => ({
       actorKey: "u1",
-      landed,
       seq,
+      syncedWriteIndexes,
       writes: [
         {
           entity_id: id,

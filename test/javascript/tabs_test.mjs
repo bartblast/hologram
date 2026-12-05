@@ -2132,8 +2132,8 @@ describe("Tabs", () => {
       const record = {
         actorKey: null,
         id: "4fXPgrMlrHtYA9xPEmAuCe",
-        landed: [],
         seq: 3,
+        syncedWriteIndexes: [],
         writes: [],
       };
 
@@ -2154,8 +2154,8 @@ describe("Tabs", () => {
         record: {
           actorKey: null,
           id: "4fXPgrMlrHtYA9xPEmAuCe",
-          landed: [],
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [],
         },
       });
@@ -2178,8 +2178,8 @@ describe("Tabs", () => {
         record: {
           actorKey: null,
           id: "4fXPgrMlrHtYA9xPEmAuCe",
-          landed: [],
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [],
         },
       });
@@ -3341,8 +3341,8 @@ describe("Tabs", () => {
         Batches.adopt([
           {
             actorKey: null,
-            landed: [],
             seq: 7,
+            syncedWriteIndexes: [],
             writes: [
               {
                 entity_id: "t-stored",
@@ -3356,7 +3356,7 @@ describe("Tabs", () => {
 
         sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",
-          landed: [{landed: [0], seq: 7}],
+          landed: [{seq: 7, syncedWriteIndexes: [0]}],
           owner: null,
           records: [record("t-stored", "stored")],
         });
@@ -3397,8 +3397,8 @@ describe("Tabs", () => {
         Batches.adopt([
           {
             actorKey: null,
-            landed: [],
             seq: 7,
+            syncedWriteIndexes: [],
             writes: [
               {
                 attribute_ops: {count: {increment: 1}},
@@ -3429,7 +3429,7 @@ describe("Tabs", () => {
 
           read({
             cursor: "place-2",
-            landed: [{landed: [0], seq: 7}],
+            landed: [{seq: 7, syncedWriteIndexes: [0]}],
             owner: null,
             records: [
               {
@@ -6441,8 +6441,8 @@ describe("Tabs", () => {
         kind: "sealed",
         record: {
           actorKey: null,
-          landed: [],
           seq: 1,
+          syncedWriteIndexes: [],
           writes: [
             {
               attribute_ops: {count: {increment: 1}},

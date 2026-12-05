@@ -921,8 +921,8 @@ describe("SyncStream", () => {
       Batches.adopt([
         {
           actorKey: null,
-          landed: [],
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [
             {
               entity_id: "t1",

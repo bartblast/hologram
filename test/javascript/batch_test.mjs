@@ -155,8 +155,8 @@ describe("Batch", () => {
     const record = {
       actorKey: "u1",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
-      landed: [1],
       seq: 4,
+      syncedWriteIndexes: [1],
       writes: [create("n1"), create("n2")],
     };
 
@@ -290,8 +290,8 @@ describe("Batch", () => {
       assert.deepStrictEqual(Object.keys(batch.record()), [
         "actorKey",
         "id",
-        "landed",
         "seq",
+        "syncedWriteIndexes",
         "writes",
       ]);
     });
@@ -305,7 +305,7 @@ describe("Batch", () => {
       assert.equal(batch.record().id, "4fXPgrMlrHtYA9xPEmAuCe");
     });
 
-    it("lists the landed indices in order", () => {
+    it("lists the synced write indexes in order", () => {
       const batch = new Batch("notes");
 
       batch.append(create("n1"));
@@ -316,7 +316,7 @@ describe("Batch", () => {
       batch.land(new Set([`${NOTE} n3`]));
       batch.land(new Set([`${NOTE} n1`]));
 
-      assert.deepStrictEqual(batch.record().landed, [0, 2]);
+      assert.deepStrictEqual(batch.record().syncedWriteIndexes, [0, 2]);
     });
   });
 

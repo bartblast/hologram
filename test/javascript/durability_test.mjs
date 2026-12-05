@@ -3693,7 +3693,10 @@ describe("Durability", () => {
       });
 
       const storedMarks = async () =>
-        (await readAll("queue")).map(({landed, seq}) => ({landed, seq}));
+        (await readAll("queue")).map(({seq, syncedWriteIndexes}) => ({
+          seq,
+          syncedWriteIndexes,
+        }));
 
       // The batch's answer came first and the tab let go of it, so no batch in memory carries the
       // mark: stored apart, it would not go down at all, and a record whose delete is lost would
@@ -3711,7 +3714,9 @@ describe("Durability", () => {
           landing(7),
         );
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: [0]},
+        ]);
         assert.deepStrictEqual(await readAll("entities"), [
           taskRecord("t1", "Draft copy"),
         ]);
@@ -3726,8 +3731,8 @@ describe("Durability", () => {
         await Durability.persistFrame([], "place-1", [], null, landing(7));
 
         assert.deepStrictEqual(await storedMarks(), [
-          {landed: [0], seq: 7},
-          {landed: [], seq: 8},
+          {seq: 7, syncedWriteIndexes: [0]},
+          {seq: 8, syncedWriteIndexes: []},
         ]);
       });
 
@@ -3739,7 +3744,9 @@ describe("Durability", () => {
 
         await Durability.persistFrame([], "place-1", [], null, landing(7));
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: []},
+        ]);
       });
 
       it("keeps the marks the record already holds", async () => {
@@ -3761,11 +3768,13 @@ describe("Durability", () => {
         });
         batch.seal(7);
 
-        await writeBatches([{...batch.record(), landed: [0]}]);
+        await writeBatches([{...batch.record(), syncedWriteIndexes: [0]}]);
 
         await Durability.persistFrame([], "place-1", [], null, landing(7));
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [0, 1], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: [0, 1]},
+        ]);
       });
 
       // The record's shape is frozen: a record an older bundle wrote has no marks at all.
@@ -3773,13 +3782,18 @@ describe("Durability", () => {
         await Durability.open();
         await Durability.load();
 
-        const {landed: _landed, ...older} = batchRecord(7, null);
+        const {syncedWriteIndexes: _syncedWriteIndexes, ...older} = batchRecord(
+          7,
+          null,
+        );
 
         await writeBatches([older]);
 
         await Durability.persistFrame([], "place-1", [], null, landing(7));
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: [0]},
+        ]);
       });
 
       // See persistLanded: an earlier batch's number put down would walk the counter backwards.
@@ -3793,8 +3807,8 @@ describe("Durability", () => {
 
         assert.equal(await readMeta("seq"), 8);
         assert.deepStrictEqual(await storedMarks(), [
-          {landed: [0], seq: 7},
-          {landed: [], seq: 8},
+          {seq: 7, syncedWriteIndexes: [0]},
+          {seq: 8, syncedWriteIndexes: []},
         ]);
       });
 
@@ -3805,7 +3819,9 @@ describe("Durability", () => {
 
         await Durability.persistFrame([], "place-1", [], null, landing(null));
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: []},
+        ]);
       });
 
       it("marks nothing without a landing", async () => {
@@ -3815,7 +3831,9 @@ describe("Durability", () => {
 
         await Durability.persistFrame([], "place-1", [], null);
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: []},
+        ]);
       });
 
       // The rows stay out, but the queue is kept per user and the marks say what the server's rows
@@ -3834,7 +3852,9 @@ describe("Durability", () => {
           landing(7),
         );
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: [0]},
+        ]);
         assert.deepStrictEqual(await readAll("entities"), []);
       });
 
@@ -3854,7 +3874,9 @@ describe("Durability", () => {
 
         await writing;
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [
+          {seq: 7, syncedWriteIndexes: [0]},
+        ]);
       });
     });
   });
@@ -3949,7 +3971,7 @@ describe("Durability", () => {
       await Durability.persistLanded(batch);
 
       assert.deepStrictEqual(
-        (await readAll("queue")).map((record) => record.landed),
+        (await readAll("queue")).map((record) => record.syncedWriteIndexes),
         [[0]],
       );
     });
@@ -3981,14 +4003,14 @@ describe("Durability", () => {
       batch.append({entity_id: "t2", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
 
-      await writeBatches([{...batch.record(), landed: [1]}]);
+      await writeBatches([{...batch.record(), syncedWriteIndexes: [1]}]);
 
       batch.land(new Set(["MyApp.Task t1"]));
 
       await Durability.persistLanded(batch);
 
       assert.deepStrictEqual(
-        (await readAll("queue")).map((record) => record.landed),
+        (await readAll("queue")).map((record) => record.syncedWriteIndexes),
         [[0, 1]],
       );
     });
@@ -4004,7 +4026,8 @@ describe("Durability", () => {
       batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
 
-      const {landed: _landed, ...older} = batch.record();
+      const {syncedWriteIndexes: _syncedWriteIndexes, ...older} =
+        batch.record();
 
       await writeBatches([older]);
 
@@ -4015,7 +4038,7 @@ describe("Durability", () => {
       assert.equal(Durability.mode, "indexeddb");
 
       assert.deepStrictEqual(
-        (await readAll("queue")).map((record) => record.landed),
+        (await readAll("queue")).map((record) => record.syncedWriteIndexes),
         [[0]],
       );
     });
@@ -4044,7 +4067,7 @@ describe("Durability", () => {
       await writing;
 
       assert.deepStrictEqual(
-        (await readAll("queue")).map((record) => record.landed),
+        (await readAll("queue")).map((record) => record.syncedWriteIndexes),
         [[0]],
       );
     });
@@ -4474,7 +4497,7 @@ describe("Durability", () => {
       await writeBatches([batch.record()]);
 
       assert.deepStrictEqual((await Durability.readBase("place-0")).landed, [
-        {landed: [0], seq: 7},
+        {seq: 7, syncedWriteIndexes: [0]},
       ]);
     });
 
@@ -4483,12 +4506,13 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      const {landed: _landed, ...older} = sealedBatch(7).record();
+      const {syncedWriteIndexes: _syncedWriteIndexes, ...older} =
+        sealedBatch(7).record();
 
       await writeBatches([older]);
 
       assert.deepStrictEqual((await Durability.readBase("place-0")).landed, [
-        {landed: [], seq: 7},
+        {seq: 7, syncedWriteIndexes: []},
       ]);
     });
 

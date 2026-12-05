@@ -6416,7 +6416,7 @@ describe("DataLayer", () => {
 
           transaction
             .objectStore("queue")
-            .put({...filed.record(), landed: [0]});
+            .put({...filed.record(), syncedWriteIndexes: [0]});
 
           transaction.objectStore("entities").put({
             facts: {},

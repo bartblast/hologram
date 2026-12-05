@@ -37,19 +37,6 @@ export default class Batch {
   // only proof that a resend is theirs.
   id = Utils.randomId();
 
-  // The writes the server has already settled, by their position in `writes`. A frame naming this
-  // batch's number is what usually puts one here: the server applied it, resolved it against
-  // whatever else had moved, and sent back the row it left - so folding the write on top again
-  // would be applying the same change twice, which for a moved counter means counting it twice.
-  // A fill's marker can put one here too: the fill read this batch and left out the row a write
-  // created, so the row is gone or its user may not read it, and neither the fold nor the answer
-  // may bring it back (see Batches.landUnsent).
-  //
-  // The wire object itself is untouched, so a batch that has to be sent again ships exactly what
-  // it always would. And the batch goes on NAMING the row until the answer arrives: it is still
-  // pending, still the user's unanswered work, and only the fold passes over it.
-  landed = new Set();
-
   // The digest of the data model the writes are spelled under, where it isn't this bundle's: set on
   // a refused batch an older bundle queued (see OldDatabases), whose names this bundle may not
   // know. Not part of `record()`: the database a batch is kept in is named for its model.
@@ -98,6 +85,19 @@ export default class Batch {
   // refusal no pair cures would switch and resend with no pause for as long as the server refuses
   // (see Batches.flush).
   switchedPair = false;
+
+  // The writes the server has already settled, by their position in `writes`. A frame naming this
+  // batch's number is what usually puts one here: the server applied it, resolved it against
+  // whatever else had moved, and sent back the row it left - so folding the write on top again
+  // would be applying the same change twice, which for a moved counter means counting it twice.
+  // A fill's marker can put one here too: the fill read this batch and left out the row a write
+  // created, so the row is gone or its user may not read it, and neither the fold nor the answer
+  // may bring it back (see Batches.landUnsent).
+  //
+  // The wire object itself is untouched, so a batch that has to be sent again ships exactly what
+  // it always would. And the batch goes on NAMING the row until the answer arrives: it is still
+  // pending, still the user's unanswered work, and only the fold passes over it.
+  syncedWriteIndexes = new Set();
 
   // The cid of the component whose action opened it, so what the server says about these writes
   // can be delivered where they were made.
@@ -165,7 +165,7 @@ export default class Batch {
     batch.actorKey = record.actorKey;
     batch.filed = true;
     batch.id = record.id;
-    batch.landed = new Set(record.landed);
+    batch.syncedWriteIndexes = new Set(record.syncedWriteIndexes);
     batch.writes = record.writes;
 
     batch.seal(record.seq);
@@ -174,7 +174,7 @@ export default class Batch {
   }
 
   isLanded(index) {
-    return this.landed.has(index);
+    return this.syncedWriteIndexes.has(index);
   }
 
   // Marks every write naming one of the given rows as already in the base. Called with what a
@@ -186,15 +186,15 @@ export default class Batch {
   // pending batch has anything to say about, and a mark that did not move is not worth writing
   // down.
   land(rowKeys) {
-    const marked = this.landed.size;
+    const marked = this.syncedWriteIndexes.size;
 
     this.writes.forEach((write, index) => {
       if (rowKeys.has(`${write.entity_type} ${write.entity_id}`)) {
-        this.landed.add(index);
+        this.syncedWriteIndexes.add(index);
       }
     });
 
-    return this.landed.size > marked;
+    return this.syncedWriteIndexes.size > marked;
   }
 
   mark(state) {
@@ -223,8 +223,10 @@ export default class Batch {
     return {
       actorKey: this.actorKey,
       id: this.id,
-      landed: Array.from(this.landed).sort((left, right) => left - right),
       seq: this.seq,
+      syncedWriteIndexes: Array.from(this.syncedWriteIndexes).sort(
+        (left, right) => left - right,
+      ),
       writes: this.writes,
     };
   }

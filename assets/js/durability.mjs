@@ -978,14 +978,16 @@ export default class Durability {
         }
 
         // A record can predate the marks (see Batch#record): none stored is none landed.
-        const landed = new Set([
-          ...(stored.result.landed ?? []),
-          ...record.landed,
+        const syncedWriteIndexes = new Set([
+          ...(stored.result.syncedWriteIndexes ?? []),
+          ...record.syncedWriteIndexes,
         ]);
 
         queue.put({
           ...record,
-          landed: Array.from(landed).sort((left, right) => left - right),
+          syncedWriteIndexes: Array.from(syncedWriteIndexes).sort(
+            (left, right) => left - right,
+          ),
         });
       };
     });
@@ -1006,7 +1008,10 @@ export default class Durability {
         const batch = Batch.fromRecord(record);
 
         if (batch.land(rowKeys)) {
-          queue.put({...record, landed: batch.record().landed});
+          queue.put({
+            ...record,
+            syncedWriteIndexes: batch.record().syncedWriteIndexes,
+          });
         }
       }
     };
@@ -1266,9 +1271,9 @@ export default class Durability {
                   cursor: place,
                   finalSeq: final.result ?? null,
                   // A record can predate the marks (see Batch#record).
-                  landed: (queued ?? []).map(({landed, seq}) => ({
-                    landed: landed ?? [],
+                  landed: (queued ?? []).map(({seq, syncedWriteIndexes}) => ({
                     seq,
+                    syncedWriteIndexes: syncedWriteIndexes ?? [],
                   })),
                   owner,
                   // A store this bundle's leader hasn't written its set into yet, like one a

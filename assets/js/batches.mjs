@@ -400,12 +400,12 @@ export default class Batches {
   // is as true as one the store holds. Nothing is written: the store holds these marks already. A
   // record stored before the marks were has none.
   static takeLanded(records) {
-    for (const {landed, seq} of records) {
+    for (const {seq, syncedWriteIndexes} of records) {
       const batch = Batches.pending.find((held) => held.seq === seq);
 
       if (batch !== undefined) {
-        for (const index of landed ?? []) {
-          batch.landed.add(index);
+        for (const index of syncedWriteIndexes ?? []) {
+          batch.syncedWriteIndexes.add(index);
         }
       }
     }
@@ -985,18 +985,18 @@ export default class Batches {
     }
 
     for (const batch of read) {
-      const marked = batch.landed.size;
+      const marked = batch.syncedWriteIndexes.size;
 
       batch.writes.forEach((write, index) => {
         if (
           unsent.has(`${write.entity_type} ${write.entity_id}`) ||
           Batches.#pointsAtAny(write, unsent)
         ) {
-          batch.landed.add(index);
+          batch.syncedWriteIndexes.add(index);
         }
       });
 
-      if (batch.landed.size > marked) {
+      if (batch.syncedWriteIndexes.size > marked) {
         Durability.persistLanded(batch);
       }
     }
@@ -1444,7 +1444,7 @@ export default class Batches {
   // brings the rows.
   static #clearLanded() {
     for (const batch of Batches.pending) {
-      batch.landed.clear();
+      batch.syncedWriteIndexes.clear();
     }
 
     SyncStream.scheduleRender();
