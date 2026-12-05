@@ -305,7 +305,8 @@ defmodule Hologram.Server do
   header is dropped from `request_headers` since cookies are exposed via the cookie
   functions, and a request header sent multiple times is comma-joined.
 
-  Excludes "hologram_session" cookie. Populates `session_id` and `user_id`
+  Excludes "hologram_session" cookie, and leaves out a cookie that can't be decoded or holds a
+  refused value, with a warning logged. Populates `session_id` and `user_id`
   from the Phoenix session (each `nil` when the underlying entry is absent),
   and strips those Hologram-managed keys from the `session` map so it
   contains only application-level entries.
