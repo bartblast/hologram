@@ -902,14 +902,14 @@ defmodule Hologram.MigratorTest do
     test "gives the oplog the entity types of every file, the ones a later file renames or deletes too" do
       create =
         migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
-          %{op: :create_entity, entity: MyApp.Draft, line: 4}
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Draft, line: 4}
         ])
 
       rename =
         migration("20260813142237", [
-          %{op: :rename_entity, from: MyApp.Task, to: MyApp.Todo, line: 3},
-          %{op: :delete_entity, entity: MyApp.Draft, line: 4}
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Todo, line: 3},
+          %{op: :delete_entity_type, entity_type: MyApp.Draft, line: 4}
         ])
 
       model = apply_pending([create, rename], Model.empty(), @context)
@@ -923,12 +923,14 @@ defmodule Hologram.MigratorTest do
 
     test "keeps the oplog's entity types and adds a later run's after them" do
       create =
-        migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 3}])
+        migration("20260813091522", [%{op: :create_entity_type, entity_type: MyApp.Task, line: 3}])
 
       model = apply_pending([create], Model.empty(), @context)
 
       add =
-        migration("20260813142237", [%{op: :create_entity, entity: MyApp.Draft, line: 3}])
+        migration("20260813142237", [
+          %{op: :create_entity_type, entity_type: MyApp.Draft, line: 3}
+        ])
 
       apply_pending([add], model, @context)
 
