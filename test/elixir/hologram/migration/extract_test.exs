@@ -172,22 +172,43 @@ defmodule Hologram.Migration.ExtractTest do
   defp log do
     {:ok, %{rows: rows}} =
       Connection.query(
-        ~s|SELECT "seq", "op", "type", "entity_id", "data", "old", "revisions", "data_model_digest", | <>
-          ~s|"actor_id", "mutation_ref" FROM "hologram_system"."oplog" ORDER BY "seq"|
+        ~s|SELECT "seq", "op", "entity_type", "entity_id", "new_data", "old_data", | <>
+          ~s|encode("digest", 'hex'), "actor_id", "authority", "replica_id", "write_batch_seq", | <>
+          ~s|"written_at", "server_written_at" | <>
+          ~s|FROM "hologram_system"."oplog" | <>
+          ~s|LEFT JOIN "hologram_system"."data_model" ON "data_model"."id" = "data_model_id" | <>
+          ~s|ORDER BY "seq"|
       )
 
-    for [seq, op, type, entity_id, data, old, revisions, data_model_digest, actor_id, ref] <- rows do
+    for [
+          seq,
+          op,
+          entity_type,
+          entity_id,
+          new_data,
+          old_data,
+          data_model_digest,
+          actor_id,
+          authority,
+          replica_id,
+          write_batch_seq,
+          written_at,
+          server_written_at
+        ] <- rows do
       %{
         actor_id: actor_id,
-        data: data,
+        authority: authority,
         data_model_digest: data_model_digest,
         entity_id: entity_id,
-        mutation_ref: ref,
-        old: old,
+        entity_type: entity_type,
+        new_data: new_data,
+        old_data: old_data,
         op: op,
-        revisions: revisions,
+        replica_id: replica_id,
         seq: seq,
-        type: type
+        server_written_at: server_written_at,
+        write_batch_seq: write_batch_seq,
+        written_at: written_at
       }
     end
   end
@@ -463,6 +484,25 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert trip_seq > created_seq
         assert trip_revisions == %{"code" => 5}
+      end)
+    end
+
+    test "lists no revision of an attribute added below the create in the rows made",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          attribute(MyApp.Address, :rank, :integer, backfill: 7)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        assert rows("my_app_address", ["rank", "$revisions"], "id") == [
+                 [7, %{"street" => @old_stamp}]
+               ]
       end)
     end
 
@@ -953,6 +993,82 @@ defmodule Hologram.Migration.ExtractTest do
         assert error.postgres.constraint == "by_hand"
       end)
     end
+
+    test "never lowers the revision of a source row's reference", %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      ahead = 9_000_000_000_000_000
+
+      route(scratch, fn ->
+        ahead_id = insert_trip("a", street: "Main")
+        behind_id = insert_trip("b", street: "Side")
+
+        for {id, revision} <- [{ahead_id, ahead}, {behind_id, 5}] do
+          {:ok, _result} =
+            Connection.query(
+              ~s|UPDATE "hologram_data"."my_app_trip" SET "$revisions" = $2 WHERE "id" = $1|,
+              [id, %{"code" => 6, "owner_id" => revision}]
+            )
+        end
+
+        stamp_before = Clock.stamp()
+
+        assert apply_file(context, ops) == :ok
+
+        [[created_at, revisions] | _rest] =
+          rows("my_app_user", ["created_at", "$revisions"], "nick")
+
+        stamp = DateTime.to_unix(created_at, :microsecond)
+
+        assert revisions == %{"nick" => @old_stamp}
+
+        assert rows("my_app_trip", ["code", "$revisions"], "code") == [
+                 ["a", %{"code" => 6, "owner_id" => ahead + 1}],
+                 ["b", %{"code" => 6, "owner_id" => stamp}]
+               ]
+
+        assert stamp in stamp_before..Clock.stamp()
+      end)
+    end
+
+    test "gives a reference a source row lists no revision of one above the row's created_at",
+         %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      ahead = 9_000_000_000_000_001
+
+      route(scratch, fn ->
+        trip_id = insert_trip("a", street: "Main")
+
+        {:ok, _result} =
+          Connection.query(
+            ~s|UPDATE "hologram_data"."my_app_trip" SET "created_at" = $2 WHERE "id" = $1|,
+            [trip_id, DateTime.from_unix!(ahead, :microsecond)]
+          )
+
+        assert apply_file(context, ops) == :ok
+
+        assert rows("my_app_trip", ["$revisions"], "id") == [
+                 [%{"code" => 5, "owner_id" => ahead + 1}]
+               ]
+      end)
+    end
   end
 
   describe "run/3, the log entries of a create backfill" do
@@ -967,7 +1083,7 @@ defmodule Hologram.Migration.ExtractTest do
         assert [pair] = entries("add_relationship", "MyApp.Address")
         assert pair.entity_id == address_id
 
-        assert pair.data == %{"relationship" => "guide", "target_id" => id_text(trip_id)}
+        assert pair.new_data == %{"relationship" => "guide", "target_id" => id_text(trip_id)}
       end)
     end
 
@@ -975,15 +1091,13 @@ defmodule Hologram.Migration.ExtractTest do
       %{op: :delete_relationship, entity_type: entity, name: name, line: 11}
     end
 
-    defp entries(op, type), do: Enum.filter(log(), &(&1.op == op and &1.type == type))
+    defp entries(op, type), do: Enum.filter(log(), &(&1.op == op and &1.entity_type == type))
 
     defp entry_seqs(op, type) do
       for entry <- entries(op, type), do: [entry.entity_id, entry.seq]
     end
 
     defp id_text(id), do: Codec.decode(id, :id)
-
-    defp json_moment(moment), do: DateTime.to_iso8601(moment)
 
     defp rename(op, from, to) do
       Map.merge(%{op: op, from: from, to: to, line: 12}, rename_entity_type(op))
@@ -1015,56 +1129,44 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        [[address_id, moment, address_seq, revisions]] =
-          rows(
-            "my_app_address",
-            ["id", "created_at", "server_created_seq", "$revisions"],
-            "id"
-          )
+        [[address_id, address_seq, made_at]] =
+          rows("my_app_address", ["id", "server_created_seq", "server_created_at"], "id")
 
-        [[trip_id, trip_seq]] = rows("my_app_trip", ["id", "server_updated_seq"], "id")
+        [[trip_id, trip_seq, ^made_at]] =
+          rows("my_app_trip", ["id", "server_updated_seq", "server_updated_at"], "id")
 
         digest = post_digest(context, ops)
-
-        stamp = DateTime.to_unix(moment, :microsecond)
-
-        assert revisions == %{"street" => @old_stamp}
 
         assert log() == [
                  %{
                    actor_id: nil,
-                   data: %{
-                     "city" => nil,
-                     "created_at" => json_moment(moment),
-                     "id" => id_text(address_id),
-                     "server_created_at" => json_moment(moment),
-                     "server_updated_at" => json_moment(moment),
-                     "street" => "Main",
-                     "updated_at" => json_moment(moment)
-                   },
+                   authority: "migration",
                    data_model_digest: digest,
                    entity_id: address_id,
-                   mutation_ref: nil,
-                   old: nil,
+                   entity_type: "MyApp.Address",
+                   new_data: %{"city" => nil, "street" => "Main"},
+                   old_data: nil,
                    op: "create",
-                   revisions: %{"city" => stamp, "street" => @old_stamp},
+                   replica_id: nil,
                    seq: address_seq,
-                   type: "MyApp.Address"
+                   server_written_at: made_at,
+                   write_batch_seq: nil,
+                   written_at: made_at
                  },
                  %{
                    actor_id: nil,
-                   data: %{
-                     "address_id" => id_text(address_id),
-                     "server_updated_at" => json_moment(moment)
-                   },
+                   authority: "migration",
                    data_model_digest: digest,
                    entity_id: trip_id,
-                   mutation_ref: nil,
-                   old: %{"address_id" => nil},
+                   entity_type: "MyApp.Trip",
+                   new_data: %{"address_id" => id_text(address_id)},
+                   old_data: %{"address_id" => nil},
                    op: "update",
-                   revisions: %{"address_id" => @old_stamp},
+                   replica_id: nil,
                    seq: trip_seq,
-                   type: "MyApp.Trip"
+                   server_written_at: made_at,
+                   write_batch_seq: nil,
+                   written_at: made_at
                  }
                ]
       end)
@@ -1085,6 +1187,8 @@ defmodule Hologram.Migration.ExtractTest do
           attribute(MyApp.Address, :token, :uuid,
             default: "7f9c24e8-3b12-4c8f-9a6d-1e5b0c7d2a43"
           ),
+          attribute(MyApp.Address, :secret, :string, default: "hidden", server_only: true),
+          attribute(MyApp.Address, :note, :string, optional: true),
           to_one(MyApp.Address, :resident, MyApp.User, optional: true),
           extract(street: field(:street), resident_id: field(:owner_id))
         ])
@@ -1095,18 +1199,41 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        assert [%{data: data}] = entries("create", "MyApp.Address")
+        assert [%{new_data: data}] = entries("create", "MyApp.Address")
 
-        assert Map.take(data, ~w(state day at hour ratio live token resident_id)) == %{
+        assert data == %{
                  "at" => "2026-01-02T03:04:05.000000Z",
                  "day" => "2026-01-02",
                  "hour" => "03:04:05.000000",
                  "live" => true,
+                 "note" => nil,
                  "ratio" => 1.5,
                  "resident_id" => id_text(user_id),
+                 "secret" => "hidden",
                  "state" => "zqx_only_here",
+                 "street" => "Main",
                  "token" => "7f9c24e8-3b12-4c8f-9a6d-1e5b0c7d2a43"
                }
+      end)
+    end
+
+    test "hold no values when the file leaves the rows made no field",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          delete_attribute(MyApp.Address, :street)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[address_id]] = rows("my_app_address", ["id"], "id")
+
+        assert [%{new_data: data, entity_id: ^address_id}] = entries("create", "MyApp.Address")
+        assert data == %{}
       end)
     end
 
@@ -1160,7 +1287,7 @@ defmodule Hologram.Migration.ExtractTest do
           assert made_seqs == Enum.sort(made_seqs)
 
           updated =
-            for %{data: %{^ref => id}} = entry <- entries("update", "MyApp.Trip"),
+            for %{new_data: %{^ref => id}} = entry <- entries("update", "MyApp.Trip"),
                 do: {entry.entity_id, id}
 
           assert Enum.sort(updated) ==
@@ -1169,9 +1296,23 @@ defmodule Hologram.Migration.ExtractTest do
                    |> Enum.sort()
         end
 
+        # Each create's entries have its own time.
+        for {ref, column} <- [{"address_id", "address_id"}, {"billing_id", "billing_id"}] do
+          {:ok, %{rows: [[made_at]]}} =
+            Connection.query(
+              ~s|SELECT DISTINCT a."server_created_at" FROM "hologram_data"."my_app_trip" t | <>
+                ~s|JOIN "hologram_data"."my_app_address" a ON a."id" = t."#{column}"|
+            )
+
+          assert for(
+                   %{new_data: %{^ref => _id}} = entry <- entries("update", "MyApp.Trip"),
+                   do: {entry.written_at, entry.server_written_at}
+                 ) == [{made_at, made_at}, {made_at, made_at}]
+        end
+
         # The second create's link is the row's last, and the first one's entry stays.
         last_seqs = for [seq] <- rows("my_app_trip", ["server_updated_seq"], "id"), do: seq
-        billing = for %{data: %{"billing_id" => _id}} = entry <- log(), do: entry.seq
+        billing = for %{new_data: %{"billing_id" => _id}} = entry <- log(), do: entry.seq
 
         assert Enum.sort(last_seqs) == Enum.sort(billing)
       end)
@@ -1202,11 +1343,11 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [create] = entries("create", "MyApp.Address")
         assert {create.entity_id, create.seq} == {address_id, created_seq}
-        assert create.data["place_id"] == id_text(place_id)
+        assert create.new_data["place_id"] == id_text(place_id)
 
         assert [update] = entries("update", "MyApp.Address")
         assert {update.entity_id, update.seq} == {address_id, updated_seq}
-        assert update.data["place_id"] == id_text(place_id)
+        assert update.new_data["place_id"] == id_text(place_id)
       end)
     end
 
@@ -1230,13 +1371,13 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [create, update] = log()
 
-        assert {create.op, create.type} == {"create", "MyApp.Place"}
-        assert %{"rank" => 7, "road" => "Main"} = create.data
-        refute Map.has_key?(create.data, "street")
+        assert {create.op, create.entity_type} == {"create", "MyApp.Place"}
+        assert %{"rank" => 7, "road" => "Main"} = create.new_data
+        refute Map.has_key?(create.new_data, "street")
 
-        assert {update.op, update.type} == {"update", "MyApp.Tour"}
-        assert update.data["stay_id"] == id_text(place_id)
-        assert update.old == %{"stay_id" => nil}
+        assert {update.op, update.entity_type} == {"update", "MyApp.Tour"}
+        assert update.new_data["stay_id"] == id_text(place_id)
+        assert update.old_data == %{"stay_id" => nil}
 
         assert Enum.uniq([create.data_model_digest, update.data_model_digest]) == [
                  post_digest(context, ops)
@@ -1259,7 +1400,11 @@ defmodule Hologram.Migration.ExtractTest do
         assert apply_file(context, ops) == :ok
         assert trip_rows() == trips
 
-        assert [%{op: "create", type: "MyApp.Address"}] = log()
+        assert [%{entity_type: "MyApp.Address", op: "create"} = entry] = log()
+
+        # The source row has no time of this write, so the entry's is the row made's.
+        [[made_at]] = rows("my_app_address", ["server_created_at"], "id")
+        assert {entry.written_at, entry.server_written_at} == {made_at, made_at}
       end)
     end
 
@@ -1280,7 +1425,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         [[trip_seq]] = rows("my_app_trip", ["server_updated_seq"], "id")
 
-        assert [%{data: %{"billing_id" => _id} = data, seq: ^trip_seq}] =
+        assert [%{new_data: %{"billing_id" => _id} = data, seq: ^trip_seq}] =
                  entries("update", "MyApp.Trip")
 
         refute Map.has_key?(data, "address_id")
@@ -1321,7 +1466,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         logged = entries("add_relationship", "MyApp.Tour")
 
-        assert for(entry <- logged, do: [entry.entity_id, entry.data]) ==
+        assert for(entry <- logged, do: [entry.entity_id, entry.new_data]) ==
                  for(
                    [source_id, target_id] <- made,
                    do: [
@@ -1330,7 +1475,7 @@ defmodule Hologram.Migration.ExtractTest do
                    ]
                  )
 
-        assert %{actor_id: nil, mutation_ref: nil, old: nil, revisions: nil} =
+        assert %{actor_id: nil, old_data: nil, replica_id: nil, write_batch_seq: nil} =
                  pair = Enum.find(logged, &(&1.entity_id == trip_id))
 
         assert pair.data_model_digest == post_digest(context, ops)
@@ -1356,7 +1501,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{op: "create", type: "MyApp.Address"}] = log()
+        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
       end)
     end
 
@@ -1401,8 +1546,8 @@ defmodule Hologram.Migration.ExtractTest do
 
         logged = fn relationship ->
           for entry <- entries("add_relationship", "MyApp.Place"),
-              entry.data["relationship"] == relationship,
-              do: [entry.entity_id, entry.data["target_id"]]
+              entry.new_data["relationship"] == relationship,
+              do: [entry.entity_id, entry.new_data["target_id"]]
         end
 
         pairs = rows("my_app_place_trips_$join", ["source_id", "target_id"], "target_id")
@@ -1444,10 +1589,17 @@ defmodule Hologram.Migration.ExtractTest do
         [[address_id]] = rows("my_app_address", ["id"], "id")
 
         assert [link] = entries("add_relationship", "MyApp.Trip")
-        assert {link.entity_id, link.data["target_id"]} == {trip_id, id_text(address_id)}
+        assert {link.entity_id, link.new_data["target_id"]} == {trip_id, id_text(address_id)}
 
         assert [given] = entries("add_relationship", "MyApp.Address")
-        assert {given.entity_id, given.data["target_id"]} == {address_id, id_text(trip_id)}
+        assert {given.entity_id, given.new_data["target_id"]} == {address_id, id_text(trip_id)}
+
+        # A pair has no row with a time, so both have the time of the rows made with them.
+        [[made_at]] = rows("my_app_address", ["server_created_at"], "id")
+
+        for pair <- [link, given] do
+          assert {pair.written_at, pair.server_written_at} == {made_at, made_at}
+        end
       end)
     end
 
@@ -1482,7 +1634,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         pairs =
           for pair <- entries("add_relationship", "MyApp.Address"),
-              do: {pair.entity_id, pair.data["target_id"]}
+              do: {pair.entity_id, pair.new_data["target_id"]}
 
         address_rows = rows("my_app_address", ["street", "id"], "id")
         streets = Map.new(address_rows, &List.to_tuple/1)
@@ -1516,7 +1668,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert length(owner_ids) == 2
         assert Enum.sort(owner_ids) == Enum.sort(address_ids)
-        assert Enum.all?(pairs, &(&1.data["target_id"] == id_text(trip_id)))
+        assert Enum.all?(pairs, &(&1.new_data["target_id"] == id_text(trip_id)))
       end)
     end
 
@@ -1550,7 +1702,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert [pair] = entries("add_relationship", "MyApp.Address")
         assert pair.entity_id == address_id
-        assert pair.data == %{"relationship" => "guide", "target_id" => id_text(user_id)}
+        assert pair.new_data == %{"relationship" => "guide", "target_id" => id_text(user_id)}
       end)
     end
 
@@ -1609,7 +1761,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{op: "create", type: "MyApp.Address"}] = log()
+        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
       end)
     end
 
@@ -1649,116 +1801,9 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        assert [%{data: %{"nick" => "Side"}}] = entries("create", "MyApp.User")
+        assert [%{new_data: %{"nick" => "Side"}}] = entries("create", "MyApp.User")
         assert [%{entity_id: ^trip_id}] = entries("update", "MyApp.Trip")
         assert length(log()) == 2
-      end)
-    end
-
-    test "hold the revision the row got, which never goes down", %{scratch: scratch} = context do
-      ops = [
-        %{
-          op: :update_relationship,
-          entity_type: MyApp.Trip,
-          name: :owner,
-          changes: [optional: false, backfill: create(nick: field(:street))],
-          line: 7
-        }
-      ]
-
-      ahead = 9_000_000_000_000_000
-
-      route(scratch, fn ->
-        ahead_id = insert_trip("a", street: "Main")
-        behind_id = insert_trip("b", street: "Side")
-
-        for {id, revision} <- [{ahead_id, ahead}, {behind_id, 5}] do
-          {:ok, _result} =
-            Connection.query(
-              ~s|UPDATE "hologram_data"."my_app_trip" SET "$revisions" = $2 WHERE "id" = $1|,
-              [id, %{"code" => 6, "owner_id" => revision}]
-            )
-        end
-
-        stamp_before = Clock.stamp()
-
-        assert apply_file(context, ops) == :ok
-
-        [[created_at, revisions] | _rest] =
-          rows("my_app_user", ["created_at", "$revisions"], "nick")
-
-        stamp = DateTime.to_unix(created_at, :microsecond)
-
-        assert revisions == %{"nick" => @old_stamp}
-
-        assert rows("my_app_trip", ["code", "$revisions"], "code") == [
-                 ["a", %{"code" => 6, "owner_id" => ahead + 1}],
-                 ["b", %{"code" => 6, "owner_id" => stamp}]
-               ]
-
-        assert stamp in stamp_before..Clock.stamp()
-
-        updates = entries("update", "MyApp.Trip")
-
-        assert Map.new(updates, &{&1.entity_id, &1.revisions}) == %{
-                 ahead_id => %{"owner_id" => ahead + 1},
-                 behind_id => %{"owner_id" => stamp}
-               }
-      end)
-    end
-
-    test "hold a revision above the source row's created_at when it lists none of the reference",
-         %{scratch: scratch} = context do
-      ops = [
-        %{
-          op: :update_relationship,
-          entity_type: MyApp.Trip,
-          name: :owner,
-          changes: [optional: false, backfill: create(nick: field(:street))],
-          line: 7
-        }
-      ]
-
-      ahead = 9_000_000_000_000_001
-
-      route(scratch, fn ->
-        trip_id = insert_trip("a", street: "Main")
-
-        {:ok, _result} =
-          Connection.query(
-            ~s|UPDATE "hologram_data"."my_app_trip" SET "created_at" = $2 WHERE "id" = $1|,
-            [trip_id, DateTime.from_unix!(ahead, :microsecond)]
-          )
-
-        assert apply_file(context, ops) == :ok
-
-        assert rows("my_app_trip", ["$revisions"], "id") == [
-                 [%{"code" => 5, "owner_id" => ahead + 1}]
-               ]
-
-        assert [%{entity_id: ^trip_id, revisions: revisions}] = entries("update", "MyApp.Trip")
-        assert revisions == %{"owner_id" => ahead + 1}
-      end)
-    end
-
-    test "hold the row's created_at as the revision of an attribute added below the create",
-         %{scratch: scratch} = context do
-      ops =
-        create_address([street: []], [
-          extract(street: field(:street)),
-          attribute(MyApp.Address, :rank, :integer, backfill: 7)
-        ])
-
-      route(scratch, fn ->
-        insert_trip("a", street: "Main")
-
-        assert apply_file(context, ops) == :ok
-
-        [[created_at]] = rows("my_app_address", ["created_at"], "id")
-        stamp = DateTime.to_unix(created_at, :microsecond)
-
-        assert [%{revisions: revisions}] = entries("create", "MyApp.Address")
-        assert revisions == %{"rank" => stamp, "street" => @old_stamp}
       end)
     end
 
@@ -2182,7 +2227,7 @@ defmodule Hologram.Migration.ExtractTest do
         fn -> insert_trip("a", street: random_text(3000)) end,
         create_address([street: [unique: true]], [extract(street: field(:street))]),
         ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
+          "attribute's rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
           "change the expression or the rule"
       )
     end
@@ -2295,7 +2340,7 @@ defmodule Hologram.Migration.ExtractTest do
         end,
         create_address([street: [max_length: 4]], [extract(street: field(:street))]),
         ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must be at most 4 characters (1 row) - change the " <>
+          "attribute's rules: must be at most 4 characters (1 row) - change the " <>
           "expression or the rule"
       )
     end
@@ -2309,7 +2354,7 @@ defmodule Hologram.Migration.ExtractTest do
           extract(street: field(:street))
         ]),
         ~s(the backfill of column "kind" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must be at most 2 characters (1 row) - change the " <>
+          "attribute's rules: must be at most 2 characters (1 row) - change the " <>
           "expression or the rule"
       )
     end
@@ -2358,7 +2403,7 @@ defmodule Hologram.Migration.ExtractTest do
           add_unique(MyApp.Address, [:street, :city])
         ]),
         ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 1335 bytes (the most its unique index can carry) (1 row) - " <>
+          "attribute's rules: must hold at most 1335 bytes (the most its unique index can carry) (1 row) - " <>
           "change the expression or the rule"
       )
     end
@@ -2394,7 +2439,7 @@ defmodule Hologram.Migration.ExtractTest do
           )
         ]),
         ~s(the backfill of column "copy" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
+          "attribute's rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
           "change the expression or the rule"
       )
     end
@@ -2448,7 +2493,7 @@ defmodule Hologram.Migration.ExtractTest do
         &insert_main_trip/0,
         ops,
         ~s(the backfill of column "note" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 1335 bytes (the most its unique index " <>
+          "attribute's rules: must hold at most 1335 bytes (the most its unique index " <>
           "can carry) (1 row) - change the expression or the rule"
       )
     end

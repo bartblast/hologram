@@ -11,8 +11,8 @@ defmodule HologramClusterTests.Migrations.V20261203140000000 do
     add_relationship :address, HologramClusterTests.Entities.Address, backfill: create(city: city)
     delete_attribute :city, old_clients_get: address.city
 
-    add_attribute :area, :string, backfill: coalesce(at(split(title, ": "), 0), "")
-    add_attribute :name, :string, backfill: coalesce(at(split(title, ": "), 1), "")
+    add_attribute :area, :string, min_length: 0, backfill: coalesce(at(split(title, ": "), 0), "")
+    add_attribute :name, :string, min_length: 0, backfill: coalesce(at(split(title, ": "), 1), "")
     delete_attribute :title, old_clients_get: area <> ": " <> name
 
     # No option on :cancelled, so the tabs of the model before don't see the rows holding it.

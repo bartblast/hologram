@@ -944,6 +944,46 @@ defmodule Hologram.ServerTest do
       end
     end
 
+    test "stores an entity with a trust claim as given" do
+      entity = %{
+        Hologram.Test.Fixtures.Policy.Module1.new()
+        | __meta__: %Hologram.Entity.Metadata{claim: :trust}
+      }
+
+      result = put_cookie(%Server{}, "note", entity)
+
+      assert result.cookies["note"] == entity
+      assert result.__meta__.cookie_ops["note"] == %Cookie{value: entity}
+    end
+
+    test "refuses a Hologram.Query struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> put_cookie(%Server{}, "query", [%Hologram.Query{entity: Version}]) end
+    end
+
+    test "refuses a Hologram.File struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
+                   fn -> put_cookie(%Server{}, "file", %{file: %Hologram.File{path: "a.txt"}}) end
+    end
+
+    test "refuses a Hologram.Template.TrustedHTML struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn ->
+                     put_cookie(%Server{}, "html", %Hologram.Template.TrustedHTML{
+                       html: "<b>x</b>"
+                     })
+                   end
+    end
+
+    test "refuses a function" do
+      assert_error Hologram.MisuseError,
+                   "a cookie can't hold a function - store the data it works on instead",
+                   fn -> put_cookie(%Server{}, "fun", {:ok, &String.upcase/1}) end
+    end
+
     test "raises KeyError when invalid option is given" do
       assert_error KeyError, "key :invalid_opt not found", fn ->
         put_cookie(%Server{}, "abc", :value, invalid_opt: 123)

@@ -1081,7 +1081,7 @@ defmodule Hologram.PolicyTest do
         relationship :parent, Hologram.Test.Fixtures.Entity.Module1, optional: true
         relationship :tags, [Hologram.Test.Fixtures.Entity.Module2]
 
-        derived :shout, :string, fn topic -> topic <> "!" end
+        derived :shout, :string, fn topic -> query(topic <> "!") end
       end
 
       assert update_fields(UpdateFieldsFixture) == [:parent, :tags, :topic]
@@ -1422,7 +1422,7 @@ defmodule Hologram.PolicyTest do
 
       relationship :project, Hologram.PolicyTest.UnreadableProject, optional: true
 
-      derived :project_open, :boolean, fn project -> project.archived == false end
+      derived :project_open, :boolean, fn project -> query(project.archived == false) end
 
       allow :read
     end
@@ -1437,7 +1437,7 @@ defmodule Hologram.PolicyTest do
       relationship :project, UnreadableProject, optional: true
       relationship :tags, [ReadableTag]
 
-      derived :project_open, :boolean, fn project -> project.archived == false end
+      derived :project_open, :boolean, fn project -> query(project.archived == false) end
 
       allow :read, when: project.archived == false
     end
@@ -1576,7 +1576,7 @@ defmodule Hologram.PolicyTest do
 
       attribute :first, :string
 
-      derived :label, :string, fn first -> first <> "!" end
+      derived :label, :string, fn first -> query(first <> "!") end
 
       allow :read, when: label == "x"
     end
@@ -1586,7 +1586,7 @@ defmodule Hologram.PolicyTest do
 
       attribute :first, :string
 
-      derived :label, :string, fn first -> first <> "!" end
+      derived :label, :string, fn first -> query(first <> "!") end
 
       allow :read, when: first == "x"
     end
@@ -1685,7 +1685,7 @@ defmodule Hologram.PolicyTest do
       attribute :score, :integer
 
       derived :rank, :enum, [values: [:high, :low]], fn score ->
-        if score > 5, do: :high, else: :low
+        query(if score > 5, do: :high, else: :low)
       end
 
       allow :read, when: rank > :high
@@ -1998,7 +1998,7 @@ defmodule Hologram.PolicyTest do
 
       relationship :channel, NewReadChannel, optional: true
 
-      derived :label, :string, fn body -> body <> "!" end
+      derived :label, :string, fn body -> query(body <> "!") end
 
       allow :read
 
@@ -2417,7 +2417,7 @@ defmodule Hologram.PolicyTest do
       end
 
       derived :picked_cards, [Hologram.PolicyTest.LockedCard], fn cards, label_count ->
-        if label_count > 1, do: take(cards, 1), else: cards
+        query(if label_count > 1, do: take(cards, 1), else: cards)
       end
 
       derived :top_cards, [Hologram.PolicyTest.LockedCard], fn cards ->
@@ -2596,7 +2596,7 @@ defmodule Hologram.PolicyTest do
 
       relationship :project, NewChainProject, optional: true
 
-      derived :staffed, :boolean, fn project -> project.member_count > 0 end
+      derived :staffed, :boolean, fn project -> query(project.member_count > 0) end
     end
 
     defmodule NewChainCountedTask do
@@ -3296,7 +3296,7 @@ defmodule Hologram.PolicyTest do
 
       attribute :first, :string
 
-      derived :label, :string, fn first -> first <> "!" end
+      derived :label, :string, fn first -> query(first <> "!") end
 
       allow :update, when: first == "x"
       allow :delete, when: label == "x"
@@ -3307,7 +3307,7 @@ defmodule Hologram.PolicyTest do
 
       attribute :first, :string
 
-      derived :label, :string, fn first -> first <> "?" end
+      derived :label, :string, fn first -> query(first <> "?") end
 
       allow :update, when: first == "x"
       allow :delete, when: label == "x"
@@ -3783,7 +3783,7 @@ defmodule Hologram.PolicyTest do
 
       relationship :project, KeyedProject, optional: true
 
-      derived :label, :string, fn first -> first <> "!" end
+      derived :label, :string, fn first -> query(first <> "!") end
 
       allow :read
     end

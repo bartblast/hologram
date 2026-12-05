@@ -2832,7 +2832,7 @@ defmodule Hologram.Migration.BackfillTest do
         ["ab", "long", "longer"],
         [op],
         ~s(the backfill of column "copy" on table "my_app_task" writes values breaking the ) <>
-          "attribute's declared rules: must be at most 2 characters (2 rows) - change the " <>
+          "attribute's rules: must be at most 2 characters (2 rows) - change the " <>
           "expression or the rule"
       )
     end

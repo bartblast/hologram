@@ -10,15 +10,15 @@ defmodule Hologram.Test.Fixtures.Entity.Module42 do
   relationship :note, Module41, optional: true
   relationship :origin, __MODULE__, optional: true
 
-  derived :label, :string, fn caption -> caption <> "!" end
+  derived :label, :string, fn caption -> query(caption <> "!") end
 
-  derived :note_hidden, :boolean, fn note -> note.public == false end
+  derived :note_hidden, :boolean, fn note -> query(note.public == false) end
 
   derived :rank, :enum, [values: [:high, :low]], fn score ->
-    if score > 5, do: :high, else: :low
+    query(if score > 5, do: :high, else: :low)
   end
 
-  derived :shout, :string, fn label -> label <> "!" end
+  derived :shout, :string, fn label -> query(label <> "!") end
 
   allow :read, when: note_hidden == true
   allow :update, when: shout == "draft!!"

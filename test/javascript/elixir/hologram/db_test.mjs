@@ -71,6 +71,14 @@ describe("Elixir_Hologram_DB", () => {
   const TAG_1 = "02wLIRxqmq3AUo6vl2OW3N";
   const TAG_2 = "02wLIRxqmq3AUo6vl2OW3O";
 
+  const entityNotFound = Type.tuple([
+    Type.atom("error"),
+    Type.atom("entity_not_found"),
+  ]);
+
+  const outsideAction = (verb) =>
+    `${verb} was called outside an action - a client write happens inside an action, whose writes ship together when it returns`;
+
   const field = (struct, name) =>
     struct.data[Type.encodeMapKey(Type.atom(name))][1];
 
@@ -751,10 +759,47 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(Batches.current().writes[0].base_revisions, {});
     });
 
-    it("answers :ok", () => {
+    it("answers {:ok, entity} with the row as a read now shows it", () => {
+      const result = update(
+        putAttribute(held(), pairs([["title", Type.bitstring("x")]])),
+      );
+
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+
+      const entity = result.data[1];
+
+      assert.deepStrictEqual(entity, held());
+      assert.deepStrictEqual(field(entity, "title"), Type.bitstring("x"));
+      assert.deepStrictEqual(field(entity, "done"), Type.boolean(false));
+
+      const metadata = field(entity, "__meta__");
+
+      assert.deepStrictEqual(field(metadata, "attribute_ops"), Type.map([]));
+      assert.deepStrictEqual(field(metadata, "relationship_ops"), Type.map([]));
+
+      assert.deepStrictEqual(field(entity, "tags"), Model.notIncluded("tags"));
+
       assert.deepStrictEqual(
-        update(putAttribute(held(), pairs([["title", Type.bitstring("x")]]))),
-        Type.atom("ok"),
+        field(entity, "tag_count"),
+        Model.notIncluded("tag_count"),
+      );
+    });
+
+    it("answers an entity with no relationship loaded, though the struct it was given had one", () => {
+      const given = Type.cloneMap(held());
+
+      given.data[Type.encodeMapKey(Type.atom("tags"))] = [
+        Type.atom("tags"),
+        Type.list([]),
+      ];
+
+      const result = update(
+        putAttribute(given, pairs([["title", Type.bitstring("x")]])),
+      );
+
+      assert.deepStrictEqual(
+        field(result.data[1], "tags"),
+        Model.notIncluded("tags"),
       );
     });
 
@@ -1171,7 +1216,8 @@ describe("Elixir_Hologram_DB", () => {
         decrement(item, Type.atom("stock"), Type.integer(1)),
       );
 
-      assert.deepStrictEqual(result, Type.atom("ok"));
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(field(result.data[1], "stock"), Type.integer(-1));
       assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
         stock: {increment: -1},
       });
@@ -1191,7 +1237,7 @@ describe("Elixir_Hologram_DB", () => {
         increment(item, Type.atom("stock"), Type.integer(1)),
       );
 
-      assert.deepStrictEqual(result, Type.atom("ok"));
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
       assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
         stock: {increment: 1},
       });
@@ -1215,7 +1261,7 @@ describe("Elixir_Hologram_DB", () => {
         decrement(item, Type.atom("stock"), Type.integer(1)),
       );
 
-      assert.deepStrictEqual(result, Type.atom("ok"));
+      assert.deepStrictEqual(field(result, "stock"), Type.integer(-1));
       assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
         stock: {increment: -1},
       });
@@ -1501,14 +1547,62 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
-    it("raises for a row this client does not hold", () => {
+    it("answers {:error, :entity_not_found} for a row this client does not hold, and appends nothing", () => {
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+
+      assert.deepStrictEqual(
+        update(putAttribute(absent, pairs([["title", Type.bitstring("y")]]))),
+        entityNotFound,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    // A type sync never sends has no row this client will ever hold, so the answer would never
+    // change.
+    it("refuses a row this client does not hold, of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
       const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
 
       assertBoxedError(
         () =>
           update(putAttribute(absent, pairs([["title", Type.bitstring("y")]]))),
         "Hologram.MisuseError",
-        `cannot update MyApp.Task - no entity with id "${ID_2}"`,
+        `cannot update ${TASK} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or update it in a command`,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("answers {:error, :entity_not_found} for a row this client does not hold, of a type sync sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [TASK];
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+
+      assert.deepStrictEqual(
+        update(putAttribute(absent, pairs([["title", Type.bitstring("y")]]))),
+        entityNotFound,
+      );
+    });
+
+    it("updates a held row of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      const result = update(
+        putAttribute(held(), pairs([["title", Type.bitstring("y")]])),
+      );
+
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+    });
+
+    it("raises the batch error outside an action, for a row this client does not hold", () => {
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+      Batches.reset();
+
+      assertBoxedError(
+        () =>
+          update(putAttribute(absent, pairs([["title", Type.bitstring("y")]]))),
+        "Hologram.MisuseError",
+        outsideAction("update"),
       );
     });
 
@@ -1580,7 +1674,8 @@ describe("Elixir_Hologram_DB", () => {
       const doc = Model.box(DOC, LocalDatabase.getRow(DOC, ID_2));
 
       assert.deepStrictEqual(
-        update(putAttribute(doc, pairs([["title", Type.bitstring("y")]]))),
+        update(putAttribute(doc, pairs([["title", Type.bitstring("y")]])))
+          .data[0],
         Type.atom("ok"),
       );
     });
@@ -1608,6 +1703,19 @@ describe("Elixir_Hologram_DB", () => {
       LocalDatabase.putRow(DOC, {id: ID_2, title: "x"});
 
       const doc = Model.box(DOC, LocalDatabase.getRow(DOC, ID_2));
+
+      assertBoxedError(
+        () =>
+          update(
+            putAttribute(doc, pairs([["api_token", Type.bitstring("s")]])),
+          ),
+        "Hologram.MisuseError",
+        ":api_token of MyApp.Doc is server-only - a browser cannot write it, set it in a command or a job",
+      );
+    });
+
+    it("raises for a put naming a value the client was never shown, on a row it doesn't hold", () => {
+      const doc = Model.box(DOC, {id: ID_2, title: "x"});
 
       assertBoxedError(
         () =>
@@ -1783,7 +1891,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
     const assertSent = (entity) => {
-      assert.deepStrictEqual(update(entity), ok);
+      assert.deepStrictEqual(update(entity).data[0], ok);
       assert.equal(Batches.current().writes.length, 1);
     };
 
@@ -1884,7 +1992,7 @@ describe("Elixir_Hologram_DB", () => {
         assertDenied(status("pending"), ":status");
 
         assert.deepStrictEqual(
-          update(put(status("approved"))),
+          update(put(status("approved"))).data[0],
           Type.atom("ok"),
         );
       });
@@ -2390,13 +2498,22 @@ describe("Elixir_Hologram_DB", () => {
     });
 
     it("writes the changes it was given", () => {
+      const result = updateById(
+        task,
+        Type.bitstring(ID_1),
+        changes([["title", Type.bitstring("Ship it")]]),
+      );
+
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+
       assert.deepStrictEqual(
-        updateById(
-          task,
-          Type.bitstring(ID_1),
-          changes([["title", Type.bitstring("Ship it")]]),
-        ),
-        Type.atom("ok"),
+        result.data[1],
+        Model.box(TASK, LocalDatabase.getRow(TASK, ID_1)),
+      );
+
+      assert.deepStrictEqual(
+        field(result.data[1], "title"),
+        Type.bitstring("Ship it"),
       );
 
       assert.deepStrictEqual(Batches.current().writes, [
@@ -2539,22 +2656,20 @@ describe("Elixir_Hologram_DB", () => {
         );
       });
 
-      it("refuses a bad value on a missing row with nobody signed in", () => {
-        assertBoxedError(
-          () => update(changes([["title", Type.integer(1)]]), ID_2),
-          "Hologram.MisuseError",
-          `cannot update ${TASK} - no entity with id "${ID_2}"`,
+      it("answers {:error, :entity_not_found} for a bad value on a missing row with nobody signed in", () => {
+        assert.deepStrictEqual(
+          update(changes([["title", Type.integer(1)]]), ID_2),
+          entityNotFound,
         );
       });
 
-      it("refuses a bad value on a missing row for a signed-in user", () => {
+      it("answers {:error, :entity_not_found} for a bad value on a missing row for a signed-in user", () => {
         LocalDatabase.actorEntityId = ID_1;
 
         try {
-          assertBoxedError(
-            () => update(changes([["title", Type.integer(1)]]), ID_2),
-            "Hologram.MisuseError",
-            `cannot update ${TASK} - no entity with id "${ID_2}"`,
+          assert.deepStrictEqual(
+            update(changes([["title", Type.integer(1)]]), ID_2),
+            entityNotFound,
           );
         } finally {
           LocalDatabase.actorEntityId = null;
@@ -2730,7 +2845,22 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(Batches.current().writes, []);
     });
 
-    it("raises for a row this client does not hold", () => {
+    it("answers {:error, :entity_not_found} for a row this client does not hold, and appends nothing", () => {
+      assert.deepStrictEqual(
+        updateById(
+          task,
+          Type.bitstring(ID_2),
+          changes([["title", Type.bitstring("x")]]),
+        ),
+        entityNotFound,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("refuses a row this client does not hold, of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+
       assertBoxedError(
         () =>
           updateById(
@@ -2739,7 +2869,78 @@ describe("Elixir_Hologram_DB", () => {
             changes([["title", Type.bitstring("x")]]),
           ),
         "Hologram.MisuseError",
-        `cannot update MyApp.Task - no entity with id "${ID_2}"`,
+        `cannot update ${TASK} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or update it in a command`,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("answers {:error, :entity_not_found} for a row this client does not hold, of a type sync sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [TASK];
+
+      assert.deepStrictEqual(
+        updateById(
+          task,
+          Type.bitstring(ID_2),
+          changes([["title", Type.bitstring("x")]]),
+        ),
+        entityNotFound,
+      );
+    });
+
+    it("raises the batch error outside an action, for a row this client does not hold", () => {
+      Batches.reset();
+
+      assertBoxedError(
+        () =>
+          updateById(
+            task,
+            Type.bitstring(ID_2),
+            changes([["title", Type.bitstring("x")]]),
+          ),
+        "Hologram.MisuseError",
+        outsideAction("update"),
+      );
+    });
+
+    it("raises for a server-only name before it looks for the row", () => {
+      assertBoxedError(
+        () =>
+          updateById(
+            Type.alias(DOC),
+            Type.bitstring(ID_2),
+            changes([["api_token", Type.bitstring("s")]]),
+          ),
+        "Hologram.MisuseError",
+        ":api_token of MyApp.Doc is server-only - a browser cannot write it, set it in a command or a job",
+      );
+    });
+
+    it("raises for a server-only name outside an action, as update/1 does", () => {
+      Batches.reset();
+
+      assertBoxedError(
+        () =>
+          updateById(
+            Type.alias(DOC),
+            Type.bitstring(ID_2),
+            changes([["api_token", Type.bitstring("s")]]),
+          ),
+        "Hologram.MisuseError",
+        ":api_token of MyApp.Doc is server-only - a browser cannot write it, set it in a command or a job",
+      );
+    });
+
+    it("raises for the sentinel before it looks for the row", () => {
+      assertBoxedError(
+        () =>
+          updateById(
+            task,
+            Type.bitstring(ID_2),
+            changes([["title", Model.serverOnly("title")]]),
+          ),
+        "Hologram.MisuseError",
+        ":title of MyApp.Task holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out",
       );
     });
 
@@ -2958,24 +3159,97 @@ describe("Elixir_Hologram_DB", () => {
       assert.isNotNull(LocalDatabase.getRow(TASK, ID_1));
     });
 
-    // D3, ruled 2026-08-29: the server answers :ok for a row that is not there, and that answer
-    // does not carry - here "absent" also covers a row never synced and a row this user may not
-    // see, so answering :ok would silently drop a delete of a row alive on the server.
-    it("raises for a row this client does not hold", () => {
+    // The server answers :ok for a row that is not there, and that answer does not carry - here
+    // "absent" also covers a row never synced and a row this user may not see, so answering :ok
+    // would silently drop a delete of a row alive on the server.
+    it("answers {:error, :entity_not_found} for a row this client does not hold, and appends nothing", () => {
+      assert.deepStrictEqual(
+        deleteById(task, Type.bitstring(ID_2)),
+        entityNotFound,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("answers {:error, :entity_not_found} for a struct whose row this client does not hold", () => {
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+
+      assert.deepStrictEqual(deleteEntity(absent), entityNotFound);
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("refuses a row this client does not hold, of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+      const message = `cannot delete ${TASK} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or delete it in a command`;
+
       assertBoxedError(
         () => deleteById(task, Type.bitstring(ID_2)),
         "Hologram.MisuseError",
-        `cannot delete MyApp.Task - no entity with id "${ID_2}"`,
+        message,
       );
-    });
-
-    it("raises for a struct whose row this client does not hold", () => {
-      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
 
       assertBoxedError(
         () => deleteEntity(absent),
         "Hologram.MisuseError",
-        `cannot delete MyApp.Task - no entity with id "${ID_2}"`,
+        message,
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("answers {:error, :entity_not_found} for a row this client does not hold, of a type sync sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [TASK];
+
+      assert.deepStrictEqual(
+        deleteById(task, Type.bitstring(ID_2)),
+        entityNotFound,
+      );
+    });
+
+    it("deletes a held row of a type sync never sends", () => {
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      assert.deepStrictEqual(
+        deleteById(task, Type.bitstring(ID_1)),
+        Type.atom("ok"),
+      );
+    });
+
+    it("answers {:error, :entity_not_found} for a row deleted earlier in the action", () => {
+      deleteById(task, Type.bitstring(ID_1));
+
+      assert.deepStrictEqual(
+        deleteById(task, Type.bitstring(ID_1)),
+        entityNotFound,
+      );
+
+      assert.equal(Batches.current().writes.length, 1);
+    });
+
+    it("raises for a type the model doesn't carry", () => {
+      assertBoxedError(
+        () => deleteById(Type.alias("MyApp.Nothing"), Type.bitstring(ID_1)),
+        "Hologram.MisuseError",
+        `cannot delete MyApp.Nothing - no entity with id "${ID_1}"`,
+      );
+    });
+
+    it("raises for a malformed id", () => {
+      assertBoxedError(
+        () => deleteById(task, Type.bitstring("constructor")),
+        "Hologram.MisuseError",
+        'invalid id "constructor" - entity ids are strings of 22 base62 characters',
+      );
+    });
+
+    it("raises the batch error outside an action, for a row this client does not hold", () => {
+      Batches.reset();
+
+      assertBoxedError(
+        () => deleteById(task, Type.bitstring(ID_2)),
+        "Hologram.MisuseError",
+        outsideAction("delete"),
       );
     });
 
@@ -3787,13 +4061,93 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(field(result, "title"), Type.bitstring("alpha"));
     });
 
-    it("answers :ok when an update passes", () => {
-      assert.deepStrictEqual(
-        updateBang(
-          putAttribute(held(), pairs([["title", Type.bitstring("x")]])),
-        ),
-        Type.atom("ok"),
+    it("answers the entity when an update passes", () => {
+      const result = updateBang(
+        putAttribute(held(), pairs([["title", Type.bitstring("x")]])),
       );
+
+      assert.deepStrictEqual(result, held());
+      assert.deepStrictEqual(field(result, "title"), Type.bitstring("x"));
+    });
+
+    it("answers the entity when an update by id passes", () => {
+      const result = updateByIdBang(
+        task,
+        Type.bitstring(ID_1),
+        Type.map([[Type.atom("title"), Type.bitstring("x")]]),
+      );
+
+      assert.deepStrictEqual(result, held());
+      assert.deepStrictEqual(field(result, "title"), Type.bitstring("x"));
+    });
+
+    // The raised struct's message and reason, for each bang that names a row.
+    const assertNotFound = (fun, message) => {
+      try {
+        fun();
+        assert.fail("expected a raise");
+      } catch (error) {
+        assert.equal(Model.structTypeName(error.struct), "Hologram.WriteError");
+
+        assert.equal(Bitstring.toText(field(error.struct, "message")), message);
+
+        assert.deepStrictEqual(
+          field(error.struct, "reason"),
+          Type.atom("entity_not_found"),
+        );
+      }
+    };
+
+    it("raises from update!/1 for a row this client does not hold", () => {
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+
+      assertNotFound(
+        () =>
+          updateBang(
+            putAttribute(absent, pairs([["title", Type.bitstring("y")]])),
+          ),
+        `cannot update MyApp.Task "${ID_2}" - no entity with that id`,
+      );
+    });
+
+    it("raises from update!/3 for a row this client does not hold", () => {
+      assertNotFound(
+        () =>
+          updateByIdBang(
+            task,
+            Type.bitstring(ID_2),
+            Type.map([[Type.atom("title"), Type.bitstring("y")]]),
+          ),
+        `cannot update MyApp.Task "${ID_2}" - no entity with that id`,
+      );
+    });
+
+    it("raises from delete!/1 for a row this client does not hold", () => {
+      const absent = Model.box(TASK, {done: false, id: ID_2, title: "x"});
+
+      assertNotFound(
+        () => deleteEntityBang(absent),
+        `cannot delete MyApp.Task "${ID_2}" - no entity with that id`,
+      );
+    });
+
+    it("raises from delete!/2 for a row this client does not hold", () => {
+      assertNotFound(
+        () => deleteBang(task, Type.bitstring(ID_2)),
+        `cannot delete MyApp.Task "${ID_2}" - no entity with that id`,
+      );
+    });
+
+    it("raises from delete!/1 for a value that is not an entity struct", () => {
+      assertBoxedError(
+        () => deleteEntityBang(Type.integer(42)),
+        "Hologram.MisuseError",
+        "delete takes an entity struct, got: 42",
+      );
+    });
+
+    it("answers :ok from delete!/1 when a delete passes", () => {
+      assert.deepStrictEqual(deleteEntityBang(held()), Type.atom("ok"));
     });
 
     it("answers :ok when a delete passes", () => {
@@ -3825,6 +4179,19 @@ describe("Elixir_Hologram_DB", () => {
           updateBang(putAttribute(item, pairs([["stock", Type.integer(-1)]]))),
         "Hologram.WriteError",
         `cannot update MyApp.Item "${ID_2}":\n  * attribute :stock must be at least 0, got: -1`,
+      );
+    });
+
+    it("says a length of 1 in the singular", () => {
+      const entry = globalThis.Hologram.sync.model[TASK];
+
+      entry.constraints = {...entry.constraints, title: {max_length: 1}};
+      Model.reset();
+
+      assertBoxedError(
+        () => createBang(Model.box(TASK, {done: false, id: ID_2, title: "ab"})),
+        "Hologram.WriteError",
+        'cannot create MyApp.Task:\n  * attribute :title must be at most 1 character, got: "ab"',
       );
     });
 

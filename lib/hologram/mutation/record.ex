@@ -17,13 +17,14 @@ defmodule Hologram.Mutation.Record do
   # nowhere else on the server. So is a batch holding a value the server couldn't read, which never
   # had a transaction to roll back.
   #
-  # A landed batch's writes are not kept: the rows it wrote are in the oplog under mutation_ref,
-  # keyed by the same pair, so keeping them here would keep every write twice.
+  # A landed batch's writes are not kept: the rows it wrote are in the oplog under the same
+  # replica_id and number, which is write_batch_seq there, so keeping them here would keep every write
+  # twice.
   #
   # The answer's values are in columns of the same names. An empty map or list is saved as NULL.
   #
   # The id of a batch recorded with no actor is the only proof that a resend of it is its sender's,
-  # so nothing else Hologram writes names it: not mutation_ref, a log line or an error.
+  # so nothing else Hologram writes names it: not the oplog, a log line or an error.
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection

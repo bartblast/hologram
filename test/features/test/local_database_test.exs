@@ -158,9 +158,7 @@ defmodule HologramFeatureTests.LocalDatabaseTest do
   end
 
   # Two rows, and their priorities stay pairwise distinct across the update - so the order is
-  # decided by the enum alone. A third row would force two of them onto one value, and the
-  # implicit id tiebreaker cannot settle that: an id's sub-millisecond bits are random, so rows
-  # created in the same millisecond order unpredictably.
+  # decided by the enum alone, not the implicit id tiebreaker.
   feature "re-files a row whose enum value changed", %{session: session} do
     ticket_a =
       %{priority: :low, title: "a"}

@@ -36,7 +36,7 @@ defmodule HologramSyncTests.Helpers do
   @spec read_seq() :: non_neg_integer
   def read_seq do
     case ReadEdge.get(ReadEdge) do
-      {{seq, _tx, _inserted_at}, _sync_tokens_digest} -> seq
+      {{seq, _transaction_id, _server_written_at}, _sync_tokens_digest} -> seq
       nil -> 0
     end
   end

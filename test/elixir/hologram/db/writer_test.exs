@@ -28,6 +28,9 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Entity.ServerOnly
   alias Hologram.Job
   alias Hologram.MisuseError
+  alias Hologram.Runtime.Cookie
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.Serializer
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15
@@ -68,6 +71,17 @@ defmodule Hologram.DB.WriterTest do
     |> DB.create!()
   end
 
+  # The times of the log's entries for the given row, in order, as {op, written_at, server_written_at}.
+  defp effect_times(id) do
+    statement =
+      ~s|SELECT "op", "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
+  end
+
   defp server_only(name), do: %ServerOnly{__meta__: %{field: name}}
 
   defp with_past_updated_at(%entity_type{id: id}) do
@@ -81,6 +95,26 @@ defmodule Hologram.DB.WriterTest do
       )
 
     EntityOperations.get(entity_type, id)
+  end
+
+  # The term as the server reads it after a browser sent it, with a trust claim and a stamp the
+  # browser put on it. The stamp is far past anything this node's clock would answer.
+  defp forged_by_browser(entity) do
+    entity
+    |> trust()
+    |> Map.update!(:__meta__, &%{&1 | stamp: 4_000_000_000_000_000})
+    |> Serializer.serialize!()
+    |> Deserializer.deserialize()
+  end
+
+  # The term as the server reads it from a cookie a browser forged, with a trust claim and a stamp
+  # the browser put on it.
+  defp forged_in_cookie(entity) do
+    entity
+    |> trust()
+    |> Map.update!(:__meta__, &%{&1 | stamp: 4_000_000_000_000_000})
+    |> Cookie.encode()
+    |> Cookie.decode()
   end
 
   defp count_edges(source_entity, target_entity) do
@@ -156,11 +190,11 @@ defmodule Hologram.DB.WriterTest do
   end
 
   defp last_old_references do
-    statement = ~s|SELECT "old" FROM "hologram_system"."oplog" ORDER BY "seq" DESC LIMIT 1|
+    statement = ~s|SELECT "old_data" FROM "hologram_system"."oplog" ORDER BY "seq" DESC LIMIT 1|
 
-    {:ok, %Postgrex.Result{rows: [[old]]}} = Connection.query(statement)
+    {:ok, %Postgrex.Result{rows: [[old_data]]}} = Connection.query(statement)
 
-    old
+    old_data
   end
 
   defp last_oplog_authority(entity_id) do
@@ -313,6 +347,105 @@ defmodule Hologram.DB.WriterTest do
 
       assert as_user(nil, fn -> delete(trusted_entity) end) == :ok
       assert DB.read(Module1, entity.id) == nil
+    end
+  end
+
+  describe "a struct a browser sent" do
+    test "is judged by the rules on a create, whatever it claims" do
+      entity = Module2.new(public: true)
+
+      expected_msg =
+        ~s(not allowed to create Hologram.Test.Fixtures.Policy.Module2 "#{entity.id}")
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn -> create(forged_by_browser(entity)) end)
+      end
+
+      assert DB.read(Module2, entity.id) == nil
+    end
+
+    test "is judged by the rules on an update, whatever it claims" do
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> DB.create!()
+
+      expected_msg =
+        ~s(not allowed to update Hologram.Test.Fixtures.Policy.Module1 "#{entity.id}" - no allow line that holds covers :priority)
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn ->
+          entity
+          |> put_attribute(:priority, 7)
+          |> forged_by_browser()
+          |> update()
+        end)
+      end
+
+      assert DB.read(Module1, entity.id).priority == 5
+    end
+
+    test "lands a change the rules allow, under a revision of its own rather than the sent stamp" do
+      entity = DB.create!(Module9.new())
+
+      sent_entity =
+        entity
+        |> put_attribute(:archived, true)
+        |> forged_by_browser()
+
+      assert as_user(nil, fn -> update(sent_entity) end) == :ok
+
+      row = EntityOperations.get(Module9, entity.id)
+
+      assert row.archived == true
+      assert row.__meta__.revisions.archived < 4_000_000_000_000_000
+    end
+
+    test "is judged by the rules on a delete, whatever it claims" do
+      entity = DB.create!(Module1.new())
+
+      expected_msg =
+        ~s(not allowed to delete Hologram.Test.Fixtures.Policy.Module1 "#{entity.id}")
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn -> delete(forged_by_browser(entity)) end)
+      end
+
+      assert DB.read(Module1, entity.id) != nil
+    end
+
+    test "is judged by the rules on a cancel, whatever it claims" do
+      user = create_user("forged-cancel@example.com")
+      job = Job.create!(JobModule1)
+
+      expected_msg = "not allowed to cancel #{inspect(JobModule1)} #{inspect(job.id)}"
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(user, fn -> cancel(forged_by_browser(job)) end)
+      end
+
+      assert EntityOperations.get(JobModule1, job.id).status == :queued
+    end
+
+    test "is judged by the rules when it comes from a cookie, whatever it claims" do
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> DB.create!()
+
+      expected_msg =
+        ~s(not allowed to update Hologram.Test.Fixtures.Policy.Module1 "#{entity.id}" - no allow line that holds covers :priority)
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn ->
+          entity
+          |> put_attribute(:priority, 7)
+          |> forged_in_cookie()
+          |> update()
+        end)
+      end
+
+      assert DB.read(Module1, entity.id).priority == 5
     end
   end
 
@@ -734,41 +867,41 @@ defmodule Hologram.DB.WriterTest do
       assert last_oplog_authority(entity.id) == {"create", "trust", nil}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       entity = Module9.new()
 
       assert {:ok, _created} = create(entity)
-      assert last_oplog_authority(entity.id) == {"create", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server for a trust claim outside a session" do
+    test "records outside_session for a trust claim outside a session" do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = create(entity)
-      assert last_oplog_authority(entity.id) == {"create", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       user = create_user("create-authority-without-session@example.com")
       entity = Module9.new()
 
       assert {:ok, _created} = in_session_without_one(user, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"create", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server for a trust claim in a process a session started that carries none" do
+    test "records outside_session for a trust claim in a process a session started that carries none" do
       entity = trust(Module2.new())
 
       assert {:ok, _created} = in_session_task(fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"create", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "outside_session", nil}
     end
 
-    test "records the server for a trust claim in without_session/1 inside a session" do
+    test "records outside_session for a trust claim in without_session/1 inside a session" do
       user = create_user("create-authority-trusted-without-session@example.com")
       entity = trust(Module2.new())
 
       assert {:ok, _created} = in_session_without_one(user, fn -> create(entity) end)
-      assert last_oplog_authority(entity.id) == {"create", "server", nil}
+      assert last_oplog_authority(entity.id) == {"create", "outside_session", nil}
     end
 
     test "records the rules for a client's write with no session" do
@@ -894,7 +1027,9 @@ defmodule Hologram.DB.WriterTest do
       |> add_relationship(:secrets, target.id)
       |> update()
 
-      assert delete(target) == {:error, %{referenced_by: Module16, relationship: :secrets}}
+      assert delete(target) ==
+               {:error, {:referenced_by, %{entity_type: Module16, relationship: :secrets}}}
+
       assert count_edges(source, target) == 1
     end
 
@@ -945,35 +1080,35 @@ defmodule Hologram.DB.WriterTest do
       assert last_oplog_authority(entity.id) == {"delete", "trust", nil}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       entity = DB.create!(Module26.new())
 
       assert delete(entity) == :ok
-      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server for a trust claim outside a session" do
+    test "records outside_session for a trust claim outside a session" do
       entity = DB.create!(Module26.new())
       trusted_entity = trust(entity)
 
       assert delete(trusted_entity) == :ok
-      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       user = create_user("delete-authority-without-session@example.com")
       entity = DB.create!(Module26.new())
 
       assert in_session_without_one(user, fn -> delete(entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server for a trust claim in a process a session started that carries none" do
+    test "records outside_session for a trust claim in a process a session started that carries none" do
       entity = DB.create!(Module26.new())
       trusted_entity = trust(entity)
 
       assert in_session_task(fn -> delete(trusted_entity) end) == :ok
-      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "outside_session", nil}
     end
 
     test "records one authority on the removed edges and the row" do
@@ -1010,6 +1145,42 @@ defmodule Hologram.DB.WriterTest do
                {"delete_relationship", "trust", user.id},
                {"delete", "trust", user.id}
              ]
+    end
+
+    test "records the stamp the struct carries on the removed edges and the row" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, target.id)
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      assert delete(%{source | __meta__: %Metadata{stamp: stamp}}) == :ok
+
+      assert [
+               {"delete_relationship", ^written_at, server_written_at},
+               {"delete", ^written_at, server_written_at}
+             ] =
+               source.id
+               |> effect_times()
+               |> Enum.take(-2)
+
+      assert DateTime.after?(server_written_at, written_at)
+    end
+
+    test "records the server's time as both for a struct read from the database" do
+      entity = DB.create!(Module9.new())
+
+      assert Module9
+             |> EntityOperations.get(entity.id)
+             |> delete() == :ok
+
+      assert [_create, {"delete", deleted_at, deleted_at}] = effect_times(entity.id)
     end
   end
 
@@ -1082,23 +1253,23 @@ defmodule Hologram.DB.WriterTest do
       assert last_oplog_authority(entity.id) == {"delete", "rules", nil}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       entity = DB.create!(Module26.new())
 
       assert delete(Module26, entity.id) == :ok
-      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       user = create_user("id-delete-authority-without-session@example.com")
       entity = DB.create!(Module26.new())
 
       assert in_session_without_one(user, fn -> delete(Module26, entity.id) end) == :ok
-      assert last_oplog_authority(entity.id) == {"delete", "server", nil}
+      assert last_oplog_authority(entity.id) == {"delete", "outside_session", nil}
     end
   end
 
-  describe "update/1" do
+  describe "update/2" do
     test "raises for a put of the placeholder to a server-only attribute" do
       entity =
         [token: "tok_1"]
@@ -1488,17 +1659,26 @@ defmodule Hologram.DB.WriterTest do
       assert_error MisuseError, expected_msg, fn -> update(%{entity | public: true}) end
     end
 
-    test "raises when the row does not exist" do
-      entity = Module1.new()
-
-      expected_msg =
-        ~s(cannot update Hologram.Test.Fixtures.Policy.Module1 - no entity with id "#{entity.id}")
-
-      assert_error MisuseError, expected_msg, fn ->
-        entity
+    test "returns {:error, :entity_not_found} when the row does not exist" do
+      result =
+        Module1.new()
         |> put_attribute(:public, true)
         |> update()
-      end
+
+      assert result == {:error, :entity_not_found}
+    end
+
+    test "returns {:error, :entity_not_found} in a session when the row does not exist" do
+      user = create_user("struct-missing-row@example.com")
+
+      result =
+        as_user(user, fn ->
+          Module1.new()
+          |> put_attribute(:public, true)
+          |> update()
+        end)
+
+      assert result == {:error, :entity_not_found}
     end
 
     test "returns the violation the update validator refuses" do
@@ -1572,15 +1752,15 @@ defmodule Hologram.DB.WriterTest do
       assert last_oplog_authority(entity.id) == {"update", "trust", nil}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       entity = DB.create!(Module9.new())
       changed = put_attribute(entity, :archived, true)
 
       assert update(changed) == :ok
-      assert last_oplog_authority(entity.id) == {"update", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "outside_session", nil}
     end
 
-    test "records the server for a trust claim outside a session" do
+    test "records outside_session for a trust claim outside a session" do
       entity = DB.create!(Module9.new())
 
       changed =
@@ -1589,19 +1769,19 @@ defmodule Hologram.DB.WriterTest do
         |> trust()
 
       assert update(changed) == :ok
-      assert last_oplog_authority(entity.id) == {"update", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       user = create_user("update-authority-without-session@example.com")
       entity = DB.create!(Module9.new())
       changed = put_attribute(entity, :archived, true)
 
       assert in_session_without_one(user, fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"update", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "outside_session", nil}
     end
 
-    test "records the server for a trust claim in a process a session started that carries none" do
+    test "records outside_session for a trust claim in a process a session started that carries none" do
       entity = DB.create!(Module9.new())
 
       changed =
@@ -1610,7 +1790,7 @@ defmodule Hologram.DB.WriterTest do
         |> trust()
 
       assert in_session_task(fn -> update(changed) end) == :ok
-      assert last_oplog_authority(entity.id) == {"update", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "outside_session", nil}
     end
 
     test "records one authority on the values and the edges" do
@@ -1652,12 +1832,81 @@ defmodule Hologram.DB.WriterTest do
                {"delete_relationship", "rules", user.id}
              ]
     end
+
+    test "records the stamp the struct carries on the values and the edges" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      assert source
+             |> put_attribute(:name, "renamed")
+             |> add_relationship(:secrets, target.id)
+             |> Map.update!(:__meta__, &%{&1 | stamp: stamp})
+             |> update() == :ok
+
+      assert [
+               _create,
+               {"update", ^written_at, updated_at},
+               {"add_relationship", ^written_at, added_at}
+             ] = effect_times(source.id)
+
+      assert DateTime.after?(updated_at, written_at)
+      assert DateTime.after?(added_at, written_at)
+    end
+
+    test "records the server's time as both for the edges of a struct carrying no stamp" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      assert source
+             |> put_attribute(:name, "renamed")
+             |> add_relationship(:secrets, target.id)
+             |> update() == :ok
+
+      assert [
+               _create,
+               {"update", updated_at, updated_at},
+               {"add_relationship", added_at, added_at}
+             ] = effect_times(source.id)
+    end
+
+    test "records the :edge_stamp option on the edges and leaves the row as it was" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      before = EntityOperations.get(Module16, source.id)
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      assert source
+             |> add_relationship(:secrets, target.id)
+             |> update(edge_stamp: DateTime.to_unix(written_at, :microsecond)) == :ok
+
+      assert [_create, {"add_relationship", ^written_at, server_written_at}] =
+               effect_times(source.id)
+
+      assert DateTime.after?(server_written_at, written_at)
+      assert EntityOperations.get(Module16, source.id) == before
+    end
   end
 
   # Policy.Module38 lets anyone set the topic and the tags while a channel isn't archived, its owner
   # rename it and move it to a parent, anyone change all but :archived and :owner on a channel named
   # "open", and its owner change anything once it is archived.
-  describe "update/1 of the fields a line covers" do
+  describe "update/2 of the fields a line covers" do
     defp create_channel(values) do
       values
       |> Channel.new()
@@ -1867,7 +2116,7 @@ defmodule Hologram.DB.WriterTest do
     end
   end
 
-  describe "update/1 of rules reading the row after the change" do
+  describe "update/2 of rules reading the row after the change" do
     defp create_changed_task(values \\ %{}) do
       task =
         values
@@ -1998,6 +2247,31 @@ defmodule Hologram.DB.WriterTest do
 
       assert stored.trace == "x"
       assert stored.updated_at == task.updated_at
+    end
+
+    # The rule on the labels reads the row after the change, so the clock is read once, to judge the
+    # write, and the values and the edges are logged under that reading.
+    test "records one server time on the values and the edges" do
+      user = create_user("labeler_times@example.com")
+      task = create_changed_task()
+      label = create_changed_label(false)
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      changed =
+        task
+        |> put_attribute(:trace, "x")
+        |> add_relationship(:labels, label.id)
+        |> Map.update!(:__meta__, &%{&1 | stamp: DateTime.to_unix(written_at, :microsecond)})
+
+      assert as_user(user, fn -> update(changed) end) == :ok
+
+      assert [
+               _create,
+               {"update", ^written_at, server_written_at},
+               {"add_relationship", ^written_at, server_written_at}
+             ] = effect_times(task.id)
+
+      assert DateTime.after?(server_written_at, written_at)
     end
 
     test "leaves the timestamp a rule reads as stored when no value is admitted" do
@@ -2336,16 +2610,16 @@ defmodule Hologram.DB.WriterTest do
       end
     end
 
-    test "raises when the row does not exist" do
+    test "returns {:error, :entity_not_found} in a session when the row does not exist" do
       user = create_user("id_missing@example.com")
       id = Entity.generate_id()
 
-      expected_msg =
-        ~s(cannot update Hologram.Test.Fixtures.Policy.Module1 - no entity with id "#{id}")
+      assert as_user(user, fn -> update(Module1, id, public: true) end) ==
+               {:error, :entity_not_found}
+    end
 
-      assert_error MisuseError, expected_msg, fn ->
-        as_user(user, fn -> update(Module1, id, public: true) end)
-      end
+    test "returns {:error, :entity_not_found} outside a session when the row does not exist" do
+      assert update(Module1, Entity.generate_id(), public: true) == {:error, :entity_not_found}
     end
 
     test "records the rules and the user" do
@@ -2370,21 +2644,21 @@ defmodule Hologram.DB.WriterTest do
       assert last_oplog_authority(entity.id) == {"update", "rules", nil}
     end
 
-    test "records the server outside a session" do
+    test "records outside_session outside a session" do
       entity = DB.create!(Module9.new())
 
       assert update(Module9, entity.id, archived: true) == :ok
-      assert last_oplog_authority(entity.id) == {"update", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "outside_session", nil}
     end
 
-    test "records the server in without_session/1 inside a session" do
+    test "records outside_session in without_session/1 inside a session" do
       user = create_user("id-update-authority-without-session@example.com")
       entity = DB.create!(Module9.new())
 
       assert in_session_without_one(user, fn -> update(Module9, entity.id, archived: true) end) ==
                :ok
 
-      assert last_oplog_authority(entity.id) == {"update", "server", nil}
+      assert last_oplog_authority(entity.id) == {"update", "outside_session", nil}
     end
   end
 end
