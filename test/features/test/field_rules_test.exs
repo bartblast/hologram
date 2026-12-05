@@ -95,7 +95,9 @@ defmodule HologramFeatureTests.FieldRulesTest do
 
     release_mutations(session)
 
-    assert [%{"reason" => reason, "seq" => 1, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionReason" => reason, "rejectionWriteIndex" => 0, "seq" => 1}] =
+             await_rejected_writes(session)
+
     assert reason =~ "no allow line that holds covers :title"
 
     assert_text(session, css("#title"), "original")

@@ -82,11 +82,11 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
             for (const record of records) {
               const write = record.writes.find(
-                (each) => each.data?.title === "corrupt-me",
+                (each) => each.new_data?.title === "corrupt-me",
               );
 
               if (write) {
-                write.data.title = "corrupt\\u0000me";
+                write.new_data.title = "corrupt\\u0000me";
                 queue.put(record);
                 rewritten = true;
               }
@@ -186,7 +186,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> put_nul_in_stored_title()
     |> reload_page()
 
-    assert [%{"seq" => seq, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => seq}] = await_rejected_writes(session)
 
     refute_text(session, css("#todos"), "corrupt")
 
@@ -194,7 +194,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     replica_id = script_result(session, "return globalThis.Hologram.durability.replicaId();")
 
-    assert [%{"data" => %{"title" => "corrupt\uFFFDme"}}] = rejected_writes(replica_id, seq)
+    assert [%{"new_data" => %{"title" => "corrupt\uFFFDme"}}] = rejected_writes(replica_id, seq)
   end
 
   feature "ships the writes of one action as a single batch", %{session: session} do
@@ -308,7 +308,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> click(button("Add a todo with a taken slug"))
     |> assert_text(css("#result"), "created_dup")
 
-    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(session)
 
     refute_text(session, css("#todos"), "dup")
 
@@ -560,7 +560,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> assert_text(css("#todos"), "alpha -1")
     |> release_mutations()
 
-    assert [%{"seq" => 2, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 2}] = await_rejected_writes(session)
 
     assert_text(session, css("#todos"), "alpha 0")
 

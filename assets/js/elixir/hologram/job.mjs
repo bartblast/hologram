@@ -67,7 +67,11 @@ function cancelJob(type, id) {
 
   heldRow(type, jobId, "cancel");
 
-  appendWrites(currentBatch("cancel"), {id: jobId, op: "cancel", type});
+  appendWrites(currentBatch("cancel"), {
+    entity_id: jobId,
+    entity_type: type,
+    op: "cancel",
+  });
 
   return Type.atom("ok");
 }

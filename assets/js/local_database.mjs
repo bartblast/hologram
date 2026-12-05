@@ -54,21 +54,21 @@ export default class LocalDatabase {
   // It only tells owners apart: it names whose rows and queued writes this database holds, and is
   // never an id to look up. It arrives with the page rather than with the rows, and a resync does
   // not clear it: what the client may see can change without anyone becoming someone else.
-  static get actorUserId() {
-    return LocalDatabase.#actorUserId;
+  static get actorKey() {
+    return LocalDatabase.#actorKey;
   }
 
-  static set actorUserId(actorUserId) {
-    if ((actorUserId ?? null) !== (LocalDatabase.#actorUserId ?? null)) {
-      LocalDatabase.actorUserChanges += 1;
+  static set actorKey(actorKey) {
+    if ((actorKey ?? null) !== (LocalDatabase.#actorKey ?? null)) {
+      LocalDatabase.actorKeyChanges += 1;
     }
 
-    LocalDatabase.#actorUserId = actorUserId;
+    LocalDatabase.#actorKey = actorKey;
   }
 
   // How many times the user above changed. A user who signs out and back in is the same id again,
   // and this tells the two apart: what was read in between was somebody else's.
-  static actorUserChanges = 0;
+  static actorKeyChanges = 0;
 
   // The same user as the data layer reads them - the id of a user entity, or null for a visitor and
   // for a user id no user entity can have, like an app's own serial id. The rules, the grants and
@@ -88,8 +88,7 @@ export default class LocalDatabase {
   // The identity period the held counts were carried in (see IdentityTracker).
   static syncCountsPeriod = null;
 
-  // type -> relationship -> source id -> Set of target ids
-  static #actorUserId = null;
+  static #actorKey = null;
 
   // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
   // the final limit their renders read under (see Hologram.Template.Renderer). UNKNOWN once any of
@@ -108,6 +107,7 @@ export default class LocalDatabase {
   // DataLayer.ingestMountData).
   static #carriedSyncTokensDigest = null;
 
+  // type -> relationship -> source id -> Set of target ids
   static #facts = {};
 
   // How many times anything was filed here, which lets a reader of every id skip reading them again

@@ -910,7 +910,9 @@ export default class QueryKernel {
       new Set(
         writes
           .filter((write) => write.op === op)
-          .map(({id, type}) => QueryKernel.#rowKey(type, id)),
+          .map((write) =>
+            QueryKernel.#rowKey(write.entity_type, write.entity_id),
+          ),
       );
 
     const created = keys("create");

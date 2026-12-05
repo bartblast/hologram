@@ -253,7 +253,7 @@ describe("Elixir_Hologram_DB", () => {
 
     Batches.reset();
     Clock.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
     LocalDatabase.reset();
     Model.reset();
@@ -279,7 +279,7 @@ describe("Elixir_Hologram_DB", () => {
     // A batch belongs to the user signed in when its action opened it.
     const openAs = (userId) => {
       Batches.discard();
-      LocalDatabase.actorUserId = userId;
+      LocalDatabase.actorKey = userId;
       Batches.open("todos");
     };
 
@@ -295,11 +295,11 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          data: {done: false, title: "alpha"},
-          id: ID_1,
+          entity_id: ID_1,
+          entity_type: TASK,
+          new_data: {done: false, title: "alpha"},
           op: "create",
           stamp: STAMP,
-          type: TASK,
         },
       ]);
     });
@@ -322,24 +322,24 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          data: {title: "alpha"},
-          id: ID_1,
+          entity_id: ID_1,
+          entity_type: NOTE,
+          new_data: {title: "alpha"},
           op: "create",
           stamp: STAMP,
-          type: NOTE,
         },
         {
-          data: {
+          entity_id: deriveGrantId(ACTOR, NOTE, ID_1, "owner"),
+          entity_type: ROLE_GRANT,
+          new_data: {
             granted_by_id: ACTOR,
             entity_id: ID_1,
             entity_type: NOTE,
             role: "owner",
             user_id: ACTOR,
           },
-          id: deriveGrantId(ACTOR, NOTE, ID_1, "owner"),
           op: "create",
           stamp: STAMP + 1,
-          type: ROLE_GRANT,
         },
       ]);
     });
@@ -349,7 +349,7 @@ describe("Elixir_Hologram_DB", () => {
       create(struct(NOTE, {title: "alpha"}));
 
       assert.deepStrictEqual(
-        Batches.current().writes.map((write) => write.type),
+        Batches.current().writes.map((write) => write.entity_type),
         [NOTE],
       );
     });
@@ -363,7 +363,7 @@ describe("Elixir_Hologram_DB", () => {
       create(struct(NOTE, {title: "alpha"}));
 
       assert.deepStrictEqual(
-        Batches.current().writes.map((write) => write.type),
+        Batches.current().writes.map((write) => write.entity_type),
         [NOTE],
       );
     });
@@ -375,7 +375,7 @@ describe("Elixir_Hologram_DB", () => {
       create(struct(TASK, {done: false, title: "alpha"}));
 
       assert.deepStrictEqual(
-        Batches.current().writes.map((write) => write.type),
+        Batches.current().writes.map((write) => write.entity_type),
         [TASK],
       );
     });
@@ -397,7 +397,7 @@ describe("Elixir_Hologram_DB", () => {
       create(struct(NOTE, {title: "alpha"}));
 
       assert.deepStrictEqual(
-        Batches.current().writes.map((write) => write.type),
+        Batches.current().writes.map((write) => write.entity_type),
         [NOTE],
       );
     });
@@ -524,7 +524,9 @@ describe("Elixir_Hologram_DB", () => {
       const result = create(entity);
 
       assert.deepStrictEqual(result.data[0], Type.atom("ok"));
-      assert.deepStrictEqual(Batches.current().writes[0].data, {title: "x"});
+      assert.deepStrictEqual(Batches.current().writes[0].new_data, {
+        title: "x",
+      });
     });
 
     it("raises for the sentinel in an attribute that isn't server-only, and appends nothing", () => {
@@ -566,7 +568,9 @@ describe("Elixir_Hologram_DB", () => {
 
       create(held);
 
-      assert.deepStrictEqual(Batches.current().writes[0].data, {title: "x"});
+      assert.deepStrictEqual(Batches.current().writes[0].new_data, {
+        title: "x",
+      });
     });
 
     it("raises for a role grant", () => {
@@ -706,12 +710,12 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          based_on: {title: 11},
-          data: {title: "Ship it"},
-          id: ID_1,
+          base_revisions: {title: 11},
+          entity_id: ID_1,
+          entity_type: TASK,
+          new_data: {title: "Ship it"},
           op: "update",
           stamp: STAMP,
-          type: TASK,
         },
       ]);
     });
@@ -727,7 +731,7 @@ describe("Elixir_Hologram_DB", () => {
         ),
       );
 
-      assert.deepStrictEqual(Batches.current().writes[0].based_on, {
+      assert.deepStrictEqual(Batches.current().writes[0].base_revisions, {
         done: 10,
         title: 11,
       });
@@ -744,7 +748,7 @@ describe("Elixir_Hologram_DB", () => {
         putAttribute(held(), pairs([["constructor", Type.bitstring("x")]])),
       );
 
-      assert.deepStrictEqual(Batches.current().writes[0].based_on, {});
+      assert.deepStrictEqual(Batches.current().writes[0].base_revisions, {});
     });
 
     it("answers :ok", () => {
@@ -771,10 +775,10 @@ describe("Elixir_Hologram_DB", () => {
       assert.equal(Clock.last(), 0);
     });
 
-    it("carries no deltas key for an update that only puts", () => {
+    it("carries no attribute_ops key for an update that only puts", () => {
       update(putAttribute(held(), pairs([["title", Type.bitstring("x")]])));
 
-      assert.notProperty(Batches.current().writes[0], "deltas");
+      assert.notProperty(Batches.current().writes[0], "attribute_ops");
     });
 
     it("appends the edges it records, in one order", () => {
@@ -808,21 +812,21 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          id: ID_1,
+          entity_id: ID_1,
+          entity_type: TASK,
           op: "add_relationship",
           relationship: "tags",
           stamp: STAMP,
           target_id: TAG_1,
-          type: TASK,
         },
         {
-          id: ID_1,
+          entity_id: ID_1,
+          entity_type: TASK,
           op: "delete_relationship",
           relationship: "tags",
           same_call: true,
           stamp: STAMP,
           target_id: TAG_2,
-          type: TASK,
         },
       ]);
     });
@@ -981,11 +985,11 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          deltas: {stock: 2},
-          id: ID_2,
+          attribute_ops: {stock: {increment: 2}},
+          entity_id: ID_2,
+          entity_type: ITEM,
           op: "update",
           stamp: STAMP,
-          type: ITEM,
         },
       ]);
     });
@@ -1004,7 +1008,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.strictEqual(
-        Batches.current().writes[0].deltas.stock,
+        Batches.current().writes[0].attribute_ops.stock.increment,
         9007199254740993n,
       );
     });
@@ -1028,7 +1032,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.strictEqual(
-        Batches.current().writes[0].data.stock,
+        Batches.current().writes[0].new_data.stock,
         9007199254740995n,
       );
     });
@@ -1136,8 +1140,8 @@ describe("Elixir_Hologram_DB", () => {
       assert.isUndefined(Batches.current()?.writes[0]);
     });
 
-    // A delta is never merged, so there is nothing for it to be based on - and the entry says so
-    // by carrying neither data nor based_on.
+    // An increment is never merged, so there is nothing for it to be based on - and the entry says
+    // so by carrying neither new_data nor base_revisions.
     it("says a move was based on nothing", () => {
       LocalDatabase.putRow(ITEM, {
         id: ID_2,
@@ -1149,8 +1153,8 @@ describe("Elixir_Hologram_DB", () => {
 
       update(increment(item, Type.atom("stock"), Type.integer(2)));
 
-      assert.notProperty(Batches.current().writes[0], "based_on");
-      assert.notProperty(Batches.current().writes[0], "data");
+      assert.notProperty(Batches.current().writes[0], "base_revisions");
+      assert.notProperty(Batches.current().writes[0], "new_data");
     });
 
     // The value held here can be out of date, so where a move lands is the server's to judge.
@@ -1168,7 +1172,9 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.deepStrictEqual(Batches.current().writes[0].deltas, {stock: -1});
+      assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
+        stock: {increment: -1},
+      });
       assert.strictEqual(LocalDatabase.getRow(ITEM, ID_2).stock, -1);
     });
 
@@ -1186,7 +1192,9 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.deepStrictEqual(Batches.current().writes[0].deltas, {stock: 1});
+      assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
+        stock: {increment: 1},
+      });
 
       assert.strictEqual(
         LocalDatabase.getRow(ITEM, ID_2).stock,
@@ -1208,7 +1216,9 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.deepStrictEqual(Batches.current().writes[0].deltas, {stock: -1});
+      assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
+        stock: {increment: -1},
+      });
     });
 
     // What the entries carry is asserted above; these read the same write back through the
@@ -1253,7 +1263,7 @@ describe("Elixir_Hologram_DB", () => {
 
     // The chain D1 rests on: a second write to a column says it was based on what the FIRST one
     // stored, because the first one wrote its stamp into the row this one read. Nothing is
-    // predicted - based_on is simply what the local row holds.
+    // predicted - base_revisions is simply what the local row holds.
     it("bases a second write to a column on the stamp the first one set", () => {
       update(putAttribute(held(), pairs([["title", Type.bitstring("First")]])));
       update(
@@ -1262,8 +1272,8 @@ describe("Elixir_Hologram_DB", () => {
 
       const [first, second] = Batches.current().writes;
 
-      assert.deepStrictEqual(first.based_on, {title: 11});
-      assert.deepStrictEqual(second.based_on, {title: first.stamp});
+      assert.deepStrictEqual(first.base_revisions, {title: 11});
+      assert.deepStrictEqual(second.base_revisions, {title: first.stamp});
       assert.equal(LocalDatabase.getRow(TASK, ID_1).title, "Second");
     });
 
@@ -1292,20 +1302,21 @@ describe("Elixir_Hologram_DB", () => {
 
       const put = (values) => update(putAttribute(held(), pairs(values)));
 
-      const was = () => Batches.current().writes.map((write) => write.was);
+      const oldData = () =>
+        Batches.current().writes.map((write) => write.old_data);
 
       it("sends it for a reference the update sets", () => {
         put([["board_id", Type.bitstring(BOARD_2)]]);
 
         assert.deepStrictEqual(Batches.current().writes, [
           {
-            based_on: {board_id: 10},
-            data: {board_id: BOARD_2},
-            id: ID_1,
+            base_revisions: {board_id: 10},
+            entity_id: ID_1,
+            entity_type: TASK,
+            new_data: {board_id: BOARD_2},
+            old_data: {board_id: BOARD_1},
             op: "update",
             stamp: STAMP,
-            type: TASK,
-            was: {board_id: BOARD_1},
           },
         ]);
       });
@@ -1313,13 +1324,13 @@ describe("Elixir_Hologram_DB", () => {
       it("sends it for a reference the update clears", () => {
         put([["board_id", Type.nil()]]);
 
-        assert.deepStrictEqual(was(), [{board_id: BOARD_1}]);
+        assert.deepStrictEqual(oldData(), [{board_id: BOARD_1}]);
       });
 
       it("sends null for a reference that was unset", () => {
         put([["owner_id", Type.bitstring(OWNER_1)]]);
 
-        assert.deepStrictEqual(was(), [{owner_id: null}]);
+        assert.deepStrictEqual(oldData(), [{owner_id: null}]);
       });
 
       it("sends only the references the update sets", () => {
@@ -1329,13 +1340,15 @@ describe("Elixir_Hologram_DB", () => {
           ["title", Type.bitstring("Ship it")],
         ]);
 
-        assert.deepStrictEqual(was(), [{board_id: BOARD_1, owner_id: null}]);
+        assert.deepStrictEqual(oldData(), [
+          {board_id: BOARD_1, owner_id: null},
+        ]);
       });
 
       it("sends none when the update sets no reference", () => {
         put([["title", Type.bitstring("Ship it")]]);
 
-        assert.notProperty(Batches.current().writes[0], "was");
+        assert.notProperty(Batches.current().writes[0], "old_data");
       });
 
       it("sends none for a reference the held row has no value for", () => {
@@ -1344,7 +1357,7 @@ describe("Elixir_Hologram_DB", () => {
         // Only the row under the struct lacks the field, the struct reads it as nil.
         put([["board_id", Type.bitstring(BOARD_2)]]);
 
-        assert.notProperty(Batches.current().writes[0], "was");
+        assert.notProperty(Batches.current().writes[0], "old_data");
       });
 
       it("sends what an earlier update of the action set", () => {
@@ -1352,7 +1365,7 @@ describe("Elixir_Hologram_DB", () => {
         put([["board_id", Type.nil()]]);
         put([["board_id", Type.bitstring(BOARD_1)]]);
 
-        assert.deepStrictEqual(was(), [
+        assert.deepStrictEqual(oldData(), [
           {board_id: BOARD_1},
           {board_id: BOARD_2},
           {board_id: null},
@@ -1367,7 +1380,7 @@ describe("Elixir_Hologram_DB", () => {
         Batches.open("todos");
         put([["board_id", Type.nil()]]);
 
-        assert.deepStrictEqual(was(), [{board_id: BOARD_2}]);
+        assert.deepStrictEqual(oldData(), [{board_id: BOARD_2}]);
       });
 
       it("sends what the held row has, not what the struct was read with", () => {
@@ -1376,7 +1389,7 @@ describe("Elixir_Hologram_DB", () => {
         put([["board_id", Type.bitstring(BOARD_2)]]);
         update(putAttribute(stale, pairs([["board_id", Type.nil()]])));
 
-        assert.deepStrictEqual(was(), [
+        assert.deepStrictEqual(oldData(), [
           {board_id: BOARD_1},
           {board_id: BOARD_2},
         ]);
@@ -1393,7 +1406,7 @@ describe("Elixir_Hologram_DB", () => {
           putAttribute(entity, pairs([["board_id", Type.bitstring(BOARD_2)]])),
         );
 
-        assert.deepStrictEqual(was(), [{board_id: BOARD_1}, undefined]);
+        assert.deepStrictEqual(oldData(), [{board_id: BOARD_1}, undefined]);
       });
 
       it("sends it for an update by id", () => {
@@ -1403,7 +1416,7 @@ describe("Elixir_Hologram_DB", () => {
           Type.map([[Type.atom("board_id"), Type.bitstring(BOARD_2)]]),
         );
 
-        assert.deepStrictEqual(was(), [{board_id: BOARD_1}]);
+        assert.deepStrictEqual(oldData(), [{board_id: BOARD_1}]);
       });
 
       it("sends null for a row the action created without it", () => {
@@ -1424,13 +1437,13 @@ describe("Elixir_Hologram_DB", () => {
           ),
         );
 
-        assert.deepStrictEqual(was(), [undefined, {board_id: null}]);
+        assert.deepStrictEqual(oldData(), [undefined, {board_id: null}]);
       });
 
       it("sends none with a delete", () => {
         deleteEntity(held());
 
-        assert.notProperty(Batches.current().writes[0], "was");
+        assert.notProperty(Batches.current().writes[0], "old_data");
       });
     });
 
@@ -2388,12 +2401,12 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          based_on: {title: 11},
-          data: {title: "Ship it"},
-          id: ID_1,
+          base_revisions: {title: 11},
+          entity_id: ID_1,
+          entity_type: TASK,
+          new_data: {title: "Ship it"},
           op: "update",
           stamp: STAMP,
-          type: TASK,
         },
       ]);
     });
@@ -2442,7 +2455,7 @@ describe("Elixir_Hologram_DB", () => {
           ]),
         );
 
-        assert.deepStrictEqual(Batches.current().writes[0].data, {
+        assert.deepStrictEqual(Batches.current().writes[0].new_data, {
           title: "last",
         });
       });
@@ -2562,7 +2575,7 @@ describe("Elixir_Hologram_DB", () => {
           globalThis.Elixir_Enum = original;
         }
 
-        assert.deepStrictEqual(Batches.current().writes[0].data, {
+        assert.deepStrictEqual(Batches.current().writes[0].new_data, {
           title: "Ship it",
         });
       });
@@ -2701,7 +2714,7 @@ describe("Elixir_Hologram_DB", () => {
         ]),
       );
 
-      assert.deepStrictEqual(Batches.current().writes[0].data, {
+      assert.deepStrictEqual(Batches.current().writes[0].new_data, {
         title: "Ship it",
       });
     });
@@ -2854,11 +2867,11 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          based_on: {done: 10, title: 11},
-          id: ID_1,
+          base_revisions: {done: 10, title: 11},
+          entity_id: ID_1,
+          entity_type: TASK,
           op: "delete",
           stamp: STAMP,
-          type: TASK,
         },
       ]);
     });
@@ -2890,11 +2903,11 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, [
         {
-          based_on: {reason: 11},
-          id: ID_2,
+          base_revisions: {reason: 11},
+          entity_id: ID_2,
+          entity_type: NOTIFY,
           op: "delete",
           stamp: STAMP,
-          type: NOTIFY,
         },
       ]);
     });
@@ -3064,7 +3077,7 @@ describe("Elixir_Hologram_DB", () => {
         Type.atom("ok"),
       );
 
-      assert.strictEqual(Batches.current().writes[0].type, USER);
+      assert.strictEqual(Batches.current().writes[0].entity_type, USER);
       assert.isNull(LocalDatabase.getRow(USER, ID_1));
     };
 
@@ -3425,7 +3438,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
     beforeEach(() => {
-      LocalDatabase.actorUserId = ACTOR;
+      LocalDatabase.actorKey = ACTOR;
       LocalDatabase.actorEntityId = ACTOR;
       LocalDatabase.putRow(
         TASK,
@@ -3570,7 +3583,7 @@ describe("Elixir_Hologram_DB", () => {
       creating(TAG_2, "short");
 
       assert.deepStrictEqual(
-        Batches.current().writes.map((write) => write.id),
+        Batches.current().writes.map((write) => write.entity_id),
         [ID_1, TAG_2],
       );
     });
@@ -3591,7 +3604,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(
-        Batches.current().writes.map((write) => write.id),
+        Batches.current().writes.map((write) => write.entity_id),
         [ID_1],
       );
     });
@@ -3613,7 +3626,7 @@ describe("Elixir_Hologram_DB", () => {
       creating(TAG_2, title);
 
       assert.deepStrictEqual(
-        Batches.current().writes.map((write) => write.id),
+        Batches.current().writes.map((write) => write.entity_id),
         [ID_1, TAG_2],
       );
     });
@@ -3647,7 +3660,7 @@ describe("Elixir_Hologram_DB", () => {
     beforeEach(() => {
       timers = sinon.useFakeTimers(1_756_100_000_123);
 
-      LocalDatabase.actorUserId = "i1";
+      LocalDatabase.actorKey = "i1";
       Batches.open("todos");
 
       LocalDatabase.putRow(TASK, {
@@ -3657,7 +3670,7 @@ describe("Elixir_Hologram_DB", () => {
         $revisions: {done: 10, title: 11},
       });
 
-      LocalDatabase.actorUserId = "i2";
+      LocalDatabase.actorKey = "i2";
     });
 
     afterEach(() => {
@@ -3674,7 +3687,7 @@ describe("Elixir_Hologram_DB", () => {
 
     // What it read while the other user was signed in was theirs.
     it("refuses a write once the user who started the action is back", () => {
-      LocalDatabase.actorUserId = "i1";
+      LocalDatabase.actorKey = "i1";
 
       assertBoxedError(
         () => creating(),
@@ -3730,9 +3743,9 @@ describe("Elixir_Hologram_DB", () => {
     // stamped null.
     it("takes a visitor named as undefined for the same visitor", () => {
       Batches.discard();
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       Batches.open("todos");
-      LocalDatabase.actorUserId = undefined;
+      LocalDatabase.actorKey = undefined;
 
       creating();
 
@@ -4026,11 +4039,11 @@ describe("Elixir_Hologram_DB", () => {
       const batch = Batches.open("todos");
 
       batch.append({
-        data: {done: false, title: "Mine, unsent"},
-        id: ID_1,
+        entity_id: ID_1,
+        entity_type: TASK,
+        new_data: {done: false, title: "Mine, unsent"},
         op: "create",
         stamp: 1_756_100_000_123_000,
-        type: TASK,
       });
 
       const result = read(one(task));
@@ -4046,7 +4059,12 @@ describe("Elixir_Hologram_DB", () => {
 
       const batch = Batches.open("todos");
 
-      batch.append({id: ID_1, op: "delete", stamp: 1, type: TASK});
+      batch.append({
+        entity_id: ID_1,
+        entity_type: TASK,
+        op: "delete",
+        stamp: 1,
+      });
 
       assert.deepStrictEqual(read(task), Type.list([]));
     });
@@ -4091,11 +4109,11 @@ describe("Elixir_Hologram_DB", () => {
       const batch = Batches.open("todos");
 
       batch.append({
-        data: {done: false, title: "Mine, unsent"},
-        id: ID_1,
+        entity_id: ID_1,
+        entity_type: TASK,
+        new_data: {done: false, title: "Mine, unsent"},
         op: "create",
         stamp: 1_756_100_000_123_000,
-        type: TASK,
       });
 
       assert.deepStrictEqual(

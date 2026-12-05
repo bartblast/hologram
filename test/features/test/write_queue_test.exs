@@ -156,7 +156,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
       |> await_pending_writes(2)
       |> release_mutations()
 
-    assert [%{"reason" => ":batch_too_large", "seq" => 1, "write" => nil}] =
+    assert [%{"rejectionReason" => ":batch_too_large", "rejectionWriteIndex" => nil, "seq" => 1}] =
              await_rejected_writes(session)
 
     session
@@ -215,7 +215,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
       |> reload()
       |> assert_page(WriteQueuePage)
 
-    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(session)
 
     refute_text(session, css("#todos"), "dup")
 

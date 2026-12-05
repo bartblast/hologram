@@ -510,8 +510,8 @@ describe("Deltas", () => {
     });
 
     // The rule is about what arrived, not about what was kept. Neither this case nor the carried
-    // one below can reach a based_on today - the client either lacks the row or holds a filed copy
-    // whose own revisions it observed - so what these two pin is the placement, not a bug they
+    // one below can reach a base_revisions today - the client either lacks the row or holds a filed
+    // copy whose own revisions it observed - so what these two pin is the placement, not a bug they
     // would otherwise let through.
     it("advances past the revisions of a patch for a row it does not hold", () => {
       Deltas.apply({
@@ -572,11 +572,11 @@ describe("Deltas", () => {
       const batch = new Batch("cid");
 
       batch.append({
-        data: {done: false, title: "Mine, unsent"},
-        id: "t9",
+        entity_id: "t9",
+        entity_type: TASK,
+        new_data: {done: false, title: "Mine, unsent"},
         op: "create",
         stamp: 1000,
-        type: TASK,
       });
 
       Overlay.push(batch);

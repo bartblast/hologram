@@ -23,9 +23,9 @@ defmodule Hologram.DB.Merge do
   """
   @spec resolve(%{atom => any}, %{atom => pos_integer}, pos_integer, %{atom => pos_integer}) ::
           {%{atom => any}, list(atom)}
-  def resolve(changes, based_on, stamp, stored) do
+  def resolve(changes, base_revisions, stamp, stored) do
     {winners, losers} =
-      Enum.split_with(changes, fn {name, _value} -> wins?(name, based_on, stamp, stored) end)
+      Enum.split_with(changes, fn {name, _value} -> wins?(name, base_revisions, stamp, stored) end)
 
     lost_names =
       losers
@@ -45,8 +45,8 @@ defmodule Hologram.DB.Merge do
   """
   @spec resolve_delete(%{atom => pos_integer}, pos_integer, %{atom => pos_integer}) ::
           :delete | :drop
-  def resolve_delete(based_on, stamp, stored) do
-    if Enum.all?(stored, fn {name, _revision} -> wins?(name, based_on, stamp, stored) end) do
+  def resolve_delete(base_revisions, stamp, stored) do
+    if Enum.all?(stored, fn {name, _revision} -> wins?(name, base_revisions, stamp, stored) end) do
       :delete
     else
       :drop
@@ -56,9 +56,9 @@ defmodule Hologram.DB.Merge do
   # The stamp has to be strictly above the stored revision for the write to win on that half: an
   # equal one is another writer's edit at the same moment, and letting it through would make the
   # answer depend on which of the two arrived last, which is what comparing stamps exists to avoid.
-  defp wins?(name, based_on, stamp, stored) do
+  defp wins?(name, base_revisions, stamp, stored) do
     stored_revision = Map.get(stored, name, 0)
 
-    Map.get(based_on, name, 0) == stored_revision or stamp > stored_revision
+    Map.get(base_revisions, name, 0) == stored_revision or stamp > stored_revision
   end
 end

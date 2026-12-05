@@ -85,7 +85,7 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     relationship :parts, [__MODULE__]
 
-    derived :coded?, :boolean, fn parts_id -> parts_id != nil end
+    derived :coded?, :boolean, fn parts_id -> query(parts_id != nil) end
 
     allow :read
   end
@@ -179,7 +179,7 @@ defmodule Hologram.Sync.SubscriptionTest do
         "0123456789abcdef0123456789abcdef"
       )
 
-      Record.complete!(replica_id, seq, %{"dropped" => %{}, "status" => "confirmed"})
+      Record.complete!(replica_id, seq, %{"overridden_values" => %{}, "status" => "confirmed"})
     end)
   end
 

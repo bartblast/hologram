@@ -13,7 +13,7 @@ defmodule Hologram.Test.Fixtures.Entity.Module37 do
 
   derived :authored_messages, [Module38], fn messages -> include(messages, author) end
 
-  derived :busy, :boolean, fn pinned_count -> pinned_count > 3 end
+  derived :busy, :boolean, fn pinned_count -> query(pinned_count > 3) end
 
   derived :colleague_count, :integer, fn messages -> count(messages.channel.messages) end
 
@@ -28,7 +28,7 @@ defmodule Hologram.Test.Fixtures.Entity.Module37 do
   derived :nothing, [Module38], fn -> nil end
 
   derived :picked, [Module38], fn messages, name ->
-    if name == "general", do: take(messages, 1), else: messages.channel.messages
+    query(if name == "general", do: take(messages, 1), else: messages.channel.messages)
   end
 
   derived :picked_count, :integer, fn picked -> count(picked) end

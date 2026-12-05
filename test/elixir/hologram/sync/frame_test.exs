@@ -723,7 +723,7 @@ defmodule Hologram.Sync.FrameTest do
 
       assert Jason.decode!(data) == %{
                "actor_entity_id" => user_id,
-               "actor_user_id" => Auth.owner_key(user_id),
+               "actor_key" => Auth.actor_key(user_id),
                "identity_tag" => "1.tag",
                "protocol_version" => 1,
                "sync_tokens_digest" => nil
@@ -736,14 +736,14 @@ defmodule Hologram.Sync.FrameTest do
       "event: sync_identity\nid: 42\ndata: " <> data =
         encode_identity_envelope(42, 7, "1.tag", nil, nil)
 
-      assert %{"actor_entity_id" => nil, "actor_user_id" => "i7"} = Jason.decode!(data)
+      assert %{"actor_entity_id" => nil, "actor_key" => "i7"} = Jason.decode!(data)
     end
 
     test "names nobody for a session with no user" do
       "event: sync_identity\nid: 42\ndata: " <> data =
         encode_identity_envelope(42, nil, "1.tag", nil, nil)
 
-      assert %{"actor_entity_id" => nil, "actor_user_id" => nil} = Jason.decode!(data)
+      assert %{"actor_entity_id" => nil, "actor_key" => nil} = Jason.decode!(data)
     end
 
     # The tab holds the new user's row before its stream fills it, as a page's first render does.

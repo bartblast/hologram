@@ -58,7 +58,8 @@ defmodule HologramFeatureTests.EntityLinkTest do
     |> click(button("Add sticker"))
     |> assert_text(css("#result"), "added")
 
-    assert [%{"reason" => ":clock", "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionReason" => ":invalid_stamp", "rejectionWriteIndex" => 0}] =
+             await_rejected_writes(session)
 
     assert [%Docket{stickers: []}] = read_dockets()
   end

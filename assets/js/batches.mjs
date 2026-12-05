@@ -28,8 +28,8 @@ const HAND_OVER_PAUSE_MS = 10;
 // takes the next sequence number and joins the queue in the order it was made.
 //
 // That order is the order it ships, and the ordering is load-bearing rather than tidy: a later
-// batch may name a row an earlier one created, and its based_on for a column an earlier one wrote
-// is that batch's own stamp. Shipping them out of order turns a sound chain into a refusal.
+// batch may name a row an earlier one created, and its base_revisions for a column an earlier one
+// wrote is that batch's own stamp. Shipping them out of order turns a sound chain into a refusal.
 //
 // ONE SLOT rather than a stack of open batches, because "the batch opened last" is not "the batch
 // of the action running now": an action that awaits is still open while another runs, so a stack
@@ -137,14 +137,15 @@ export default class Batches {
   // another tab is a number this one will not spend.
   //
   // The CLOCK follows the writes it takes, for the same reason it follows a frame's revisions: a
-  // batch this tab seals next may name a row one of these wrote, and its `based_on` for that column
-  // is that batch's stamp - a stamp of this tab's own that did not clear it would be refused.
+  // batch this tab seals next may name a row one of these wrote, and its `base_revisions` for that
+  // column is that batch's stamp - a stamp of this tab's own that did not clear it would be
+  // refused.
   //
   // Deliberately does NOT send. Waking the sender belongs to whatever took these up, once
   // everything it takes up is in place - and a function that only picks things up is one a test can
   // call without reaching the network.
   static adopt(records) {
-    const owner = LocalDatabase.actorUserId ?? null;
+    const owner = LocalDatabase.actorKey ?? null;
 
     let taken = false;
 
@@ -155,7 +156,7 @@ export default class Batches {
 
       if (
         held ||
-        record.actorUserId !== owner ||
+        record.actorKey !== owner ||
         Batches.#answered.has(record.seq) ||
         Durability.wasAnswered(record.seq)
       ) {
@@ -240,7 +241,7 @@ export default class Batches {
     // The user changed while the action was suspended, so this tab can't send the batch: the server
     // applies a batch under the user of the session that sends it. It waits in the store for a page
     // of its owner. Where there is no store, it waits in this tab (see releaseForeign).
-    if (batch.actorUserId !== (LocalDatabase.actorUserId ?? null)) {
+    if (batch.actorKey !== (LocalDatabase.actorKey ?? null)) {
       Overlay.remove(batch);
 
       batch.recorded = Batches.#number(batch);
@@ -336,7 +337,7 @@ export default class Batches {
   static releaseForeign(owner) {
     // A mount can leave the actor undefined, and batches of a visitor are stamped null.
     const current = owner ?? null;
-    const isForeign = (batch) => batch.actorUserId !== current;
+    const isForeign = (batch) => batch.actorKey !== current;
     const foreign = Batches.pending.filter(isForeign);
 
     foreign.forEach(Batches.#trackFiling);
@@ -399,12 +400,12 @@ export default class Batches {
   // is as true as one the store holds. Nothing is written: the store holds these marks already. A
   // record stored before the marks were has none.
   static takeLanded(records) {
-    for (const {landed, seq} of records) {
+    for (const {seq, syncedWriteIndexes} of records) {
       const batch = Batches.pending.find((held) => held.seq === seq);
 
       if (batch !== undefined) {
-        for (const index of landed ?? []) {
-          batch.landed.add(index);
+        for (const index of syncedWriteIndexes ?? []) {
+          batch.syncedWriteIndexes.add(index);
         }
       }
     }
@@ -426,8 +427,9 @@ export default class Batches {
   }
 
   // Sends the pending batches, oldest first, ONE AT A TIME. The ordering is not politeness: a
-  // later batch may name a row an earlier one created, and its based_on for a column an earlier
-  // one wrote is that batch's own stamp - so overlapping them turns a sound chain into a refusal.
+  // later batch may name a row an earlier one created, and its base_revisions for a column an
+  // earlier one wrote is that batch's own stamp - so overlapping them turns a sound chain into a
+  // refusal.
   static flush() {
     // ONE TAB OF A BROWSER SENDS, and it is the one holding the group's lock. A batch made in any
     // tab is filed in the one queue they share, so the leader's own reading of that queue is what
@@ -660,9 +662,9 @@ export default class Batches {
         // The user can have changed during the waits above, and the send goes out under the session
         // of whoever is signed in now. A batch with a lower number can have arrived from another
         // tab too, and has to go first. Nothing is awaited from here to the request.
-        const owner = LocalDatabase.actorUserId ?? null;
+        const owner = LocalDatabase.actorKey ?? null;
 
-        if (batch.actorUserId !== owner || Batches.pending[0] !== batch) {
+        if (batch.actorKey !== owner || Batches.pending[0] !== batch) {
           Batches.releaseForeign(owner);
 
           continue;
@@ -689,7 +691,7 @@ export default class Batches {
         // this one was never applied. That's about the pair, not the writes: two loads of one page
         // out of the browser's cache take up the same pair and each count from 1 (see
         // Replica.requestMint).
-        const isNumberTaken = Batches.refusalAtom(answer) === "number_taken";
+        const isSeqTaken = Batches.refusalAtom(answer) === "seq_taken";
         const refusesPair = Batches.refusesPair(answer);
 
         // No verdict about the writes, so the batch stays exactly where it is and the queue stops
@@ -702,7 +704,7 @@ export default class Batches {
         // Three things wake it: the next action's close, the connection coming back, and - since
         // neither of those is coming when the stream stays up while the endpoint fails - a retry
         // on the stream's own backoff, scheduled below.
-        if (answer.status === "failed" || isNumberTaken) {
+        if (answer.status === "failed" || isSeqTaken) {
           // Let go of while it was out, so it waits in the store for its owner. Its failure says
           // nothing about the pair or the server this tab goes on with.
           if (!Batches.pending.includes(batch)) {
@@ -711,8 +713,8 @@ export default class Batches {
             continue;
           }
 
-          if (isNumberTaken) {
-            batch.numberTakenUnder = sentUnder.replicaId;
+          if (isSeqTaken) {
+            batch.seqTakenUnder = sentUnder.replicaId;
           }
 
           // Refused with no store to record a new identity in, a stored batch can't move to one:
@@ -769,7 +771,7 @@ export default class Batches {
             //
             // Also where the taken number was an earlier answer, with no pair to switch to then.
             if (
-              batch.numberTakenUnder === sentUnder.replicaId &&
+              batch.seqTakenUnder === sentUnder.replicaId &&
               Batches.pending.includes(batch)
             ) {
               Batches.#clearLanded();
@@ -792,7 +794,7 @@ export default class Batches {
           if (
             refusesPair &&
             !batch.switchedPair &&
-            (Replica.fresh === null || isNumberTaken)
+            (Replica.fresh === null || isSeqTaken)
           ) {
             Replica.requestFresh();
 
@@ -808,7 +810,7 @@ export default class Batches {
           batch.mark("pending");
 
           console.warn(
-            `Hologram: batch ${batch.seq} was not answered (${isNumberTaken ? "number_taken" : answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
+            `Hologram: batch ${batch.seq} was not answered (${isSeqTaken ? "seq_taken" : answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
           );
 
           // Before the retry is set: one firing during this read would find the sender busy and
@@ -852,7 +854,7 @@ export default class Batches {
         //
         // After a reload the new bundle opens another model's store, and sends what is left in this
         // one from there (see OldDatabases).
-        if (Batches.refusalAtom(answer) === "stale_build") {
+        if (Batches.refusalAtom(answer) === "unknown_data_model") {
           batch.mark("pending");
 
           SyncStream.buildRefused = true;
@@ -869,11 +871,11 @@ export default class Batches {
 
         // A verdict is a verdict, whichever way it went: nothing is waiting on this batch any
         // more, and a later page load has no reason to take it up. Confirmed and refused alike -
-        // including the refusal that judges the STAMPS rather than the writes (`:clock`), which the
-        // server does not record and would evaluate afresh on a resend. Keeping one for that resend
-        // was weighed and refused (D5): the rows are off the screen already, so a batch kept would
-        // come back days later as a write the user watched fail, and a device whose clock is
-        // permanently wrong would resend it on every page load with nothing in v1 able to discard
+        // including the refusal that judges the STAMPS rather than the writes (`:invalid_stamp`),
+        // which the server does not record and would evaluate afresh on a resend. Keeping one for
+        // that resend was weighed and refused (D5): the rows are off the screen already, so a batch
+        // kept would come back days later as a write the user watched fail, and a device whose clock
+        // is permanently wrong would resend it on every page load with nothing in v1 able to discard
         // it.
         //
         // Every tab of the group holds this batch and every one of them has to let it go - the
@@ -983,18 +985,18 @@ export default class Batches {
     }
 
     for (const batch of read) {
-      const marked = batch.landed.size;
+      const marked = batch.syncedWriteIndexes.size;
 
       batch.writes.forEach((write, index) => {
         if (
-          unsent.has(`${write.type} ${write.id}`) ||
+          unsent.has(`${write.entity_type} ${write.entity_id}`) ||
           Batches.#pointsAtAny(write, unsent)
         ) {
-          batch.landed.add(index);
+          batch.syncedWriteIndexes.add(index);
         }
       });
 
-      if (batch.landed.size > marked) {
+      if (batch.syncedWriteIndexes.size > marked) {
         Durability.persistLanded(batch);
       }
     }
@@ -1006,9 +1008,9 @@ export default class Batches {
 
     // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
     // stays a plain JSON value until it reaches the one reader that needs the term itself.
-    batch.reason = Deserializer.deserialize(answer.reason);
+    batch.rejectionReason = Deserializer.deserialize(answer.rejection_reason);
 
-    batch.write = answer.write;
+    batch.rejectionWriteIndex = answer.rejection_write_index;
 
     Batches.rejected.push(batch);
   }
@@ -1038,7 +1040,7 @@ export default class Batches {
       return null;
     }
 
-    const reason = Deserializer.deserialize(answer.reason);
+    const reason = Deserializer.deserialize(answer.rejection_reason);
 
     return Type.isAtom(reason) ? reason.value : null;
   }
@@ -1047,8 +1049,7 @@ export default class Batches {
   // server didn't accept the pair (a 403), or has another batch recorded under the number.
   static refusesPair(answer) {
     return (
-      answer.httpStatus === 403 ||
-      Batches.refusalAtom(answer) === "number_taken"
+      answer.httpStatus === 403 || Batches.refusalAtom(answer) === "seq_taken"
     );
   }
 
@@ -1057,10 +1058,10 @@ export default class Batches {
   // surface hands Elixir the term itself - this is the window that exists before it does.
   static rejectedSummaries() {
     return Batches.rejected.map((batch) => ({
-      reason: Interpreter.inspect(batch.reason),
+      rejectionReason: Interpreter.inspect(batch.rejectionReason),
+      rejectionWriteIndex: batch.rejectionWriteIndex,
       rows: Array.from(batch.rowKeys()),
       seq: batch.seq,
-      write: batch.write,
     }));
   }
 
@@ -1069,8 +1070,8 @@ export default class Batches {
   static open(target) {
     const batch = new Batch(target);
 
-    batch.actorUserId = LocalDatabase.actorUserId ?? null;
-    batch.actorUserChanges = LocalDatabase.actorUserChanges;
+    batch.actorKey = LocalDatabase.actorKey ?? null;
+    batch.actorKeyChanges = LocalDatabase.actorKeyChanges;
 
     Batches.#running = batch;
     Overlay.push(batch);
@@ -1135,10 +1136,10 @@ export default class Batches {
     } else if (answer.status === "confirmed") {
       // No place and not everything marked is a client waiting for a fill or part way through one,
       // or a tab the server stopped, whose row then just stays unstored.
-      Overlay.promote(batch, answer.kept, {
-        dropped: answer.dropped,
+      Overlay.promote(batch, answer.replacement_values, {
         fillPending:
           SyncStream.syncCursor === null && !LocalDatabase.isAllSynced(),
+        overriddenValues: answer.overridden_values,
         syncTokensDigest: answer.sync_tokens_digest,
       });
     } else {
@@ -1261,7 +1262,7 @@ export default class Batches {
     // be sending one batch.
     if (
       batch.filed !== false &&
-      batch.actorUserId === (LocalDatabase.actorUserId ?? null)
+      batch.actorKey === (LocalDatabase.actorKey ?? null)
     ) {
       Tabs.post({kind: "sealed", record: batch.record()});
     }
@@ -1285,13 +1286,13 @@ export default class Batches {
       }
 
       if (batch.filed === false) {
-        if (!Batches.#setAside.has(batch.actorUserId)) {
-          Batches.#setAside.set(batch.actorUserId, []);
+        if (!Batches.#setAside.has(batch.actorKey)) {
+          Batches.#setAside.set(batch.actorKey, []);
         }
 
-        Batches.#setAside.get(batch.actorUserId).push(batch);
+        Batches.#setAside.get(batch.actorKey).push(batch);
       } else if (batch.filed === null) {
-        const owner = batch.actorUserId;
+        const owner = batch.actorKey;
 
         if (!Batches.#filingAside.has(owner)) {
           Batches.#filingAside.set(owner, []);
@@ -1315,7 +1316,7 @@ export default class Batches {
 
           if (batch.filed === false) {
             Batches.#putAside([batch]);
-            Batches.releaseForeign(LocalDatabase.actorUserId);
+            Batches.releaseForeign(LocalDatabase.actorKey);
             Batches.flush();
           } else {
             Batches.#asideOrder.delete(batch);
@@ -1443,7 +1444,7 @@ export default class Batches {
   // brings the rows.
   static #clearLanded() {
     for (const batch of Batches.pending) {
-      batch.landed.clear();
+      batch.syncedWriteIndexes.clear();
     }
 
     SyncStream.scheduleRender();
@@ -1469,10 +1470,10 @@ export default class Batches {
       for (const write of batch.writes) {
         if (
           write.op === "create" &&
-          types.has(write.type) &&
-          LocalDatabase.baseRow(write.type, write.id) === null
+          types.has(write.entity_type) &&
+          LocalDatabase.baseRow(write.entity_type, write.entity_id) === null
         ) {
-          unsent.add(`${write.type} ${write.id}`);
+          unsent.add(`${write.entity_type} ${write.entity_id}`);
         }
       }
     }
@@ -1482,11 +1483,16 @@ export default class Batches {
 
   // Whether the write is an edge whose target is one of the given rows, keyed "<type> <id>".
   static #pointsAtAny(write, rowKeys) {
-    if (write.target_id === undefined || !Model.isEntityType(write.type)) {
+    if (
+      write.target_id === undefined ||
+      !Model.isEntityType(write.entity_type)
+    ) {
       return false;
     }
 
-    const relationship = Model.relationships(write.type)[write.relationship];
+    const relationship = Model.relationships(write.entity_type)[
+      write.relationship
+    ];
 
     return (
       relationship !== undefined &&
