@@ -92,7 +92,9 @@ defmodule Hologram.DB.Mapper do
   `<table>_<attribute>_$uidx` entry per `unique: true` attribute, a `<table>_<column>_$uidx`
   entry per `unique: true` to-one over its reference column, both keeping nulls distinct, a
   `<table>_<columns>_$uidx` entry per key declared with unique over its fields' columns in
-  declared order, comparing nulls as values, plus the role grant store's framework-owned one -
+  declared order, comparing nulls as values (a key whose index leaves rows out also carries
+  :not_null, the columns its WHERE asks IS NOT NULL of, in index column order), plus the role
+  grant store's framework-owned one -
   the other indexes come from `Hologram.DB.IndexPlan`), and
   :join_tables (as returned by join_tables/1).
   """

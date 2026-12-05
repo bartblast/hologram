@@ -780,6 +780,43 @@ defmodule Hologram.DB.DDLTest do
                  ~s{("user_id", "entity_type", "entity_id", "role") NULLS NOT DISTINCT}
              ]
     end
+
+    test "renders a unique index that leaves out rows with nil in one column" do
+      op = %{
+        op: :create_index,
+        table: "employee",
+        index: "employee_workspace_id_employeeNumber_$uidx",
+        columns: ["workspace_id", "employeeNumber"],
+        not_null: ["employeeNumber"],
+        nulls_distinct: false,
+        unique: true
+      }
+
+      assert statements(op) == [
+               ~s(CREATE UNIQUE INDEX "employee_workspace_id_employeeNumber_$uidx" ) <>
+                 ~s{ON "hologram_data"."employee" ("workspace_id", "employeeNumber") } <>
+                 ~s{NULLS NOT DISTINCT WHERE "employeeNumber" IS NOT NULL}
+             ]
+    end
+
+    test "renders a unique index that leaves out rows with nil in any of two columns" do
+      op = %{
+        op: :create_index,
+        table: "item",
+        index: "item_workspace_id_team_id_number_$uidx",
+        columns: ["workspace_id", "team_id", "number"],
+        not_null: ["team_id", "number"],
+        nulls_distinct: false,
+        unique: true,
+        concurrently: true
+      }
+
+      assert statements(op) == [
+               ~s(CREATE UNIQUE INDEX CONCURRENTLY "item_workspace_id_team_id_number_$uidx" ) <>
+                 ~s{ON "hologram_data"."item" ("workspace_id", "team_id", "number") } <>
+                 ~s{NULLS NOT DISTINCT WHERE "team_id" IS NOT NULL AND "number" IS NOT NULL}
+             ]
+    end
   end
 
   describe "statements/1 for create_table" do

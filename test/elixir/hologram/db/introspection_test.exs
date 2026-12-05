@@ -430,6 +430,115 @@ defmodule Hologram.DB.IntrospectionTest do
       assert definition.non_plain == [:predicate]
     end
 
+    test "reads a unique index whose predicate asks one key column for a value" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a", "b") } <>
+            ~s{NULLS NOT DISTINCT WHERE "b" IS NOT NULL}
+        )
+
+      assert definition == %{
+               columns: ["a", "b"],
+               not_null: ["b"],
+               nulls_distinct: false,
+               unique: true
+             }
+    end
+
+    test "reads several checks over plain, mixed case, dollar and reserved names in key order" do
+      create_statement =
+        ~s{CREATE TABLE "hologram_data"."shaped" } <>
+          ~s{("name" text, "employeeNumber" int8, "a$b" text, "user" uuid, "x""y" text)}
+
+      {:ok, _result} = Connection.query(create_statement)
+
+      {:ok, _result} =
+        Connection.query(
+          ~s{CREATE UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" } <>
+            ~s{("user", "name", "a$b", "employeeNumber", "x""y") NULLS NOT DISTINCT } <>
+            ~s{WHERE "x""y" IS NOT NULL AND ("employeeNumber" IS NOT NULL AND name IS NOT NULL) } <>
+            ~s{AND "a$b" IS NOT NULL AND "user" IS NOT NULL}
+        )
+
+      assert schema().tables["shaped"].indexes["shaped_$idx"] == %{
+               columns: ["user", "name", "a$b", "employeeNumber", "x\"y"],
+               not_null: ["user", "name", "a$b", "employeeNumber", "x\"y"],
+               nulls_distinct: false,
+               unique: true
+             }
+    end
+
+    test "reads a check on a mixed case name alone" do
+      create_statement =
+        ~s{CREATE TABLE "hologram_data"."shaped" ("a" text, "employeeNumber" int8)}
+
+      {:ok, _result} = Connection.query(create_statement)
+
+      {:ok, _result} =
+        Connection.query(
+          ~s{CREATE UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" } <>
+            ~s{("a", "employeeNumber") NULLS NOT DISTINCT WHERE "employeeNumber" IS NOT NULL}
+        )
+
+      assert schema().tables["shaped"].indexes["shaped_$idx"].not_null == ["employeeNumber"]
+    end
+
+    test "marks a non-unique index whose predicate asks a key column for a value" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a", "b") WHERE "b" IS NOT NULL}
+        )
+
+      assert definition == %{
+               columns: ["a", "b"],
+               non_plain: [:predicate],
+               nulls_distinct: true,
+               unique: false
+             }
+    end
+
+    test "marks a unique index whose predicate asks a column outside the key for a value" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a") WHERE "b" IS NOT NULL}
+        )
+
+      assert definition.non_plain == [:predicate]
+      refute Map.has_key?(definition, :not_null)
+    end
+
+    test "marks a unique index whose predicate asks a key column for nil" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a", "b") WHERE "b" IS NULL}
+        )
+
+      assert definition.non_plain == [:predicate]
+      refute Map.has_key?(definition, :not_null)
+    end
+
+    test "marks a unique index whose predicate joins checks with OR" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a", "b") } <>
+            ~s{WHERE "a" IS NOT NULL OR "b" IS NOT NULL}
+        )
+
+      assert definition.non_plain == [:predicate]
+      refute Map.has_key?(definition, :not_null)
+    end
+
+    test "marks a unique index whose predicate compares a key column with a value" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a", "b") } <>
+            ~s{WHERE "a" IS NOT NULL AND "b" > 0}
+        )
+
+      assert definition.non_plain == [:predicate]
+      refute Map.has_key?(definition, :not_null)
+    end
+
     test "marks an index over an expression" do
       definition =
         index_definition(~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" (lower("a"), "b")})

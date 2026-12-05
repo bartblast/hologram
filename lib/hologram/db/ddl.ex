@@ -477,7 +477,8 @@ defmodule Hologram.DB.DDL do
   :add_foreign_key renders a named ADD CONSTRAINT referencing the target table's id
   column with the delete action - :drop_foreign_key and :rename_constraint render
   their ALTER TABLE forms. :create_index renders a named index over its columns, with
-  NULLS FIRST after each one the op's optional :nulls_first lists - :drop_index renders
+  NULLS FIRST after each one the op's optional :nulls_first lists, and a WHERE asking
+  IS NOT NULL of each column its optional :not_null lists - :drop_index renders
   the schema-qualified drop (indexes are schema-level objects). Both render their
   CONCURRENTLY form for an op carrying `concurrently: true`. :drop_index and
   :rename_index render their IF EXISTS form for an op carrying `if_exists: true`, which
@@ -590,7 +591,7 @@ defmodule Hologram.DB.DDL do
 
     [
       "CREATE #{unique_sql}INDEX #{concurrently_sql}#{Mapper.quote_identifier(op.index)} " <>
-        "ON #{qualified(op.table)} (#{columns})#{nulls_sql}"
+        "ON #{qualified(op.table)} (#{columns})#{nulls_sql}#{not_null_part(op[:not_null] || [])}"
     ]
   end
 
