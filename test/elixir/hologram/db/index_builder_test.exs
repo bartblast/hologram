@@ -22,8 +22,7 @@ defmodule Hologram.DB.IndexBuilderTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # The index plan's for the reference the chain declares.
@@ -177,10 +176,10 @@ defmodule Hologram.DB.IndexBuilderTest do
   # and returns the chain and the model it leaves.
   defp with_editor(chain, model, scratch) do
     editor =
-      migration("20260814091522", [
+      migration("20260814091522000", [
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :editor,
           type: MyApp.User,
           opts: [optional: true],
@@ -201,12 +200,12 @@ defmodule Hologram.DB.IndexBuilderTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :create_entity, entity: MyApp.Task, line: 4},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           type: MyApp.User,
           opts: [optional: true],
@@ -526,11 +525,17 @@ defmodule Hologram.DB.IndexBuilderTest do
       scratch: scratch
     } do
       reshuffle =
-        migration("20260814091522", [
-          %{op: :rename_relationship, entity: MyApp.Task, from: :author, to: :creator, line: 3},
+        migration("20260814091522000", [
+          %{
+            op: :rename_relationship,
+            entity_type: MyApp.Task,
+            from: :author,
+            to: :creator,
+            line: 3
+          },
           %{
             op: :add_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :author,
             type: MyApp.User,
             opts: [optional: true],
@@ -557,7 +562,7 @@ defmodule Hologram.DB.IndexBuilderTest do
 
     test "on a chain lacking an applied version, builds what the plan is missing and leaves the rest, saying which versions it doesn't know",
          %{chain: chain, model: model, scratch: scratch} do
-      reverted = migration("20260814091522", [])
+      reverted = migration("20260814091522000", [])
 
       route(scratch, fn ->
         reverted_chain = Enum.concat(chain, [reverted])
@@ -575,7 +580,7 @@ defmodule Hologram.DB.IndexBuilderTest do
 
         log = capture_log(fn -> assert converge(plan(model), chain, step_pause_ms: 0) == :ok end)
 
-        assert log =~ "20260814091522"
+        assert log =~ "20260814091522000"
         assert index_validity(@index) == true
         assert index_names() == [@index, "my_app_task_created_at_$idx", "my_app_task_old_$idx"]
       end)
@@ -1001,10 +1006,10 @@ defmodule Hologram.DB.IndexBuilderTest do
       scratch: scratch
     } do
       amount =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :amount,
             type: :integer,
             opts: [optional: true],
@@ -1013,10 +1018,10 @@ defmodule Hologram.DB.IndexBuilderTest do
         ])
 
       to_float =
-        migration("20260815091522", [
+        migration("20260815091522000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [type: :float],
             line: 3
@@ -1024,10 +1029,10 @@ defmodule Hologram.DB.IndexBuilderTest do
         ])
 
       to_string =
-        migration("20260816091522", [
+        migration("20260816091522000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :amount,
             changes: [type: :string],
             line: 3
@@ -1061,10 +1066,10 @@ defmodule Hologram.DB.IndexBuilderTest do
       scratch_opts: scratch_opts
     } do
       title =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [optional: true],

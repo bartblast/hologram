@@ -136,8 +136,8 @@ defmodule HologramFeatureTests.OldDatabaseTest do
       );
 
       // No bundle speaks protocol 0, so nothing else opens a database of this name.
-      const [prefix, layout, , modelDigest] = ownName.split(".");
-      const oldName = `${prefix}.${layout}.0.${modelDigest}`;
+      const [prefix, layout, , dataModelDigest] = ownName.split(".");
+      const oldName = `${prefix}.${layout}.0.${dataModelDigest}`;
 
       const own = await result(indexedDB.open(ownName));
       const storeNames = [...own.objectStoreNames];
@@ -247,7 +247,7 @@ defmodule HologramFeatureTests.OldDatabaseTest do
 
     # Nothing of it was in the page's own queue, and it went out as the old bundle would send it.
     assert_script_result(session, "return globalThis.Hologram.durability.storedBatches();", 0)
-    assert [%{seq: 1, result: %{"status" => "confirmed"}}] = mutation_record_rows(replica_id)
+    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(replica_id)
 
     session
     |> await_no_database(name)

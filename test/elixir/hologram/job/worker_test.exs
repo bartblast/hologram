@@ -4,6 +4,7 @@ defmodule Hologram.Job.WorkerTest do
   import ExUnit.CaptureLog
   import Hologram.Job.Worker
 
+  alias Hologram.DatabaseError
   alias Hologram.DB.Instance
   alias Hologram.Job.Runner
   alias Hologram.Job.Worker
@@ -397,6 +398,30 @@ defmodule Hologram.Job.WorkerTest do
       assert_receive {:running, Module1, "c", _third}, @timeout_ms
     end
 
+    # Started past start_worker!/1, which gives every type a limit of its own.
+    test "runs up to the limit a type's use line sets when given no other" do
+      queues = start_queues(%{Module2 => ["a", "b"]})
+      test_pid = self()
+
+      start_supervised!(
+        {Worker,
+         cancelled: fn _job_type, _ids -> MapSet.new() end,
+         queued: queued_stub(test_pid, queues),
+         release: release_stub(test_pid),
+         run: blocking_run_stub(test_pid, queues),
+         runs: start_runs(),
+         sweep: sweep_stub(test_pid),
+         time_out: time_out_stub(test_pid)}
+      )
+
+      assert_receive {:running, Module2, "a", first}, @timeout_ms
+      refute_receive {:running, Module2, "b", _second}, 100
+
+      send(first, :finish)
+
+      assert_receive {:running, Module2, "b", _second}, @timeout_ms
+    end
+
     test "runs the jobs of one type while another type is at its limit" do
       queues = start_queues(%{})
       test_pid = self()
@@ -568,7 +593,7 @@ defmodule Hologram.Job.WorkerTest do
       run = fn job_type, id ->
         send(test_pid, {:ran, job_type, id})
 
-        if Agent.get_and_update(held, &{&1, false}), do: raise(Hologram.StaleModelError)
+        if Agent.get_and_update(held, &{&1, false}), do: raise(Hologram.StaleDataModelError)
 
         take_off(queues, job_type, id)
         :done
@@ -596,7 +621,9 @@ defmodule Hologram.Job.WorkerTest do
       queued = fn job_type, _skip_ids, _count ->
         send(test_pid, {:asked, job_type})
 
-        if Agent.get_and_update(held, &{&1, false}), do: raise(Hologram.StaleModelError), else: []
+        if Agent.get_and_update(held, &{&1, false}),
+          do: raise(Hologram.StaleDataModelError),
+          else: []
       end
 
       worker = start_worker!(queued: queued)
@@ -625,7 +652,7 @@ defmodule Hologram.Job.WorkerTest do
 
       max_concurrency = fn
         Module1 ->
-          raise UndefinedFunctionError, module: Module1, function: :__job_max_concurrency__
+          raise UndefinedFunctionError, module: Module1, function: :__job_options__
 
         _job_type ->
           10
@@ -695,6 +722,74 @@ defmodule Hologram.Job.WorkerTest do
       send(run, :finish)
 
       assert_receive {:DOWN, ^run_ref, :process, ^run, :normal}, @timeout_ms
+    end
+
+    # What a look raises through the data layer's own functions. Stopped at, like the driver's error, so
+    # the types after it aren't looked at, and tried again at the next wake.
+    test "tries again after a look the data layer couldn't get a database connection for" do
+      queues = start_queues(%{})
+      {:ok, refusing} = Agent.start_link(fn -> false end)
+      stub = queued_stub(self(), queues)
+
+      queued = fn job_type, skip_ids, count ->
+        if job_type == Module1 and Agent.get(refusing, & &1) do
+          raise %DatabaseError{code: nil, message: "connection not available"}
+        end
+
+        stub.(job_type, skip_ids, count)
+      end
+
+      worker = start_worker_on!(queues, queued: queued)
+      await_first_look()
+      :sys.get_state(worker)
+
+      Agent.update(refusing, fn _refusing -> true end)
+      add_jobs(queues, Module3, ["a"])
+
+      log =
+        capture_log(fn ->
+          wake(worker)
+          :sys.get_state(worker)
+        end)
+
+      assert log =~
+               "the job worker couldn't get a database connection, and tries again by the next " <>
+                 "poll: connection not available"
+
+      refute_received {:ran, Module3, "a"}
+
+      Agent.update(refusing, fn _refusing -> false end)
+      wake(worker)
+
+      assert_receive {:ran, Module3, "a"}, @timeout_ms
+    end
+
+    test "looks at the types after one whose look the server refused" do
+      queues = start_queues(%{})
+      stub = queued_stub(self(), queues)
+
+      queued = fn
+        Module1, _skip_ids, _count ->
+          raise %DatabaseError{code: :undefined_table, message: "no such table"}
+
+        job_type, skip_ids, count ->
+          stub.(job_type, skip_ids, count)
+      end
+
+      log =
+        capture_log(fn ->
+          worker = start_worker_on!(queues, queued: queued)
+          await_first_look()
+
+          add_jobs(queues, Module3, ["a"])
+          wake(worker)
+
+          assert_receive {:ran, Module3, "a"}, @timeout_ms
+          :sys.get_state(worker)
+        end)
+
+      assert log =~ "the job worker failed to look for jobs"
+      assert log =~ "no such table"
     end
 
     # A run the fill started before a later type's look failed is still the worker's to hear from:
@@ -1019,6 +1114,22 @@ defmodule Hologram.Job.WorkerTest do
       )
 
       assert_receive {:timed_out, Module1, "a", 30}, @timeout_ms
+    end
+
+    test "takes the limit a type's use line sets when given no other" do
+      queues = start_queues(%{Module2 => ["a"]})
+
+      worker =
+        start_worker_on!(queues,
+          run: blocking_run_stub(self(), queues),
+          time_out: time_out_stub(self())
+        )
+
+      assert_receive {:running, Module2, "a", _run_pid}, @timeout_ms
+
+      expire_run(worker, Module2, "a")
+
+      assert_receive {:timed_out, Module2, "a", 5_000}, @timeout_ms
     end
 
     test "kills the run, gives up its lock and records it" do

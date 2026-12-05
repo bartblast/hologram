@@ -641,7 +641,7 @@ defmodule Hologram.DB.Instance.RequestTest do
       send(task, :go)
 
       assert_receive {:found, message}
-      assert message =~ "belongs to no test"
+      assert message =~ "this request belongs to no test"
     end
   end
 end

@@ -321,6 +321,14 @@ jobs:
             partitions: 3
     env:
       MIX_TEST_PARTITION: ${{ matrix.partition }}
+      # What the "Sample runner activity" steps ask the server. Every type of process, not only
+      # the clients, since any of them can hold up a DROP DATABASE. The whitespace of a query is
+      # collapsed to keep its row on one line.
+      ACTIVITY_QUERY: >-
+        SELECT clock_timestamp(), pid, backend_type, datname, usename, application_name, state,
+        wait_event_type, wait_event, backend_start, query_start,
+        regexp_replace(left(query, 200), '\s+', ' ', 'g') AS query
+        FROM pg_stat_activity ORDER BY pid
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -377,22 +385,45 @@ jobs:
         run: |
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo -u postgres psql -c "SELECT version();"
 
           # Make the server self-report what a stalled query was waiting on: lock waits
           # name the blocking session, checkpoints show an I/O storm, and any statement
           # over two seconds logs its true duration - the backend finishes and logs even
-          # when the client has given up on it. Dumped by the failure-only step below.
+          # when the client has given up on it. The connection lines tie the PID a stalled
+          # DROP DATABASE waits for to a user, a database and how far its login got.
+          # Uploaded by the failure-only steps below.
           sudo -u postgres psql -c "ALTER SYSTEM SET log_lock_waits = on;"
           sudo -u postgres psql -c "ALTER SYSTEM SET log_min_duration_statement = 2000;"
           sudo -u postgres psql -c "ALTER SYSTEM SET log_checkpoints = on;"
+          sudo -u postgres psql -c "ALTER SYSTEM SET log_connections = on;"
+          sudo -u postgres psql -c "ALTER SYSTEM SET log_disconnections = on;"
           sudo -u postgres psql -c "SELECT pg_reload_conf();"
 
       # Step: Sample the runner, so a stalled query can be told apart from a stalled
-      # machine - the st column is CPU stolen by the hypervisor, r is the run queue.
-      # Read by the failure-only step below.
+      # machine - the st column is CPU stolen by the hypervisor, r is the run queue. The
+      # server's processes are sampled too, since only pg_stat_activity names what a stalled
+      # query's own session waits on. Uploaded by the failure-only steps below.
       - name: Sample runner activity (Linux)
         if: runner.os == 'Linux'
-        run: nohup vmstat -t 5 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
+        env:
+          PGCLIENTENCODING: UTF8
+          PGPASSWORD: postgres
+        run: |
+          diagnostics="$RUNNER_TEMP/diagnostics"
+          mkdir -p "$diagnostics"
+
+          nohup vmstat -t 5 > "$diagnostics/vmstat.log" 2>&1 &
+
+          printf '%s \\watch 5\n' "$ACTIVITY_QUERY" > "$RUNNER_TEMP/activity.sql"
+
+          # \watch stops for good on an error or a lost connection, so psql is started again.
+          nohup bash -c '
+            while true; do
+              psql -h localhost -U postgres -d postgres -X --csv -f "$RUNNER_TEMP/activity.sql"
+              sleep 5
+            done
+          ' > "$diagnostics/activity.csv" 2> "$diagnostics/activity.err" &
 
       # Step: Restore Postgres 16's server files on Windows, the folders "Start Postgres
       # (Windows)" unpacks from EDB's binaries zip on a miss. The key names the version, so a
@@ -423,6 +454,7 @@ jobs:
           $pgsql = "$env:RUNNER_TEMP\pgsql"
           $pgdata = "$env:RUNNER_TEMP\pgdata"
           $psql = "$pgsql\bin\psql.exe"
+          $diagnostics = "$env:RUNNER_TEMP\diagnostics"
           $zip = "$env:RUNNER_TEMP\postgresql-16-windows-x64-binaries.zip"
           $url = "https://get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip"
 
@@ -497,13 +529,15 @@ jobs:
 
           Write-Phase "starting the server"
 
+          New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
+
           # Postgres refuses to run under an administrative account, and the runner's is one:
           # pg_ctl and initdb start it under a restricted token. A refused start leaves its
           # reason in the server's log, printed here.
-          & "$pgsql\bin\pg_ctl.exe" -D $pgdata -l "$env:RUNNER_TEMP\pg.log" -o "-p 5432" start -w
+          & "$pgsql\bin\pg_ctl.exe" -D $pgdata -l "$diagnostics\postgres.log" -o "-p 5432" start -w
 
           if ($LASTEXITCODE -ne 0) {
-            Get-Content "$env:RUNNER_TEMP\pg.log" -ErrorAction SilentlyContinue
+            Get-Content "$diagnostics\postgres.log" -ErrorAction SilentlyContinue
             throw "Postgres 16 did not start - its log is above"
           }
 
@@ -543,9 +577,73 @@ jobs:
           & $psql -U postgres -c "ALTER SYSTEM SET fsync = off;"
           & $psql -U postgres -c "ALTER SYSTEM SET synchronous_commit = off;"
           & $psql -U postgres -c "ALTER SYSTEM SET full_page_writes = off;"
+
+          # The same self-reporting as in the Linux step, where the reasons are. The prefix is
+          # the one Debian's packages set. Without it a line has no user or database.
+          & $psql -U postgres -c "ALTER SYSTEM SET log_lock_waits = on;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_min_duration_statement = 2000;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_connections = on;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_disconnections = on;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_line_prefix = '%m [%p] %q%u@%d ';"
           & $psql -U postgres -c "SELECT pg_reload_conf();"
 
           Write-Phase "ready"
+
+      # Step: Sample the runner and the server's processes, as the Linux step does.
+      - name: Sample runner activity (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # Without the encoding psql can pick the console's, and then a query with a character
+        # outside it fails the sample.
+        env:
+          PGCLIENTENCODING: UTF8
+          PGPASSWORD: postgres
+        run: |
+          $diagnostics = "$env:RUNNER_TEMP\diagnostics"
+
+          # Add-Content closes the file after each sample, so none is left in a buffer.
+          @'
+          $counters = @(
+            '\Processor(_Total)\% Processor Time'
+            '\System\Processor Queue Length'
+            '\Memory\Available MBytes'
+            '\PhysicalDisk(_Total)\Current Disk Queue Length'
+          )
+
+          Get-Counter -Counter $counters -Continuous -SampleInterval 5 | ForEach-Object {
+            $values = foreach ($sample in $_.CounterSamples) {
+              $name = $sample.Path.Split('\')[-1]
+              "$name = $([math]::Round($sample.CookedValue, 1))"
+            }
+
+            $time = $_.Timestamp.ToString('yyyy-MM-dd HH:mm:ss')
+            Add-Content "$env:RUNNER_TEMP\diagnostics\load.log" "$time $($values -join ', ')"
+          }
+          '@ | Set-Content "$env:RUNNER_TEMP\load.ps1"
+
+          # psql writes the samples itself (-o), since it flushes the file after each one. It is
+          # started again when \watch stops, as in the Linux step, each time with a new file,
+          # because -o empties an existing one.
+          "$env:ACTIVITY_QUERY \watch 5" | Set-Content "$env:RUNNER_TEMP\activity.sql"
+
+          @'
+          $psql = "$env:RUNNER_TEMP\pgsql\bin\psql.exe"
+
+          for ($run = 1; ; $run++) {
+            $output = "$env:RUNNER_TEMP\diagnostics\activity-$run.csv"
+
+            & $psql -h localhost -U postgres -d postgres -X --csv -f "$env:RUNNER_TEMP\activity.sql" -o $output
+            Start-Sleep -Seconds 5
+          }
+          '@ | Set-Content "$env:RUNNER_TEMP\activity.ps1"
+
+          # The errors are redirected inside the new process. With Start-Process's own redirects
+          # it would inherit this step's output pipes, and when those are still open 5 seconds
+          # after the step ends, the runner kills every process the step started.
+          foreach ($name in "load", "activity") {
+            $command = "& $env:RUNNER_TEMP\$name.ps1 2> $diagnostics\$name.err"
+            Start-Process pwsh -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", $command
+          }
 
       # Step: Save Postgres 16's server files on a cache miss, right after they are unpacked
       # rather than at the end of the job, so that a run whose tests fail still keeps them.
@@ -562,14 +660,23 @@ jobs:
       - name: Run lib database tests
         run: mix test --warnings-as-errors --only database --partitions ${{ matrix.partitions }}
 
-      # Step: On failure, print what the server and the machine were doing - a stalled
-      # query is diagnosable only from this side, because the client's timeout destroys
-      # the evidence when it fires.
-      - name: Dump stall diagnostics (Linux)
+      # Step: On failure, put the server's whole log next to the samples. The Windows server
+      # writes its log there by itself.
+      - name: Collect Postgres log (Linux)
         if: ${{ failure() && runner.os == 'Linux' }}
         run: |
-          sudo tail -n 300 /var/log/postgresql/postgresql-*-main.log || true
-          tail -n 200 "$RUNNER_TEMP/vmstat.log" || true
+          mkdir -p "$RUNNER_TEMP/diagnostics"
+          sudo install -o "$(id -u)" -m 644 /var/log/postgresql/postgresql-*-main.log "$RUNNER_TEMP/diagnostics"
+
+      # Step: On failure, archive what the server and the machine were doing - a stalled
+      # query is diagnosable only from this side, because the client's timeout destroys
+      # the evidence when it fires.
+      - name: Archive stall diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lib-database-diagnostics-${{ matrix.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
   lib_checks:
     runs-on: ubuntu-latest

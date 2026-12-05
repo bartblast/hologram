@@ -35,7 +35,7 @@ defmodule Hologram.Mutation.Translation do
 
   @edge_ops ["add_relationship", "delete_relationship"]
 
-  # The ops besides modify_attribute and modify_relationship whose backfill or declared default can
+  # The ops besides update_attribute and update_relationship whose backfill or declared default can
   # fill a member.
   @fill_ops [:add_attribute, :add_relationship]
 
@@ -201,10 +201,10 @@ defmodule Hologram.Mutation.Translation do
   one the later fills of the write can't read either, whatever an update's row holds of it at rest,
   until a later step gives the field a value or deletes it.
 
-  The rewritten batch keeps the batch's own model digest. Anything malformed left in it is passed
-  through as it is, for the parse to refuse. What the rewriting takes out or drops is not parsed, and
-  a `same_call` marker is judged by the rewritten batch: one after a dropped write is taken off, and
-  one on an edge after a create can join the create's link.
+  The rewritten batch keeps the batch's own data model digest. Anything malformed left in it is
+  passed through as it is, for the parse to refuse. What the rewriting takes out or drops is not
+  parsed, and a `same_call` marker is judged by the rewritten batch: one after a dropped write is
+  taken off, and one on an edge after a create can join the create's link.
 
   The steps of the history before the batch's point are asked for only when they can matter.
   """
@@ -605,7 +605,7 @@ defmodule Hologram.Mutation.Translation do
   defp field_name(field), do: field
 
   defp step({%{op: :rename_attribute} = op, _pre_model, _post_model, _chunk_model}, walked) do
-    label = Codec.encode_enum_value(op.entity)
+    label = Codec.encode_enum_value(op.entity_type)
     from = Atom.to_string(op.from)
     to = Atom.to_string(op.to)
 
@@ -617,11 +617,11 @@ defmodule Hologram.Mutation.Translation do
 
   # A to-one is set through its reference field, a to-many through edge entries naming it.
   defp step({%{op: :rename_relationship} = op, pre_model, _post_model, _chunk_model}, walked) do
-    label = Codec.encode_enum_value(op.entity)
+    label = Codec.encode_enum_value(op.entity_type)
     from = Atom.to_string(op.from)
     to = Atom.to_string(op.to)
 
-    if to_many?(pre_model, op.entity, op.from) do
+    if to_many?(pre_model, op.entity_type, op.from) do
       walked
       |> move_field(label, {:links, from}, {:links, to})
       |> update_writes(label, &rename_edge(&1, from, to))
@@ -638,7 +638,7 @@ defmodule Hologram.Mutation.Translation do
   # A type is named by its label, in a write's own type and, on a grant, in the type the grant is
   # scoped to - the only place a type is a value, as the grant store's entity_type column is the
   # only one a type rename relabels at rest. What a write's fields were called goes with the type.
-  defp step({%{op: :rename_entity} = op, _pre_model, _post_model, _chunk_model}, walked) do
+  defp step({%{op: :rename_entity_type} = op, _pre_model, _post_model, _chunk_model}, walked) do
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
 
@@ -657,10 +657,10 @@ defmodule Hologram.Mutation.Translation do
     attribute = Atom.to_string(op.attribute)
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
-    label = Codec.encode_enum_value(op.entity)
+    label = Codec.encode_enum_value(op.entity_type)
 
     {_name, :enum, opts} =
-      List.keyfind!(pre_model.entities[op.entity].attributes, op.attribute, 0)
+      List.keyfind!(pre_model.entity_types[op.entity_type].attributes, op.attribute, 0)
 
     walked
     |> refuse_deleted_value(label, attribute, to, opts[:values])
@@ -672,7 +672,8 @@ defmodule Hologram.Mutation.Translation do
   # A role of one type shares its label with the same name on any other, so only the grants scoped
   # to that type are its own. A global role's label is its module, which nothing else holds.
   defp step(
-         {%{op: :rename_role, entity: entity_type} = op, _pre_model, _post_model, _chunk_model},
+         {%{op: :rename_role, entity_type: entity_type} = op, _pre_model, _post_model,
+          _chunk_model},
          walked
        ) do
     scope = Codec.encode_enum_value(entity_type)
@@ -700,7 +701,7 @@ defmodule Hologram.Mutation.Translation do
   # A field gone leaves every write of its type, and what a write set it to goes with the answer.
   # So does what the write called it: a field of the same name added later is another field.
   defp step({%{op: :delete_attribute} = op, _pre_model, post_model, _chunk_model}, walked) do
-    label = Codec.encode_enum_value(op.entity)
+    label = Codec.encode_enum_value(op.entity_type)
     field = Atom.to_string(op.name)
 
     walked
@@ -710,10 +711,10 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp step({%{op: :delete_relationship} = op, pre_model, post_model, _chunk_model}, walked) do
-    label = Codec.encode_enum_value(op.entity)
+    label = Codec.encode_enum_value(op.entity_type)
     name = Atom.to_string(op.name)
 
-    if to_many?(pre_model, op.entity, op.name) do
+    if to_many?(pre_model, op.entity_type, op.name) do
       walked
       |> take_edges(label, name)
       |> forget_renamed(label, [name])
@@ -729,8 +730,8 @@ defmodule Hologram.Mutation.Translation do
 
   # A row of a type gone is gone with it, and so are the grants scoped to the type, whose roles went
   # with it. A type of the same name created later is another type.
-  defp step({%{op: :delete_entity} = op, _pre_model, _post_model, _chunk_model}, walked) do
-    label = Codec.encode_enum_value(op.entity)
+  defp step({%{op: :delete_entity_type} = op, _pre_model, _post_model, _chunk_model}, walked) do
+    label = Codec.encode_enum_value(op.entity_type)
 
     walked
     |> Map.update!(:renamed, &Map.delete(&1, label))
@@ -744,7 +745,8 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp step(
-         {%{op: :delete_role, entity: entity_type} = op, _pre_model, _post_model, _chunk_model},
+         {%{op: :delete_role, entity_type: entity_type} = op, _pre_model, _post_model,
+          _chunk_model},
          walked
        ) do
     scope = Codec.encode_enum_value(entity_type)
@@ -779,9 +781,9 @@ defmodule Hologram.Mutation.Translation do
   # the only type one moves - unless a later op takes the field from the write, which then has
   # nothing wrong to write. A nil the op makes required is filled after the cast, as the column was
   # cast before its nulls were filled.
-  defp step({%{op: :modify_attribute} = op, pre_model, post_model, chunk_model} = step, walked) do
-    {from_type, from_opts} = attribute_member(pre_model, op.entity, op.name)
-    {op_type, _op_opts} = attribute_member(post_model, op.entity, op.name)
+  defp step({%{op: :update_attribute} = op, pre_model, post_model, chunk_model} = step, walked) do
+    {from_type, from_opts} = attribute_member(pre_model, op.entity_type, op.name)
+    {op_type, _op_opts} = attribute_member(post_model, op.entity_type, op.name)
 
     cast =
       if from_type == op_type,
@@ -800,11 +802,12 @@ defmodule Hologram.Mutation.Translation do
   # A to-one turned to-many is named by its edges from here on, which the write spelled by the
   # reference field the relationship had.
   defp step(
-         {%{op: :modify_relationship} = op, pre_model, post_model, _chunk_model} = step,
+         {%{op: :update_relationship} = op, pre_model, post_model, _chunk_model} = step,
          walked
        ) do
-    if to_many?(post_model, op.entity, op.name) and not to_many?(pre_model, op.entity, op.name) do
-      label = Codec.encode_enum_value(op.entity)
+    if to_many?(post_model, op.entity_type, op.name) and
+         not to_many?(pre_model, op.entity_type, op.name) do
+      label = Codec.encode_enum_value(op.entity_type)
       name = Atom.to_string(op.name)
 
       walked
@@ -968,7 +971,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp reference_field?(model, entity_type, field) do
-    model.entities
+    model.entity_types
     |> Map.fetch!(entity_type)
     |> Map.fetch!(:relationships)
     |> Enum.any?(fn {name, type, _opts} -> not is_list(type) and "#{name}_id" == field end)
@@ -982,7 +985,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp attribute_opts(model, entity_type, field) do
-    model.entities
+    model.entity_types
     |> Map.fetch!(entity_type)
     |> Map.fetch!(:attributes)
     |> Enum.find_value(:error, fn {name, _type, opts} ->
@@ -991,7 +994,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp types_by_label(model) do
-    Map.new(model.entities, fn {entity_type, _entry} ->
+    Map.new(model.entity_types, fn {entity_type, _entry} ->
       {Codec.encode_enum_value(entity_type), entity_type}
     end)
   end
@@ -1129,7 +1132,7 @@ defmodule Hologram.Mutation.Translation do
 
   # The type the chunk leaves the attribute, the op's own when the chunk deletes it.
   defp chunk_type(chunk_model, op, op_type) do
-    with {:ok, %{attributes: attributes}} <- Map.fetch(chunk_model.entities, op.entity),
+    with {:ok, %{attributes: attributes}} <- Map.fetch(chunk_model.entity_types, op.entity_type),
          {_name, type, _opts} <- List.keyfind(attributes, op.name, 0) do
       type
     else
@@ -1138,7 +1141,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp cast_writes(walked, op, from, to_type) do
-    label = Codec.encode_enum_value(op.entity)
+    label = Codec.encode_enum_value(op.entity_type)
     field = Atom.to_string(op.name)
     spelled = spelled(walked, label, field)
 
@@ -1276,7 +1279,7 @@ defmodule Hologram.Mutation.Translation do
 
   # What the fill reads of the batch is spelled as it was before the op.
   defp fill_writes(walked, {op, _pre_model, _post_model, _chunk_model} = step, before) do
-    label = Codec.encode_enum_value(op.entity)
+    label = Codec.encode_enum_value(op.entity_type)
 
     case Fill.of(step) || Fill.created(step) do
       nil ->
@@ -1302,7 +1305,7 @@ defmodule Hologram.Mutation.Translation do
       actor_id: walked.actor_id,
       batch: batch_rows,
       current: walked.current,
-      entity: op.entity,
+      entity: op.entity_type,
       hidden: before.hidden,
       index: nil,
       later: walked.later,
@@ -1726,7 +1729,7 @@ defmodule Hologram.Mutation.Translation do
   defp required_fields(_model, nil), do: []
 
   defp required_fields(model, entity_type) do
-    entry = Map.fetch!(model.entities, entity_type)
+    entry = Map.fetch!(model.entity_types, entity_type)
 
     attributes = for {name, _type, opts} <- entry.attributes, do: {Atom.to_string(name), opts}
 
@@ -2179,7 +2182,7 @@ defmodule Hologram.Mutation.Translation do
 
   defp current_relationships(walked, types, entry) do
     case Map.fetch(types, type_label(entry)) do
-      {:ok, entity_type} -> walked.current.entities[entity_type].relationships
+      {:ok, entity_type} -> walked.current.entity_types[entity_type].relationships
       :error -> []
     end
   end
@@ -2582,7 +2585,7 @@ defmodule Hologram.Mutation.Translation do
 
   defp attribute_member(model, entity_type, name) do
     {_name, type, opts} =
-      model.entities
+      model.entity_types
       |> Map.fetch!(entity_type)
       |> Map.fetch!(:attributes)
       |> List.keyfind!(name, 0)
@@ -2637,7 +2640,7 @@ defmodule Hologram.Mutation.Translation do
 
   # A reference is no attribute.
   defp field_type(model, entity_type, field) do
-    Enum.find_value(model.entities[entity_type].attributes, :id, fn {name, type, _opts} ->
+    Enum.find_value(model.entity_types[entity_type].attributes, :id, fn {name, type, _opts} ->
       if Atom.to_string(name) == field, do: type
     end)
   end
@@ -3255,7 +3258,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp to_many?(model, entity_type, name) do
-    model.entities
+    model.entity_types
     |> Map.fetch!(entity_type)
     |> Map.fetch!(:relationships)
     |> Enum.any?(fn {relationship, type, _opts} -> relationship == name and is_list(type) end)

@@ -15,6 +15,7 @@ defmodule Hologram.Sync.Lens.Term do
   alias Hologram.Entity.Model
   alias Hologram.Query
   alias Hologram.Query.Stage
+  alias Hologram.Query.Window
   alias Hologram.Sync.Lens
 
   @equality_operators [:!=, :==, :in, :not_in]
@@ -31,12 +32,12 @@ defmodule Hologram.Sync.Lens.Term do
 
   System attributes, derived fields and inverses keep their names, since no migration renames them.
   An inverse of a relationship new since is new too, and so is a derived field or an inverse under a
-  name the tab has for something renamed since. What a derived field is computed from isn't looked
-  into, but for fields the tab has other values of (see below): the tab computes it by its own code.
-  It can pass on a value of any enum it reads though, so comparing one with a value that some enum has
-  under another name for the tab, has had added since, or has renamed to another, is refused too. So is
-  comparing two enum fields when they don't share the tab's name of each value, or when one of them is
-  derived and some enum has had a value of theirs renamed or added.
+  name the tab has for something renamed since. What a derived field is computed from is looked into
+  only for enums in another order and for fields the tab has other values of (see below): the tab
+  computes it by its own code. It can pass on a value of any enum it reads though, so comparing one
+  with a value that some enum has under another name for the tab, has had added since, or has renamed
+  to another, is refused too. So is comparing two enum fields when they don't share the tab's name of
+  each value, or when one of them is derived and some enum has had a value of theirs renamed or added.
 
   The tab can have the values of an enum attribute in another order, since they have been reordered,
   and it can call several by one name, since one added goes out as an older one. A query comparing such
@@ -48,20 +49,36 @@ defmodule Hologram.Sync.Lens.Term do
   `not_in`: that's how code from before a value was split most often says it.
 
   Comparing such an attribute with another field is refused: with `<`, `<=`, `>` or `>=` in both cases,
-  and with any operator when several of its values have one name. A query naming a derived field
-  computed from such an attribute is refused too, whatever the field does with it: the tab computes it
-  from its own names, in its own order. Reordered values that stand in the tab's order again don't
-  count there (see `Hologram.Sync.Lens.reordered_enums/1`). The same goes for a derived field computed from a field the tab
-  has another value for (see `Hologram.Sync.Lens.replaced_fields/1`). In each case that's also through
-  a related row, or a derived field it reads or includes. What the rows of a derived field include
-  counts only where the query includes the field, not where it filters by it.
+  and with any operator when several of its values have one name. Reordered values that stand in the
+  tab's order again are no reason to refuse (see `Hologram.Sync.Lens.reordered_enums/1`), and neither
+  is a value added among them, which moves none the tab has.
+
+  A derived enum field handing on the values of a reordered attribute is ordered as the attribute is,
+  and `widen/2` leaves it as it is. So a query sorted by one, or comparing one with `<`, `<=`, `>` or
+  `>=`, is refused. An include sorted by one isn't: its rows are all sent, and the tab orders them
+  itself, by the values it has.
+
+  A derived field can go by that order too: compare by it, or sort by it the rows it takes some of. The
+  server computes one that a filter, a path or the query's own sort reads, so a query reading it is
+  refused (see `Hologram.Entity.Derived.ordered_reads/2`). The tab computes one that's only included,
+  or that an include is sorted by, in its own order, from the rows it's sent. So a query with such a
+  one is refused only when the server picks those rows by a comparison in that order (see
+  `Hologram.Query.Window.embed/2`).
+
+  A query naming a derived field computed from an attribute with several values of one name is refused
+  whatever the field does with it: the tab computes it from the older value. The same goes for a
+  derived field computed from a field the tab has another value for (see
+  `Hologram.Sync.Lens.replaced_fields/1`). In both cases that's also through a related row, or a
+  derived field it reads or includes. What the rows of a derived field include counts only where the
+  query includes the field, not where it filters by it.
 
   A role grant's entity type and role are values the model supplies. A role takes its old name only
   when every entity type and global role declaring it has it under that name for the tab, and nothing
   else the tab calls by it has another name now. So a role renamed on one entity type alone is refused
   when others share its name, and so is one that an entity type has had added since: a quantifier
   over grants counts the new ones too. Both values are ordered by their names, so a query ordered by
-  one is refused once a rename has moved it among the others, or when a role's old name is refused.
+  one is refused once a rename has moved it among the others, or when a role's old name is refused. An
+  include ordered by one isn't.
 
   Known limits, where a query keeps its key and is answered with other rows than the tab means, also
   once widened:
@@ -70,15 +87,17 @@ defmodule Hologram.Sync.Lens.Term do
       The migration history records no inverses, so nothing tells the two apart.
     * A derived field is read by its current definition wherever the query names it, also when the
       definition has changed since, or a name it reads has been given to something else. That goes
-      for the order of a derived enum field's values too: code declares it, so the migration history
-      doesn't say that it was another.
+      for the order of the values a derived enum field makes up itself too: only code declares it, so
+      the migration history doesn't say that it was another.
 
   The clauses, the alternatives and the includes keep their order, which may not be the canonical one
   under the old names. A key doesn't depend on it.
   """
   @spec to_old(Lens.t(), Query.t()) :: {:ok, Query.t()} | :error
   def to_old(lens, term) do
-    {:ok, old_term(lens, term)}
+    ensure_same_narrowings(lens, term)
+
+    {:ok, old_term(lens, term, :read)}
   catch
     :new_since -> :error
   end
@@ -136,17 +155,14 @@ defmodule Hologram.Sync.Lens.Term do
     if Lens.old_name?(lens, entity_type, name), do: throw(:new_since), else: name
   end
 
-  # A derived field, which the tab computes from the values it has, in the order it has them. It gets
-  # others than the current ones where a value goes out as an older one, and where a member is given to
-  # it. What its rows include counts only where it's included itself (see
-  # `Hologram.Entity.Derived.stored_reads/3`).
+  # A derived field, which the tab computes from the values it has. It gets others than the current
+  # ones where a value goes out as an older one, and where a member is given to it. What its rows
+  # include counts only where it's included itself (see `Hologram.Entity.Derived.stored_reads/3`).
+  #
+  # One the query reads is computed by the server too, to tell which rows answer, so what it goes by
+  # the order of has to be in the tab's order. The tab alone computes one that's only included.
   defp derived_name(lens, entity_type, name, kind) do
-    other_fields =
-      Enum.concat([
-        Lens.reordered_enums(lens),
-        Lens.replaced_fields(lens),
-        Lens.shared_enums(lens)
-      ])
+    other_fields = Lens.shared_enums(lens) ++ Lens.replaced_fields(lens)
 
     if other_fields != [] do
       reads = Derived.stored_reads(entity_type, name, kind)
@@ -154,7 +170,37 @@ defmodule Hologram.Sync.Lens.Term do
       if Enum.any?(reads, &(&1 in other_fields)), do: throw(:new_since)
     end
 
+    if kind == :read do
+      entity_type
+      |> Derived.ordered_reads(name)
+      |> Enum.each(&ensure_same_order(lens, &1))
+    end
+
     code_name(lens, entity_type, name)
+  end
+
+  # For a field the query compares with a value or is sorted by. `widen/2` gives a stored enum the tab's
+  # order, but not a derived one.
+  defp ensure_answerable_order(lens, {entity_type, name} = field) do
+    if Derived.declared?(entity_type, name),
+      do: ensure_same_read_order(lens, field),
+      else: ensure_same_grant_order(lens, field)
+  end
+
+  # The rows an included derived field is computed from are sent only where they match what its
+  # definition compares them with, so a comparison by order can leave out rows the tab needs.
+  #
+  # What the query compares itself is widened, or refused by its own order, so only the includes'
+  # narrowings count here, and only those left once the query's reads are embedded too: a set they need
+  # whole is sent whole. A count is answered with no rows.
+  defp ensure_same_narrowings(_lens, %{cardinality: :count}), do: :ok
+
+  defp ensure_same_narrowings(lens, term) do
+    included_narrowings = narrowings(%{term | filter: [], sort: []})
+
+    for {_path, field} = narrowing <- narrowings(term), narrowing in included_narrowings do
+      ensure_same_order(lens, field)
+    end
   end
 
   # The values of a role grant's enums are in the order of their labels, so a rename can move one,
@@ -172,11 +218,21 @@ defmodule Hologram.Sync.Lens.Term do
 
   defp ensure_same_grant_order(_lens, _field), do: :ok
 
-  # For a field compared with another one, which `widen/2` leaves as it is.
-  defp ensure_same_order(lens, field) do
-    if other_order?(lens, field), do: throw(:new_since)
+  # For a stored field whose order `widen/2` doesn't give: one compared with another field, or one a
+  # derived field goes by or hands on.
+  defp ensure_same_order(lens, {entity_type, name} = field) do
+    if field in Lens.reordered_enums(lens) or Lens.shared_enum_names?(lens, entity_type, name),
+      do: throw(:new_since)
 
     ensure_same_grant_order(lens, field)
+  end
+
+  # The same for any field the query itself orders or compares by, a derived one among them, whose
+  # order is that of the stored enums it hands on.
+  defp ensure_same_read_order(lens, {entity_type, name}) do
+    entity_type
+    |> Derived.handed_on_fields(name)
+    |> Enum.each(&ensure_same_order(lens, &1))
   end
 
   # Two enum fields compare by the names of their values, so the tab means the same comparison only
@@ -230,6 +286,15 @@ defmodule Hologram.Sync.Lens.Term do
     {Derived.path_target(entity_type, hops), last_name}
   end
 
+  # The terms of everything the given term includes, at any level, each with the names leading to it,
+  # last first. A derived value has none.
+  defp included_terms(term, path) do
+    Enum.flat_map(term.include, fn
+      {_name, nil} -> []
+      {name, sub_term} -> [{[name | path], sub_term} | included_terms(sub_term, [name | path])]
+    end)
+  end
+
   defp known(@new), do: throw(:new_since)
 
   defp known(old), do: old
@@ -237,6 +302,15 @@ defmodule Hologram.Sync.Lens.Term do
   defp membership_operator(operator) when operator in [:==, :in], do: :in
 
   defp membership_operator(operator) when operator in [:!=, :not_in], do: :not_in
+
+  # The stored fields compared by order to pick the rows sent beside the given term's own, each with
+  # the path to those rows. The rows the access rules read are left out, since they only add to what's
+  # sent.
+  defp narrowings(term) do
+    for {path, sub_term} <- included_terms(Window.embed(term, false), []),
+        {names, name} <- Stage.ordered_references(sub_term.filter, [[]]),
+        do: {path, {Derived.path_target(sub_term.entity, names), name}}
+  end
 
   defp old_clause(lens, {:or, alternatives}, scope) do
     {:or, Enum.map(alternatives, &old_clauses(lens, &1, scope))}
@@ -256,8 +330,8 @@ defmodule Hologram.Sync.Lens.Term do
     other_field = field_read(other, scope)
 
     if operator in @order_operators do
-      ensure_same_order(lens, field)
-      ensure_same_order(lens, other_field)
+      ensure_same_read_order(lens, field)
+      ensure_same_read_order(lens, other_field)
     end
 
     ensure_same_values(lens, field, other_field)
@@ -268,7 +342,7 @@ defmodule Hologram.Sync.Lens.Term do
   defp old_clause(lens, {name, operator, operand}, scope) do
     {entity_type, last_name} = field = field_read(name, scope)
 
-    if operator in @order_operators, do: ensure_same_grant_order(lens, field)
+    if operator in @order_operators, do: ensure_answerable_order(lens, field)
 
     old_operand = old_operand(lens, field, operand)
 
@@ -291,11 +365,12 @@ defmodule Hologram.Sync.Lens.Term do
     Lens.old_enum_value(lens, entity_type, name, value)
   end
 
-  # An attribute, a to-one's reference field or a derived field holding a value.
-  defp old_field(lens, entity_type, name) do
+  # An attribute, a to-one's reference field or a derived field holding a value. The kind is `:included`
+  # for a sort key of an include, and `:read` for any other name.
+  defp old_field(lens, entity_type, name, kind) do
     cond do
       Derived.declared?(entity_type, name) ->
-        derived_name(lens, entity_type, name, :read)
+        derived_name(lens, entity_type, name, kind)
 
       relationship_name = referenced(entity_type, name) ->
         known(Lens.old_reference(lens, entity_type, relationship_name))
@@ -359,7 +434,8 @@ defmodule Hologram.Sync.Lens.Term do
 
   defp old_include(lens, term) do
     Map.new(term.include, fn {name, sub_term} ->
-      {old_hop(lens, term.entity, name, :included), sub_term && old_term(lens, sub_term)}
+      {old_hop(lens, term.entity, name, :included),
+       sub_term && old_term(lens, sub_term, :included)}
     end)
   end
 
@@ -395,26 +471,29 @@ defmodule Hologram.Sync.Lens.Term do
 
     lens
     |> old_hops(entity_type, hops)
-    |> List.insert_at(-1, old_field(lens, owner_type, name))
+    |> List.insert_at(-1, old_field(lens, owner_type, name, :read))
   end
 
-  defp old_path(lens, entity_type, name), do: old_field(lens, entity_type, name)
+  defp old_path(lens, entity_type, name), do: old_field(lens, entity_type, name, :read)
 
-  defp old_sort(lens, term) do
+  # The rows of the query itself are shown in the server's order. Those of an include are all sent, and
+  # the tab orders them itself.
+  defp old_sort(lens, term, kind) do
     Enum.map(term.sort, fn {name, direction} ->
-      ensure_same_grant_order(lens, {term.entity, name})
+      if kind == :read, do: ensure_answerable_order(lens, {term.entity, name})
 
-      {old_field(lens, term.entity, name), direction}
+      {old_field(lens, term.entity, name, kind), direction}
     end)
   end
 
-  defp old_term(lens, term) do
+  # The kind is `:read` for the query itself and `:included` for what it includes.
+  defp old_term(lens, term, kind) do
     %{
       term
       | entity: known(Lens.old_type(lens, term.entity)),
         filter: old_clauses(lens, term.filter, [term.entity]),
         include: old_include(lens, term),
-        sort: old_sort(lens, term)
+        sort: old_sort(lens, term, kind)
     }
   end
 

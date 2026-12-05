@@ -50,10 +50,10 @@ export default class Batch {
   // pending, still the user's unanswered work, and only the fold passes over it.
   landed = new Set();
 
-  // The digest of the model the writes are spelled under, where it isn't this bundle's: set on a
-  // refused batch an older bundle queued (see OldDatabases), whose names this bundle may not know.
-  // Not part of `record()`: the database a batch is kept in is named for its model.
-  modelDigest = null;
+  // The digest of the data model the writes are spelled under, where it isn't this bundle's: set on
+  // a refused batch an older bundle queued (see OldDatabases), whose names this bundle may not
+  // know. Not part of `record()`: the database a batch is kept in is named for its model.
+  dataModelDigest = null;
 
   // The id of the replica its number was last found taken under, or null. The marks made under that
   // one can be another page load's (see Batches.flush).

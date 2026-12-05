@@ -41,8 +41,8 @@ defmodule Hologram.Sync.HandshakeTest do
     })
   end
 
-  @old_version "20260101000000"
-  @current_version "20260201000000"
+  @old_version "20260101000000000"
+  @current_version "20260201000000000"
 
   # A history as the migration table and the release's migrations give it, stood in the history's
   # cache so the handshake reads it without a database: the tab's point creates MyApp.OldTask with
@@ -52,15 +52,15 @@ defmodule Hologram.Sync.HandshakeTest do
     later_ops =
       later_ops ||
         [
-          %{op: :rename_entity, from: MyApp.OldTask, to: Module2},
-          %{op: :rename_attribute, entity: Module2, from: :title, to: :c}
+          %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2},
+          %{op: :rename_attribute, entity_type: Module2, from: :title, to: :c}
         ]
 
     migrations = [
       %{
         ops: [
-          %{op: :create_entity, entity: MyApp.OldTask},
-          %{op: :add_attribute, entity: MyApp.OldTask, name: :title, type: :string, opts: []}
+          %{op: :create_entity_type, entity_type: MyApp.OldTask},
+          %{op: :add_attribute, entity_type: MyApp.OldTask, name: :title, type: :string, opts: []}
           | more_old_ops
         ],
         version: @old_version
@@ -71,21 +71,21 @@ defmodule Hologram.Sync.HandshakeTest do
     # Folding to the running model, as a consistent release's files do.
     history = %{
       Lens.history(%{@old_version => "0ld", @current_version => Model.digest()}, migrations)
-      | model_digest: Model.digest()
+      | data_model_digest: Model.digest()
     }
 
     :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
   end
 
   defp old_greeting(overrides \\ %{}) do
-    greeting(Map.merge(%{model_digest: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
+    greeting(Map.merge(%{data_model_digest: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
   end
 
   defp greeting(overrides \\ %{}) do
     Map.merge(
       %{
         cursor: nil,
-        model_digest: Model.digest(),
+        data_model_digest: Model.digest(),
         page: MyApp.BoardPage,
         protocol_version: Frame.protocol_version()
       },
@@ -155,8 +155,8 @@ defmodule Hologram.Sync.HandshakeTest do
                {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
-    # The sync mode stays out of the model digest, so a deploy changing only a type's mode leaves
-    # the client's model current.
+    # The sync mode stays out of the data model digest, so a deploy changing only a type's mode
+    # leaves the client's model current.
     test "reloads a client whose bundle syncs lazily a type this build syncs whole" do
       assert check(greeting(%{lazy_types: [inspect(Module3)]})) == {:reload, :sync_mode}
     end
@@ -202,19 +202,19 @@ defmodule Hologram.Sync.HandshakeTest do
     test "reloads a client built against a model the history doesn't know" do
       stand_history()
 
-      assert check(greeting(%{model_digest: "a3f9c2", synced_types: []})) ==
-               {:reload, :model_digest}
+      assert check(greeting(%{data_model_digest: "a3f9c2", synced_types: []})) ==
+               {:reload, :data_model_digest}
     end
 
     test "serves a client built against an earlier point of the history through a lens" do
       stand_history()
 
       assert {:sync, MyApp.BoardPage, nil, @policy_digest, false,
-              %{lens: lens, model_digest: model_digest, types: [Module2]}} =
+              %{data_model_digest: data_model_digest, lens: lens, types: [Module2]}} =
                check(old_greeting(%{cursor: nil}))
 
       # The model the lens translates from, which the start checks again.
-      assert model_digest == Model.digest()
+      assert data_model_digest == Model.digest()
 
       assert Lens.old_type(lens, Module2) == MyApp.OldTask
       assert Lens.old_attribute(lens, Module2, :c) == :title
@@ -239,7 +239,7 @@ defmodule Hologram.Sync.HandshakeTest do
     test "reloads an old client whose greeting says nothing of the types its bundle syncs" do
       stand_history()
 
-      assert check(Map.delete(old_greeting(), :synced_types)) == {:reload, :model_digest}
+      assert check(Map.delete(old_greeting(), :synced_types)) == {:reload, :data_model_digest}
     end
 
     test "serves an old client whose bundle syncs no type nothing" do
@@ -254,7 +254,7 @@ defmodule Hologram.Sync.HandshakeTest do
       stand_history()
 
       assert check(old_greeting(%{synced_types: ["MyApp.OldTask", "MyApp.Gone"]})) ==
-               {:reload, :model_digest}
+               {:reload, :data_model_digest}
     end
 
     test "serves an old client whose bundle syncs lazily, under its old name, the type this build does" do
@@ -289,9 +289,9 @@ defmodule Hologram.Sync.HandshakeTest do
     end
 
     test "reloads an old client across a change renaming can't give back" do
-      stand_history([%{op: :delete_attribute, entity: MyApp.OldTask, name: :title}])
+      stand_history([%{op: :delete_attribute, entity_type: MyApp.OldTask, name: :title}])
 
-      assert check(old_greeting()) == {:reload, :model_digest}
+      assert check(old_greeting()) == {:reload, :data_model_digest}
     end
 
     # A tab whose MyApp.OldTask was renamed to Module2, and whose MyApp.Comment and MyApp.Note were
@@ -299,14 +299,14 @@ defmodule Hologram.Sync.HandshakeTest do
     defp stand_deletes do
       deletes =
         for entity_type <- [MyApp.Comment, MyApp.Note],
-            do: %{op: :delete_entity, entity: entity_type, opts: [old_clients_get: []]}
+            do: %{op: :delete_entity_type, entity_type: entity_type, opts: [old_clients_get: []]}
 
       renames = [
-        %{op: :rename_entity, from: MyApp.OldTask, to: Module2},
-        %{op: :rename_attribute, entity: Module2, from: :title, to: :c}
+        %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2},
+        %{op: :rename_attribute, entity_type: Module2, from: :title, to: :c}
       ]
 
-      creates = Enum.map(deletes, &%{op: :create_entity, entity: &1.entity})
+      creates = Enum.map(deletes, &%{op: :create_entity_type, entity_type: &1.entity_type})
 
       stand_history(renames ++ deletes, creates)
     end
@@ -330,10 +330,10 @@ defmodule Hologram.Sync.HandshakeTest do
     test "serves an old client a type renamed to a deleted one's name under its own old name" do
       stand_history(
         [
-          %{op: :delete_entity, entity: Module2, opts: [old_clients_get: []]},
-          %{op: :rename_entity, from: MyApp.OldTask, to: Module2}
+          %{op: :delete_entity_type, entity_type: Module2, opts: [old_clients_get: []]},
+          %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2}
         ],
-        [%{op: :create_entity, entity: Module2}]
+        [%{op: :create_entity_type, entity_type: Module2}]
       )
 
       greeting =
@@ -362,19 +362,19 @@ defmodule Hologram.Sync.HandshakeTest do
     test "reloads an old client across a deleted type whose op doesn't say what old clients get" do
       stand_history(
         [
-          %{op: :rename_entity, from: MyApp.OldTask, to: Module2},
-          %{op: :delete_entity, entity: MyApp.Comment}
+          %{op: :rename_entity_type, from: MyApp.OldTask, to: Module2},
+          %{op: :delete_entity_type, entity_type: MyApp.Comment}
         ],
-        [%{op: :create_entity, entity: MyApp.Comment}]
+        [%{op: :create_entity_type, entity_type: MyApp.Comment}]
       )
 
-      assert check(old_greeting()) == {:reload, :model_digest}
+      assert check(old_greeting()) == {:reload, :data_model_digest}
     end
 
     # The protocol decides how the rest of the greeting is even spelled, so a version this build
     # does not speak is answered before anything else in it is believed.
     test "reloads on the protocol version before looking at the model" do
-      disagreeing = greeting(%{model_digest: "a3f9c2", protocol_version: 99})
+      disagreeing = greeting(%{data_model_digest: "a3f9c2", protocol_version: 99})
 
       assert check(disagreeing) == {:reload, :protocol_version}
     end

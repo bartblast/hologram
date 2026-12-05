@@ -16,11 +16,12 @@ defmodule Hologram.MigratorTest do
   alias Hologram.Entity.Model
   alias Hologram.Test.Fixtures.Entity.Module14, as: UserEntity
 
+  @applied_at ~U[2026-08-13 09:15:22.000000Z]
+
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   defp claim_as(managed_by) do
@@ -71,9 +72,11 @@ defmodule Hologram.MigratorTest do
   end
 
   defp recorded_models do
-    {:ok, %{rows: rows}} = Connection.query(~s|SELECT "digest" FROM "hologram_system"."model"|)
+    {:ok, %{rows: rows}} =
+      Connection.query(~s|SELECT "digest" FROM "hologram_system"."data_model"|)
 
-    Map.new(rows, fn [digest] ->
+    Map.new(rows, fn [digest_bytes] ->
+      digest = ModelHistory.decode_digest(digest_bytes)
       {:ok, fetched} = ModelHistory.fetch_model(digest)
 
       {digest, fetched}
@@ -136,21 +139,21 @@ defmodule Hologram.MigratorTest do
 
     test "applies a chain, recording each file as it commits" do
       migrations = [
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
             line: 4
           }
         ]),
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [optional: true],
@@ -177,21 +180,21 @@ defmodule Hologram.MigratorTest do
              ]
 
       assert applied_versions() ==
-               MapSet.new(["20260813091522", "20260813142237"])
+               MapSet.new(["20260813091522000", "20260813142237000"])
 
-      assert post_model.entities[MyApp.Task].attributes == [
+      assert post_model.entity_types[MyApp.Task].attributes == [
                {:priority, :integer, [optional: true]},
                {:title, :string, []}
              ]
     end
 
-    test "records each file under the digest of the model that file produces" do
+    test "records each file under the digest of the data model that file produces" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -200,10 +203,10 @@ defmodule Hologram.MigratorTest do
         ])
 
       add =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [optional: true],
@@ -217,20 +220,21 @@ defmodule Hologram.MigratorTest do
       apply_pending([create, add], Model.empty(), @context)
 
       statement =
-        ~s(SELECT "model_digest" FROM "hologram_system"."migration" ORDER BY "version")
+        ~s(SELECT "data_model_digest" FROM "hologram_system"."migration" ORDER BY "version")
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      assert rows == [[Model.digest(mid_model)], [Model.digest(post_model)]]
+      assert Enum.map(rows, fn [digest] -> ModelHistory.decode_digest(digest) end) ==
+               [Model.digest(mid_model), Model.digest(post_model)]
     end
 
     test "records the model each file produces" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -239,10 +243,10 @@ defmodule Hologram.MigratorTest do
         ])
 
       add =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [optional: true],
@@ -263,12 +267,14 @@ defmodule Hologram.MigratorTest do
 
     test "records the ops and the source of each file, with the Hologram version" do
       create =
-        "20260813091522"
-        |> migration([%{op: :create_entity, entity: MyApp.Task, line: 3}])
-        |> Map.put(:source, "the file's text")
+        "20260813091522000"
+        |> migration([%{op: :create_entity_type, entity_type: MyApp.Task, line: 3}])
+        |> Map.put(:source_code, "the file's text")
 
       delete =
-        migration("20260813142237", [%{op: :delete_entity, entity: MyApp.Task, line: 3}])
+        migration("20260813142237000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
 
       apply_pending([create, delete], Model.empty(), @context)
 
@@ -279,25 +285,25 @@ defmodule Hologram.MigratorTest do
                %{
                  hologram_version: "0.5.0",
                  ops: ^create_ops,
-                 source: "the file's text",
-                 version: "20260813091522"
+                 source_code: "the file's text",
+                 version: "20260813091522000"
                },
                %{
                  hologram_version: "0.5.0",
                  ops: ^delete_ops,
-                 source: nil,
-                 version: "20260813142237"
+                 source_code: nil,
+                 version: "20260813142237000"
                }
              ] = ModelHistory.fetch_migrations()
     end
 
     test "fills the rows that predate a required column with its backfill" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -316,10 +322,10 @@ defmodule Hologram.MigratorTest do
       {:ok, _result} = Connection.query(insert)
 
       backfilled =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [backfill: 7],
@@ -338,11 +344,11 @@ defmodule Hologram.MigratorTest do
 
     test "fills the rows that predate a required column with its declared default" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -363,10 +369,10 @@ defmodule Hologram.MigratorTest do
       # Schema reconciliation fills from a declared default in dev, so the applier has to
       # leave the same rows behind for the same declaration, not merely the same column.
       defaulted =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :priority,
             type: :integer,
             opts: [default: 1],
@@ -386,13 +392,13 @@ defmodule Hologram.MigratorTest do
       # The store tells :editor on one type from :editor on another by entity_type - the
       # enum value is shared - so renaming one type's role must move only its own grants.
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: UserEntity, line: 3},
-          %{op: :create_entity, entity: MyApp.Task, line: 4},
-          %{op: :add_role, entity: MyApp.Task, name: :editor, opts: [], line: 5},
-          %{op: :create_entity, entity: MyApp.Other, line: 6},
-          %{op: :add_role, entity: MyApp.Other, name: :editor, opts: [], line: 7},
-          %{op: :designate_user_entity, entity: UserEntity, line: 8}
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: UserEntity, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+          %{op: :add_role, entity_type: MyApp.Task, name: :editor, opts: [], line: 5},
+          %{op: :create_entity_type, entity_type: MyApp.Other, line: 6},
+          %{op: :add_role, entity_type: MyApp.Other, name: :editor, opts: [], line: 7},
+          %{op: :set_user_entity_type, entity_type: UserEntity, line: 8}
         ])
 
       model = apply_pending([create], Model.empty(), @context)
@@ -424,8 +430,8 @@ defmodule Hologram.MigratorTest do
         ])
 
       rename =
-        migration("20260813142237", [
-          %{op: :rename_role, entity: MyApp.Task, from: :editor, to: :reviewer, line: 3}
+        migration("20260813142237000", [
+          %{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :reviewer, line: 3}
         ])
 
       apply_pending([rename], model, @context)
@@ -443,12 +449,12 @@ defmodule Hologram.MigratorTest do
 
     test "drops two related entity types whatever their table names sort like" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Author, line: 3},
-          %{op: :create_entity, entity: MyApp.Task, line: 4},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Author, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
           %{
             op: :add_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :author,
             type: MyApp.Author,
             opts: [],
@@ -462,9 +468,9 @@ defmodule Hologram.MigratorTest do
       # my_app_task's foreign key still references it. The names decide the drop order, so
       # they must not decide whether the file applies.
       drop =
-        migration("20260813142237", [
-          %{op: :delete_entity, entity: MyApp.Author, line: 3},
-          %{op: :delete_entity, entity: MyApp.Task, line: 4}
+        migration("20260813142237000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Author, line: 3},
+          %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}
         ])
 
       apply_pending([drop], model, @context)
@@ -473,16 +479,16 @@ defmodule Hologram.MigratorTest do
       assert table_columns("my_app_task") == []
     end
 
-    test "drops the designated user entity type together with its grant store" do
+    test "drops the user entity type together with its grant store" do
       # "acme_user" sorts before "hologram_role_grant", so the user entity table is dropped
       # while the store's two references to it still stand - the same collision the entity
       # pair above hits, reached through the store nothing declares.
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: Acme.User, line: 3},
-          %{op: :create_entity, entity: MyApp.Other, line: 4},
-          %{op: :add_role, entity: MyApp.Other, name: :editor, opts: [], line: 5},
-          %{op: :designate_user_entity, entity: Acme.User, line: 6}
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: Acme.User, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Other, line: 4},
+          %{op: :add_role, entity_type: MyApp.Other, name: :editor, opts: [], line: 5},
+          %{op: :set_user_entity_type, entity_type: Acme.User, line: 6}
         ])
 
       model = apply_pending([create], Model.empty(), @context)
@@ -511,9 +517,9 @@ defmodule Hologram.MigratorTest do
         ])
 
       drop =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{op: :delete_role_grants, line: 3},
-          %{op: :delete_entity, entity: Acme.User, line: 4}
+          %{op: :delete_entity_type, entity_type: Acme.User, line: 4}
         ])
 
       apply_pending([drop], model, @context)
@@ -535,7 +541,9 @@ defmodule Hologram.MigratorTest do
 
     test "skips the migrations another applier already recorded" do
       migrations = [
-        migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 3}])
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
       ]
 
       apply_pending(migrations, Model.empty(), @context)
@@ -544,16 +552,16 @@ defmodule Hologram.MigratorTest do
       apply_pending(migrations, Model.empty(), @context)
 
       assert Introspection.schema() == schema_after_first
-      assert applied_versions() == MapSet.new(["20260813091522"])
+      assert applied_versions() == MapSet.new(["20260813091522000"])
     end
 
     test "renames a companion with its attribute and passes the drift check" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -571,8 +579,8 @@ defmodule Hologram.MigratorTest do
         Connection.query(~s(UPDATE "hologram_data"."my_app_task" SET "title_$sort" = 'zoe'))
 
       rename =
-        migration("20260813142237", [
-          %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 3}
+        migration("20260813142237000", [
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 3}
         ])
 
       post_model = apply_pending([rename], model, @context)
@@ -583,11 +591,11 @@ defmodule Hologram.MigratorTest do
 
     test "renames a unique attribute's index with it and passes the drift check" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true, unique: true],
@@ -598,8 +606,8 @@ defmodule Hologram.MigratorTest do
       model = apply_pending([create], Model.empty(), @context)
 
       rename =
-        migration("20260813142237", [
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 3}
+        migration("20260813142237000", [
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3}
         ])
 
       post_model = apply_pending([rename], model, @context)
@@ -609,11 +617,11 @@ defmodule Hologram.MigratorTest do
 
     test "changes an enum attribute to a string over existing rows" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :status,
             type: :enum,
             opts: [values: [:done, :todo], optional: true],
@@ -625,18 +633,18 @@ defmodule Hologram.MigratorTest do
 
       insert_task_rows([~s('todo')], "status")
 
-      modify =
-        migration("20260813142237", [
+      update =
+        migration("20260813142237000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :status,
             changes: [type: :string],
             line: 3
           }
         ])
 
-      post_model = apply_pending([modify], model, @context)
+      post_model = apply_pending([update], model, @context)
 
       assert task_rows(~s("status", "status_$sort")) == [["todo", SortKey.compute("todo")]]
       assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
@@ -646,11 +654,11 @@ defmodule Hologram.MigratorTest do
     for {label, order} <- [{"below", :converter_first}, {"above", :taker_first}] do
       test "gives a converted enum's type name to a new attribute written #{label} it" do
         create =
-          migration("20260813091522", [
-            %{op: :create_entity, entity: MyApp.Task, line: 3},
+          migration("20260813091522000", [
+            %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
             %{
               op: :add_attribute,
-              entity: MyApp.Task,
+              entity_type: MyApp.Task,
               name: :item_status,
               type: :enum,
               opts: [values: [:a, :b], optional: true],
@@ -663,18 +671,18 @@ defmodule Hologram.MigratorTest do
         insert_task_rows([~s('a')], "item_status")
 
         converter = %{
-          op: :modify_attribute,
-          entity: MyApp.Task,
+          op: :update_attribute,
+          entity_type: MyApp.Task,
           name: :item_status,
           changes: [type: :string],
           line: 3
         }
 
         taker = [
-          %{op: :create_entity, entity: MyApp.TaskItem, line: 4},
+          %{op: :create_entity_type, entity_type: MyApp.TaskItem, line: 4},
           %{
             op: :add_attribute,
-            entity: MyApp.TaskItem,
+            entity_type: MyApp.TaskItem,
             name: :status,
             type: :enum,
             opts: [values: [:x, :y], optional: true],
@@ -687,7 +695,7 @@ defmodule Hologram.MigratorTest do
             do: [converter | taker],
             else: Enum.concat(taker, [converter])
 
-        post_model = apply_pending([migration("20260813142237", ops)], model, @context)
+        post_model = apply_pending([migration("20260813142237000", ops)], model, @context)
 
         assert task_rows(~s("item_status")) == [["a"]]
         assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
@@ -696,11 +704,11 @@ defmodule Hologram.MigratorTest do
 
     test "leaves the earlier files applied when a later one refuses" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [optional: true],
@@ -720,10 +728,10 @@ defmodule Hologram.MigratorTest do
 
       # The existing row holds no title, so requiring one has nothing to give it.
       refused =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :title,
             changes: [optional: false],
             line: 3
@@ -732,7 +740,7 @@ defmodule Hologram.MigratorTest do
 
       assert_raise RuntimeError, fn -> apply_pending([refused], model, @context) end
 
-      assert applied_versions() == MapSet.new(["20260813091522"])
+      assert applied_versions() == MapSet.new(["20260813091522000"])
       assert "title" in table_columns("my_app_task")
 
       assert recorded_models() == %{
@@ -742,11 +750,11 @@ defmodule Hologram.MigratorTest do
 
     test "moves a row's revision to the new name when an attribute is renamed" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -760,8 +768,8 @@ defmodule Hologram.MigratorTest do
       seed_task_revisions(~s({"title": 5}))
 
       rename =
-        migration("20260813142237", [
-          %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 3}
+        migration("20260813142237000", [
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 3}
         ])
 
       apply_pending([rename], model, @context)
@@ -771,11 +779,11 @@ defmodule Hologram.MigratorTest do
 
     test "moves a row's revision to the new reference column when a to-one is renamed" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :parent,
             type: MyApp.Task,
             opts: [optional: true],
@@ -789,8 +797,14 @@ defmodule Hologram.MigratorTest do
       seed_task_revisions(~s({"parent_id": 4}))
 
       rename =
-        migration("20260813142237", [
-          %{op: :rename_relationship, entity: MyApp.Task, from: :parent, to: :container, line: 3}
+        migration("20260813142237000", [
+          %{
+            op: :rename_relationship,
+            entity_type: MyApp.Task,
+            from: :parent,
+            to: :container,
+            line: 3
+          }
         ])
 
       apply_pending([rename], model, @context)
@@ -800,11 +814,11 @@ defmodule Hologram.MigratorTest do
 
     test "removes a row's revision of a deleted attribute and keeps the others" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -812,7 +826,7 @@ defmodule Hologram.MigratorTest do
           },
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :note,
             type: :string,
             opts: [optional: true],
@@ -826,8 +840,8 @@ defmodule Hologram.MigratorTest do
       seed_task_revisions(~s({"note": 2, "title": 5}))
 
       delete =
-        migration("20260813142237", [
-          %{op: :delete_attribute, entity: MyApp.Task, name: :note, line: 3}
+        migration("20260813142237000", [
+          %{op: :delete_attribute, entity_type: MyApp.Task, name: :note, line: 3}
         ])
 
       apply_pending([delete], model, @context)
@@ -837,11 +851,11 @@ defmodule Hologram.MigratorTest do
 
     test "starts an attribute deleted and added again under its name from no revision" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :note,
             type: :string,
             opts: [optional: true],
@@ -855,11 +869,11 @@ defmodule Hologram.MigratorTest do
       seed_task_revisions(~s({"note": 2}))
 
       replace =
-        migration("20260813142237", [
-          %{op: :delete_attribute, entity: MyApp.Task, name: :note, line: 3},
+        migration("20260813142237000", [
+          %{op: :delete_attribute, entity_type: MyApp.Task, name: :note, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :note,
             type: :string,
             opts: [optional: true],
@@ -881,11 +895,11 @@ defmodule Hologram.MigratorTest do
 
     test "refuses a file whose unique index would meet duplicate rows" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -906,10 +920,10 @@ defmodule Hologram.MigratorTest do
       {:ok, _result} = Connection.query(insert)
 
       refused =
-        migration("20260813091523", [
+        migration("20260813091523000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
@@ -925,7 +939,7 @@ defmodule Hologram.MigratorTest do
         apply_pending([refused], model, @context)
       end
 
-      assert applied_versions() == MapSet.new(["20260813091522"])
+      assert applied_versions() == MapSet.new(["20260813091522000"])
     end
 
     # What another node leaves in the window between a file's commit and its tail: the index the
@@ -935,11 +949,11 @@ defmodule Hologram.MigratorTest do
     # build goes to the tail.
     test "leaves a valid index of the same name alone" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -948,10 +962,10 @@ defmodule Hologram.MigratorTest do
         ])
 
       unique =
-        migration("20260813091523", [
+        migration("20260813091523000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
@@ -983,11 +997,11 @@ defmodule Hologram.MigratorTest do
     # started from, the column is absent and the check would answer zero.
     test "refuses a file whose backfill repeats across a new unique column" do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -999,10 +1013,10 @@ defmodule Hologram.MigratorTest do
       insert_task_rows(["'a'", "'b'"], "slug")
 
       refused =
-        migration("20260813091523", [
+        migration("20260813091523000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :key,
             type: :string,
             opts: [backfill: "taken", unique: true],
@@ -1019,7 +1033,7 @@ defmodule Hologram.MigratorTest do
         apply_pending([refused], model, @context)
       end
 
-      assert applied_versions() == MapSet.new(["20260813091522"])
+      assert applied_versions() == MapSet.new(["20260813091522000"])
       refute "key" in table_columns("my_app_task")
     end
   end
@@ -1028,11 +1042,24 @@ defmodule Hologram.MigratorTest do
     test "returns the recorded versions" do
       ensure_managed!(@context)
 
-      for version <- ["20260813091522", "20260813142237"] do
-        record_applied(migration(version, []), @context.timestamp, "0.5.0", Model.empty())
+      for version <- ["20260813091522000", "20260813142237000"] do
+        record_applied(migration(version, []), @applied_at, "0.5.0", Model.empty())
       end
 
-      assert applied_versions() == MapSet.new(["20260813091522", "20260813142237"])
+      assert applied_versions() == MapSet.new(["20260813091522000", "20260813142237000"])
+    end
+
+    test "returns a version with its leading zeros" do
+      ensure_managed!(@context)
+
+      migration = migration("00000000000000001", [])
+      record_applied(migration, @applied_at, "0.5.0", Model.empty())
+
+      assert {:ok, %{rows: [[1]]}} =
+               Connection.query(~s(SELECT "version" FROM "hologram_system"."migration"))
+
+      assert applied_versions() == MapSet.new(["00000000000000001"])
+      assert pending([migration], applied_versions()) == []
     end
 
     test "returns an empty set for a freshly claimed database" do
@@ -1045,11 +1072,11 @@ defmodule Hologram.MigratorTest do
   describe "check_covered!/2" do
     test "passes a history that produces the model" do
       migrations = [
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -1060,7 +1087,7 @@ defmodule Hologram.MigratorTest do
 
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Task => %{
               attributes: [{:title, :string, []}],
               relationships: [],
@@ -1068,8 +1095,8 @@ defmodule Hologram.MigratorTest do
               uniques: []
             }
           },
-          roles: %{},
-          user_entity: nil
+          roles: [],
+          user_entity_type: nil
       }
 
       assert check_covered!(migrations, model) == :ok
@@ -1077,11 +1104,13 @@ defmodule Hologram.MigratorTest do
 
     test "raises naming each unanswered resolve! op of the history" do
       migrations = [
-        migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 4}]),
-        migration("20260813142237", [
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 4}
+        ]),
+        migration("20260813142237000", [
           %{
             op: :resolve!,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             kind: :fill,
             payload: [attributes: [:title]],
             line: 5
@@ -1091,17 +1120,17 @@ defmodule Hologram.MigratorTest do
 
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Task => %{attributes: [{:title, :string, []}], relationships: [], roles: []}
           },
-          roles: %{},
-          user_entity: nil
+          roles: [],
+          user_entity_type: nil
       }
 
       expected_msg =
         normalize_newlines("""
         the migration draft is not resolved yet:
-          app/migrations/20260813142237.ex:5 - :fill
+          app/migrations/20260813142237000.ex:5 - :fill
         Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
         """)
 
@@ -1110,17 +1139,19 @@ defmodule Hologram.MigratorTest do
 
     test "raises when model changes have no migration" do
       migrations = [
-        migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 3}])
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
       ]
 
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{MyApp.Roles.Admin => %{extends: []}},
-          user_entity: nil
+          roles: [{MyApp.Roles.Admin, []}],
+          user_entity_type: nil
       }
 
       expected_msg =
@@ -1131,47 +1162,53 @@ defmodule Hologram.MigratorTest do
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
     end
 
-    test "raises naming the designation when it is the only change without a migration" do
+    test "raises naming the user entity type when it is the only change without a migration" do
       migrations = [
-        migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 3}])
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
       ]
 
       # Adding user: true to an entity and not generating the migration leaves every
-      # entity and role covered, so the designation is the whole of what is missing.
+      # entity and role covered, so the user entity type is the whole of what is missing.
       model = %{
         Model.empty()
-        | entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
-          roles: %{},
-          user_entity: MyApp.Task
+        | entity_types: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: [],
+          user_entity_type: MyApp.Task
       }
 
       expected_msg =
         "migration history does not produce this model - " <>
-          "1 model change has no migration (the user entity designation) - " <>
+          "1 model change has no migration (the user entity type) - " <>
           "run mix holo.gen.migration"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
     end
 
-    test "raises naming the designation alongside the entities and roles it accompanies" do
+    test "raises naming the user entity type alongside the entities and roles it accompanies" do
       migrations = [
-        migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 3}])
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
       ]
 
       model = %{
         Model.empty()
-        | entities: %{
+        | entity_types: %{
             MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
             MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: %{},
-          user_entity: MyApp.Task
+          roles: [],
+          user_entity_type: MyApp.Task
       }
 
       expected_msg =
         "migration history does not produce this model - " <>
           "2 model changes have no migration (MyApp.Comment, the user entity " <>
-          "designation) - run mix holo.gen.migration"
+          "type) - run mix holo.gen.migration"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
     end
@@ -1182,11 +1219,11 @@ defmodule Hologram.MigratorTest do
       ensure_managed!(@context)
 
       migrations = [
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :title,
             type: :string,
             opts: [],
@@ -1391,25 +1428,33 @@ defmodule Hologram.MigratorTest do
   describe "pending/2" do
     test "returns the migrations the database has not applied, in their order" do
       migrations = [
-        %{version: "20260813091522", path: "app/migrations/20260813091522.ex", ops: []},
-        %{version: "20260813142237", path: "app/migrations/20260813142237.ex", ops: []},
-        %{version: "20260814080000", path: "app/migrations/20260814080000.ex", ops: []}
+        %{version: "20260813091522000", path: "app/migrations/20260813091522000.ex", ops: []},
+        %{version: "20260813142237000", path: "app/migrations/20260813142237000.ex", ops: []},
+        %{version: "20260814080000000", path: "app/migrations/20260814080000000.ex", ops: []}
       ]
 
-      applied = MapSet.new(["20260813091522"])
+      applied = MapSet.new(["20260813091522000"])
 
       assert pending(migrations, applied) == [
-               %{version: "20260813142237", path: "app/migrations/20260813142237.ex", ops: []},
-               %{version: "20260814080000", path: "app/migrations/20260814080000.ex", ops: []}
+               %{
+                 version: "20260813142237000",
+                 path: "app/migrations/20260813142237000.ex",
+                 ops: []
+               },
+               %{
+                 version: "20260814080000000",
+                 path: "app/migrations/20260814080000000.ex",
+                 ops: []
+               }
              ]
     end
 
     test "returns an empty list when every migration is applied" do
       migrations = [
-        %{version: "20260813091522", path: "app/migrations/20260813091522.ex", ops: []}
+        %{version: "20260813091522000", path: "app/migrations/20260813091522000.ex", ops: []}
       ]
 
-      assert pending(migrations, MapSet.new(["20260813091522"])) == []
+      assert pending(migrations, MapSet.new(["20260813091522000"])) == []
     end
   end
 
@@ -1418,12 +1463,12 @@ defmodule Hologram.MigratorTest do
       ensure_managed!(@context)
 
       migrations = [
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.User, line: 3},
-          %{op: :create_entity, entity: MyApp.Task, line: 4},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
           %{
             op: :add_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :author,
             type: MyApp.User,
             opts: [],
@@ -1457,9 +1502,11 @@ defmodule Hologram.MigratorTest do
 
       model = %{
         Model.empty()
-        | entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
-          roles: %{},
-          user_entity: nil
+        | entity_types: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: [],
+          user_entity_type: nil
       }
 
       assert_raise RuntimeError, fn -> run(migrations, model, @context) end
@@ -1482,38 +1529,57 @@ defmodule Hologram.MigratorTest do
       ensure_managed!(@context)
 
       migration =
-        "20260813091522"
-        |> migration([%{op: :create_entity, entity: MyApp.Task, line: 4}])
-        |> Map.put(:source, "the file's text")
+        "20260813091522000"
+        |> migration([%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}])
+        |> Map.put(:source_code, "the file's text")
 
       post_model = Model.fold(Model.empty(), migration.ops)
-      model_digest = Model.digest(post_model)
+      data_model_digest = Model.digest(post_model)
 
-      assert record_applied(migration, @context.timestamp, "0.6.0", post_model) == :ok
+      assert record_applied(migration, @applied_at, "0.6.0", post_model) == :ok
 
       assert ModelHistory.fetch_migrations() == [
                %{
-                 applied_at: @context.timestamp,
+                 applied_at: @applied_at,
+                 data_model_digest: data_model_digest,
                  hologram_version: "0.6.0",
-                 model_digest: model_digest,
                  ops: migration.ops,
-                 source: "the file's text",
-                 version: "20260813091522"
+                 source_code: "the file's text",
+                 version: "20260813091522000"
                }
              ]
 
       assert recorded_models() == %{
-               model_digest => %{hologram_version: "0.6.0", model: post_model}
+               data_model_digest => %{hologram_version: "0.6.0", model: post_model}
              }
     end
 
-    test "records no source for a migration carrying none" do
+    test "stores the digest as the bytes of its hex text" do
       ensure_managed!(@context)
 
-      migration = migration("20260813091522", [])
+      record_applied(migration("20260813091522000", []), @applied_at, "0.5.0", Model.empty())
 
-      assert record_applied(migration, @context.timestamp, "0.5.0", Model.empty()) == :ok
-      assert [%{source: nil}] = ModelHistory.fetch_migrations()
+      statement = """
+      SELECT "data_model_digest", encode("data_model_digest", 'hex')
+      FROM "hologram_system"."migration"
+      """
+
+      {:ok, %{rows: [[bytes, hex]]}} = Connection.query(statement)
+
+      assert byte_size(bytes) == 16
+      assert hex == Model.digest(Model.empty())
+    end
+
+    test "records no source code for a migration carrying none" do
+      ensure_managed!(@context)
+
+      migration = migration("20260813091522000", [])
+
+      assert record_applied(migration, @applied_at, "0.5.0", Model.empty()) == :ok
+      assert [%{source_code: nil}] = ModelHistory.fetch_migrations()
+
+      assert {:ok, %{rows: [[nil]]}} =
+               Connection.query(~s(SELECT "source_code" FROM "hologram_system"."migration"))
     end
   end
 end

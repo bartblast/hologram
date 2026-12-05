@@ -4237,7 +4237,7 @@ User.new(email: "user-#{System.unique_integer([:positive])}@example.com")
 
 Each `E2ECase` test gets an empty database of its own. What it writes is committed, so live sync works and a worker runs the jobs, as in the running app. When the test ends, Hologram empties the database and gives it to another test. The number of databases depends on how many connections the server has free. A test waits while none is free, and the wait counts toward its timeout.
 
-The case opens no browser. It works with Wallaby's Chrome driver, and with any other tool that can set the user agent.
+The case opens no browser. It works with Wallaby and Chrome in async tests. Hologram will get its own tools for end-to-end tests later.
 
 ##### Wallaby
 
@@ -4262,39 +4262,19 @@ defmodule MyApp.TodoFeature do
 end
 ```
 
-In the other order Wallaby starts its browsers before the case can add the test's marker to their user agent, and their requests belong to no test. Hologram adds the marker only to the Chrome `args` of `chromeOptions` or `goog:chromeOptions`. With `mobileEmulation` the browser sends the emulated user agent, which has no marker, so the test has to set it itself with `user_agent/1`.
+In the other order Wallaby starts its browsers before the case can add the test's marker to their user agent, and their requests belong to no test.
 
-Firefox and Selenium sessions, and sessions the test starts itself, need `user_agent/1` too.
+Hologram marks only the Chrome browsers that `use Wallaby.Feature` starts. A test that uses Firefox, Selenium, Chrome with `mobileEmulation`, a session it starts itself or an HTTP client needs `async: false`, with no extra code.
 
 `Wallaby.Query` has a `count/1` too, so a module that calls `count/1` on a Hologram query needs `import Wallaby.Query, except: [count: 1]`.
 
-##### Other Browsers and Clients
-
-`user_agent/1` takes a user agent and returns it with the test's marker added:
-
-```elixir
-user_agent =
-  user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
-
-{:ok, session} =
-  Wallaby.start_session(
-    capabilities: %{
-      chromeOptions: %{args: ["--headless", "--user-agent=#{user_agent}"]}
-    }
-  )
-```
-
-Pass the whole user agent the browser would send otherwise, since the result replaces it. The same works for an HTTP client. Once the test has ended, requests with its marker get a 503 response.
-
-A request without the marker belongs to no test, so the next section's rule applies to it.
-
 #### Processes Outside the Test
 
-The processes a test starts use its database: tasks, spawned processes, those started with `start_supervised!/1`, and the ones these start. So do the requests of its browsers. A process still running after its test gets `Hologram.MisuseError` when it uses the data layer, so wait for it in the test or start it with `start_supervised!/1`.
+The processes a test starts use its database: tasks, spawned processes, those started with `start_supervised!/1`, and the ones these start. So do the requests of the Chrome browsers that `use Wallaby.Feature` starts. A process still running after its test gets `Hologram.MisuseError` when it uses the data layer, so wait for it in the test or start it with `start_supervised!/1`.
 
 A process that belongs to no test, like a GenServer the app started, gets `Hologram.MisuseError` when it uses the data layer during an async test. Two things change that:
 
-- `async: false`. During a test that isn't async, such processes use that test's database.
+- `async: false`. During a test that isn't async, such processes use that test's database, and so do the requests of browsers and clients that Hologram doesn't mark.
 - `claim_process/1`. It claims a process the test didn't start. Until the test ends, the process uses the test's data, and no other test can claim it. It takes a pid or a registered name, and it's like `allow` of Ecto's sandbox.
 
 ```elixir

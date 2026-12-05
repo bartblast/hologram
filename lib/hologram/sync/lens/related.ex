@@ -161,7 +161,7 @@ defmodule Hologram.Sync.Lens.Related do
   end
 
   defp load_given(lens, entity_type, ids, user_id) do
-    if lens.model_digest == Model.digest() do
+    if lens.data_model_digest == Model.digest() do
       ids
       |> Enum.chunk_every(@load_size)
       |> Enum.reduce(%{}, &Map.merge(&2, given(lens, entity_type, &1, user_id)))

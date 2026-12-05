@@ -31,7 +31,7 @@ defmodule Hologram.MigrationTest do
     on_exit(fn -> File.rm_rf!(app_dir) end)
 
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    module = Module.concat(random_module(), V20260813091522)
+    module = Module.concat(random_module(), V20260813091522000)
 
     source = """
     defmodule #{inspect(module)} do
@@ -39,11 +39,11 @@ defmodule Hologram.MigrationTest do
 
       #{body}
 
-      create_entity MyApp.Task
+      create_entity_type MyApp.Task
     end
     """
 
-    path = Path.join(dir, "20260813091522.ex")
+    path = Path.join(dir, "20260813091522000.ex")
     File.write!(path, source)
 
     [{^module, _bytecode}] = Code.compile_file(path)
@@ -52,60 +52,174 @@ defmodule Hologram.MigrationTest do
   end
 
   defp ops(body) do
-    "20260813091522"
+    "20260813091522000"
     |> compile_migration(body)
     |> then(& &1.__hologram_migration__().ops)
+  end
+
+  test "exports no add_role, which is read only in entity type blocks" do
+    macros = Hologram.Migration.__info__(:macros)
+
+    refute Keyword.has_key?(macros, :add_role)
+  end
+
+  test "exports none of the old op names" do
+    old_names = [
+      :create_entity,
+      :delete_entity,
+      :designate_user_entity,
+      :modify_attribute,
+      :modify_entity,
+      :modify_relationship,
+      :modify_role,
+      :rename_entity
+    ]
+
+    exported_names =
+      :macros
+      |> Hologram.Migration.__info__()
+      |> Keyword.keys()
+
+    assert :create_entity_type in exported_names
+    assert Enum.filter(old_names, &(&1 in exported_names)) == []
   end
 
   describe "__after_compile__/2" do
     test "rejects a module referencing an entity by its pre-rename name" do
       body = """
-      rename_entity MyApp.Old, MyApp.New
+      rename_entity_type MyApp.Old, MyApp.New
 
-      modify_entity MyApp.Old do
+      update_entity_type MyApp.Old do
         add_attribute :title, :string
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:7 references MyApp.Old, renamed on line 4 - " <>
+        "app/migrations/20260813091522000.ex:7 references MyApp.Old, renamed on line 4 - " <>
           "move the rename first and use MyApp.New"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "refuses an op holding a value the database can't keep" do
       body = """
-      create_entity MyApp.Task
+      create_entity_type MyApp.Task
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :title, :string, default: hd([fn -> "a" end])
       end
       """
 
-      error = catch_error(compile_migration("20260813091522", body))
+      error = catch_error(compile_migration("20260813091522000", body))
 
-      assert %Hologram.CompileError{file: "app/migrations/20260813091522.ex", line: 7} = error
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 7} = error
 
       assert error.message =~
                "an op holds a value that can't be stored in the database - can't encode #Function"
     end
 
+    test "refuses an op holding an improper list" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, default: ["a" | "b"]
+      end
+      """
+
+      error = catch_error(compile_migration("20260813091522000", body))
+
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 5} = error
+
+      assert error.message =~
+               "an op holds a value that can't be stored in the database - can't encode an improper list"
+    end
+
+    test "refuses an op holding a bitstring that isn't a binary" do
+      for line <- [
+            "add_attribute :title, :string, default: <<1::1>>",
+            "add_attribute :status, :enum, values: [:todo, <<1::1>>]",
+            "add_attribute :title, :string, default: %{a: {1, <<1::1>>}}",
+            "add_attribute :title, :string, backfill: ^<<1::1>>",
+            "delete_attribute :title, old_clients_get: ^<<1::1>>"
+          ] do
+        body = """
+        update_entity_type MyApp.Task do
+          #{line}
+        end
+        """
+
+        error = catch_error(compile_migration("20260813091522000", body))
+
+        assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 5} =
+                 error
+
+        assert error.message =~
+                 "an op holds a value that can't be stored in the database - can't encode <<1::size(1)>>"
+      end
+    end
+
+    test "refuses a date or a time holding a bitstring that isn't a binary" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :due_at, :datetime, default: due_at()
+      end
+
+      defp due_at, do: %{~U[2026-01-01 00:00:00Z] | zone_abbr: <<1::1>>}
+      """
+
+      error = catch_error(compile_migration("20260813091522000", body))
+
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 5} = error
+
+      assert error.message =~
+               "an op holds a value that can't be stored in the database - can't encode <<1::size(1)>>"
+    end
+
+    test "takes an op holding a string with a NUL" do
+      body = ~S"""
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, default: "a\0b"
+      end
+      """
+
+      assert [%{opts: [default: "a\0b"]}] = ops(body)
+    end
+
     test "refuses an op holding a struct of fields its type doesn't take" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :due_on, :date, default: due_on()
       end
 
       defp due_on, do: %{__struct__: Date, calendar: Calendar.ISO, year: nil, month: 1, day: 1}
       """
 
-      error = catch_error(compile_migration("20260813091522", body))
+      error = catch_error(compile_migration("20260813091522000", body))
 
-      assert %Hologram.CompileError{file: "app/migrations/20260813091522.ex", line: 5} = error
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 5} = error
       assert error.message =~ "an op holds a value that can't be stored in the database - "
+    end
+
+    test "refuses a date or a time of fields its type doesn't take, nested in another value" do
+      for default <- [
+            "[a: %{__struct__: Date, calendar: Calendar.ISO, year: nil, month: 1, day: 1}]",
+            "{1, %{__struct__: DateTime, calendar: Calendar.ISO, year: 2026}}",
+            "%{%{__struct__: NaiveDateTime, calendar: Calendar.ISO, year: 2026} => 1}",
+            "%{__struct__: Range, first: %{__struct__: Time, calendar: Calendar.ISO, hour: nil}}"
+          ] do
+        body = """
+        update_entity_type MyApp.Task do
+          add_attribute :due_on, :date, default: due_on()
+        end
+
+        defp due_on, do: #{default}
+        """
+
+        assert_raise Hologram.CompileError, ~r/an op holds a value that can't be stored/, fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end
     end
 
     test "refuses a backfill naming a function of the module the backfill didn't generate" do
@@ -119,13 +233,13 @@ defmodule Hologram.MigrationTest do
         [backfill: value]
       end
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, opts()
       end
       """
 
       assert_raise Hologram.CompileError, ~r/wasn't written as a backfill expression/, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -142,13 +256,13 @@ defmodule Hologram.MigrationTest do
         [backfill: value]
       end
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, opts()
       end
       """
 
       assert_raise Hologram.CompileError, ~r/is the attribute Hologram lists the functions/, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -169,26 +283,29 @@ defmodule Hologram.MigrationTest do
         [backfill: value]
       end
 
-      modify_entity MyApp.Trip do
+      update_entity_type MyApp.Trip do
         add_attribute :value, :string, opts()
       end
       """
 
       assert_raise Hologram.CompileError, ~r/is the attribute Hologram lists the functions/, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "fails the build when an op cannot be evaluated" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :count, :integer, default: String.to_integer("x")
       end
       """
 
-      assert_raise ArgumentError, fn ->
-        compile_migration("20260813091522", body)
-      end
+      # Elixir 1.19 also warns that the call in the op will fail.
+      Code.with_diagnostics(fn ->
+        assert_raise ArgumentError, fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end)
     end
   end
 
@@ -198,7 +315,7 @@ defmodule Hologram.MigrationTest do
       @suffix "!"
 
       if false do
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, backfill: fn title -> title <> @suffix end
         end
       end
@@ -206,7 +323,7 @@ defmodule Hologram.MigrationTest do
 
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
         assert_raise Hologram.CompileError, ~r/reads @suffix/, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
       end)
     end
@@ -216,7 +333,7 @@ defmodule Hologram.MigrationTest do
       @default "a"
 
       if false do
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, default: @default
         end
       end
@@ -226,11 +343,11 @@ defmodule Hologram.MigrationTest do
         "a migration op reads an attribute in module-body code that never runs, so the op " <>
           "would record nil for it - ops are recorded wherever they are written, so write " <>
           "them outside if, case and the like:\n" <>
-          "  app/migrations/20260813091522.ex:8 - reads @default"
+          "  app/migrations/20260813091522000.ex:8 - reads @default"
 
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
         assert_error Hologram.CompileError, expected_msg, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
       end)
     end
@@ -239,56 +356,56 @@ defmodule Hologram.MigrationTest do
   describe "__hologram_migration__/0" do
     test "returns the version, the path and the ops of the module body, in file order" do
       module =
-        compile_migration("20260813091522", """
-        create_entity MyApp.Task do
+        compile_migration("20260813091522000", """
+        create_entity_type MyApp.Task do
           add_attribute :title, :string
         end
 
-        delete_entity MyApp.Archive
+        delete_entity_type MyApp.Archive
         """)
 
       assert module.__hologram_migration__() == %{
-               version: "20260813091522",
-               path: "app/migrations/20260813091522.ex",
+               version: "20260813091522000",
+               path: "app/migrations/20260813091522000.ex",
                ops: [
-                 %{op: :create_entity, entity: MyApp.Task, line: 4},
+                 %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
                  %{
                    op: :add_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :title,
                    type: :string,
                    opts: [],
                    line: 5
                  },
-                 %{op: :delete_entity, entity: MyApp.Archive, line: 8}
+                 %{op: :delete_entity_type, entity_type: MyApp.Archive, line: 8}
                ],
-               source: nil
+               source_code: nil
              }
     end
 
     test "returns the text of the file the module is in" do
       {module, source} = compile_migration_file("# Żółty: the comments are kept too.")
 
-      assert module.__hologram_migration__().source == source
+      assert module.__hologram_migration__().source_code == source
     end
 
     test "returns no text of a file holding a NUL, which the database refuses" do
       {module, source} = compile_migration_file(~s(@moduledoc "a) <> <<0>> <> ~s("))
 
       assert source =~ <<0>>
-      assert module.__hologram_migration__().source == nil
+      assert module.__hologram_migration__().source_code == nil
     end
 
     test "returns no ops for a module without any" do
-      module = compile_migration("20260813091522", "")
+      module = compile_migration("20260813091522000", "")
 
       assert module.__hologram_migration__().ops == []
     end
 
     test "keeps a regex option" do
       module =
-        compile_migration("20260813091522", """
-        modify_entity MyApp.Task do
+        compile_migration("20260813091522000", """
+        update_entity_type MyApp.Task do
           add_attribute :code, :string, format: ~r/^[A-Z]+$/i
         end
         """)
@@ -300,66 +417,66 @@ defmodule Hologram.MigrationTest do
 
     test "resolves an alias where the op is written, not where the module ends" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         alias MyApp.Short
 
-        create_entity Short
+        create_entity_type Short
 
         alias MyApp.Long.Short
 
-        delete_entity Short
+        delete_entity_type Short
         """)
 
       assert [first, second] = module.__hologram_migration__().ops
-      assert first.entity == MyApp.Short
-      assert second.entity == MyApp.Long.Short
+      assert first.entity_type == MyApp.Short
+      assert second.entity_type == MyApp.Long.Short
     end
 
     test "returns the flat ops of every kind" do
       module =
-        compile_migration("20260813091522", """
-        add_role MyApp.Roles.Admin
-        modify_role MyApp.Roles.Admin, extends: MyApp.Roles.Member
+        compile_migration("20260813091522000", """
+        create_role MyApp.Roles.Admin
+        update_role MyApp.Roles.Admin, extends: MyApp.Roles.Member
         rename_role MyApp.Roles.Admin, MyApp.Roles.Owner
         delete_role MyApp.Roles.Guest
-        designate_user_entity MyApp.User
+        set_user_entity_type MyApp.User
         delete_role_grants()
-        rename_entity MyApp.Old, MyApp.New
-        resolve! :entities, deleted: [MyApp.Gone], added: [MyApp.Came]
+        rename_entity_type MyApp.Old, MyApp.New
+        resolve! :entity_types, deleted: [MyApp.Gone], added: [MyApp.Came]
         """)
 
       assert module.__hologram_migration__().ops == [
-               %{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 4},
+               %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 4},
                %{
-                 op: :modify_role,
+                 op: :update_role,
                  role: MyApp.Roles.Admin,
                  changes: [extends: MyApp.Roles.Member],
                  line: 5
                },
                %{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Owner, line: 6},
                %{op: :delete_role, role: MyApp.Roles.Guest, line: 7},
-               %{op: :designate_user_entity, entity: MyApp.User, line: 8},
+               %{op: :set_user_entity_type, entity_type: MyApp.User, line: 8},
                %{op: :delete_role_grants, line: 9},
-               %{op: :rename_entity, from: MyApp.Old, to: MyApp.New, line: 10},
+               %{op: :rename_entity_type, from: MyApp.Old, to: MyApp.New, line: 10},
                %{
                  op: :resolve!,
-                 kind: :entities,
+                 kind: :entity_types,
                  payload: [deleted: [MyApp.Gone], added: [MyApp.Came]],
                  line: 11
                }
              ]
     end
 
-    test "returns the op removing the user entity designation" do
-      assert ops("designate_user_entity nil") == [
-               %{op: :designate_user_entity, entity: nil, line: 4}
+    test "returns the op removing the user entity type" do
+      assert ops("set_user_entity_type nil") == [
+               %{op: :set_user_entity_type, entity_type: nil, line: 4}
              ]
     end
 
-    test "returns a resolve! op inside an entity block" do
+    test "returns a resolve! op inside an entity type block" do
       module =
-        compile_migration("20260813091522", """
-        modify_entity MyApp.Task do
+        compile_migration("20260813091522000", """
+        update_entity_type MyApp.Task do
           resolve! :fill, attributes: [:title]
         end
         """)
@@ -367,7 +484,7 @@ defmodule Hologram.MigrationTest do
       assert module.__hologram_migration__().ops == [
                %{
                  op: :resolve!,
-                 entity: MyApp.Task,
+                 entity_type: MyApp.Task,
                  kind: :fill,
                  payload: [attributes: [:title]],
                  line: 5
@@ -377,10 +494,10 @@ defmodule Hologram.MigrationTest do
 
     test "evaluates op arguments that call the module's functions and read its attributes" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         @status_default :draft
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :status, :atom, default: @status_default
           add_attribute :code, :string, default: code_default()
         end
@@ -394,16 +511,16 @@ defmodule Hologram.MigrationTest do
 
     test "reads an attribute where the op is written, not where the module ends" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         @default "a"
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, default: @default
         end
 
         @default "b"
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :second, :string, default: @default
         end
         """)
@@ -414,7 +531,7 @@ defmodule Hologram.MigrationTest do
 
     test "warns about an attribute an op reads before it is set" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :first, :string, default: @later
       end
 
@@ -423,13 +540,13 @@ defmodule Hologram.MigrationTest do
 
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
-          module = compile_migration("20260813091522", body)
+          module = compile_migration("20260813091522000", body)
 
           send(self(), {:ops, module.__hologram_migration__().ops})
         end)
 
       assert output =~ "undefined module attribute @later"
-      assert output =~ "app/migrations/20260813091522.ex:5"
+      assert output =~ "app/migrations/20260813091522000.ex:5"
       assert_received {:ops, [%{opts: [default: nil]}]}
     end
 
@@ -437,7 +554,7 @@ defmodule Hologram.MigrationTest do
       body = """
       @default "a"
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :first, :string, default: @default()
       end
 
@@ -446,7 +563,7 @@ defmodule Hologram.MigrationTest do
 
       # The parentheses notation is deprecated, and Elixir warns about it.
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
-        module = compile_migration("20260813091522", body)
+        module = compile_migration("20260813091522000", body)
 
         send(self(), {:ops, module.__hologram_migration__().ops})
       end)
@@ -469,16 +586,16 @@ defmodule Hologram.MigrationTest do
             {"fn title -> coalesce(title, ^inspect([] |> quote(do: unquote(@o)))) end", ~s("1")}
           ] do
         module =
-          compile_migration("20260813091522", """
+          compile_migration("20260813091522000", """
           @o "1"
 
-          modify_entity MyApp.Task do
+          update_entity_type MyApp.Task do
             add_attribute :first, :string, backfill: #{backfill}
           end
 
           @o "2"
 
-          modify_entity MyApp.Task do
+          update_entity_type MyApp.Task do
             add_attribute :second, :string, default: @o
           end
           """)
@@ -500,17 +617,17 @@ defmodule Hologram.MigrationTest do
     test "reads an attribute in a quote's option list where the op is written" do
       for quoted <- ["quote([@opts, do: x])", "[@opts, do: x] |> quote()"] do
         module =
-          compile_migration("20260813091522", """
+          compile_migration("20260813091522000", """
           @opts {:bind_quoted, [x: "early"]}
 
-          modify_entity MyApp.Task do
+          update_entity_type MyApp.Task do
             add_attribute :first, :string,
               backfill: fn title -> coalesce(title, ^inspect(#{quoted})) end
           end
 
           @opts {:bind_quoted, [x: "late"]}
 
-          modify_entity MyApp.Task do
+          update_entity_type MyApp.Task do
             add_attribute :second, :string, default: inspect(@opts)
           end
           """)
@@ -545,8 +662,8 @@ defmodule Hologram.MigrationTest do
             "[unquote: false] |> Kernel.|>(quote(do: unquote(@o)))"
           ] do
         module =
-          compile_migration("20260813091522", """
-          modify_entity MyApp.Task do
+          compile_migration("20260813091522000", """
+          update_entity_type MyApp.Task do
             add_attribute :first, :string, backfill: fn title -> coalesce(title, ^inspect(#{quoted})) end
           end
           """)
@@ -565,14 +682,16 @@ defmodule Hologram.MigrationTest do
         @opts []
         @o "1"
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string,
             backfill: fn title -> coalesce(title, ^inspect(#{quoted})) end
         end
         """
 
         error =
-          assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+          assert_raise Hologram.CompileError, fn ->
+            compile_migration("20260813091522000", body)
+          end
 
         assert error.message ==
                  "an op can't unquote @o in a quote whose options only the compiler can read, " <>
@@ -590,14 +709,16 @@ defmodule Hologram.MigrationTest do
         @opts #{opts}
         @o "1"
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string,
             backfill: fn title -> coalesce(title, ^inspect(#{quoted})) end
         end
         """
 
         error =
-          assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+          assert_raise Hologram.CompileError, fn ->
+            compile_migration("20260813091522000", body)
+          end
 
         assert error.message ==
                  "an op can't unquote @o in a quote whose options only the compiler can read, " <>
@@ -608,11 +729,11 @@ defmodule Hologram.MigrationTest do
 
     test "reads an attribute a quote unquotes under an unquote written before an attribute in its list" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         @opts {:unquote, false}
         @o "early"
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string,
             backfill: fn title ->
               coalesce(title, ^inspect(quote([{:unquote, true}, @opts, {:do, unquote(@o)}])))
@@ -621,7 +742,7 @@ defmodule Hologram.MigrationTest do
 
         @o "late"
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :second, :string, default: @o
         end
         """)
@@ -672,13 +793,15 @@ defmodule Hologram.MigrationTest do
         @fun :upcase
         @o "1"
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, #{option}
         end
         """
 
         error =
-          assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+          assert_raise Hologram.CompileError, fn ->
+            compile_migration("20260813091522000", body)
+          end
 
         assert error.message ==
                  "an op can't #{form} where the function it's compiled into may splice the " <>
@@ -710,13 +833,15 @@ defmodule Hologram.MigrationTest do
         @o [as: Lib]
         @opts []
         alias Enum, as: Lib
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, #{option}
         end
         """
 
         error =
-          assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+          assert_raise Hologram.CompileError, fn ->
+            compile_migration("20260813091522000", body)
+          end
 
         assert error.message ==
                  "an op can't declare an alias inside its code - put the #{form} at the top of " <>
@@ -728,7 +853,7 @@ defmodule Hologram.MigrationTest do
 
     test "keeps a require that declares no alias, and what only looks like an alias" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :first, :string,
           backfill: fn title -> coalesce(title, ^(require Integer; inspect(Integer.is_even(2)))) end
 
@@ -743,7 +868,7 @@ defmodule Hologram.MigrationTest do
       end
       """
 
-      module = compile_migration("20260813091523", body)
+      module = compile_migration("20260813091523000", body)
 
       assert [first, second, third, fourth, fifth] = module.__hologram_migration__().ops
 
@@ -772,12 +897,12 @@ defmodule Hologram.MigrationTest do
             "Macro.to_string([do: (alias String, as: Lib)] |> Kernel.|>(quote()))"
           ] do
         body = """
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, default: #{default}
         end
         """
 
-        module = compile_migration("20260813091522", body)
+        module = compile_migration("20260813091522000", body)
 
         assert [%{op: :add_attribute, opts: opts}] = module.__hologram_migration__().ops
         assert opts[:default] == "alias String, as: Lib"
@@ -786,13 +911,13 @@ defmodule Hologram.MigrationTest do
 
     test "keeps an alias in a do that a quote with separate options ignores" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :first, :string,
           default: Macro.to_string(quote([], [do: :standard, do: unquote((alias String, as: Lib))]))
       end
       """
 
-      module = compile_migration("20260813091522", body)
+      module = compile_migration("20260813091522000", body)
 
       assert [%{op: :add_attribute, opts: opts}] = module.__hologram_migration__().ops
       assert opts[:default] == ":standard"
@@ -837,7 +962,7 @@ defmodule Hologram.MigrationTest do
         @opts []
         #{kind} o, do: quote(do: @o)
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, #{option}
         end
 
@@ -846,7 +971,9 @@ defmodule Hologram.MigrationTest do
         """
 
         error =
-          assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+          assert_raise Hologram.CompileError, fn ->
+            compile_migration("20260813091522000", body)
+          end
 
         assert error.message ==
                  "a migration op can't call the migration's macro #{call} - make it a defp, or " <>
@@ -863,13 +990,13 @@ defmodule Hologram.MigrationTest do
       defoverridable g: 2
       defmacrop g(_x, _y), do: quote(do: @o)
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :first, :string, default: if(g("1"), do: "y", else: "n")
       end
       """
 
       error =
-        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522000", body) end
 
       assert error.message ==
                "a migration op can't call the migration's macro g/1 - make it a defp, or " <>
@@ -878,11 +1005,11 @@ defmodule Hologram.MigrationTest do
 
     test "accepts a guard of the migration and a quoted call to its macro in an op" do
       module =
-        compile_migration("20260813091522", """
+        compile_migration("20260813091522000", """
         @o "1"
         defguardp short(x) when byte_size(x) < 3 and x != @o
 
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, default: (case "ab" do x when short(x) -> "y"; _x -> "n" end)
           add_attribute :second, :string, default: if(short("1"), do: "y", else: "n")
           add_attribute :third, :string, default: inspect(quote(do: o()))
@@ -890,6 +1017,8 @@ defmodule Hologram.MigrationTest do
 
         defmacrop o, do: quote(do: @o)
         @o "2"
+
+        def read_o, do: @o
         """)
 
       assert [
@@ -907,10 +1036,10 @@ defmodule Hologram.MigrationTest do
             "defguardp long(text, limit \\\\ 3)\ndefguardp long(text, limit) when byte_size(text) > limit"
           ] do
         module =
-          compile_migration("20260813091522", """
+          compile_migration("20260813091522000", """
           #{guard}
 
-          modify_entity MyApp.Task do
+          update_entity_type MyApp.Task do
             add_attribute :first, :string, default: if(long("Paris"), do: "y", else: "n")
             add_attribute :second, :string, default: if(long("Paris", 9), do: "y", else: "n")
           end
@@ -923,8 +1052,8 @@ defmodule Hologram.MigrationTest do
 
     test "keeps a field access a quote holds as data in an op" do
       module =
-        compile_migration("20260813091522", """
-        modify_entity MyApp.Task do
+        compile_migration("20260813091522000", """
+        update_entity_type MyApp.Task do
           add_attribute :first, :string, default: Macro.to_string(quote(do: x.y))
           add_attribute :second, :string, default: Macro.to_string([do: x.y] |> quote())
           add_attribute :third, :string, default: Macro.to_string(quote(do: unquote(%{y: "z"}.y)))
@@ -942,14 +1071,14 @@ defmodule Hologram.MigrationTest do
       body = """
       @opts []
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :first, :string,
           default: Macro.to_string(quote(@opts, do: unquote(%{y: "z"}.y)))
       end
       """
 
       error =
-        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522000", body) end
 
       assert error.message ==
                "a migration can't read a field in an unquote of a quote whose options only the " <>
@@ -963,10 +1092,10 @@ defmodule Hologram.MigrationTest do
     test "raises no unused alias warning for an alias used only in ops" do
       {_module, diagnostics} =
         Code.with_diagnostics(fn ->
-          compile_migration("20260813091522", """
+          compile_migration("20260813091522000", """
           alias MyApp.Task
 
-          create_entity Task
+          create_entity_type Task
           """)
         end)
 
@@ -978,7 +1107,7 @@ defmodule Hologram.MigrationTest do
       Code.put_compiler_option(:tracers, [AliasReferenceTracer | previous_tracers])
 
       try do
-        compile_migration("20260813091522", "create_entity Hologram.MigrationTest.Traced")
+        compile_migration("20260813091522000", "create_entity_type Hologram.MigrationTest.Traced")
       after
         Code.put_compiler_option(:tracers, previous_tracers)
       end
@@ -993,123 +1122,160 @@ defmodule Hologram.MigrationTest do
   describe "__using__/1" do
     test "rejects a migration module outside the app/migrations directory" do
       code = """
-      defmodule MyApp.Migrations.V20260813091522 do
+      defmodule MyApp.Migrations.V20260813091522000 do
         use Hologram.Migration
       end
       """
 
       expected_msg =
-        "lib/my_app/20260813091522.ex uses Hologram.Migration - " <>
+        "lib/my_app/20260813091522000.ex uses Hologram.Migration - " <>
           "migration files live in the app/migrations/ directory"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.compile_string(code, "lib/my_app/20260813091522.ex")
+        Code.compile_string(code, "lib/my_app/20260813091522000.ex")
       end
     end
 
     test "rejects a migration file whose name is not a version" do
       code = """
-      defmodule MyApp.Migrations.V20260813091522 do
+      defmodule MyApp.Migrations.V20260813091522000 do
         use Hologram.Migration
       end
       """
 
       expected_msg =
         "invalid migration file name app/migrations/add_tasks.ex - a migration file is named " <>
-          "after its version: 14 timestamp digits with the \".ex\" extension, " <>
-          "e.g. \"20260813091500.ex\""
+          "after its version: 17 digits of a UTC time down to the millisecond with the " <>
+          "\".ex\" extension, e.g. \"20260813091500945.ex\""
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         Code.compile_string(code, "app/migrations/add_tasks.ex")
       end
     end
 
+    test "rejects a migration file name with fewer or more than 17 digits" do
+      for version <- ["20260813091522", "202608130915220000"] do
+        expected_msg =
+          "invalid migration file name app/migrations/#{version}.ex - a migration file is " <>
+            "named after its version: 17 digits of a UTC time down to the millisecond with " <>
+            "the \".ex\" extension, e.g. \"20260813091500945.ex\""
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration(version, "")
+        end
+      end
+    end
+
+    test "rejects a migration file name whose digits aren't a real date and time" do
+      # December 40, February 29 of a common year, hour 24 and second 60.
+      for version <- [
+            "20261240120000000",
+            "20260229120000000",
+            "20260813240000000",
+            "20260813091560000"
+          ] do
+        expected_msg =
+          "invalid migration file name app/migrations/#{version}.ex - #{version} isn't a real " <>
+            "date and time, and a migration file is named after the UTC time it was made at"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration(version, "")
+        end
+      end
+    end
+
+    test "accepts a migration file named after February 29 of a leap year" do
+      module = compile_migration("20280229235959999", "")
+
+      assert module.__hologram_migration__().version == "20280229235959999"
+    end
+
     test "rejects a module whose name does not end in the version of its file" do
       code = """
-      defmodule MyApp.Migrations.V20260813091522 do
+      defmodule MyApp.Migrations.V20260813091522000 do
         use Hologram.Migration
       end
       """
 
       expected_msg =
-        "app/migrations/20260901120000.ex defines MyApp.Migrations.V20260813091522 - " <>
-          "the module name must end in V20260901120000"
+        "app/migrations/20260901120000000.ex defines MyApp.Migrations.V20260813091522000 - " <>
+          "the module name must end in V20260901120000000"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.compile_string(code, "app/migrations/20260901120000.ex")
+        Code.compile_string(code, "app/migrations/20260901120000000.ex")
       end
     end
 
     test "rejects an op in a module that does not use Hologram.Migration" do
       code = """
-      defmodule MyApp.Migrations.V20260813091522 do
+      defmodule MyApp.Migrations.V20260813091522000 do
         use Hologram.Migration
 
         defmodule Inner do
-          create_entity MyApp.Lost
+          create_entity_type MyApp.Lost
         end
       end
       """
 
       expected_msg =
         "migration ops go in the body of a module that uses Hologram.Migration - " <>
-          "app/migrations/20260813091522.ex:5"
+          "app/migrations/20260813091522000.ex:5"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.compile_string(code, "app/migrations/20260813091522.ex")
+        Code.compile_string(code, "app/migrations/20260813091522000.ex")
       end
     end
 
     test "rejects an op inside a function of a migration module" do
       body = """
-      def in_function, do: delete_entity(MyApp.Archive)
+      def in_function, do: delete_entity_type(MyApp.Archive)
       """
 
       expected_msg =
         "migration ops go in the body of a module that uses Hologram.Migration - " <>
-          "app/migrations/20260813091522.ex:4"
+          "app/migrations/20260813091522000.ex:4"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     for call <- [
-          "add_role(MyApp.Roles.Admin)",
-          "create_entity(MyApp.Task)",
-          "create_entity(MyApp.Task, do: add_attribute(:title, :string))",
-          "delete_entity(MyApp.Task)",
+          "create_entity_type(MyApp.Task)",
+          "create_entity_type(MyApp.Task, do: add_attribute(:title, :string))",
+          "create_role(MyApp.Roles.Admin)",
+          "delete_entity_type(MyApp.Task)",
           "delete_role(MyApp.Roles.Admin)",
           "delete_role_grants()",
-          "designate_user_entity(MyApp.User)",
-          "modify_entity(MyApp.Task, do: add_attribute(:title, :string))",
-          "modify_role(MyApp.Roles.Admin, extends: MyApp.Roles.Member)",
-          "rename_entity(MyApp.Old, MyApp.New)",
+          "set_user_entity_type(MyApp.User)",
+          "update_entity_type(MyApp.Task, do: add_attribute(:title, :string))",
+          "update_role(MyApp.Roles.Admin, extends: MyApp.Roles.Member)",
+          "rename_entity_type(MyApp.Old, MyApp.New)",
           "rename_role(MyApp.Roles.Admin, MyApp.Roles.Owner)",
           "resolve!(:attributes)"
         ] do
       test "rejects #{call} inside a function of a migration module" do
         expected_msg =
           "migration ops go in the body of a module that uses Hologram.Migration - " <>
-            "app/migrations/20260813091522.ex:4"
+            "app/migrations/20260813091522000.ex:4"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
-          compile_migration("20260813091522", "def in_function, do: #{unquote(call)}")
+          compile_migration("20260813091522000", "def in_function, do: #{unquote(call)}")
         end
       end
     end
 
     test "rejects an op in the wrong place before checking its arguments" do
       body = """
-      def in_function, do: add_role(:editor)
+      def in_function, do: create_role(:editor)
       """
 
       expected_msg =
         "migration ops go in the body of a module that uses Hologram.Migration - " <>
-          "app/migrations/20260813091522.ex:4"
+          "app/migrations/20260813091522000.ex:4"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -1117,74 +1283,76 @@ defmodule Hologram.MigrationTest do
       code = """
       import Hologram.Migration
 
-      create_entity MyApp.Task
+      create_entity_type MyApp.Task
       """
 
       expected_msg =
         "migration ops go in the body of a module that uses Hologram.Migration - " <>
-          "app/migrations/20260813091522.exs:3"
+          "app/migrations/20260813091522000.exs:3"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.eval_string(code, [], file: "app/migrations/20260813091522.exs")
+        Code.eval_string(code, [], file: "app/migrations/20260813091522000.exs")
       end
     end
 
     test "rejects a use outside a module" do
       expected_msg =
         "use Hologram.Migration goes in a migration module - " <>
-          "app/migrations/20260813091522.exs:1"
+          "app/migrations/20260813091522000.exs:1"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.eval_string("use Hologram.Migration", [], file: "app/migrations/20260813091522.exs")
+        Code.eval_string("use Hologram.Migration", [],
+          file: "app/migrations/20260813091522000.exs"
+        )
       end
     end
 
     test "rejects a migration file in a subdirectory of app/migrations" do
       code = """
-      defmodule MyApp.Migrations.V20260813091522 do
+      defmodule MyApp.Migrations.V20260813091522000 do
         use Hologram.Migration
       end
       """
 
       expected_msg =
-        "app/migrations/old/20260813091522.ex uses Hologram.Migration - " <>
+        "app/migrations/old/20260813091522000.ex uses Hologram.Migration - " <>
           "migration files live in the app/migrations/ directory"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.compile_string(code, "app/migrations/old/20260813091522.ex")
+        Code.compile_string(code, "app/migrations/old/20260813091522000.ex")
       end
     end
 
     test "rejects a migration file in a migrations directory outside app" do
       code = """
-      defmodule MyApp.Migrations.V20260813091522 do
+      defmodule MyApp.Migrations.V20260813091522000 do
         use Hologram.Migration
       end
       """
 
       expected_msg =
-        "lib/migrations/20260813091522.ex uses Hologram.Migration - " <>
+        "lib/migrations/20260813091522000.ex uses Hologram.Migration - " <>
           "migration files live in the app/migrations/ directory"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.compile_string(code, "lib/migrations/20260813091522.ex")
+        Code.compile_string(code, "lib/migrations/20260813091522000.ex")
       end
     end
 
     test "rejects a migration file with the .exs extension" do
       code = """
-      defmodule MyApp.Migrations.V20260813091522 do
+      defmodule MyApp.Migrations.V20260813091522000 do
         use Hologram.Migration
       end
       """
 
       expected_msg =
-        "invalid migration file name app/migrations/20260813091522.exs - a migration file " <>
-          "is named after its version: 14 timestamp digits with the \".ex\" extension, " <>
-          "e.g. \"20260813091500.ex\""
+        "invalid migration file name app/migrations/20260813091522000.exs - a migration file " <>
+          "is named after its version: 17 digits of a UTC time down to the millisecond with " <>
+          "the \".ex\" extension, e.g. \"20260813091500945.ex\""
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.compile_string(code, "app/migrations/20260813091522.exs")
+        Code.compile_string(code, "app/migrations/20260813091522000.exs")
       end
     end
 
@@ -1196,44 +1364,11 @@ defmodule Hologram.MigrationTest do
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex defines :scratch_migration - " <>
-          "the module name must end in V20260813091522"
+        "app/migrations/20260813091522000.ex defines :scratch_migration - " <>
+          "the module name must end in V20260813091522000"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        Code.compile_string(code, "app/migrations/20260813091522.ex")
-      end
-    end
-  end
-
-  describe "add_role/2" do
-    test "records the op with the role module, an empty opts list by default, and the call line" do
-      [result] = ops("add_role MyApp.Roles.Admin")
-
-      assert result == %{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 4}
-    end
-
-    test "records the op with the role module, the given opts, and the call line" do
-      [result] = ops("add_role MyApp.Roles.Owner, extends: MyApp.Roles.Admin")
-
-      assert result == %{
-               op: :add_role,
-               role: MyApp.Roles.Owner,
-               opts: [extends: MyApp.Roles.Admin],
-               line: 4
-             }
-    end
-
-    test "rejects an atom arg naming an entity role" do
-      body = """
-      add_role :moderator
-      """
-
-      expected_msg =
-        "add_role :moderator is an entity-role op - " <>
-          "it lives inside a modify_entity or create_entity block (line 4)"
-
-      assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        Code.compile_string(code, "app/migrations/20260813091522000.ex")
       end
     end
   end
@@ -1247,29 +1382,29 @@ defmodule Hologram.MigrationTest do
     end
   end
 
-  describe "create_entity/1" do
+  describe "create_entity_type/1" do
     test "records the op with the entity type and the call line" do
-      [result] = ops("create_entity MyApp.Task")
+      [result] = ops("create_entity_type MyApp.Task")
 
-      assert result == %{op: :create_entity, entity: MyApp.Task, line: 4}
+      assert result == %{op: :create_entity_type, entity_type: MyApp.Task, line: 4}
     end
   end
 
-  describe "create_entity/2" do
+  describe "create_entity_type/2" do
     test "records the creation op followed by the member ops" do
       result =
         ops("""
-        create_entity MyApp.Comment do
+        create_entity_type MyApp.Comment do
           add_attribute(:body, :string)
         end
         """)
 
       assert [create_op, add_op] = result
-      assert create_op == %{op: :create_entity, entity: MyApp.Comment, line: 4}
+      assert create_op == %{op: :create_entity_type, entity_type: MyApp.Comment, line: 4}
 
       assert add_op == %{
                op: :add_attribute,
-               entity: MyApp.Comment,
+               entity_type: MyApp.Comment,
                name: :body,
                type: :string,
                opts: [],
@@ -1280,45 +1415,78 @@ defmodule Hologram.MigrationTest do
     test "records only the creation op for an empty block" do
       result =
         ops("""
-        create_entity MyApp.Marker do
+        create_entity_type MyApp.Marker do
         end
         """)
 
       assert [create_op] = result
-      assert create_op == %{op: :create_entity, entity: MyApp.Marker, line: 4}
+      assert create_op == %{op: :create_entity_type, entity_type: MyApp.Marker, line: 4}
     end
 
     test "rejects a bare name where a member op takes a field name" do
       body = """
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_attribute title, :string
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:5: add_attribute names a field with an atom, got: title - write :title"
+        "app/migrations/20260813091522000.ex:5: add_attribute names a field with an atom, got: title - write :title"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
   end
 
-  describe "delete_entity/1" do
-    test "records the op with the entity type and the call line" do
-      [result] = ops("delete_entity MyApp.Task")
+  describe "create_role/2" do
+    test "records the op with the role module, an empty opts list by default, and the call line" do
+      [result] = ops("create_role MyApp.Roles.Admin")
 
-      assert result == %{op: :delete_entity, entity: MyApp.Task, line: 4}
+      assert result == %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 4}
+    end
+
+    test "records the op with the role module, the given opts, and the call line" do
+      [result] = ops("create_role MyApp.Roles.Owner, extends: MyApp.Roles.Admin")
+
+      assert result == %{
+               op: :create_role,
+               role: MyApp.Roles.Owner,
+               opts: [extends: MyApp.Roles.Admin],
+               line: 4
+             }
+    end
+
+    test "rejects an atom arg naming a role of an entity type" do
+      body = """
+      create_role :moderator
+      """
+
+      expected_msg =
+        "create_role :moderator names a role of an entity type - it is added with " <>
+          "add_role in a create_entity_type or update_entity_type block (line 4)"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
     end
   end
 
-  describe "delete_entity/2" do
+  describe "delete_entity_type/1" do
+    test "records the op with the entity type and the call line" do
+      [result] = ops("delete_entity_type MyApp.Task")
+
+      assert result == %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}
+    end
+  end
+
+  describe "delete_entity_type/2" do
     test "records the op with what old clients get" do
-      [result] = ops("delete_entity MyApp.Task, old_clients_get: []")
+      [result] = ops("delete_entity_type MyApp.Task, old_clients_get: []")
 
       assert result == %{
-               op: :delete_entity,
-               entity: MyApp.Task,
+               op: :delete_entity_type,
+               entity_type: MyApp.Task,
                opts: [old_clients_get: []],
                line: 4
              }
@@ -1326,10 +1494,10 @@ defmodule Hologram.MigrationTest do
 
     test "rejects another option" do
       expected_msg =
-        "app/migrations/20260813091522.ex:4: delete_entity takes one option, old_clients_get:"
+        "app/migrations/20260813091522000.ex:4: delete_entity_type takes one option, old_clients_get:"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", "delete_entity MyApp.Task, backfill: []")
+        compile_migration("20260813091522000", "delete_entity_type MyApp.Task, backfill: []")
       end
     end
   end
@@ -1341,26 +1509,26 @@ defmodule Hologram.MigrationTest do
       assert result == %{op: :delete_role, role: MyApp.Roles.Admin, line: 4}
     end
 
-    test "rejects an atom arg naming an entity role" do
+    test "rejects an atom arg naming a role of an entity type" do
       body = """
       delete_role :moderator
       """
 
       expected_msg =
-        "delete_role :moderator is an entity-role op - " <>
-          "it lives inside a modify_entity or create_entity block (line 4)"
+        "delete_role :moderator is an op on a role of an entity type - " <>
+          "it lives inside an update_entity_type or create_entity_type block (line 4)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
   end
 
-  describe "modify_entity/2, backfill" do
+  describe "update_entity_type/2, backfill" do
     test "an add_attribute op carries a computed backfill as data" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  add_attribute :city, :string, backfill: destination |> split(", ") |> at(0)
                end
                """)
@@ -1375,7 +1543,7 @@ defmodule Hologram.MigrationTest do
     test "an add_relationship op carries a computed backfill as data" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  add_relationship :owner, MyApp.User, backfill: creator_id
                end
                """)
@@ -1383,11 +1551,11 @@ defmodule Hologram.MigrationTest do
       assert op.opts == [backfill: %Value{term: {:name, [:creator_id]}}]
     end
 
-    test "a modify_attribute op carries a computed backfill as data" do
+    test "an update_attribute op carries a computed backfill as data" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
-                 modify_attribute :notes, optional: false, backfill: coalesce(description, "")
+               update_entity_type MyApp.Task do
+                 update_attribute :notes, optional: false, backfill: coalesce(description, "")
                end
                """)
 
@@ -1399,11 +1567,11 @@ defmodule Hologram.MigrationTest do
              ]
     end
 
-    test "a modify_relationship op carries a computed backfill as data" do
+    test "an update_relationship op carries a computed backfill as data" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
-                 modify_relationship :owner, optional: false, backfill: trip.owner_id
+               update_entity_type MyApp.Task do
+                 update_relationship :owner, optional: false, backfill: trip.owner_id
                end
                """)
 
@@ -1418,13 +1586,13 @@ defmodule Hologram.MigrationTest do
                ops("""
                @fallback "first"
 
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  add_attribute :a, :string, backfill: coalesce(title, ^@fallback)
                end
 
                @fallback "second"
 
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  add_attribute :b, :string, backfill: coalesce(title, ^@fallback)
                end
                """)
@@ -1436,7 +1604,7 @@ defmodule Hologram.MigrationTest do
     test "a pinned call to the migration's own function reads its result" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  add_attribute :tier, :string, backfill: ^default_tier()
                end
 
@@ -1449,7 +1617,7 @@ defmodule Hologram.MigrationTest do
     test "options from a call pass through unlowered" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  add_attribute :tier, :string, tier_opts()
                end
 
@@ -1463,7 +1631,7 @@ defmodule Hologram.MigrationTest do
       error =
         assert_raise Hologram.CompileError, fn ->
           ops("""
-          modify_entity MyApp.Task do
+          update_entity_type MyApp.Task do
             add_attribute :a, :string
 
             add_attribute :b, :string, backfill: at(split(title, ""), 0)
@@ -1475,7 +1643,7 @@ defmodule Hologram.MigrationTest do
     end
   end
 
-  describe "modify_entity/2, old_clients_get" do
+  describe "update_entity_type/2, old_clients_get" do
     for {label, code, expected} <- [
           {"a constant", ~s("none"), "none"},
           {"nil", "nil", nil},
@@ -1493,17 +1661,17 @@ defmodule Hologram.MigrationTest do
         expected = unquote(Macro.escape(expected))
 
         assert ops("""
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  add_enum_value :status, :in_review, after: :todo, old_clients_get: #{code}
                  delete_attribute :title, old_clients_get: #{code}
                  delete_relationship :owner, old_clients_get: #{code}
-                 modify_attribute :notes, optional: true, old_clients_get: #{code}
-                 modify_relationship :creator, optional: true, old_clients_get: #{code}
+                 update_attribute :notes, optional: true, old_clients_get: #{code}
+                 update_relationship :creator, optional: true, old_clients_get: #{code}
                end
                """) == [
                  %{
                    op: :add_enum_value,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    attribute: :status,
                    value: :in_review,
                    opts: [after: :todo, old_clients_get: expected],
@@ -1511,28 +1679,28 @@ defmodule Hologram.MigrationTest do
                  },
                  %{
                    op: :delete_attribute,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :title,
                    opts: [old_clients_get: expected],
                    line: 6
                  },
                  %{
                    op: :delete_relationship,
-                   entity: MyApp.Task,
+                   entity_type: MyApp.Task,
                    name: :owner,
                    opts: [old_clients_get: expected],
                    line: 7
                  },
                  %{
-                   op: :modify_attribute,
-                   entity: MyApp.Task,
+                   op: :update_attribute,
+                   entity_type: MyApp.Task,
                    name: :notes,
                    changes: [optional: true, old_clients_get: expected],
                    line: 8
                  },
                  %{
-                   op: :modify_relationship,
-                   entity: MyApp.Task,
+                   op: :update_relationship,
+                   entity_type: MyApp.Task,
                    name: :creator,
                    changes: [optional: true, old_clients_get: expected],
                    line: 9
@@ -1543,14 +1711,14 @@ defmodule Hologram.MigrationTest do
 
     test "each op carries a fn with an Elixir body as a function of the migration" do
       module =
-        compile_migration("20260813091522", """
-        modify_entity MyApp.Task do
+        compile_migration("20260813091522000", """
+        update_entity_type MyApp.Task do
           add_attribute :slug, :string, backfill: fn title -> String.downcase(title) end
           add_enum_value :status, :in_review, old_clients_get: fn title -> pick(title) end
           delete_attribute :notes, old_clients_get: fn title -> String.upcase(title) end
           delete_relationship :owner, old_clients_get: fn title -> String.trim(title) end
-          modify_attribute :a, optional: true, old_clients_get: fn title -> String.reverse(title) end
-          modify_relationship :b, optional: true, old_clients_get: fn title -> title <> "!" end
+          update_attribute :a, optional: true, old_clients_get: fn title -> String.reverse(title) end
+          update_relationship :b, optional: true, old_clients_get: fn title -> title <> "!" end
         end
 
         defp pick("a"), do: :todo
@@ -1585,21 +1753,21 @@ defmodule Hologram.MigrationTest do
 
     test "a bare delete carries no options" do
       assert ops("""
-             modify_entity MyApp.Task do
+             update_entity_type MyApp.Task do
                delete_attribute :title
                delete_relationship :owner
              end
              """) == [
-               %{op: :delete_attribute, entity: MyApp.Task, name: :title, line: 5},
-               %{op: :delete_relationship, entity: MyApp.Task, name: :owner, line: 6}
+               %{op: :delete_attribute, entity_type: MyApp.Task, name: :title, line: 5},
+               %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner, line: 6}
              ]
     end
 
-    test "a modify op carries it beside a backfill" do
+    test "an update op carries it beside a backfill" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
-                 modify_attribute :notes, optional: false, backfill: title, old_clients_get: name
+               update_entity_type MyApp.Task do
+                 update_attribute :notes, optional: false, backfill: title, old_clients_get: name
                end
                """)
 
@@ -1613,7 +1781,7 @@ defmodule Hologram.MigrationTest do
     test "a delete takes options from a call" do
       assert [op] =
                ops("""
-               modify_entity MyApp.Task do
+               update_entity_type MyApp.Task do
                  delete_attribute :title, opts()
                end
 
@@ -1632,23 +1800,23 @@ defmodule Hologram.MigrationTest do
         op <- [:delete_attribute, :delete_relationship] do
       test "rejects a #{op} with #{label}" do
         body = """
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           #{unquote(op)} :title, #{unquote(opts)}
         end
         """
 
         expected_msg =
-          "app/migrations/20260813091522.ex:5: #{unquote(op)} takes one option, old_clients_get:"
+          "app/migrations/20260813091522000.ex:5: #{unquote(op)} takes one option, old_clients_get:"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
       end
     end
 
     test "rejects a delete with another option from a call" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         delete_attribute :title, opts()
       end
 
@@ -1656,10 +1824,10 @@ defmodule Hologram.MigrationTest do
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:5: delete_attribute takes one option, old_clients_get:"
+        "app/migrations/20260813091522000.ex:5: delete_attribute takes one option, old_clients_get:"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -1667,32 +1835,34 @@ defmodule Hologram.MigrationTest do
           add_attribute: "add_attribute :a, :string, optional: true, old_clients_get: name",
           add_relationship: "add_relationship :a, MyApp.User, old_clients_get: name",
           add_role: "add_role :a, old_clients_get: name",
-          modify_role: "modify_role :a, old_clients_get: name"
+          update_role: "update_role :a, old_clients_get: name"
         ] do
       test "rejects it on #{op}" do
         body = """
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           #{unquote(code)}
         end
         """
 
         expected_msg =
-          "app/migrations/20260813091522.ex:5: #{unquote(op)} takes no old_clients_get: - it goes on " <>
-            "delete_attribute, delete_relationship, delete_entity, modify_attribute, " <>
-            "modify_relationship and add_enum_value"
+          "app/migrations/20260813091522000.ex:5: #{unquote(op)} takes no old_clients_get: - it goes on " <>
+            "delete_attribute, delete_relationship, delete_entity_type, update_attribute, " <>
+            "update_relationship and add_enum_value"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
-          compile_migration("20260813091522", body)
+          compile_migration("20260813091522000", body)
         end
       end
     end
 
-    for op <- [:add_role, :modify_role] do
+    for op <- [:create_role, :update_role] do
       test "rejects it on a global #{op}" do
         body = "#{unquote(op)} MyApp.Roles.Admin, old_clients_get: name"
 
         error =
-          assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+          assert_raise Hologram.CompileError, fn ->
+            compile_migration("20260813091522000", body)
+          end
 
         assert error.line == 4
         assert error.message =~ "#{unquote(op)} takes no old_clients_get: - "
@@ -1701,7 +1871,7 @@ defmodule Hologram.MigrationTest do
 
     test "rejects it on another op, from a call" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :title, :string, opts()
       end
 
@@ -1709,21 +1879,21 @@ defmodule Hologram.MigrationTest do
       """
 
       error =
-        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522000", body) end
 
       assert error.line == 5
       assert error.message =~ "add_attribute takes no old_clients_get: - "
     end
 
-    test "rejects it on a member of a create_entity" do
+    test "rejects it on a member of a create_entity_type" do
       body = """
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_attribute :title, :string, old_clients_get: "none"
       end
       """
 
       error =
-        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522000", body) end
 
       assert error.line == 5
       assert error.message =~ "add_attribute takes no old_clients_get: - "
@@ -1731,21 +1901,21 @@ defmodule Hologram.MigrationTest do
 
     test "rejects it on an op of a type the file creates" do
       body = """
-      create_entity MyApp.Task do
+      create_entity_type MyApp.Task do
         add_attribute :status, :enum, values: [:todo]
       end
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_enum_value :status, :done, old_clients_get: :todo
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:9: add_enum_value says what old clients get of " <>
+        "app/migrations/20260813091522000.ex:9: add_enum_value says what old clients get of " <>
           "the MyApp.Task this file creates, which no old client has - remove old_clients_get:"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
@@ -1753,13 +1923,13 @@ defmodule Hologram.MigrationTest do
       body = """
       def __old_clients_get_0__(title), do: title
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         delete_attribute :notes, old_clients_get: fn title -> String.upcase(title) end
       end
       """
 
       error =
-        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522000", body) end
 
       assert error.message =~
                "__old_clients_get_0__/1 is the name an old_clients_get fn runs under - rename " <>
@@ -1767,33 +1937,33 @@ defmodule Hologram.MigrationTest do
     end
   end
 
-  describe "modify_entity/2" do
+  describe "update_entity_type/2" do
     test "records the member ops with the entity type injected" do
       result =
         ops("""
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute(:priority, :integer, backfill: 0)
-          modify_attribute(:estimate, type: :float)
+          update_attribute(:estimate, type: :float)
           delete_attribute(:legacy)
           rename_attribute(:name, :title)
           resolve!(:attributes, deleted: [:name])
         end
         """)
 
-      assert [add_op, modify_op, delete_op, rename_op, resolve_op] = result
+      assert [add_op, update_op, delete_op, rename_op, resolve_op] = result
 
       assert add_op == %{
                op: :add_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :priority,
                type: :integer,
                opts: [backfill: 0],
                line: 5
              }
 
-      assert modify_op == %{
-               op: :modify_attribute,
-               entity: MyApp.Task,
+      assert update_op == %{
+               op: :update_attribute,
+               entity_type: MyApp.Task,
                name: :estimate,
                changes: [type: :float],
                line: 6
@@ -1801,14 +1971,14 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :legacy,
                line: 7
              }
 
       assert rename_op == %{
                op: :rename_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                from: :name,
                to: :title,
                line: 8
@@ -1816,7 +1986,7 @@ defmodule Hologram.MigrationTest do
 
       assert resolve_op == %{
                op: :resolve!,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                kind: :attributes,
                payload: [deleted: [:name]],
                line: 9
@@ -1826,7 +1996,7 @@ defmodule Hologram.MigrationTest do
     test "records enum value member ops with the entity type injected" do
       result =
         ops("""
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_enum_value(:status, :archived, after: :done)
           delete_enum_value(:status, :draft)
           rename_enum_value(:status, :done, :completed)
@@ -1838,7 +2008,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_op == %{
                op: :add_enum_value,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                value: :archived,
                opts: [after: :done],
@@ -1847,7 +2017,7 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_enum_value,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                value: :draft,
                line: 6
@@ -1855,7 +2025,7 @@ defmodule Hologram.MigrationTest do
 
       assert rename_op == %{
                op: :rename_enum_value,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                from: :done,
                to: :completed,
@@ -1864,7 +2034,7 @@ defmodule Hologram.MigrationTest do
 
       assert reorder_op == %{
                op: :reorder_enum_values,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                attribute: :status,
                values: [:todo, :doing, :completed],
                line: 8
@@ -1874,20 +2044,20 @@ defmodule Hologram.MigrationTest do
     test "records relationship member ops with the entity type injected" do
       result =
         ops("""
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_relationship(:author, MyApp.User)
           add_relationship(:tags, [MyApp.Tag], optional: true)
-          modify_relationship(:author, optional: true)
+          update_relationship(:author, optional: true)
           delete_relationship(:legacy_project)
           rename_relationship(:author, :creator)
         end
         """)
 
-      assert [add_one_op, add_many_op, modify_op, delete_op, rename_op] = result
+      assert [add_one_op, add_many_op, update_op, delete_op, rename_op] = result
 
       assert add_one_op == %{
                op: :add_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :author,
                type: MyApp.User,
                opts: [],
@@ -1896,16 +2066,16 @@ defmodule Hologram.MigrationTest do
 
       assert add_many_op == %{
                op: :add_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :tags,
                type: [MyApp.Tag],
                opts: [optional: true],
                line: 6
              }
 
-      assert modify_op == %{
-               op: :modify_relationship,
-               entity: MyApp.Task,
+      assert update_op == %{
+               op: :update_relationship,
+               entity_type: MyApp.Task,
                name: :author,
                changes: [optional: true],
                line: 7
@@ -1913,14 +2083,14 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :legacy_project,
                line: 8
              }
 
       assert rename_op == %{
                op: :rename_relationship,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                from: :author,
                to: :creator,
                line: 9
@@ -1930,20 +2100,20 @@ defmodule Hologram.MigrationTest do
     test "records role member ops with the entity type injected" do
       result =
         ops("""
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_role(:editor)
           add_role(:owner, extends: :editor)
-          modify_role(:owner, granted_to: :creator)
+          update_role(:owner, granted_to: :creator)
           delete_role(:viewer)
           rename_role(:moderator, :maintainer)
         end
         """)
 
-      assert [add_op, add_extends_op, modify_op, delete_op, rename_op] = result
+      assert [add_op, add_extends_op, update_op, delete_op, rename_op] = result
 
       assert add_op == %{
                op: :add_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :editor,
                opts: [],
                line: 5
@@ -1951,15 +2121,15 @@ defmodule Hologram.MigrationTest do
 
       assert add_extends_op == %{
                op: :add_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :owner,
                opts: [extends: :editor],
                line: 6
              }
 
-      assert modify_op == %{
-               op: :modify_role,
-               entity: MyApp.Task,
+      assert update_op == %{
+               op: :update_role,
+               entity_type: MyApp.Task,
                name: :owner,
                changes: [granted_to: :creator],
                line: 7
@@ -1967,14 +2137,14 @@ defmodule Hologram.MigrationTest do
 
       assert delete_op == %{
                op: :delete_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :viewer,
                line: 8
              }
 
       assert rename_op == %{
                op: :rename_role,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                from: :moderator,
                to: :maintainer,
                line: 9
@@ -1984,22 +2154,22 @@ defmodule Hologram.MigrationTest do
     test "records key member ops with the entity type injected" do
       result =
         ops("""
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_unique([:workspace, :slug])
           delete_unique([:kind, :slug])
         end
         """)
 
       assert result == [
-               %{op: :add_unique, entity: MyApp.Task, fields: [:workspace, :slug], line: 5},
-               %{op: :delete_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 6}
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug], line: 5},
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 6}
              ]
     end
 
     test "records a one-op list for a single-statement block" do
       result =
         ops("""
-        modify_entity MyApp.Task do
+        update_entity_type MyApp.Task do
           add_attribute(:body, :string)
         end
         """)
@@ -2008,7 +2178,7 @@ defmodule Hologram.MigrationTest do
 
       assert add_op == %{
                op: :add_attribute,
-               entity: MyApp.Task,
+               entity_type: MyApp.Task,
                name: :body,
                type: :string,
                opts: [],
@@ -2018,7 +2188,7 @@ defmodule Hologram.MigrationTest do
 
     test "rejects an unknown op naming it with its line" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_column :title, :string
       end
       """
@@ -2027,167 +2197,206 @@ defmodule Hologram.MigrationTest do
         "unknown migration op add_column/2 at line 5 - see Hologram.Migration for the vocabulary"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "rejects a bare name naming an attribute op" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         delete_attribute status
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:5: delete_attribute names a field with an atom, got: status - write :status"
+        "app/migrations/20260813091522000.ex:5: delete_attribute names a field with an atom, got: status - write :status"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "rejects a bare name naming the new name of a rename" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         rename_attribute :name, title
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:5: rename_attribute names a field with an atom, got: title - write :title"
+        "app/migrations/20260813091522000.ex:5: rename_attribute names a field with an atom, got: title - write :title"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "locates a bare name refusal at the bare name" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         rename_attribute :name,
                          title
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:6: rename_attribute names a field with an atom, got: title - write :title"
+        "app/migrations/20260813091522000.ex:6: rename_attribute names a field with an atom, got: title - write :title"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "rejects a bare name naming a relationship op" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_relationship author, MyApp.User
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:5: add_relationship names a field with an atom, got: author - write :author"
+        "app/migrations/20260813091522000.ex:5: add_relationship names a field with an atom, got: author - write :author"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "rejects a bare name naming the attribute of an enum value op" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         reorder_enum_values status, [:todo, :done]
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:5: reorder_enum_values names a field with an atom, got: status - write :status"
+        "app/migrations/20260813091522000.ex:5: reorder_enum_values names a field with an atom, got: status - write :status"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "rejects a bare name naming a field of a unique key" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_unique [workspace, slug]
       end
       """
 
       expected_msg =
-        "app/migrations/20260813091522.ex:5: add_unique names a field with an atom, got: workspace - write :workspace"
+        "app/migrations/20260813091522000.ex:5: add_unique names a field with an atom, got: workspace - write :workspace"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
     test "rejects a statement that is not an op call" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         42
       end
       """
 
       expected_msg =
-        "invalid statement in a migration entity block starting at line 4 - " <>
-          "entity blocks contain only member ops"
+        "invalid statement in a migration entity type block starting at line 4 - " <>
+          "entity type blocks contain only member ops"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
 
-    test "rejects a role op with a module arg inside the block" do
+    for {op, code} <- [
+          create_role: "create_role MyApp.Roles.Admin, extends: MyApp.Roles.Member",
+          delete_role: "delete_role MyApp.Roles.Admin",
+          rename_role: "rename_role MyApp.Roles.Admin, MyApp.Roles.Owner",
+          update_role: "update_role MyApp.Roles.Admin, extends: MyApp.Roles.Member"
+        ] do
+      test "rejects #{op} with a module arg inside the block" do
+        body = """
+        update_entity_type MyApp.Task do
+          #{unquote(code)}
+        end
+        """
+
+        expected_msg =
+          "#{unquote(op)} with a role module is a flat top-level statement - " <>
+            "move it out of the entity type block (line 5)"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end
+    end
+
+    test "rejects add_role with a module arg inside the block" do
       body = """
-      modify_entity MyApp.Task do
-        rename_role MyApp.Roles.Admin, MyApp.Roles.Owner
+      update_entity_type MyApp.Task do
+        add_role MyApp.Roles.Admin
       end
       """
 
       expected_msg =
-        "rename_role with a role module is a flat top-level statement - " <>
-          "move it out of the entity block (line 5)"
+        "add_role with a role module is not an op - a global role is created with " <>
+          "create_role, outside the entity type block (line 5)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects create_role with an atom arg inside the block" do
+      body = """
+      update_entity_type MyApp.Task do
+        create_role :moderator, extends: :editor
+      end
+      """
+
+      expected_msg =
+        "create_role :moderator names a role of an entity type - it is added with " <>
+          "add_role in a create_entity_type or update_entity_type block (line 5)"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
       end
     end
   end
 
-  describe "modify_role/2" do
+  describe "update_role/2" do
     test "records the op with the role module, the changes, and the call line" do
-      [result] = ops("modify_role MyApp.Roles.Owner, extends: MyApp.Roles.Admin")
+      [result] = ops("update_role MyApp.Roles.Owner, extends: MyApp.Roles.Admin")
 
       assert result == %{
-               op: :modify_role,
+               op: :update_role,
                role: MyApp.Roles.Owner,
                changes: [extends: MyApp.Roles.Admin],
                line: 4
              }
     end
 
-    test "rejects an atom arg naming an entity role" do
+    test "rejects an atom arg naming a role of an entity type" do
       body = """
-      modify_role :owner, granted_to: :creator
+      update_role :owner, granted_to: :creator
       """
 
       expected_msg =
-        "modify_role :owner is an entity-role op - " <>
-          "it lives inside a modify_entity or create_entity block (line 4)"
+        "update_role :owner is an op on a role of an entity type - " <>
+          "it lives inside an update_entity_type or create_entity_type block (line 4)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
   end
 
-  describe "rename_entity/2" do
+  describe "rename_entity_type/2" do
     test "records the op with both entity type names and the call line" do
-      [result] = ops("rename_entity MyApp.Draft, MyApp.Sketch")
+      [result] = ops("rename_entity_type MyApp.Draft, MyApp.Sketch")
 
       assert result == %{
-               op: :rename_entity,
+               op: :rename_entity_type,
                from: MyApp.Draft,
                to: MyApp.Sketch,
                line: 4
@@ -2207,17 +2416,17 @@ defmodule Hologram.MigrationTest do
              }
     end
 
-    test "rejects an atom arg naming an entity role" do
+    test "rejects an atom arg naming a role of an entity type" do
       body = """
       rename_role :moderator, :maintainer
       """
 
       expected_msg =
-        "rename_role :moderator is an entity-role op - " <>
-          "it lives inside a modify_entity or create_entity block (line 4)"
+        "rename_role :moderator is an op on a role of an entity type - " <>
+          "it lives inside an update_entity_type or create_entity_type block (line 4)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
+        compile_migration("20260813091522000", body)
       end
     end
   end

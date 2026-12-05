@@ -857,7 +857,7 @@ export default class Batches {
 
           SyncStream.buildRefused = true;
 
-          const frame = {reason: "model_digest"};
+          const frame = {reason: "data_model_digest"};
 
           SyncStream.receiveFrame("sync_reload", frame);
           SyncStream.tell("sync_reload", frame);

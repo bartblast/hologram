@@ -555,6 +555,20 @@ defmodule HologramFeatureTests.QueriesTest do
     assert html =~ ~r{<strong id="exact_search"><code>JOSEPHINE</code></strong>}
   end
 
+  # The filter is built at run time, on the server for the page it sends and in the browser after it.
+  feature "renders an exact search built at run time", %{session: session} do
+    seed_search_tickets()
+
+    session
+    |> visit(Page11)
+    |> await_local_fill()
+    |> assert_text(css("#runtime_exact_search"), ~r/^JOSEPHINE$/)
+
+    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/11")
+
+    assert html =~ ~r{<strong id="runtime_exact_search"><code>JOSEPHINE</code></strong>}
+  end
+
   # The term changes in the browser, and the answer comes from the rows the client holds - a pinned
   # term doesn't narrow what it downloads, so every ticket is there.
   feature "runs a search over local data as its term changes", %{session: session} do

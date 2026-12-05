@@ -16,18 +16,14 @@ defmodule Hologram.Migration.ResumptionTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
-
-  # The second deploy's own context. Its timestamp is what tells a re-recorded file from an
-  # untouched one: a version keeping the first run's time was not written again.
-  @next_context %{@context | timestamp: ~U[2026-08-14 17:41:09.000000Z]}
 
   defp applied_migration_rows do
     statement = """
@@ -36,7 +32,9 @@ defmodule Hologram.Migration.ResumptionTest do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version, applied_at] -> {version, applied_at} end)
+    Enum.map(rows, fn [version, applied_at] ->
+      {ModelHistory.decode_version(version), applied_at}
+    end)
   end
 
   defp insert_task(title) do
@@ -74,11 +72,11 @@ defmodule Hologram.Migration.ResumptionTest do
 
   setup do
     create =
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [],
@@ -87,10 +85,10 @@ defmodule Hologram.Migration.ResumptionTest do
       ])
 
     backfilled =
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [backfill: 7],
@@ -120,22 +118,21 @@ defmodule Hologram.Migration.ResumptionTest do
       route(scratch, fn ->
         assert run(prefix, first_model, @context) == :ok
 
+        assert [prefix_row] = applied_migration_rows()
+
         # Committed by the interrupted deploy, and the rows the resumed file has to carry
         # forward - a backfill that fills the past is only observable on a row that
         # predates the column.
         insert_task("existing")
 
-        assert run(chain, full_model, @next_context) == :ok
+        assert run(chain, full_model, @context) == :ok
 
         assert task_rows() == [["existing", 7]]
 
         # Each file recorded exactly once, and the prefix keeps the time the interrupted
         # deploy wrote: the resumed run started at the first pending file rather than
         # replaying one already recorded.
-        assert applied_migration_rows() == [
-                 {"20260813091522", @context.timestamp},
-                 {"20260813142237", @next_context.timestamp}
-               ]
+        assert [^prefix_row, {"20260813142237000", _applied_at}] = applied_migration_rows()
       end)
     end
 
@@ -147,18 +144,18 @@ defmodule Hologram.Migration.ResumptionTest do
       route(scratch, fn ->
         assert run(chain, full_model, @context) == :ok
 
+        rows = applied_migration_rows()
+
         # Distinct from the file's backfill, so what the assertion names could only have
         # been written here.
         insert_task("untouched", 999)
 
-        assert run(chain, full_model, @next_context) == :ok
+        assert run(chain, full_model, @context) == :ok
 
         assert task_rows() == [["untouched", 999]]
 
-        assert applied_migration_rows() == [
-                 {"20260813091522", @context.timestamp},
-                 {"20260813142237", @context.timestamp}
-               ]
+        # The same times too: a file applied again would carry the time of the second run.
+        assert applied_migration_rows() == rows
       end)
     end
   end

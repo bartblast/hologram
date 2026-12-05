@@ -17,7 +17,6 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
   alias Hologram.DB.TableLock
-  alias Hologram.DB.TermCodec
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.HistoryCheck
@@ -27,6 +26,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Reflection
+  alias Hologram.Runtime.Serializer
 
   # The ops the boot applies when the database holds an object under a name the current naming
   # rule no longer derives - see apply_renames/1.
@@ -114,7 +114,7 @@ defmodule Hologram.Migrator do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    MapSet.new(rows, fn [version] -> version end)
+    MapSet.new(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   @doc """
@@ -135,8 +135,8 @@ defmodule Hologram.Migrator do
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
   renderer refuses is refused with no file applied.
 
-  The managed-object registry is deliberately left alone - it is schema reconciliation's
-  record of what it created, and a migration-managed database has no use for it.
+  The registry of reconciled schema objects is deliberately left alone - it is schema
+  reconciliation's record of what it created, and a migration-managed database has no use for it.
   """
   @spec apply_pending(list(%{atom => any}), %{atom => any}, %{atom => any}) :: %{atom => any}
   def apply_pending(migrations, pre_model, context) do
@@ -345,36 +345,37 @@ defmodule Hologram.Migrator do
 
   @doc """
   Records the given migration as applied at the given time by the given Hologram version, under
-  the digest of the given model, the one it produces, in the caller's transaction. The model is
+  the digest of the given data model, the one it produces, in the caller's transaction. The model is
   recorded with it (see `Hologram.DB.ModelHistory`).
 
   The row keeps the migration's ops, and the text of its file when the migration carries it, so what
-  ran here stays readable after the file is edited or removed.
+  ran here stays readable after the file is edited or removed. Its seq is the next one, so a caller
+  holding the migration lock records the order the files ran in.
 
-  The digest is of the model as it stands at that point in the history rather than of the
+  The digest is of the data model as it stands at that point in the history rather than of the
   current one, so each row pairs a position in the chain with the model shape reached there -
   which is what lets a row written under an older model be traced back to the migration that
   produced it.
   """
   @spec record_applied(%{atom => any}, DateTime.t(), String.t(), %{atom => any}) :: :ok
   def record_applied(migration, timestamp, hologram_version, post_model) do
-    model_digest = Model.digest(post_model)
+    data_model_digest = Model.digest(post_model)
 
-    ModelHistory.record_model(model_digest, post_model, hologram_version)
+    ModelHistory.record_model(data_model_digest, post_model, hologram_version)
 
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."migration"
-      ("version", "applied_at", "model_digest", "ops", "source", "hologram_version")
-    VALUES ($1, $2, $3, $4::text::jsonb, $5, $6)
+      ("version", "applied_at", "hologram_version", "source_code", "ops", "data_model_digest")
+    VALUES ($1, $2, $3, $4, $5::text::jsonb, $6)
     """
 
     params = [
-      migration.version,
+      ModelHistory.encode_version(migration.version),
       timestamp,
-      model_digest,
-      TermCodec.encode(migration.ops),
-      Map.get(migration, :source),
-      hologram_version
+      hologram_version,
+      Map.get(migration, :source_code),
+      Serializer.serialize_for_storage!(migration.ops),
+      ModelHistory.encode_digest(data_model_digest)
     ]
 
     {:ok, _result} = Connection.query(statement, params)
@@ -479,10 +480,9 @@ defmodule Hologram.Migrator do
   the drift check come last, and then the given model is recorded (see
   `Hologram.DB.ModelHistory`), also when no file was pending.
 
-  The context carries the guard facts (:otp_app, :env) and what each applied migration's row
-  records (:hologram_version, which the models are recorded under too, and :timestamp), and may
-  carry :system_upgrades, steps in place of
-  Hologram.DB.SchemaReconciler.system_schema_upgrades/0's (see system_schema_version/1), and
+  The context carries the guard facts (:otp_app, :env) and the :hologram_version each applied
+  migration's row and the models are recorded under, and may carry :system_upgrades, steps in place
+  of Hologram.DB.SchemaReconciler.system_schema_upgrades/0's (see system_schema_version/1), and
   :grant_id_page_size, how many grants a re-derivation of their ids reads at a time, both for tests
   only.
   """
@@ -913,7 +913,12 @@ defmodule Hologram.Migrator do
     # The model's row goes in under the locks of the file's DDL, unlike the reconciler's: no node
     # writes under the model of a pending file, since a node records its model before it serves, so
     # no writer holds the row.
-    record_applied(migration, context.timestamp, context.hologram_version, render.post_model)
+    record_applied(
+      migration,
+      DateTime.utc_now(:microsecond),
+      context.hologram_version,
+      render.post_model
+    )
 
     :applied
   end
@@ -1152,33 +1157,33 @@ defmodule Hologram.Migrator do
   defp describe_non_plain_reason(:sort_order), do: "a non-default sort order"
 
   # Everything the term carries, so the count can never come out empty while the terms
-  # differ. The designation names no module of its own - it is a fact about one - so it
+  # differ. The user entity type names no module of its own - it is a fact about one - so it
   # reads as itself rather than as the type it points at, which is covered on its own.
   defp differing_changes(replayed, current) do
     entity_names =
-      replayed.entities
+      replayed.entity_types
       |> Map.keys()
-      |> Enum.concat(Map.keys(current.entities))
+      |> Enum.concat(Map.keys(current.entity_types))
       |> Enum.uniq()
-      |> Enum.filter(&(replayed.entities[&1] != current.entities[&1]))
+      |> Enum.filter(&(replayed.entity_types[&1] != current.entity_types[&1]))
 
     role_names =
       replayed.roles
-      |> Map.keys()
-      |> Enum.concat(Map.keys(current.roles))
+      |> Keyword.keys()
+      |> Enum.concat(Keyword.keys(current.roles))
       |> Enum.uniq()
       |> Enum.filter(&(replayed.roles[&1] != current.roles[&1]))
 
-    designation =
-      if replayed.user_entity == current.user_entity,
+    user_entity_type =
+      if replayed.user_entity_type == current.user_entity_type,
         do: [],
-        else: ["the user entity designation"]
+        else: ["the user entity type"]
 
     entity_names
     |> Enum.concat(role_names)
     |> Enum.map(&inspect/1)
     |> Enum.sort()
-    |> Enum.concat(designation)
+    |> Enum.concat(user_entity_type)
   end
 
   # A column cast to text keeps its indexes - PostgreSQL rebuilds them over the raw text, which no
@@ -1719,8 +1724,7 @@ defmodule Hologram.Migrator do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      timestamp: DateTime.utc_now(:microsecond)
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
     }
   end
 

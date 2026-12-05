@@ -205,9 +205,9 @@ defmodule Hologram.Compiler do
   What the client's data layer is compiled with (see `build_sync_constants/2`).
   """
   @type sync_constants :: %{
+          data_model_digest: String.t() | nil,
           entity_types: MapSet.t(module),
           lazy_types: list(module),
-          model_digest: String.t() | nil,
           page_types: %{module => list(module)},
           policy_digest: String.t() | nil,
           role_modules: list(module),
@@ -1746,7 +1746,7 @@ defmodule Hologram.Compiler do
         ensure_bundle_size_within_limit!(@data_model_bundle_name, byte_size(js))
       end
 
-      file_name = "#{@data_model_bundle_name}-#{data_model_digest(js)}.js"
+      file_name = "#{@data_model_bundle_name}-#{data_model_bundle_digest(js)}.js"
 
       %{js: js, static_bundle_path: Path.join(static_dir, file_name)}
     end
@@ -2645,12 +2645,12 @@ defmodule Hologram.Compiler do
   one nobody may read, so no row of it ever reaches a client, and the model leaves it out unless a
   page reaches it or reads the session user.
 
-  `:model_digest` is the digest of the project's data model, of every entity type and global role
-  the module info PLT records, whatever the pages reach. It is nil when the PLT records no entity
-  type: the application declares no data model.
+  `:data_model_digest` is the digest of the project's data model, of every entity type and global
+  role the module info PLT records, whatever the pages reach. It is nil when the PLT records no
+  entity type: the application declares no data model.
 
   `:policy_digest` is the digest of the rules of those same entity types (see
-  `Hologram.Policy.digest/1`), nil with the model digest. A client greets with it, and a server
+  `Hologram.Policy.digest/1`), nil with the data model digest. A client greets with it, and a server
   running other rules sends it the ones it enforces.
 
   `:synced_types` are the entity types sync sends rows of, sorted by name: the types the pages'
@@ -2691,7 +2691,8 @@ defmodule Hologram.Compiler do
   """
   @spec build_sync_constants(%{module => kept_page_reach}, PLT.t()) :: sync_constants
   def build_sync_constants(reach_by_page, module_info_plt) do
-    # One listing, from the module info PLT, for the mentions, the checked set and the model digest.
+    # One listing, from the module info PLT, for the mentions, the checked set and the data model
+    # digest.
     all_entity_types = Reflection.list_entities(module_info_plt)
     role_modules = Reflection.list_roles(module_info_plt)
 
@@ -2777,9 +2778,9 @@ defmodule Hologram.Compiler do
       |> MapSet.new()
 
     %{
+      data_model_digest: data_model_digest(all_entity_types, role_modules),
       entity_types: entity_types,
       lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
-      model_digest: model_digest(all_entity_types, role_modules),
       page_types: page_types,
       policy_digest: policy_digest(all_entity_types),
       role_modules: role_modules,
@@ -2804,8 +2805,8 @@ defmodule Hologram.Compiler do
   is stale, and a value the current server puts in the page would always agree with the current
   server.
 
-  `null` when the APPLICATION declares no entity type - the sync constants carry no model digest
-  then (see `build_sync_constants/2`) - which is the fact `application.ex` gates the database
+  `null` when the APPLICATION declares no entity type - the sync constants carry no data model
+  digest then (see `build_sync_constants/2`) - which is the fact `application.ex` gates the database
   children on and `Handshake.check/1` refuses sync by. The three answer alike on purpose: the
   bundle claims a data layer exactly when the server has one. Null rather than nothing, so a
   client reads one unambiguous value instead of probing for a missing global - and rather than
@@ -2828,7 +2829,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_sync_constants_js(sync_constants) :: String.t()
   def build_sync_constants_js(sync_constants) do
-    if sync_constants.model_digest == nil do
+    if sync_constants.data_model_digest == nil do
       ~s/globalThis.Hologram.sync = null;/
     else
       model = render_entity_model(sync_constants.entity_types)
@@ -2849,7 +2850,7 @@ defmodule Hologram.Compiler do
 
       user_entity = render_user_entity(sync_constants.user_entity)
 
-      ~s/globalThis.Hologram.sync = {expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, modelDigest: "#{sync_constants.model_digest}", policyDigest: #{policy_digest}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
+      ~s/globalThis.Hologram.sync = {dataModelDigest: "#{sync_constants.data_model_digest}", expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, policyDigest: #{policy_digest}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
     end
   end
 
@@ -4815,7 +4816,7 @@ defmodule Hologram.Compiler do
   # The hash a data model bundle is named by: 8 characters of the base32 alphabet, like the hash
   # esbuild names the other bundles by, which is what the asset path registry reads a bundle's hash
   # as.
-  defp data_model_digest(js) do
+  defp data_model_bundle_digest(js) do
     :sha256
     |> :crypto.hash(js)
     |> Base.encode32()
@@ -4976,9 +4977,9 @@ defmodule Hologram.Compiler do
 
   # The digest of the data model the given entity type and global role modules declare, or nil
   # for a project that declares no entity type and so has no data model.
-  defp model_digest([], _role_modules), do: nil
+  defp data_model_digest([], _role_modules), do: nil
 
-  defp model_digest(entity_types, role_modules) do
+  defp data_model_digest(entity_types, role_modules) do
     entity_types
     |> Model.from_modules(role_modules)
     |> Model.digest()
@@ -5067,7 +5068,7 @@ defmodule Hologram.Compiler do
   end
 
   # The digest of the rules of the given entity types, or nil for a project that declares no entity
-  # type, the way its model digest is.
+  # type, the way its data model digest is.
   defp policy_digest([]), do: nil
 
   defp policy_digest(entity_types), do: Policy.digest(entity_types)

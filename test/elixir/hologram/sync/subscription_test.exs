@@ -54,7 +54,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     derived :latest, LazyModule, fn -> one(sort(LazyModule, name)) end
     derived :eager, [Module2], fn -> Module2 end
     derived :exits, [LazyModule], fn -> exit(:boom) end
-    derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
+    derived :held, [LazyModule], fn -> raise(Hologram.StaleDataModelError, message: "held") end
 
     derived :inspected, [LazyModule], fn nickname ->
       filter(LazyModule, name == ^inspect(nickname))
@@ -114,7 +114,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     derived :held_when_sent, [Order], fn status ->
-      if status == :sent, do: raise(Hologram.StaleModelError, message: "held"), else: Order
+      if status == :sent, do: raise(Hologram.StaleDataModelError, message: "held"), else: Order
     end
 
     derived :invoices, [LazyInvoice], fn status -> filter(LazyInvoice, status == ^status) end
@@ -168,7 +168,14 @@ defmodule Hologram.Sync.SubscriptionTest do
 
   defp confirmed(replica_id, seq) do
     Connection.transaction(fn ->
-      Record.claim!(replica_id, seq, Entity.generate_id(), nil, "h")
+      Record.claim!(
+        replica_id,
+        seq,
+        Entity.generate_id(),
+        nil,
+        "0123456789abcdef0123456789abcdef"
+      )
+
       Record.complete!(replica_id, seq, %{"dropped" => %{}, "status" => "confirmed"})
     end)
   end
@@ -306,7 +313,9 @@ defmodule Hologram.Sync.SubscriptionTest do
     # The tab had a member computed from a row, with no value for the ones of the given ids.
     defp hiding_lens(ids) do
       {:ok, built} =
-        Lens.build(Model.empty(), [%{op: :add_role, entity: LazyPolicy, name: :viewer, opts: []}])
+        Lens.build(Model.empty(), [
+          %{op: :add_role, entity_type: LazyPolicy, name: :viewer, opts: []}
+        ])
 
       code = %{
         kind: :attribute,
@@ -535,7 +544,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "raises while the model is held" do
-      assert_error Hologram.StaleModelError, "held", fn ->
+      assert_error Hologram.StaleDataModelError, "held", fn ->
         rebuild(all_key(), @module, "held", [], @opts)
       end
     end
@@ -549,20 +558,20 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     @rename_sent %{
       op: :rename_enum_value,
-      entity: Order,
+      entity_type: Order,
       attribute: :status,
       from: :shipped,
       to: :sent
     }
 
-    @rename_title %{op: :rename_attribute, entity: Order, from: :name, to: :title}
+    @rename_title %{op: :rename_attribute, entity_type: Order, from: :name, to: :title}
 
-    @rename_type %{op: :rename_entity, from: @purchase, to: Order}
+    @rename_type %{op: :rename_entity_type, from: @purchase, to: Order}
 
     # A tab's paid orders are the ones sent too.
     @share_paid %{
       op: :add_enum_value,
-      entity: Order,
+      entity_type: Order,
       attribute: :status,
       value: :sent,
       opts: [old_clients_get: :paid]
@@ -614,7 +623,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "answers a query the changes since don't touch" do
-      ops = [%{op: :add_attribute, entity: Order, name: :status, type: :enum, opts: []}]
+      ops = [%{op: :add_attribute, entity_type: Order, name: :status, type: :enum, opts: []}]
 
       assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:ok, with_title("a")}
     end
@@ -638,7 +647,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "tries the next reading of the arguments when one gives another key" do
-      ops = [%{op: :rename_attribute, entity: Order, from: :paid, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :paid, to: :title}]
 
       assert rebuild_old(key(with_status(:paid)), "with_status", [:paid], ops) ==
                {:ok, with_status(:paid)}
@@ -653,7 +662,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "refuses as stale a query naming something new since" do
-      ops = [%{op: :add_attribute, entity: Order, name: :title, type: :string, opts: []}]
+      ops = [%{op: :add_attribute, entity_type: Order, name: :title, type: :string, opts: []}]
 
       assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:refused, :stale}
     end
@@ -691,13 +700,13 @@ defmodule Hologram.Sync.SubscriptionTest do
 
       reorder = %{
         op: :reorder_enum_values,
-        entity: Order,
+        entity_type: Order,
         attribute: :status,
         values: [:draft, :paid, :sent]
       }
 
       {:ok, lens} =
-        Lens.build(%{Model.empty() | entities: %{Order => entry}}, [@share_paid, reorder])
+        Lens.build(%{Model.empty() | entity_types: %{Order => entry}}, [@share_paid, reorder])
 
       opts = [actor_user_id: nil, lens: Lens.resolve(lens, [Order]), synced_types: [Order]]
       page_key = old_key(skip: 2, sort: [status: :desc, id: :asc], take: 2)
@@ -736,14 +745,14 @@ defmodule Hologram.Sync.SubscriptionTest do
       ops = [
         %{
           op: :delete_attribute,
-          entity: Order,
+          entity_type: Order,
           line: 1,
           name: :name,
           opts: [old_clients_get: %Value{term: {:name, [:title]}}]
         }
       ]
 
-      {:ok, lens} = Lens.build(%{Model.empty() | entities: %{Order => entry}}, ops)
+      {:ok, lens} = Lens.build(%{Model.empty() | entity_types: %{Order => entry}}, ops)
       opts = [actor_user_id: nil, lens: Lens.resolve(lens, [Order]), synced_types: [Order]]
 
       assert rebuild(old_key(filter: [{:name, :==, "a"}]), @orders, "titled", ["a"], opts) ==
@@ -761,7 +770,7 @@ defmodule Hologram.Sync.SubscriptionTest do
           |> DB.create!()
         end
 
-      {:ok, built} = Lens.build(Model.empty(), [%{@share_paid | entity: LazyInvoice}])
+      {:ok, built} = Lens.build(Model.empty(), [%{@share_paid | entity_type: LazyInvoice}])
       lens = Lens.resolve(built, [LazyInvoice])
       key = old_key(entity: LazyInvoice, filter: [{:status, :==, :paid}])
       opts = [actor_user_id: nil, lens: lens, synced_types: [LazyInvoice]]
@@ -786,15 +795,15 @@ defmodule Hologram.Sync.SubscriptionTest do
       ops = [
         %{
           op: :delete_attribute,
-          entity: Order,
+          entity_type: Order,
           line: 1,
           name: :code,
           opts: [old_clients_get: %Value{term: {:coalesce, [name: [:parts_id], value: "none"]}}]
         },
-        %{op: :add_relationship, entity: Order, name: :parts, opts: [], type: [Order]}
+        %{op: :add_relationship, entity_type: Order, name: :parts, opts: [], type: [Order]}
       ]
 
-      model = put_in(Model.empty().entities[Order], entry)
+      model = put_in(Model.empty().entity_types[Order], entry)
       {:ok, lens} = Lens.build(model, ops)
 
       term =
@@ -824,7 +833,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     test "refuses as raised a field whose function raises for every reading" do
-      ops = [%{op: :rename_attribute, entity: Order, from: :paid, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :paid, to: :title}]
 
       assert rebuild_old(key(Order), "raises_unless_sent", [:paid], ops) == {:refused, :raised}
     end
@@ -835,15 +844,15 @@ defmodule Hologram.Sync.SubscriptionTest do
                {:refused, :stale}
 
       # The other way around: read as :title it raises, and as it came it returns a query.
-      ops = [%{op: :rename_attribute, entity: Order, from: :sent, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :sent, to: :title}]
 
       assert rebuild_old(key(Order), "raises_unless_sent", [:sent], ops) == {:refused, :raised}
     end
 
     test "raises while the model is held, whichever reading finds out" do
-      ops = [%{op: :rename_attribute, entity: Order, from: :sent, to: :title}]
+      ops = [%{op: :rename_attribute, entity_type: Order, from: :sent, to: :title}]
 
-      assert_error Hologram.StaleModelError, "held", fn ->
+      assert_error Hologram.StaleDataModelError, "held", fn ->
         rebuild_old(key(with_title("a")), "held_when_sent", [:sent], ops)
       end
     end

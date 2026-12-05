@@ -330,8 +330,8 @@ defmodule Hologram.Controller do
       # The identity the tab follows and the model its bundle is of, which a tab with no data layer
       # doesn't send.
       client_identity = %{
-        identity_tag: Map.get(payload, :identity_tag),
-        model_digest: Map.get(payload, :model_digest)
+        data_model_digest: Map.get(payload, :data_model_digest),
+        identity_tag: Map.get(payload, :identity_tag)
       }
 
       if caller_owns_instance_id?(conn, instance_id) do
@@ -1606,7 +1606,7 @@ defmodule Hologram.Controller do
 
     {user_rows, sync_tokens_digest} =
       Renderer.try_session_user_rows(user_id, fn ->
-        client_identity.model_digest == Model.digest()
+        client_identity.data_model_digest == Model.digest()
       end)
 
     identity_with_row =

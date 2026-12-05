@@ -494,10 +494,10 @@ defmodule HologramSyncBenchmark.Driver do
   end
 
   defp check_boot(peer) do
-    model_digest = Peer.rpc(peer, Hologram.Entity.Model, :digest, [])
+    data_model_digest = Peer.rpc(peer, Hologram.Entity.Model, :digest, [])
 
     IO.puts(
-      "Server node #{peer.node} is up at #{Peer.base_url(peer)}, model digest #{model_digest}"
+      "Server node #{peer.node} is up at #{Peer.base_url(peer)}, data model digest #{data_model_digest}"
     )
 
     url = ~c"#{Peer.base_url(peer)}/sign_in/#{UUID.uuid4()}"

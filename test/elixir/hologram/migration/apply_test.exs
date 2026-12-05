@@ -25,13 +25,8 @@ defmodule Hologram.Migration.ApplyTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
-
-  # The second deploy's own context. Its timestamp is what tells a re-recorded file from an
-  # untouched one: a version keeping the first run's time was not written again.
-  @next_context %{@context | timestamp: ~U[2026-08-14 17:41:09.000000Z]}
 
   defp applied_migration_rows do
     statement = """
@@ -40,11 +35,13 @@ defmodule Hologram.Migration.ApplyTest do
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [version, applied_at] -> {version, applied_at} end)
+    Enum.map(rows, fn [version, applied_at] ->
+      {ModelHistory.decode_version(version), applied_at}
+    end)
   end
 
   defp delete_model_rows do
-    {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."model"|)
+    {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."data_model"|)
   end
 
   defp migration(version, ops) do
@@ -82,23 +79,31 @@ defmodule Hologram.Migration.ApplyTest do
     end
   end
 
+  defp versions_in_seq_order do
+    statement = ~s(SELECT "version" FROM "hologram_system"."migration" ORDER BY "seq")
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
+  end
+
   setup do
     chain = [
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [],
           line: 4
         }
       ]),
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [optional: true],
@@ -139,7 +144,51 @@ defmodule Hologram.Migration.ApplyTest do
                ]
 
         assert Enum.map(applied_migration_rows(), fn {version, _applied_at} -> version end) ==
-                 ["20260813091522", "20260813142237"]
+                 ["20260813091522000", "20260813142237000"]
+      end)
+    end
+
+    test "records each file with the time it was applied at", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        time_before = DateTime.utc_now(:microsecond)
+        assert run(chain, model, @context) == :ok
+        time_after = DateTime.utc_now(:microsecond)
+
+        assert [{"20260813091522000", first_at}, {"20260813142237000", second_at}] =
+                 applied_migration_rows()
+
+        assert DateTime.compare(time_before, first_at) != :gt
+        assert DateTime.before?(first_at, second_at)
+        assert DateTime.compare(second_at, time_after) != :gt
+      end)
+    end
+
+    test "gives a file merged late a higher seq than the newer ones applied before it", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      late =
+        migration("20260813120000000", [
+          %{op: :create_entity_type, entity_type: MyApp.Project, line: 3}
+        ])
+
+      late_chain = List.insert_at(chain, 1, late)
+      late_model = Enum.reduce(late_chain, Model.empty(), &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        assert run(chain, model, @context) == :ok
+        assert run(late_chain, late_model, @context) == :ok
+
+        assert versions_in_seq_order() == [
+                 "20260813091522000",
+                 "20260813142237000",
+                 "20260813120000000"
+               ]
       end)
     end
 
@@ -154,9 +203,9 @@ defmodule Hologram.Migration.ApplyTest do
         rows = applied_migration_rows()
 
         # A second deploy of the same release. Nothing is pending, so nothing applies - and
-        # the timestamps prove it rather than the count: a file re-recorded under the second
-        # context would carry its time.
-        assert run(chain, model, @next_context) == :ok
+        # the times prove it rather than the count: a file applied again would carry the time
+        # of the second run.
+        assert run(chain, model, @context) == :ok
         assert applied_migration_rows() == rows
       end)
     end
@@ -168,16 +217,16 @@ defmodule Hologram.Migration.ApplyTest do
       model: model,
       scratch: scratch
     } do
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       route(scratch, fn ->
         assert run(chain, model, @context) == :ok
 
         delete_model_rows()
 
-        assert run(chain, model, %{@next_context | hologram_version: "0.6.0"}) == :ok
+        assert run(chain, model, %{@context | hologram_version: "0.6.0"}) == :ok
 
-        assert ModelHistory.fetch_model(model_digest) ==
+        assert ModelHistory.fetch_model(data_model_digest) ==
                  {:ok, %{hologram_version: "0.6.0", model: model}}
       end)
     end
@@ -189,10 +238,10 @@ defmodule Hologram.Migration.ApplyTest do
       scratch: scratch
     } do
       unique =
-        migration("20260814142237", [
+        migration("20260814142237000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :priority,
             changes: [unique: true],
             line: 3
@@ -201,7 +250,7 @@ defmodule Hologram.Migration.ApplyTest do
 
       unique_chain = Enum.concat(chain, [unique])
       unique_model = Enum.reduce(unique_chain, Model.empty(), &Model.fold(&2, &1.ops))
-      unique_model_digest = Model.digest(unique_model)
+      unique_data_model_digest = Model.digest(unique_model)
 
       route(scratch, fn ->
         assert run(unique_chain, unique_model, @context) == :ok
@@ -209,10 +258,10 @@ defmodule Hologram.Migration.ApplyTest do
         {:ok, _result} = Connection.query(~s|DROP INDEX "hologram_data"."#{unique_index()}"|)
         delete_model_rows()
 
-        assert run(unique_chain, unique_model, @next_context) == :ok
+        assert run(unique_chain, unique_model, @context) == :ok
 
         assert unique_index()
-        assert {:ok, _fetched} = ModelHistory.fetch_model(unique_model_digest)
+        assert {:ok, _fetched} = ModelHistory.fetch_model(unique_data_model_digest)
       end)
     end
 
@@ -220,11 +269,11 @@ defmodule Hologram.Migration.ApplyTest do
     # value a row holds reads back as the same 128-bit number.
     test "keeps the values of an attribute changed from :uuid to :id", %{scratch: scratch} do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :ref,
             type: :uuid,
             opts: [],
@@ -232,13 +281,19 @@ defmodule Hologram.Migration.ApplyTest do
           }
         ])
 
-      modify =
-        migration("20260813142237", [
-          %{op: :modify_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id], line: 3}
+      update =
+        migration("20260813142237000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :ref,
+            changes: [type: :id],
+            line: 3
+          }
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)
-      full_model = Model.fold(first_model, modify.ops)
+      full_model = Model.fold(first_model, update.ops)
 
       insert_statement = """
       INSERT INTO "hologram_data"."my_app_task" ("id", "ref", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
@@ -250,7 +305,7 @@ defmodule Hologram.Migration.ApplyTest do
 
         {:ok, _result} = Connection.query(insert_statement)
 
-        assert run([create, modify], full_model, @next_context) == :ok
+        assert run([create, update], full_model, @context) == :ok
 
         {:ok, %{rows: rows}} =
           Connection.query(~s|SELECT "ref"::text FROM "hologram_data"."my_app_task"|)

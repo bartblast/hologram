@@ -6,8 +6,8 @@ defmodule Hologram.Migration.Loader do
   @doc """
   Returns the migrations the given migration modules define, ordered by version.
 
-  Each migration is a map with :version, :path, :ops, :source and :module. Raises naming both
-  files when two modules define the same version - one directory holds every migration of an
+  Each migration is a map with :version, :path, :ops, :source_code and :module. Raises naming
+  both files when two modules define the same version - one directory holds every migration of an
   app, but an umbrella's apps each have their own.
   """
   @spec from_modules!(list(module)) :: list(%{atom => any})
@@ -175,7 +175,7 @@ defmodule Hologram.Migration.Loader do
   """
   @spec verify_rename_order!(list(%{atom => any}), String.t()) :: :ok
   def verify_rename_order!(ops, path) do
-    renames = Enum.filter(ops, &(&1.op == :rename_entity))
+    renames = Enum.filter(ops, &(&1.op == :rename_entity_type))
 
     Enum.each(renames, fn rename ->
       Enum.each(ops, &verify_rename_reference!(&1, rename, path))
@@ -225,7 +225,7 @@ defmodule Hologram.Migration.Loader do
     changes = Map.get(op, :changes, [])
     changed_relationship_type = Keyword.get(changes, :type)
 
-    Map.get(op, :entity) == module or
+    Map.get(op, :entity_type) == module or
       Map.get(op, :from) == module or
       relationship_target?(Map.get(op, :type), module) or
       relationship_target?(changed_relationship_type, module)

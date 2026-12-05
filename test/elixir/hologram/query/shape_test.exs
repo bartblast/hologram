@@ -78,6 +78,8 @@ defmodule Hologram.Query.ShapeTest do
       assert recorded_shapes(Module4) ==
                Enum.sort([
                  {Entity26, [filter: [[any: {[:messages], [body: {:==, outer_name}]}]]]},
+                 {Entity2,
+                  [filter: [[c: {:starts_with, %Placeholder{name: :query}, mode: :exact}]]]},
                  {Entity2, [sort: [[c: :desc]]]},
                  {Entity2,
                   [
@@ -154,6 +156,13 @@ defmodule Hologram.Query.ShapeTest do
 
       assert replayed.filter == [{:b, :<=, {:placeholder, :hi}}, {:b, :>=, {:placeholder, :lo}}]
       assert range_filter == [{:b, :<=, 3}, {:b, :>=, 1}]
+    end
+
+    test "replays an exact search with a pinned term" do
+      predicates = [c: {:starts_with, %Placeholder{name: :query}, mode: :exact}]
+
+      assert {:ok, %{filter: [{:c, :starts_with_exact, {:placeholder, :query}}]}} =
+               replay({Entity2, [filter: [predicates]]})
     end
 
     test "replays pinned pagination options into placeholder bounds" do

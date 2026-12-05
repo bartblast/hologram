@@ -150,7 +150,8 @@ defmodule Hologram.Sync.Subscription do
 
     * `:synced_types` - the entity types the browser syncs, by their current names.
 
-  Raises Hologram.StaleModelError while the data model is held, when the field's function reads it.
+  Raises Hologram.StaleDataModelError while the data model is held, when the field's function reads
+  it.
   """
   @spec rebuild(String.t(), String.t(), String.t(), any, keyword) ::
           {:ok, Query.t()} | {:refused, :raised | :stale}
@@ -183,7 +184,7 @@ defmodule Hologram.Sync.Subscription do
       _other -> {:refused, :stale}
     end
   rescue
-    error in Hologram.StaleModelError -> reraise error, __STACKTRACE__
+    error in Hologram.StaleDataModelError -> reraise error, __STACKTRACE__
     _error -> {:refused, :raised}
   catch
     _kind, _value -> {:refused, :raised}

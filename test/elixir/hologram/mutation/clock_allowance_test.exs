@@ -49,8 +49,8 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
     %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
-      "replica_id" => Entity.generate_id(),
-      "model_digest" => Model.digest(),
+      "replica_id" => UUID.uuid4(),
+      "data_model_digest" => Model.digest(),
       "seq" => 1,
       "writes" => [
         %{
@@ -92,7 +92,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
 
       for user_id <- [nil, user.id] do
         %{answer: answer, batch: batch} = answered_batch(user_id)
-        resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+        resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
         assert run(resent, %Server{user_id: user_id}, @behind) ==
                  {:ok, Map.put(answer, "other_replica", true)}

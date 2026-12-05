@@ -184,8 +184,8 @@ defmodule Hologram.MutationTest do
     %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
-      "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
-      "model_digest" => Keyword.get(opts, :model_digest, Model.digest()),
+      "replica_id" => Keyword.get(opts, :replica_id, UUID.uuid4()),
+      "data_model_digest" => Keyword.get(opts, :data_model_digest, Model.digest()),
       "seq" => Keyword.get(opts, :seq, 1),
       "writes" => writes
     }
@@ -302,17 +302,18 @@ defmodule Hologram.MutationTest do
   # What is recorded under the pair, whichever batch it is - the id is one no batch has.
   defp record(replica_id, seq), do: Record.find(replica_id, seq, Entity.generate_id())
 
-  # The batch the record kept for a refusal, or nil when it kept none.
-  defp record_envelope(replica_id, seq) do
+  # The writes the record kept for a refusal, or nil when it kept none.
+  defp recorded_writes(replica_id, seq) do
     statement = """
-    SELECT "envelope" FROM "hologram_system"."mutation"
+    SELECT "rejected_writes" FROM "hologram_system"."write_batch"
     WHERE "replica_id" = $1 AND "seq" = $2
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id, seq])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid), seq])
 
     case rows do
-      [[envelope]] -> envelope
+      [[writes]] -> writes
       [] -> nil
     end
   end
@@ -456,7 +457,7 @@ defmodule Hologram.MutationTest do
 
     test "records the batch on the effect it wrote" do
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       run(envelope([public_write(id)], replica_id: replica_id, seq: 7), server())
 
@@ -467,7 +468,7 @@ defmodule Hologram.MutationTest do
     test "records the acting user on the effect" do
       user = create_user("publisher@example.com")
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([public_write(id)], replica_id: replica_id), server(user.id))
@@ -481,7 +482,7 @@ defmodule Hologram.MutationTest do
       created_id = Entity.generate_id()
       updated_row = create_authored(user, priority: 5)
       deleted_row = create_authored(user, priority: 5)
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       writes = [
         create_write(MutationModule1, created_id, %{"author_id" => user.id}),
@@ -518,7 +519,7 @@ defmodule Hologram.MutationTest do
       granted = create_user("rules-authority-granted@example.com")
       revoked = create_user("rules-authority-revoked@example.com")
       resource = create_shared()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       Auth.grant_role(member, :member, resource)
       Auth.grant_role(revoked, :member, resource)
@@ -553,7 +554,7 @@ defmodule Hologram.MutationTest do
       user = create_user("creator-authority@example.com")
       entity = %MutationModule1{id: Entity.generate_id()}
       grant_id = grant_id(user.id, entity, :maintainer)
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1000
 
       writes = [
@@ -579,7 +580,7 @@ defmodule Hologram.MutationTest do
 
     test "records the rules as the authority of a visitor's create" do
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([public_write(id)], replica_id: replica_id), server())
@@ -589,7 +590,7 @@ defmodule Hologram.MutationTest do
     end
 
     test "records the applied batch" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       run(
         envelope([public_write(Entity.generate_id())], replica_id: replica_id, seq: 3),
@@ -612,7 +613,7 @@ defmodule Hologram.MutationTest do
     test "answers a batch resent under another replica and number from its record" do
       row = create_counter(10)
       batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
-      resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+      resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server())
       assert run(resent, server()) == {:ok, Map.put(answer, "other_replica", true)}
@@ -626,7 +627,7 @@ defmodule Hologram.MutationTest do
       user = create_user("moved-replica@example.com")
       row = create_counter(10)
       batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
-      resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+      resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server(user.id))
       assert run(resent, server(user.id)) == {:ok, Map.put(answer, "other_replica", true)}
@@ -641,7 +642,7 @@ defmodule Hologram.MutationTest do
       user = create_user("refused-moved@example.com")
       id = Entity.generate_id()
       batch = envelope([update_write(MutationModule1, id, %{"priority" => 9})])
-      resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+      resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "rejected"} = answer} = run(batch, server(user.id))
 
@@ -656,7 +657,7 @@ defmodule Hologram.MutationTest do
       user = create_user("unread-moved@example.com")
       write = create_write(MutationModule7, Entity.generate_id(), %{"held_on" => "-10000-01-01"})
       batch = envelope([write])
-      resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+      resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "rejected"} = answer} = run(batch, server(user.id))
       assert run(resent, server(user.id)) == {:ok, Map.put(answer, "other_replica", true)}
@@ -668,7 +669,7 @@ defmodule Hologram.MutationTest do
       target_id = Entity.generate_id()
       write = create_write(Module3, Entity.generate_id(), %{"c_id" => target_id})
       batch = envelope([write])
-      resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+      resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert run(batch, server()) == rejected(0, %{c_id: [:not_found]})
 
@@ -687,7 +688,7 @@ defmodule Hologram.MutationTest do
       for {sender, resender} <- [{user.id, other.id}, {user.id, nil}, {nil, user.id}] do
         row = create_counter(10)
         batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
-        resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+        resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
         assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender))
         assert run(resent, server(resender)) == rejected(nil, :forged_client)
@@ -700,7 +701,7 @@ defmodule Hologram.MutationTest do
       user = create_user("number-taken@example.com")
 
       for sender <- [nil, user.id] do
-        replica_id = Entity.generate_id()
+        replica_id = UUID.uuid4()
         second_id = Entity.generate_id()
         first = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
         second = envelope([public_write(second_id)], replica_id: replica_id)
@@ -719,7 +720,7 @@ defmodule Hologram.MutationTest do
     end
 
     test "answers the batch with the id before another one under the number" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       batch = envelope([public_write(Entity.generate_id())])
       other = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
@@ -732,7 +733,7 @@ defmodule Hologram.MutationTest do
 
     test "answers the batch with the id though another actor's is under the number" do
       user = create_user("number-owner@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       batch = envelope([public_write(Entity.generate_id())])
       other = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
@@ -753,7 +754,7 @@ defmodule Hologram.MutationTest do
     end
 
     test "applies each sequence number of one replica on its own" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       first_id = Entity.generate_id()
       second_id = Entity.generate_id()
 
@@ -768,8 +769,8 @@ defmodule Hologram.MutationTest do
     end
 
     test "applies one sequence number for each replica on its own" do
-      first_client = Entity.generate_id()
-      second_client = Entity.generate_id()
+      first_client = UUID.uuid4()
+      second_client = UUID.uuid4()
       first_id = Entity.generate_id()
       second_id = Entity.generate_id()
 
@@ -1149,7 +1150,7 @@ defmodule Hologram.MutationTest do
       assert run(envelope([write]), server()) ==
                {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
 
-      assert run(envelope([write], replica_id: Entity.generate_id()), server()) ==
+      assert run(envelope([write], replica_id: UUID.uuid4()), server()) ==
                {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
 
       assert EntityOperations.get(Module20, row.id).count == 3
@@ -2076,7 +2077,7 @@ defmodule Hologram.MutationTest do
       member = create_user("grant-member@example.com")
       user = create_user("grant-user@example.com")
       resource = create_shared()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       Auth.grant_role(member, :member, resource)
 
@@ -2264,10 +2265,10 @@ defmodule Hologram.MutationTest do
 
       {:ok, %Postgrex.Result{num_rows: 1}} =
         Connection.query(
-          ~s|UPDATE "#{Mapper.system_schema()}"."mutation" | <>
-            ~s|SET "result" = jsonb_set("result", '{kept,0}', $3) | <>
+          ~s|UPDATE "#{Mapper.system_schema()}"."write_batch" | <>
+            ~s|SET "replacement_values" = jsonb_set("replacement_values", '{0}', $3) | <>
             ~s|WHERE "replica_id" = $1 AND "seq" = $2|,
-          [batch["replica_id"], batch["seq"], entry]
+          [Codec.encode(batch["replica_id"], :uuid), batch["seq"], entry]
         )
 
       assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(holder.id))
@@ -3104,7 +3105,7 @@ defmodule Hologram.MutationTest do
     test "records the batch, the user and the rules on the effect of a cancel" do
       user = create_user("recorded-canceller@example.com")
       job = create_cancellable_job(user)
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       run(envelope([cancel_write(job)], replica_id: replica_id, seq: 7), server(user.id))
 
@@ -3236,7 +3237,7 @@ defmodule Hologram.MutationTest do
 
     test "keeps a batch the evaluator refused, with what it carried and the answer it got" do
       user = create_user("refused@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = create_write(MutationModule1, Entity.generate_id(), %{"public" => false})
       raw = envelope([write], replica_id: replica_id)
 
@@ -3245,7 +3246,31 @@ defmodule Hologram.MutationTest do
       user_id = user.id
 
       assert %{actor_id: ^user_id, result: ^answer} = record(replica_id, 1)
-      assert record_envelope(replica_id, 1) == raw
+      assert recorded_writes(replica_id, 1) == raw["writes"]
+    end
+
+    test "keeps a refused batch without its replica token" do
+      user = create_user("refused-token@example.com")
+      replica_id = UUID.uuid4()
+      write = create_write(MutationModule1, Entity.generate_id(), %{"public" => false})
+
+      raw =
+        [write]
+        |> envelope(replica_id: replica_id)
+        |> Map.put("replica_token", "secret-token")
+
+      assert {:ok, %{"status" => "rejected"}} = run(raw, server(user.id))
+
+      statement = """
+      SELECT to_jsonb("write_batch")::text FROM "hologram_system"."write_batch"
+      WHERE "replica_id" = $1
+      """
+
+      {:ok, %Postgrex.Result{rows: [[row]]}} =
+        Connection.query(statement, [Codec.encode(replica_id, :uuid)])
+
+      assert row =~ write["id"]
+      refute row =~ "secret-token"
     end
 
     test "refuses a create holding a NUL, for a signed-in user and a visitor" do
@@ -3364,7 +3389,7 @@ defmodule Hologram.MutationTest do
 
     test "keeps a signed-in user's batch holding a date it can't read" do
       user = create_user("unread-date@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = create_write(MutationModule7, Entity.generate_id(), %{"held_on" => "-10000-01-01"})
       raw = envelope([write], replica_id: replica_id)
 
@@ -3373,11 +3398,11 @@ defmodule Hologram.MutationTest do
       user_id = user.id
 
       assert %{actor_id: ^user_id, result: ^answer} = record(replica_id, 1)
-      assert record_envelope(replica_id, 1) == raw
+      assert recorded_writes(replica_id, 1) == raw["writes"]
     end
 
     test "keeps nothing of a visitor's batch holding a date it can't read" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = create_write(MutationModule7, Entity.generate_id(), %{"held_on" => "-10000-01-01"})
 
       assert {:ok, %{"status" => "rejected"}} =
@@ -3388,7 +3413,7 @@ defmodule Hologram.MutationTest do
 
     test "answers a repeat of a batch holding a date it can't read from its record" do
       user = create_user("unread-repeat@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = create_write(MutationModule7, Entity.generate_id(), %{"held_on" => "-10000-01-01"})
       raw = envelope([write], replica_id: replica_id)
 
@@ -3404,7 +3429,7 @@ defmodule Hologram.MutationTest do
 
     test "refuses another batch holding a date it can't read under a number already recorded" do
       user = create_user("unread-taken@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = create_write(MutationModule7, Entity.generate_id(), %{"held_on" => "-10000-01-01"})
       first = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
@@ -3417,7 +3442,7 @@ defmodule Hologram.MutationTest do
     test "refuses another session's pair on a batch holding a date it can't read" do
       user = create_user("unread-owner@example.com")
       other = create_user("unread-other@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = create_write(MutationModule7, Entity.generate_id(), %{"held_on" => "-10000-01-01"})
       raw = envelope([write], replica_id: replica_id)
 
@@ -3516,14 +3541,14 @@ defmodule Hologram.MutationTest do
 
     test "keeps a refused batch holding a NUL, with the NUL spelled as U+FFFD" do
       user = create_user("refused-nul@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       id = Entity.generate_id()
       write = update_write(MutationModule5, id, %{"title" => "a\0b"})
       raw = envelope([write], replica_id: replica_id)
 
       assert run(raw, server(user.id)) == rejected(0, :not_found)
 
-      assert [%{"data" => %{"title" => "a�b"}}] = record_envelope(replica_id, 1)["writes"]
+      assert [%{"data" => %{"title" => "a�b"}}] = recorded_writes(replica_id, 1)
     end
 
     test "answers a refused batch sent again from its record without evaluating it again" do
@@ -3544,7 +3569,7 @@ defmodule Hologram.MutationTest do
     # A user id no user entity can have - an app's own serial id - is recorded as nobody, a
     # visitor's batch, since the record's actor is a user as the data layer stores one.
     test "lands a batch from a user id no user entity can have, recorded with no actor" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       id = Entity.generate_id()
       raw = envelope([public_write(id)], replica_id: replica_id)
 
@@ -3559,7 +3584,7 @@ defmodule Hologram.MutationTest do
     end
 
     test "keeps nothing of a batch refused under a user id no user entity can have" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       id = Entity.generate_id()
       write = create_write(MutationModule1, id, %{"public" => false})
 
@@ -3658,7 +3683,7 @@ defmodule Hologram.MutationTest do
     end
 
     test "keeps nothing of a batch refused under an anonymous session" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       target_id = Entity.generate_id()
       write = create_write(Module3, Entity.generate_id(), %{"c_id" => target_id})
       raw = envelope([write], replica_id: replica_id)
@@ -3677,7 +3702,7 @@ defmodule Hologram.MutationTest do
 
     test "keeps nothing of a batch refused for its clock" do
       user = create_user("fastclock@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       a_year_ahead = (System.os_time(:millisecond) + 365 * 86_400_000) * 1000
       write = public_write(Entity.generate_id(), stamp: a_year_ahead)
 
@@ -3715,7 +3740,10 @@ defmodule Hologram.MutationTest do
     end
 
     test "names no digest of the sync tokens in a refusal" do
-      raw = %{envelope([public_write(Entity.generate_id())]) | "model_digest" => "stale"}
+      raw = %{
+        envelope([public_write(Entity.generate_id())])
+        | "data_model_digest" => "fedcba9876543210fedcba9876543210"
+      }
 
       assert {:ok, %{"status" => "rejected"} = answer} =
                FinalSeq.with_pinned(4_216, "digest-1", fn -> run(raw, server()) end)
@@ -3724,7 +3752,7 @@ defmodule Hologram.MutationTest do
     end
 
     test "records no digest of the sync tokens" do
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       batch = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
       FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server()) end)
@@ -3733,13 +3761,13 @@ defmodule Hologram.MutationTest do
                %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
     end
 
-    test "keeps no envelope of a batch that landed" do
-      replica_id = Entity.generate_id()
+    test "keeps no writes of a batch that landed" do
+      replica_id = UUID.uuid4()
       raw = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
       assert {:ok, %{"status" => "confirmed"}} = run(raw, server())
 
-      assert record_envelope(replica_id, 1) == nil
+      assert recorded_writes(replica_id, 1) == nil
 
       assert record(replica_id, 1).result ==
                %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
@@ -3747,7 +3775,7 @@ defmodule Hologram.MutationTest do
 
     test "leaves no effect of a refused batch" do
       user = create_user("noeffect@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       id = Entity.generate_id()
       write = create_write(Module19, id, %{"code" => "c"})
 
@@ -3811,7 +3839,7 @@ defmodule Hologram.MutationTest do
     test "refuses a stamp running ahead of the server's clock and names the write" do
       id = Entity.generate_id()
       a_year_ahead = (System.os_time(:millisecond) + 365 * 86_400_000) * 1000
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = public_write(id, stamp: a_year_ahead)
 
       assert run(envelope([write], replica_id: replica_id), server()) == rejected(0, :clock)
@@ -3872,10 +3900,14 @@ defmodule Hologram.MutationTest do
 
     test "refuses a batch built against a model the history can't place" do
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       write = create_write(Module2, id, %{"c" => "x"})
 
-      raw = envelope([write], replica_id: replica_id, model_digest: "other")
+      raw =
+        envelope([write],
+          replica_id: replica_id,
+          data_model_digest: "fedcba9876543210fedcba9876543210"
+        )
 
       assert run(raw, server()) == rejected(nil, :stale_build)
 
@@ -3888,9 +3920,17 @@ defmodule Hologram.MutationTest do
                {:invalid, "writes must be a list"}
     end
 
-    test "answers an envelope carrying no model digest with what is wrong" do
-      assert run(%{envelope([]) | "model_digest" => 1}, server()) ==
-               {:invalid, "model_digest must be a string"}
+    test "answers an envelope whose data model digest is malformed with what is wrong" do
+      for value <- [nil, 1, "other", String.upcase(Model.digest()), Model.digest() <> "\n"] do
+        assert run(%{envelope([]) | "data_model_digest" => value}, server()) ==
+                 {:invalid, "data_model_digest must be 32 lowercase hex characters"}
+      end
+    end
+
+    test "answers an envelope whose replica id is malformed with what is wrong" do
+      raw = envelope([public_write(Entity.generate_id())], replica_id: Entity.generate_id())
+
+      assert run(raw, server()) == {:invalid, "replica_id must be a lowercase UUID"}
     end
   end
 end

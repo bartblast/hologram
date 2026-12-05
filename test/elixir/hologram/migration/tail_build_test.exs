@@ -28,13 +28,13 @@ defmodule Hologram.Migration.TailBuildTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # Derived for the unique attribute the second file declares. Its table is created by the FIRST
@@ -55,7 +55,7 @@ defmodule Hologram.Migration.TailBuildTest do
 
     %{rows: rows} = Postgrex.query!(session, statement, [])
 
-    Enum.map(rows, fn [version] -> version end)
+    Enum.map(rows, fn [version] -> ModelHistory.decode_version(version) end)
   end
 
   # Whether the database has been claimed at all. The system tables do not exist until the
@@ -106,11 +106,11 @@ defmodule Hologram.Migration.TailBuildTest do
 
   setup %{scratch_opts: scratch_opts} do
     create =
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :slug,
           type: :string,
           opts: [optional: true],
@@ -121,10 +121,10 @@ defmodule Hologram.Migration.TailBuildTest do
     # my_app_task already stands when this file runs, so its index cannot be built inside
     # the file's transaction - the renderer puts it in the tail and stamps it concurrent.
     unique =
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
-          op: :modify_attribute,
-          entity: MyApp.Task,
+          op: :update_attribute,
+          entity_type: MyApp.Task,
           name: :slug,
           changes: [unique: true],
           line: 3
@@ -148,11 +148,11 @@ defmodule Hologram.Migration.TailBuildTest do
       scratch: scratch
     } do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -161,10 +161,10 @@ defmodule Hologram.Migration.TailBuildTest do
         ])
 
       unique =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
@@ -183,7 +183,7 @@ defmodule Hologram.Migration.TailBuildTest do
         :ok = run([create, unique], full_model, @context)
       end)
 
-      assert applied_versions_of(observer) == ["20260813091522", "20260813142237"]
+      assert applied_versions_of(observer) == ["20260813091522000", "20260813142237000"]
 
       assert index_flags(observer, "my_app_task_slug_$uidx") == %{unique: true, valid: true}
     end
@@ -196,11 +196,11 @@ defmodule Hologram.Migration.TailBuildTest do
       scratch: scratch
     } do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -209,15 +209,15 @@ defmodule Hologram.Migration.TailBuildTest do
         ])
 
       unique =
-        migration("20260813142237", [
+        migration("20260813142237000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :slug,
             changes: [unique: true],
             line: 3
           },
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 4}
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)
@@ -232,7 +232,7 @@ defmodule Hologram.Migration.TailBuildTest do
         :ok = run([create, unique], full_model, @context)
       end)
 
-      assert applied_versions_of(observer) == ["20260813091522", "20260813142237"]
+      assert applied_versions_of(observer) == ["20260813091522000", "20260813142237000"]
 
       assert index_flags(observer, "my_app_task_handle_$uidx") == %{unique: true, valid: true}
 
@@ -250,11 +250,11 @@ defmodule Hologram.Migration.TailBuildTest do
       scratch: scratch
     } do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :kind,
             type: :string,
             opts: [optional: true],
@@ -262,7 +262,7 @@ defmodule Hologram.Migration.TailBuildTest do
           },
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :slug,
             type: :string,
             opts: [optional: true],
@@ -271,9 +271,9 @@ defmodule Hologram.Migration.TailBuildTest do
         ])
 
       unique =
-        migration("20260813142237", [
-          %{op: :add_unique, entity: MyApp.Task, fields: [:kind, :slug], line: 3},
-          %{op: :rename_attribute, entity: MyApp.Task, from: :slug, to: :handle, line: 4}
+        migration("20260813142237000", [
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)
@@ -337,7 +337,7 @@ defmodule Hologram.Migration.TailBuildTest do
       # the index the second file could not build inside its transaction is there and VALID.
       # Valid, not merely present - a concurrent build that fails partway leaves its index in
       # the catalog serving no query while every write maintains it.
-      assert applied_versions_of(observer) == ["20260813091522", "20260813142237"]
+      assert applied_versions_of(observer) == ["20260813091522000", "20260813142237000"]
       assert index_flags(observer) == %{unique: true, valid: true}
 
       # And it let the key go, so the next node is not stranded behind a finished deploy.

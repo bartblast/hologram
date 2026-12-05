@@ -74,7 +74,7 @@ defmodule Hologram.Sync.DispatcherTest do
   # Given a seq, the entry takes it, as a save that took its serial earlier commits it.
   defp seed(tx, entity_id, seq \\ nil) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "tx", "model_digest", "authority")
+    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "tx", "data_model_digest", "authority")
     VALUES (
       COALESCE($3::bigint, #{Oplog.next_seq_sql()}),
       'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded', 'framework'
@@ -1099,7 +1099,7 @@ defmodule Hologram.Sync.DispatcherTest do
         call = Agent.get_and_update(calls, &{&1 + 1, &1 + 1})
         send(test_pid, {:dispatched, call, effects, place})
 
-        if call == 1, do: raise(Hologram.StaleModelError)
+        if call == 1, do: raise(Hologram.StaleDataModelError)
       end
 
       dispatcher = start_dispatcher!(cursor: {0, 0, 0}, handler: handler)

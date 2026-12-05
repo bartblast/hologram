@@ -86,6 +86,33 @@ defmodule Hologram.Compiler.QueryChainsTest do
     test "collects no chain for a query built in a reduce" do
       assert chains(Module1, :through_reduce, 1) == []
     end
+
+    test "reads an exact search, its pinned term standing in" do
+      placeholder = %Hologram.Query.Placeholder{name: :query}
+
+      assert [%{steps: [{:filter, [[c: {:starts_with, ^placeholder, [mode: :exact]}]], _line}]}] =
+               chains(Module1, :exact_search, 1)
+    end
+
+    # Both modes ask the same of the attribute and the term, so the search is checked without one.
+    test "reads a search whose mode only the run knows as one without options" do
+      placeholder = %Hologram.Query.Placeholder{name: :query}
+
+      assert [%{steps: [{:filter, [[c: {:contains, ^placeholder}]], _line}]}] =
+               chains(Module1, :runtime_mode_search, 2)
+    end
+
+    test "reads a list of operators holding an exact search" do
+      placeholder = %Hologram.Query.Placeholder{name: :query}
+
+      assert [%{steps: [{:filter, [[c: [{:contains, ^placeholder, [mode: :exact]}]]], _line}]}] =
+               chains(Module1, :listed_search, 1)
+    end
+
+    test "reads a list holding an exact search beside a pinned value as one stand-in" do
+      assert [%{steps: [{:filter, [[b: %Hologram.Query.Placeholder{}]], _line}]}] =
+               chains(Module1, :listed_search_beside_pinned, 2)
+    end
   end
 
   describe "validate!/2" do
@@ -301,6 +328,37 @@ defmodule Hologram.Compiler.QueryChainsTest do
                    fn ->
                      validate_all!(Module1, :literal_or, 0)
                    end
+    end
+
+    test "passes a search with options" do
+      for {function, arity} <- [
+            exact_search: 1,
+            listed_search: 1,
+            listed_search_beside_pinned: 2,
+            runtime_mode_search: 2
+          ] do
+        assert validate_all!(Module1, function, arity) == :ok
+      end
+    end
+
+    test "refuses a search on an attribute that is not a string, whatever its mode" do
+      for {function, arity} <- [exact_search_on_integer: 1, runtime_mode_search_on_integer: 2] do
+        assert_raise Hologram.CompileError,
+                     ~r/builds an invalid query - operator :contains requires a string attribute/,
+                     fn -> validate_all!(Module1, function, arity) end
+      end
+    end
+
+    test "refuses a mode a search doesn't take" do
+      assert_raise Hologram.CompileError,
+                   ~r/builds an invalid query - operator :contains on attribute :c takes one option/,
+                   fn -> validate_all!(Module1, :mistyped_mode, 1) end
+    end
+
+    test "checks a search with options on an attribute named like alternatives" do
+      assert_raise Hologram.CompileError,
+                   ~r/builds an invalid query - unknown attribute :or/,
+                   fn -> validate_all!(Module1, :search_or, 2) end
     end
 
     test "refuses an unknown operator whose operand only the run knows" do

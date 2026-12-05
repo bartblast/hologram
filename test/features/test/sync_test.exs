@@ -585,9 +585,9 @@ defmodule HologramFeatureTests.SyncTest do
     assert data =~ ~s["put_entity":]
   end
 
-  # A deploy that changes only policies moves no row and leaves the model digest as it was, so the
-  # client's place is the one thing that can say its rows were judged by other rules. The lever is
-  # the digest the server names its rules by in a place: standing another one in the cache
+  # A deploy that changes only policies moves no row and leaves the data model digest as it was, so
+  # the client's place is the one thing that can say its rows were judged by other rules. The lever
+  # is the digest the server names its rules by in a place: standing another one in the cache
   # `Policy.cursor_digest/0` answers from is what a node running a build with other rules answers
   # by, provoked without building one.
   feature "tells a client returning under other rules to start over", %{session: _session} do

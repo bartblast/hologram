@@ -96,7 +96,7 @@ defmodule Hologram.Realtime.SSETest do
 
   # What a client built with this build's protocol and another model greets a stream with.
   defp greeting_query do
-    "model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
+    "data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
   end
 
   defp build_session(opts) do
@@ -406,7 +406,7 @@ defmodule Hologram.Realtime.SSETest do
 
   describe "greeting/1" do
     defp sync_query_string(extra \\ "") do
-      "/?model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1" <> extra
+      "/?data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1" <> extra
     end
 
     test "reads what a client said about sync" do
@@ -414,8 +414,8 @@ defmodule Hologram.Realtime.SSETest do
 
       assert greeting(conn) == %{
                cursor: nil,
+               data_model_digest: "a3f9c2",
                lazy_types: nil,
-               model_digest: "a3f9c2",
                page: MyApp.BoardPage,
                policy_digest: nil,
                protocol_version: 1,
@@ -788,12 +788,12 @@ defmodule Hologram.Realtime.SSETest do
   describe "process_message/4 on {:sync_reload, ...}" do
     test "pushes a sync_reload SSE event naming what disagreed" do
       conn = prepared_test_conn()
-      send(self(), {:sync_reload, :model_digest})
+      send(self(), {:sync_reload, :data_model_digest})
 
       {:cont, updated_conn} = process_message(conn, nil, nil)
 
       assert updated_conn.resp_body =~ "event: sync_reload\nid: "
-      assert updated_conn.resp_body =~ ~s["reason":"model_digest"]
+      assert updated_conn.resp_body =~ ~s["reason":"data_model_digest"]
     end
   end
 
@@ -1381,7 +1381,7 @@ defmodule Hologram.Realtime.SSETest do
                process_message(conn, "session-1", 7, sync_session: old_session)
 
       assert_received {:sync_resync, :gap_too_large}
-      assert_received {:sync_reload, :model_digest}
+      assert_received {:sync_reload, :data_model_digest}
       assert_receive {:sync_stop_received, ^old_session}
       {:links, links} = Process.info(self(), :links)
       refute old_session in links
@@ -1435,7 +1435,7 @@ defmodule Hologram.Realtime.SSETest do
       assert {:cont, _conn, "session-1", 7, nil} =
                process_message(conn, "session-1", 7, sync_session: {:held, true})
 
-      assert_received {:sync_reload, :model_digest}
+      assert_received {:sync_reload, :data_model_digest}
     end
 
     test "keeps a stream waiting while the data model is still held" do
@@ -1462,9 +1462,11 @@ defmodule Hologram.Realtime.SSETest do
         with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
 
       assert {:cont, _conn, "session-1", 7, nil} = result
-      assert [_before, _after] = String.split(log, "a live stream that belongs to no test")
-      assert log =~ "Hologram.Test.DatabaseCase"
-      assert log =~ "Hologram.Test.E2ECase"
+
+      expected_msg =
+        "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other browser or client needs async: false"
+
+      assert [_before, _after] = String.split(log, expected_msg)
 
       refute_received {:sync_reload, _reason}
     end
@@ -1482,7 +1484,7 @@ defmodule Hologram.Realtime.SSETest do
       assert {:cont, _conn, "session-1", 7, nil} =
                process_message(conn, "session-1", 7, sync_session: {:held, true})
 
-      assert_received {:sync_reload, :model_digest}
+      assert_received {:sync_reload, :data_model_digest}
     end
 
     test "starts no syncing in a stream of a sandbox, with no warning" do

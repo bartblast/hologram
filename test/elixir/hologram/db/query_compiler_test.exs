@@ -4157,7 +4157,8 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       term =
         path_term(Module26,
-          any: {[:messages], [body: {:starts_with_exact, {:attribute, {:outer, 1, :name}}}]}
+          any:
+            {[:messages], [body: {:starts_with, {:attribute, {:outer, 1, :name}}, mode: :exact}]}
         )
 
       assert %{params: [], sql: sql} = compile(term, mapping)

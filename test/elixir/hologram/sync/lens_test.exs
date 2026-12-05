@@ -40,7 +40,7 @@ defmodule Hologram.Sync.LensTest do
   # The model term at the tab's point. A chain that deletes no attribute or relationship, changes no
   # type, turns nothing optional and puts no enum's values in another order reads only server-only
   # attributes and the user entity type from it.
-  @model %{Model.empty() | entities: %{}, roles: %{}, user_entity: nil}
+  @model %{Model.empty() | entity_types: %{}, roles: [], user_entity_type: nil}
 
   defp trip_entry(budget_opts) do
     %{
@@ -73,9 +73,9 @@ defmodule Hologram.Sync.LensTest do
     test "a created entity type is new, and so is everything on it" do
       lens =
         lens!([
-          %{op: :create_entity, entity: @stop},
-          %{op: :add_attribute, entity: @stop, name: :city, type: :string, opts: []},
-          %{op: :add_role, entity: @stop, name: :guide, opts: []}
+          %{op: :create_entity_type, entity_type: @stop},
+          %{op: :add_attribute, entity_type: @stop, name: :city, type: :string, opts: []},
+          %{op: :add_role, entity_type: @stop, name: :guide, opts: []}
         ])
 
       assert old_type(lens, @stop) == new_since()
@@ -89,8 +89,8 @@ defmodule Hologram.Sync.LensTest do
     test "a renamed entity type keeps its old name and what was said of its members" do
       lens =
         lens!([
-          %{op: :rename_attribute, entity: @trip, from: :destination, to: :place},
-          %{op: :rename_entity, from: @trip, to: @journey}
+          %{op: :rename_attribute, entity_type: @trip, from: :destination, to: :place},
+          %{op: :rename_entity_type, from: @trip, to: @journey}
         ])
 
       assert old_type(lens, @journey) == @trip
@@ -101,8 +101,8 @@ defmodule Hologram.Sync.LensTest do
     test "a type renamed twice keeps its first name" do
       lens =
         lens!([
-          %{op: :rename_entity, from: @trip, to: @journey},
-          %{op: :rename_entity, from: @journey, to: @stop}
+          %{op: :rename_entity_type, from: @trip, to: @journey},
+          %{op: :rename_entity_type, from: @journey, to: @stop}
         ])
 
       assert old_type(lens, @stop) == @trip
@@ -111,8 +111,8 @@ defmodule Hologram.Sync.LensTest do
     test "a type created and then renamed stays new" do
       lens =
         lens!([
-          %{op: :create_entity, entity: @stop},
-          %{op: :rename_entity, from: @stop, to: @journey}
+          %{op: :create_entity_type, entity_type: @stop},
+          %{op: :rename_entity_type, from: @stop, to: @journey}
         ])
 
       assert old_type(lens, @journey) == new_since()
@@ -120,14 +120,15 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "an added attribute is new" do
-      lens = lens!([%{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []}])
+      lens =
+        lens!([%{op: :add_attribute, entity_type: @trip, name: :notes, type: :string, opts: []}])
 
       assert old_attribute(lens, @trip, :notes) == new_since()
       assert old_attribute(lens, @trip, :destination) == :destination
     end
 
     test "a renamed attribute keeps its old name" do
-      lens = lens!([%{op: :rename_attribute, entity: @trip, from: :destination, to: :place}])
+      lens = lens!([%{op: :rename_attribute, entity_type: @trip, from: :destination, to: :place}])
 
       assert old_attribute(lens, @trip, :place) == :destination
     end
@@ -135,8 +136,8 @@ defmodule Hologram.Sync.LensTest do
     test "an attribute renamed twice keeps its first name" do
       lens =
         lens!([
-          %{op: :rename_attribute, entity: @trip, from: :destination, to: :place},
-          %{op: :rename_attribute, entity: @trip, from: :place, to: :where}
+          %{op: :rename_attribute, entity_type: @trip, from: :destination, to: :place},
+          %{op: :rename_attribute, entity_type: @trip, from: :place, to: :where}
         ])
 
       assert old_attribute(lens, @trip, :where) == :destination
@@ -145,8 +146,8 @@ defmodule Hologram.Sync.LensTest do
     test "an attribute renamed and back is itself" do
       lens =
         lens!([
-          %{op: :rename_attribute, entity: @trip, from: :destination, to: :place},
-          %{op: :rename_attribute, entity: @trip, from: :place, to: :destination}
+          %{op: :rename_attribute, entity_type: @trip, from: :destination, to: :place},
+          %{op: :rename_attribute, entity_type: @trip, from: :place, to: :destination}
         ])
 
       assert old_attribute(lens, @trip, :destination) == :destination
@@ -155,8 +156,8 @@ defmodule Hologram.Sync.LensTest do
     test "a name given to a new attribute after a rename took it away is new" do
       lens =
         lens!([
-          %{op: :rename_attribute, entity: @trip, from: :destination, to: :place},
-          %{op: :add_attribute, entity: @trip, name: :destination, type: :string, opts: []}
+          %{op: :rename_attribute, entity_type: @trip, from: :destination, to: :place},
+          %{op: :add_attribute, entity_type: @trip, name: :destination, type: :string, opts: []}
         ])
 
       assert old_attribute(lens, @trip, :place) == :destination
@@ -166,8 +167,8 @@ defmodule Hologram.Sync.LensTest do
     test "an added attribute renamed later stays new" do
       lens =
         lens!([
-          %{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []},
-          %{op: :rename_attribute, entity: @trip, from: :notes, to: :remarks}
+          %{op: :add_attribute, entity_type: @trip, name: :notes, type: :string, opts: []},
+          %{op: :rename_attribute, entity_type: @trip, from: :notes, to: :remarks}
         ])
 
       assert old_attribute(lens, @trip, :remarks) == new_since()
@@ -176,8 +177,8 @@ defmodule Hologram.Sync.LensTest do
     test "an added relationship is new, a renamed one keeps its old name" do
       lens =
         lens!([
-          %{op: :add_relationship, entity: @trip, name: :stops, type: [@stop], opts: []},
-          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer}
+          %{op: :add_relationship, entity_type: @trip, name: :stops, type: [@stop], opts: []},
+          %{op: :rename_relationship, entity_type: @trip, from: :owner, to: :organizer}
         ])
 
       assert old_relationship(lens, @trip, :stops) == new_since()
@@ -188,8 +189,20 @@ defmodule Hologram.Sync.LensTest do
     test "an added enum value is new, a renamed one keeps its old name" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: @trip, attribute: :status, value: :cancelled, opts: []},
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :done, to: :finished}
+          %{
+            op: :add_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            value: :cancelled,
+            opts: []
+          },
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :done,
+            to: :finished
+          }
         ])
 
       assert old_enum_value(lens, @trip, :status, :cancelled) == new_since()
@@ -200,7 +213,7 @@ defmodule Hologram.Sync.LensTest do
     test "an enum value named new that the walk never touched is itself" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: @trip, attribute: :status, value: :closed, opts: []}
+          %{op: :add_enum_value, entity_type: @trip, attribute: :status, value: :closed, opts: []}
         ])
 
       assert old_enum_value(lens, @trip, :status, :new) == :new
@@ -212,12 +225,18 @@ defmodule Hologram.Sync.LensTest do
         lens!([
           %{
             op: :rename_enum_value,
-            entity: @trip,
+            entity_type: @trip,
             attribute: :status,
             from: :done,
             to: :finished
           },
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :finished, to: :done}
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :finished,
+            to: :done
+          }
         ])
 
       assert old_enum_value(lens, @trip, :status, :done) == :done
@@ -226,9 +245,21 @@ defmodule Hologram.Sync.LensTest do
     test "an enum attribute's values follow its rename" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: @trip, attribute: :status, value: :cancelled, opts: []},
-          %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
-          %{op: :rename_enum_value, entity: @trip, attribute: :state, from: :done, to: :finished}
+          %{
+            op: :add_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            value: :cancelled,
+            opts: []
+          },
+          %{op: :rename_attribute, entity_type: @trip, from: :status, to: :state},
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :state,
+            from: :done,
+            to: :finished
+          }
         ])
 
       assert old_enum_value(lens, @trip, :state, :cancelled) == new_since()
@@ -239,17 +270,23 @@ defmodule Hologram.Sync.LensTest do
     test "any value of an added enum attribute is new" do
       lens =
         lens!([
-          %{op: :add_attribute, entity: @trip, name: :kind, type: :enum, opts: [values: [:a]]}
+          %{
+            op: :add_attribute,
+            entity_type: @trip,
+            name: :kind,
+            type: :enum,
+            opts: [values: [:a]]
+          }
         ])
 
       assert old_enum_value(lens, @trip, :kind, :a) == new_since()
     end
 
-    test "an added entity role is new, a renamed one keeps its old name" do
+    test "an added role of an entity type is new, a renamed one keeps its old name" do
       lens =
         lens!([
-          %{op: :add_role, entity: @trip, name: :guide, opts: []},
-          %{op: :rename_role, entity: @trip, from: :editor, to: :maintainer}
+          %{op: :add_role, entity_type: @trip, name: :guide, opts: []},
+          %{op: :rename_role, entity_type: @trip, from: :editor, to: :maintainer}
         ])
 
       assert old_role(lens, @trip, :guide) == new_since()
@@ -263,7 +300,7 @@ defmodule Hologram.Sync.LensTest do
 
       lens =
         lens!([
-          %{op: :add_role, role: auditor, opts: []},
+          %{op: :create_role, role: auditor, opts: []},
           %{op: :rename_role, from: @admin, to: @staff}
         ])
 
@@ -274,19 +311,19 @@ defmodule Hologram.Sync.LensTest do
 
     test "changes that keep every row's shape change nothing" do
       ops = [
-        %{op: :add_unique, entity: @trip, fields: [:slug]},
-        %{op: :delete_unique, entity: @trip, fields: [:code]},
-        %{op: :modify_role, entity: @trip, name: :editor, changes: [extends: [:viewer]]},
-        %{op: :modify_role, entity: @trip, name: :owner, changes: [granted_to: :creator]},
-        %{op: :modify_role, role: @admin, changes: [extends: [@staff]]},
-        %{op: :modify_relationship, entity: @trip, name: :owner, changes: [optional: false]},
-        %{op: :modify_relationship, entity: @trip, name: :owner, changes: [unique: true]},
-        %{op: :modify_relationship, entity: @trip, name: :stops, changes: [sort: :position]},
-        %{op: :modify_relationship, entity: @trip, name: :owner, changes: [optional: nil]},
-        %{op: :modify_attribute, entity: @trip, name: :notes, changes: [optional: nil]},
+        %{op: :add_unique, entity_type: @trip, fields: [:slug]},
+        %{op: :delete_unique, entity_type: @trip, fields: [:code]},
+        %{op: :update_role, entity_type: @trip, name: :editor, changes: [extends: [:viewer]]},
+        %{op: :update_role, entity_type: @trip, name: :owner, changes: [granted_to: :creator]},
+        %{op: :update_role, role: @admin, changes: [extends: [@staff]]},
+        %{op: :update_relationship, entity_type: @trip, name: :owner, changes: [optional: false]},
+        %{op: :update_relationship, entity_type: @trip, name: :owner, changes: [unique: true]},
+        %{op: :update_relationship, entity_type: @trip, name: :stops, changes: [sort: :position]},
+        %{op: :update_relationship, entity_type: @trip, name: :owner, changes: [optional: nil]},
+        %{op: :update_attribute, entity_type: @trip, name: :notes, changes: [optional: nil]},
         %{
-          op: :modify_attribute,
-          entity: @trip,
+          op: :update_attribute,
+          entity_type: @trip,
           name: :title,
           changes: [
             default: "Untitled",
@@ -307,15 +344,15 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "an attribute the tab had as server-only is new once turned off, whatever else the change says" do
-      model = %{@model | entities: %{@trip => trip_entry(server_only: true)}}
+      model = %{@model | entity_types: %{@trip => trip_entry(server_only: true)}}
 
       for flag <- [false, nil] do
         lens =
           lens!(
             [
               %{
-                op: :modify_attribute,
-                entity: @trip,
+                op: :update_attribute,
+                entity_type: @trip,
                 name: :budget,
                 changes: [default: 0, server_only: flag]
               }
@@ -328,14 +365,19 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "an attribute the tab had as server-only is new once turned off under another name" do
-      model = %{@model | entities: %{@trip => trip_entry(server_only: true)}}
+      model = %{@model | entity_types: %{@trip => trip_entry(server_only: true)}}
 
       lens =
         lens!(
           [
-            %{op: :rename_entity, from: @trip, to: @journey},
-            %{op: :rename_attribute, entity: @journey, from: :budget, to: :cost},
-            %{op: :modify_attribute, entity: @journey, name: :cost, changes: [server_only: false]}
+            %{op: :rename_entity_type, from: @trip, to: @journey},
+            %{op: :rename_attribute, entity_type: @journey, from: :budget, to: :cost},
+            %{
+              op: :update_attribute,
+              entity_type: @journey,
+              name: :cost,
+              changes: [server_only: false]
+            }
           ],
           model
         )
@@ -344,23 +386,23 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "an attribute the tab could read turned server-only off changes nothing" do
-      model = %{@model | entities: %{@trip => trip_entry([])}}
+      model = %{@model | entity_types: %{@trip => trip_entry([])}}
 
       ops = [
-        %{op: :modify_attribute, entity: @trip, name: :budget, changes: [server_only: false]}
+        %{op: :update_attribute, entity_type: @trip, name: :budget, changes: [server_only: false]}
       ]
 
       assert build(model, ops) == {:ok, %Lens{}}
     end
 
-    test "a user entity type renamed and designated under its new name stays served" do
-      model = %{@model | user_entity: @trip}
+    test "a user entity type renamed and set again under its new name stays served" do
+      model = %{@model | user_entity_type: @trip}
 
       lens =
         lens!(
           [
-            %{op: :rename_entity, from: @trip, to: @journey},
-            %{op: :designate_user_entity, entity: @journey}
+            %{op: :rename_entity_type, from: @trip, to: @journey},
+            %{op: :set_user_entity_type, entity_type: @journey}
           ],
           model
         )
@@ -368,40 +410,40 @@ defmodule Hologram.Sync.LensTest do
       assert old_type(lens, @journey) == @trip
     end
 
-    test "a user entity type renamed twice and designated under its last name stays served" do
+    test "a user entity type renamed twice and set again under its last name stays served" do
       lens =
         lens!(
           [
-            %{op: :rename_entity, from: @trip, to: @journey},
-            %{op: :rename_entity, from: @journey, to: @stop},
-            %{op: :designate_user_entity, entity: @stop}
+            %{op: :rename_entity_type, from: @trip, to: @journey},
+            %{op: :rename_entity_type, from: @journey, to: @stop},
+            %{op: :set_user_entity_type, entity_type: @stop}
           ],
-          %{@model | user_entity: @trip}
+          %{@model | user_entity_type: @trip}
         )
 
       assert old_type(lens, @stop) == @trip
     end
 
     test "a user entity type the walk changes nothing of gives the lens that changes nothing" do
-      assert build(%{@model | user_entity: @trip}, []) == {:ok, %Lens{}}
+      assert build(%{@model | user_entity_type: @trip}, []) == {:ok, %Lens{}}
     end
 
-    test "a designation that moves, arrives or leaves makes the chain unservable" do
-      assert build(%{@model | user_entity: @trip}, [
-               %{op: :designate_user_entity, entity: @stop}
+    test "a user entity type that changes, arrives or leaves makes the chain unservable" do
+      assert build(%{@model | user_entity_type: @trip}, [
+               %{op: :set_user_entity_type, entity_type: @stop}
              ]) == :unservable
 
-      assert build(@model, [%{op: :designate_user_entity, entity: @trip}]) == :unservable
+      assert build(@model, [%{op: :set_user_entity_type, entity_type: @trip}]) == :unservable
 
-      assert build(%{@model | user_entity: @trip}, [
-               %{op: :designate_user_entity, entity: nil}
+      assert build(%{@model | user_entity_type: @trip}, [
+               %{op: :set_user_entity_type, entity_type: nil}
              ]) == :unservable
     end
 
     test "an op nothing can give back makes the chain unservable" do
       unservable = [
-        %{op: :delete_entity, entity: @stop},
-        %{op: :delete_role, entity: @trip, name: :editor},
+        %{op: :delete_entity_type, entity_type: @stop},
+        %{op: :delete_role, entity_type: @trip, name: :editor},
         %{op: :delete_role, role: @admin},
         %{op: :delete_role_grants, line: 3},
         %{op: :resolve!, kind: :rename, payload: %{}, line: 3},
@@ -415,15 +457,15 @@ defmodule Hologram.Sync.LensTest do
 
     test "a change nothing can give back makes the chain unservable" do
       changes = [
-        {:modify_attribute, :title, [type: :boolean]},
-        {:modify_attribute, :title, [type: :enum, values: [:a, :b]]},
-        {:modify_attribute, :title, [optional: true, type: :boolean]},
-        {:modify_attribute, :title, [server_only: true]},
-        {:modify_attribute, :title, [optional: true, server_only: true]},
-        {:modify_attribute, :title, [some_future_option: 1]},
-        {:modify_attribute, :title, [optional: true, some_future_option: 1]},
-        {:modify_relationship, :owner, [type: @trip]},
-        {:modify_relationship, :owner, [some_future_option: 1]}
+        {:update_attribute, :title, [type: :boolean]},
+        {:update_attribute, :title, [type: :enum, values: [:a, :b]]},
+        {:update_attribute, :title, [optional: true, type: :boolean]},
+        {:update_attribute, :title, [server_only: true]},
+        {:update_attribute, :title, [optional: true, server_only: true]},
+        {:update_attribute, :title, [some_future_option: 1]},
+        {:update_attribute, :title, [optional: true, some_future_option: 1]},
+        {:update_relationship, :owner, [type: @trip]},
+        {:update_relationship, :owner, [some_future_option: 1]}
       ]
 
       model = trip_model([{:title, :string, []}], [{:owner, @stop, []}])
@@ -433,13 +475,15 @@ defmodule Hologram.Sync.LensTest do
                inspect({op, changes})
       end
 
-      values = %{op: :modify_attribute, entity: @trip, name: :x, changes: [values: [:a, :b]]}
+      values = %{op: :update_attribute, entity_type: @trip, name: :x, changes: [values: [:a, :b]]}
       assert build(@model, [values]) == :unservable
 
-      assert build(@model, [%{op: :modify_role, entity: @trip, name: :x, changes: [other: 1]}]) ==
+      assert build(@model, [
+               %{op: :update_role, entity_type: @trip, name: :x, changes: [other: 1]}
+             ]) ==
                :unservable
 
-      assert build(@model, [%{op: :modify_role, role: @admin, changes: [other: 1]}]) ==
+      assert build(@model, [%{op: :update_role, role: @admin, changes: [other: 1]}]) ==
                :unservable
     end
 
@@ -471,7 +515,7 @@ defmodule Hologram.Sync.LensTest do
           type: @stop
         )
 
-      street = %{op: :add_attribute, entity: @stop, name: :street, type: :string, opts: []}
+      street = %{op: :add_attribute, entity_type: @stop, name: :street, type: :string, opts: []}
 
       model =
         [{:street, :string, []}]
@@ -489,18 +533,18 @@ defmodule Hologram.Sync.LensTest do
       create = %Value{term: {:create, [street: {:name, [:street]}]}}
 
       add = trip_op(:add_relationship, name: :stop, opts: [optional: true], type: @stop)
-      fill = modify_relationship(:stop, backfill: create, optional: false)
+      fill = update_relationship(:stop, backfill: create, optional: false)
       model = trip_model([{:street, :string, []}])
 
       assert {:ok, %Lens{}} = added = build(model, [add])
       assert build(model, [add, fill]) == added
 
       since = [
-        %{op: :create_entity, entity: @journey},
-        %{add | entity: @journey}
+        %{op: :create_entity_type, entity_type: @journey},
+        %{add | entity_type: @journey}
       ]
 
-      filled = [%{fill | entity: @journey}]
+      filled = [%{fill | entity_type: @journey}]
 
       assert {:ok, %Lens{}} = created = build(model, since)
       assert build(model, since ++ filled) == created
@@ -510,8 +554,8 @@ defmodule Hologram.Sync.LensTest do
       create = %Value{term: {:create, [street: {:name, [:street]}]}}
       owner = %Value{term: {:name, [:owner_id]}}
 
-      optional = modify_relationship(:stop, old_clients_get: owner, optional: true)
-      fill = modify_relationship(:stop, backfill: create, optional: false)
+      optional = update_relationship(:stop, old_clients_get: owner, optional: true)
+      fill = update_relationship(:stop, backfill: create, optional: false)
 
       model =
         trip_model([{:street, :string, []}], [{:owner, @stop, []}, {:stop, @stop, []}])
@@ -524,7 +568,7 @@ defmodule Hologram.Sync.LensTest do
       create = %Value{term: {:create, [street: {:name, [:street]}]}}
 
       op =
-        trip_op(:modify_relationship, changes: [backfill: create, optional: false], name: :stop)
+        trip_op(:update_relationship, changes: [backfill: create, optional: false], name: :stop)
 
       model = trip_model([{:street, :string, []}], [{:stop, @stop, optional: true}])
 
@@ -537,7 +581,7 @@ defmodule Hologram.Sync.LensTest do
           lens!([
             %{
               op: :add_relationship,
-              entity: @trip,
+              entity_type: @trip,
               name: :stop,
               type: @stop,
               opts: [backfill: backfill]
@@ -551,9 +595,15 @@ defmodule Hologram.Sync.LensTest do
     # The tab's trips had a city read from their stop since, and a rank counting their stops.
     defp related_reads_model do
       @model
-      |> Map.put(:entities, trip_model([{:rank, :integer, []}, {:title, :string, []}]).entities)
-      |> put_in([:entities, @trip, :relationships], [{:stop, @stop, []}, {:stops, [@stop], []}])
-      |> put_in([:entities, @stop, :attributes], [{:city, :string, []}, {:rank, :integer, []}])
+      |> Map.put(
+        :entity_types,
+        trip_model([{:rank, :integer, []}, {:title, :string, []}]).entity_types
+      )
+      |> put_in([:entity_types, @trip, :relationships], [
+        {:stop, @stop, []},
+        {:stops, [@stop], []}
+      ])
+      |> put_in([:entity_types, @stop, :attributes], [{:city, :string, []}, {:rank, :integer, []}])
     end
 
     defp related_paths_of(lens, entity_type, name) do
@@ -569,7 +619,7 @@ defmodule Hologram.Sync.LensTest do
       count = delete(:rank, expression({:count, {:relationship, [:stops]}}))
 
       retype =
-        modify(:rank, old_clients_get: expression({:name, [:stop, :rank]}), type: :string)
+        update(:rank, old_clients_get: expression({:name, [:stop, :rank]}), type: :string)
 
       lens = lens!([title, count], model)
 
@@ -580,7 +630,7 @@ defmodule Hologram.Sync.LensTest do
              |> lens!(model)
              |> related_paths_of(@trip, :rank) == [{[:stop], @stop, [:rank]}]
 
-      delete_trip = %{op: :delete_entity, entity: @trip, opts: [old_clients_get: []]}
+      delete_trip = %{op: :delete_entity_type, entity_type: @trip, opts: [old_clients_get: []]}
 
       for op <- [title, count, retype] do
         assert lens!([op, delete_trip], model).deleted_types == [@trip]
@@ -590,7 +640,7 @@ defmodule Hologram.Sync.LensTest do
     test "a value read from related rows follows the ops on their type" do
       model = related_reads_model()
       title = delete(:title, expression({:name, [:stop, :city]}))
-      city = %{entity: @stop, line: 4}
+      city = %{entity_type: @stop, line: 4}
       rename = Map.merge(city, %{op: :rename_attribute, from: :city, to: :town})
       halt = MyApp.Halt
 
@@ -603,9 +653,9 @@ defmodule Hologram.Sync.LensTest do
           [
             title,
             rename,
-            %{op: :rename_entity, from: @stop, to: halt},
+            %{op: :rename_entity_type, from: @stop, to: halt},
             trip_op(:rename_relationship, from: :stop, to: :halt),
-            %{op: :rename_entity, from: @trip, to: @journey}
+            %{op: :rename_entity_type, from: @trip, to: @journey}
           ],
           model
         )
@@ -620,9 +670,9 @@ defmodule Hologram.Sync.LensTest do
 
     test "an unservable op anywhere in the chain makes it unservable" do
       ops = [
-        %{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []},
-        %{op: :delete_role, entity: @trip, name: :editor},
-        %{op: :rename_entity, from: @trip, to: @journey}
+        %{op: :add_attribute, entity_type: @trip, name: :notes, type: :string, opts: []},
+        %{op: :delete_role, entity_type: @trip, name: :editor},
+        %{op: :rename_entity_type, from: @trip, to: @journey}
       ]
 
       assert build(@model, ops) == :unservable
@@ -633,10 +683,13 @@ defmodule Hologram.Sync.LensTest do
   defp trip_model(attributes, relationships \\ []) do
     entry = %{attributes: attributes, relationships: relationships, roles: [], uniques: []}
 
-    %{@model | entities: %{@trip => entry, @stop => %{entry | attributes: [], relationships: []}}}
+    %{
+      @model
+      | entity_types: %{@trip => entry, @stop => %{entry | attributes: [], relationships: []}}
+    }
   end
 
-  defp trip_op(kind, fields), do: Enum.into(fields, %{op: kind, entity: @trip, line: 3})
+  defp trip_op(kind, fields), do: Enum.into(fields, %{op: kind, entity_type: @trip, line: 3})
 
   defp add(name, type, opts \\ []),
     do: trip_op(:add_attribute, name: name, type: type, opts: opts)
@@ -651,10 +704,10 @@ defmodule Hologram.Sync.LensTest do
   defp delete_relationship(name, value),
     do: trip_op(:delete_relationship, name: name, opts: [old_clients_get: value])
 
-  defp modify(name, changes), do: trip_op(:modify_attribute, changes: changes, name: name)
+  defp update(name, changes), do: trip_op(:update_attribute, changes: changes, name: name)
 
-  defp modify_relationship(name, changes),
-    do: trip_op(:modify_relationship, changes: changes, name: name)
+  defp update_relationship(name, changes),
+    do: trip_op(:update_relationship, changes: changes, name: name)
 
   defp rename(from, to), do: trip_op(:rename_attribute, from: from, to: to)
 
@@ -754,8 +807,8 @@ defmodule Hologram.Sync.LensTest do
         rename(:name, :label),
         add(:zone, :string, backfill: name(:area)),
         delete(:area, name(:zone)),
-        %{op: :rename_entity, from: @trip, to: @journey},
-        %{rename(:zone, :region) | entity: @journey}
+        %{op: :rename_entity_type, from: @trip, to: @journey},
+        %{rename(:zone, :region) | entity_type: @journey}
       ]
 
       lens = lens!(ops, trip_model([{:title, :string, []}]))
@@ -778,7 +831,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "a given member computed from an attribute turned server-only makes the chain unservable" do
-      hide = trip_op(:modify_attribute, name: :name, changes: [server_only: true])
+      hide = trip_op(:update_attribute, name: :name, changes: [server_only: true])
       ops = [add(:name, :string, backfill: name(:title)), delete(:title, name(:name)), hide]
 
       assert build(trip_model([{:title, :string, []}]), ops) == :unservable
@@ -888,12 +941,12 @@ defmodule Hologram.Sync.LensTest do
 
       model =
         put_in(
-          trip_model(attributes, [{:stop, @stop, []}]).entities[@stop].attributes,
+          trip_model(attributes, [{:stop, @stop, []}]).entity_types[@stop].attributes,
           [{:city, :string, [optional: true]}]
         )
 
       city = {:name, [:stop, :city]}
-      delete_city = %{delete(:city, nil) | entity: @stop}
+      delete_city = %{delete(:city, nil) | entity_type: @stop}
 
       assert build(model, [delete(:title, expression(city)), delete_city]) == :unservable
 
@@ -902,12 +955,12 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "a member read through a to-one that never has a value for it makes the chain unservable" do
-      add_status = %{add(:status, :enum, optional: true, values: [:open]) | entity: @stop}
+      add_status = %{add(:status, :enum, optional: true, values: [:open]) | entity_type: @stop}
 
       add_fresh =
-        trip_op(:add_enum_value, attribute: :status, value: :fresh, opts: [], entity: @stop)
+        trip_op(:add_enum_value, attribute: :status, value: :fresh, opts: [], entity_type: @stop)
 
-      delete_status = %{delete(:status, :fresh) | entity: @stop}
+      delete_status = %{delete(:status, :fresh) | entity_type: @stop}
 
       ops = [
         add_status,
@@ -987,12 +1040,12 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "a member of an entity type the tab never had is served" do
-      create = %{op: :create_entity, entity: @journey}
+      create = %{op: :create_entity_type, entity_type: @journey}
 
       ops = [
         create,
-        %{add(:notes, :string) | entity: @journey},
-        %{delete(:notes, "none") | entity: @journey}
+        %{add(:notes, :string) | entity_type: @journey},
+        %{delete(:notes, "none") | entity_type: @journey}
       ]
 
       lens = lens!(ops, trip_model([]))
@@ -1003,7 +1056,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "a member that was server-only for the tab is served whatever its delete says" do
       model = trip_model([{:secret, :string, [server_only: true]}])
-      show = trip_op(:modify_attribute, name: :secret, changes: [server_only: false])
+      show = trip_op(:update_attribute, name: :secret, changes: [server_only: false])
 
       for ops <- [
             [delete(:secret)],
@@ -1016,8 +1069,8 @@ defmodule Hologram.Sync.LensTest do
 
     test "gives a member of an entity type renamed before its delete" do
       ops = [
-        %{op: :rename_entity, from: @trip, to: @journey},
-        %{delete(:title, "none") | entity: @journey}
+        %{op: :rename_entity_type, from: @trip, to: @journey},
+        %{delete(:title, "none") | entity_type: @journey}
       ]
 
       lens = lens!(ops, trip_model([{:title, :string, []}]))
@@ -1030,7 +1083,7 @@ defmodule Hologram.Sync.LensTest do
       add_stops = trip_op(:add_relationship, name: :stops, type: [@journey], opts: [])
       ops = [delete_relationship(:stops, []), add_stops]
       tab_model = trip_model([], [{:stops, [@stop], []}])
-      lens = lens!(ops, put_in(tab_model.entities[@journey], tab_model.entities[@stop]))
+      lens = lens!(ops, put_in(tab_model.entity_types[@journey], tab_model.entity_types[@stop]))
 
       assert old_relationship(lens, @trip, :stops) == new_since()
       assert %{stops: %{stand_in: {:constant, []}, type: [@stop]}} = lens.types[@trip].given
@@ -1088,8 +1141,8 @@ defmodule Hologram.Sync.LensTest do
 
     test "a deleted enum value added since is no longer new" do
       ops = [
-        %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
-        %{op: :delete_enum_value, entity: Module39, attribute: :kind, value: :staff}
+        %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []},
+        %{op: :delete_enum_value, entity_type: Module39, attribute: :kind, value: :staff}
       ]
 
       lens = lens!(ops)
@@ -1100,12 +1153,12 @@ defmodule Hologram.Sync.LensTest do
 
     test "a deleted role is served only when the tab never had it" do
       added = [
-        %{op: :add_role, entity: @trip, name: :guide, opts: []},
-        %{op: :add_role, role: @admin, opts: []}
+        %{op: :add_role, entity_type: @trip, name: :guide, opts: []},
+        %{op: :create_role, role: @admin, opts: []}
       ]
 
       deletes = [
-        %{op: :delete_role, entity: @trip, name: :guide},
+        %{op: :delete_role, entity_type: @trip, name: :guide},
         %{op: :delete_role, role: @admin}
       ]
 
@@ -1118,7 +1171,7 @@ defmodule Hologram.Sync.LensTest do
   end
 
   describe "build/2 - deleted entity types" do
-    @delete_stop %{op: :delete_entity, entity: @stop, line: 3}
+    @delete_stop %{op: :delete_entity_type, entity_type: @stop, line: 3}
     @delete_stop_served Map.put(@delete_stop, :opts, old_clients_get: [])
 
     test "a deleted type the tab has is served when its op says what old clients get" do
@@ -1127,11 +1180,11 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "a deleted type the tab never had is served whatever its op says" do
-      create = %{op: :create_entity, entity: @stop}
+      create = %{op: :create_entity_type, entity_type: @stop}
 
       reorder = %{
         op: :reorder_enum_values,
-        entity: @stop,
+        entity_type: @stop,
         attribute: :kind,
         values: [:bus, :train]
       }
@@ -1143,9 +1196,9 @@ defmodule Hologram.Sync.LensTest do
 
     test "a type deleted under a later name is kept under the tab's" do
       ops = [
-        %{op: :rename_entity, from: @trip, to: @journey},
-        %{op: :rename_attribute, entity: @journey, from: :title, to: :name},
-        %{@delete_stop_served | entity: @journey},
+        %{op: :rename_entity_type, from: @trip, to: @journey},
+        %{op: :rename_attribute, entity_type: @journey, from: :title, to: :name},
+        %{@delete_stop_served | entity_type: @journey},
         @delete_stop_served
       ]
 
@@ -1153,14 +1206,14 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "what the tab is given for a deleted type's members goes with the type" do
-      ops = [delete(:rank, 5), %{@delete_stop_served | entity: @trip}]
+      ops = [delete(:rank, 5), %{@delete_stop_served | entity_type: @trip}]
 
       assert build(trip_model([{:rank, :integer, []}]), ops) ==
                {:ok, %Lens{deleted_types: [@trip]}}
     end
 
     test "a type created under a deleted one's name is new, and can be deleted again" do
-      create = %{op: :create_entity, entity: @stop}
+      create = %{op: :create_entity_type, entity_type: @stop}
       lens = lens!([@delete_stop_served, create])
 
       assert lens.deleted_types == [@stop]
@@ -1171,20 +1224,20 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "a type renamed to a deleted one's name keeps its own old name" do
-      lens = lens!([@delete_stop_served, %{op: :rename_entity, from: @trip, to: @stop}])
+      lens = lens!([@delete_stop_served, %{op: :rename_entity_type, from: @trip, to: @stop}])
 
       assert lens.deleted_types == [@stop]
       assert old_type(lens, @stop) == @trip
     end
 
     test "a deleted user entity type makes the chain unservable" do
-      assert build(%{@model | user_entity: @stop}, [@delete_stop_served]) == :unservable
+      assert build(%{@model | user_entity_type: @stop}, [@delete_stop_served]) == :unservable
     end
   end
 
   describe "build/2 - type changes and members turned optional" do
     test "casts a retyped attribute back, as the tab's model defines it" do
-      lens = lens!([modify(:rank, type: :string)], trip_model([{:rank, :integer, [min: 0]}]))
+      lens = lens!([update(:rank, type: :string)], trip_model([{:rank, :integer, [min: 0]}]))
 
       assert lens.types[@trip].given == %{
                rank: %{
@@ -1202,7 +1255,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "casts every value of a pair back that loses none" do
-      lens = lens!([modify(:rank, type: :integer)], trip_model([{:rank, :string, []}]))
+      lens = lens!([update(:rank, type: :integer)], trip_model([{:rank, :string, []}]))
 
       assert given_value(lens, :rank, %{rank: 5}) == {:ok, "5"}
       refute StandIn.may_give_none?(lens.types[@trip].given.rank.stand_in)
@@ -1212,8 +1265,8 @@ defmodule Hologram.Sync.LensTest do
       model = trip_model([{:flag, :boolean, []}, {:rank, :integer, []}])
 
       ops = [
-        modify(:flag, old_clients_get: true, type: :string),
-        modify(:rank, old_clients_get: 0, type: :string)
+        update(:flag, old_clients_get: true, type: :string),
+        update(:rank, old_clients_get: 0, type: :string)
       ]
 
       lens = lens!(ops, model)
@@ -1228,7 +1281,7 @@ defmodule Hologram.Sync.LensTest do
       ops = [
         trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done),
         trip_op(:reorder_enum_values, attribute: :status, values: [:open, :done]),
-        modify(:status, old_clients_get: :done, type: :string)
+        update(:status, old_clients_get: :done, type: :string)
       ]
 
       lens = lens!(ops, model)
@@ -1242,9 +1295,9 @@ defmodule Hologram.Sync.LensTest do
     test "follows a retyped attribute through renames" do
       ops = [
         rename(:rank, :level),
-        modify(:level, type: :string),
+        update(:level, type: :string),
         rename(:level, :grade),
-        %{op: :rename_entity, from: @trip, to: @journey}
+        %{op: :rename_entity_type, from: @trip, to: @journey}
       ]
 
       lens = lens!(ops, trip_model([{:rank, :integer, []}]))
@@ -1255,14 +1308,14 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "gives a retyped attribute deleted later what the delete says, cast back" do
-      ops = [modify(:rank, type: :string), delete(:rank, "7")]
+      ops = [update(:rank, type: :string), delete(:rank, "7")]
       model = trip_model([{:rank, :integer, []}])
 
       assert given_value(lens!(ops, model), :rank, %{}) == {:ok, 7}
-      assert build(model, [modify(:rank, type: :string), delete(:rank)]) == :unservable
+      assert build(model, [update(:rank, type: :string), delete(:rank)]) == :unservable
 
       # No row has a value the tab could take.
-      assert build(model, [modify(:rank, type: :string), delete(:rank, "none")]) == :unservable
+      assert build(model, [update(:rank, type: :string), delete(:rank, "none")]) == :unservable
     end
 
     test "leaves out the rows holding nil in a member turned optional, which stays the tab's" do
@@ -1273,8 +1326,8 @@ defmodule Hologram.Sync.LensTest do
         )
 
       ops = [
-        modify(:title, optional: true),
-        modify_relationship(:owner, optional: true),
+        update(:title, optional: true),
+        update_relationship(:owner, optional: true),
         rename(:title, :label)
       ]
 
@@ -1289,9 +1342,9 @@ defmodule Hologram.Sync.LensTest do
     test "leaves out no row once the member is required again, deleted or wasn't required" do
       model = trip_model([{:notes, :string, [optional: true]}, {:title, :string, []}])
 
-      turned_back = [modify(:title, optional: true), modify(:title, optional: false)]
-      deleted = [modify(:title, optional: true), delete(:title, "none")]
-      filled = [modify(:notes, backfill: "none", optional: false), modify(:notes, optional: true)]
+      turned_back = [update(:title, optional: true), update(:title, optional: false)]
+      deleted = [update(:title, optional: true), delete(:title, "none")]
+      filled = [update(:notes, backfill: "none", optional: false), update(:notes, optional: true)]
 
       assert build(model, turned_back) == {:ok, %Lens{}}
       assert build(model, filled) == {:ok, %Lens{}}
@@ -1301,13 +1354,13 @@ defmodule Hologram.Sync.LensTest do
     test "a to-many turned optional changes nothing, and one of another type is unservable" do
       model = trip_model([], [{:stops, [@stop], []}])
 
-      assert build(model, [modify_relationship(:stops, optional: true)]) == {:ok, %Lens{}}
-      assert build(model, [modify_relationship(:stops, type: [@trip])]) == :unservable
+      assert build(model, [update_relationship(:stops, optional: true)]) == {:ok, %Lens{}}
+      assert build(model, [update_relationship(:stops, type: [@trip])]) == :unservable
     end
 
     test "gives a to-one turned into a to-many its only link, as the tab's model defines it" do
       model = trip_model([], [{:stop, @stop, [optional: true]}])
-      ops = [modify_relationship(:stop, type: [@stop]), rename_stop(:stops)]
+      ops = [update_relationship(:stop, type: [@stop]), rename_stop(:stops)]
       lens = lens!(ops, model)
 
       assert %{given: %{stop: given}, relationships: relationships} = lens.types[@trip]
@@ -1327,7 +1380,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "gives a to-one turned into a to-many its op's value for several links only" do
       model = trip_model([], [{:last, @stop, []}, {:stop, @stop, []}])
-      op = modify_relationship(:stop, old_clients_get: name(:last_id), type: [@stop])
+      op = update_relationship(:stop, old_clients_get: name(:last_id), type: [@stop])
       lens = lens!([op], model)
 
       several = [%{id: @related_id}, %{id: "02y1zRviSAYGVwSyzxs4px"}]
@@ -1346,7 +1399,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "gives nil for a to-one turned into a to-many deleted since as empty, when it may be nil" do
-      widen = modify_relationship(:stop, type: [@stop])
+      widen = update_relationship(:stop, type: [@stop])
       ops = [widen, delete_relationship(:stop, [])]
 
       optional = lens!(ops, trip_model([], [{:stop, @stop, [optional: true]}]))
@@ -1365,18 +1418,18 @@ defmodule Hologram.Sync.LensTest do
       model = trip_model([{:rank, :integer, []}, {:title, :string, []}])
 
       for op <- [
-            modify(:rank, type: :string),
-            modify(:title, old_clients_get: "none", optional: true)
+            update(:rank, type: :string),
+            update(:title, old_clients_get: "none", optional: true)
           ] do
         assert {:ok, _lens} = build(model, [op])
-        assert build(model, [op, modify(op.name, server_only: true)]) == :unservable
+        assert build(model, [op, update(op.name, server_only: true)]) == :unservable
       end
     end
 
     test "casts an attribute retyped twice back at once, and not at all when it's back as it was" do
       model = trip_model([{:rank, :integer, []}])
-      other = lens!([modify(:rank, type: :string), modify(:rank, type: :float)], model)
-      same = lens!([modify(:rank, type: :string), modify(:rank, type: :integer)], model)
+      other = lens!([update(:rank, type: :string), update(:rank, type: :float)], model)
+      same = lens!([update(:rank, type: :string), update(:rank, type: :integer)], model)
 
       assert other.types[@trip].given.rank.stand_in == {:cast, :float, :integer, {:field, :rank}}
       assert same.types[@trip].given.rank.stand_in == {:field, :rank}
@@ -1384,13 +1437,13 @@ defmodule Hologram.Sync.LensTest do
 
     test "casts an attribute retyped and turned optional by one op, or gives its op's value" do
       model = trip_model([{:rank, :integer, []}])
-      cast = lens!([modify(:rank, optional: true, type: :string)], model)
+      cast = lens!([update(:rank, optional: true, type: :string)], model)
 
       assert cast.types[@trip].required == []
       assert given_value(cast, :rank, %{rank: "5"}) == {:ok, 5}
       assert given_value(cast, :rank, %{rank: nil}) == {:ok, nil}
 
-      op = modify(:rank, old_clients_get: 0, optional: true, type: :string)
+      op = update(:rank, old_clients_get: 0, optional: true, type: :string)
 
       assert given_value(lens!([op], model), :rank, %{rank: nil}) == {:ok, 0}
     end
@@ -1399,8 +1452,8 @@ defmodule Hologram.Sync.LensTest do
       model = trip_model([{:title, :string, []}], [{:creator, @stop, []}, {:owner, @stop, []}])
 
       ops = [
-        modify(:title, old_clients_get: "none", optional: true),
-        modify_relationship(:owner, old_clients_get: name(:creator_id), optional: true)
+        update(:title, old_clients_get: "none", optional: true),
+        update_relationship(:owner, old_clients_get: name(:creator_id), optional: true)
       ]
 
       lens = lens!(ops, model)
@@ -1425,7 +1478,7 @@ defmodule Hologram.Sync.LensTest do
 
       ops = [
         trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done),
-        modify(:status, old_clients_get: :done, optional: true),
+        update(:status, old_clients_get: :done, optional: true),
         trip_op(:rename_enum_value, attribute: :status, from: :open, to: :active),
         trip_op(:add_enum_value, attribute: :status, opts: [], value: :stuck)
       ]
@@ -1448,8 +1501,8 @@ defmodule Hologram.Sync.LensTest do
         trip_model([{:notes, :string, optional: true}], [{:owner, @stop, optional: true}])
 
       ops = [
-        modify(:notes, backfill: "none", optional: false),
-        modify_relationship(:owner, optional: false)
+        update(:notes, backfill: "none", optional: false),
+        update_relationship(:owner, optional: false)
       ]
 
       assert build(model, ops) == {:ok, %Lens{}}
@@ -1460,11 +1513,11 @@ defmodule Hologram.Sync.LensTest do
 
       ops = [
         add(:rank, :integer),
-        modify(:rank, type: :boolean),
-        modify(:rank, server_only: true),
-        modify(:secret, optional: true, type: :boolean),
+        update(:rank, type: :boolean),
+        update(:rank, server_only: true),
+        update(:secret, optional: true, type: :boolean),
         trip_op(:add_relationship, name: :owner, opts: [], type: @stop),
-        modify_relationship(:owner, optional: true)
+        update_relationship(:owner, optional: true)
       ]
 
       lens = lens!(ops, trip_model([secret]))
@@ -1473,15 +1526,15 @@ defmodule Hologram.Sync.LensTest do
       assert given == %{}
       assert old_attribute(lens, @trip, :rank) == new_since()
 
-      shown = lens!([modify(:secret, server_only: false, type: :boolean)], trip_model([secret]))
+      shown = lens!([update(:secret, server_only: false, type: :boolean)], trip_model([secret]))
       assert old_attribute(shown, @trip, :secret) == new_since()
     end
 
     test "a change of a type created since needs nothing" do
       ops = [
-        %{op: :create_entity, entity: @journey},
-        %{add(:title, :string) | entity: @journey},
-        %{modify(:title, optional: true) | entity: @journey}
+        %{op: :create_entity_type, entity_type: @journey},
+        %{add(:title, :string) | entity_type: @journey},
+        %{update(:title, optional: true) | entity_type: @journey}
       ]
 
       lens = lens!(ops, trip_model([]))
@@ -1522,7 +1575,7 @@ defmodule Hologram.Sync.LensTest do
 
     {model, deletes} =
       Enum.reduce(members, {current, []}, fn {name, type, opts, term}, {model, ops} ->
-        member = %{entity: RelatedTrip, line: 3, name: name}
+        member = %{entity_type: RelatedTrip, line: 3, name: name}
         add = Map.merge(member, %{op: :add_attribute, opts: opts, type: type})
         delete_opts = [old_clients_get: expression(term)]
         delete = Map.merge(member, %{op: :delete_attribute, opts: delete_opts})
@@ -1543,14 +1596,14 @@ defmodule Hologram.Sync.LensTest do
   # The tab's trips had a :tag of the given options, turned into the to-many :tags with the given
   # changes.
   defp widened_tag!(opts, changes \\ []) do
-    tag = %{entity: RelatedTrip, line: 3, name: :tag}
-    tags = %{entity: RelatedTrip, name: :tags, op: :delete_relationship, opts: []}
+    tag = %{entity_type: RelatedTrip, line: 3, name: :tag}
+    tags = %{entity_type: RelatedTrip, name: :tags, op: :delete_relationship, opts: []}
     add = Map.merge(tag, %{op: :add_relationship, opts: opts, type: RelatedTag})
 
     widen =
-      Map.merge(tag, %{changes: [{:type, [RelatedTag]} | changes], op: :modify_relationship})
+      Map.merge(tag, %{changes: [{:type, [RelatedTag]} | changes], op: :update_relationship})
 
-    rename = %{entity: RelatedTrip, from: :tag, op: :rename_relationship, to: :tags}
+    rename = %{entity_type: RelatedTrip, from: :tag, op: :rename_relationship, to: :tags}
 
     entity_types = [Module14, RelatedPlace, RelatedRegion, RelatedTag, RelatedTrip]
 
@@ -1627,12 +1680,12 @@ defmodule Hologram.Sync.LensTest do
   defp optional_member!(changes \\ []) do
     entry = %{attributes: [], relationships: [{:member, Module34, []}], roles: [], uniques: []}
     empty = %{entry | relationships: []}
-    model = %{@model | entities: %{Module34 => empty, Module39 => entry}}
+    model = %{@model | entity_types: %{Module34 => empty, Module39 => entry}}
 
     op = %{
-      op: :modify_relationship,
+      op: :update_relationship,
       changes: [{:optional, true} | changes],
-      entity: Module39,
+      entity_type: Module39,
       line: 3,
       name: :member
     }
@@ -1810,7 +1863,7 @@ defmodule Hologram.Sync.LensTest do
         lens!([
           add_value_as(:paused, :open),
           rename(:status, :state),
-          %{op: :rename_entity, from: @trip, to: @journey}
+          %{op: :rename_entity_type, from: @trip, to: @journey}
         ])
 
       assert old_enum_value(lens, @journey, :state, :paused) == :open
@@ -1823,7 +1876,7 @@ defmodule Hologram.Sync.LensTest do
       model = trip_model([{:status, :enum, optional: false, values: [:open, :closed]}])
 
       ops = [
-        modify(:status, old_clients_get: :closed, optional: true),
+        update(:status, old_clients_get: :closed, optional: true),
         add_value_as(:paused, :open)
       ]
 
@@ -1837,7 +1890,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "an enum turned into another type has none of its values" do
       model = trip_model([{:status, :enum, values: [:open, :closed]}])
-      retype = modify(:status, old_clients_get: :closed, type: :string)
+      retype = update(:status, old_clients_get: :closed, type: :string)
 
       refute [add_value_as(:paused, :open), retype]
              |> lens!(model)
@@ -1878,8 +1931,14 @@ defmodule Hologram.Sync.LensTest do
     test "tells a value renamed to, renamed from or added since, whatever attribute has it" do
       lens =
         lens!([
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
-          %{op: :add_enum_value, entity: @stop, attribute: :kind, value: :bus}
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :open,
+            to: :active
+          },
+          %{op: :add_enum_value, entity_type: @stop, attribute: :kind, value: :bus}
         ])
 
       assert changed_enum_value?(lens, :active)
@@ -1937,8 +1996,20 @@ defmodule Hologram.Sync.LensTest do
     test "tells no value renamed and back" do
       lens =
         lens!([
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :active, to: :open}
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :open,
+            to: :active
+          },
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :active,
+            to: :open
+          }
         ])
 
       refute changed_enum_value?(lens, :open)
@@ -1949,8 +2020,14 @@ defmodule Hologram.Sync.LensTest do
     test "tells the value the tab calls by a name, or the name itself" do
       lens =
         lens!([
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
-          %{op: :add_enum_value, entity: @trip, attribute: :status, value: :open}
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :open,
+            to: :active
+          },
+          %{op: :add_enum_value, entity_type: @trip, attribute: :status, value: :open}
         ])
 
       assert current_enum_value(lens, @trip, :status, :open) == :active
@@ -1962,7 +2039,7 @@ defmodule Hologram.Sync.LensTest do
     test "tells a value renamed to false" do
       lens =
         lens!([
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :no, to: false}
+          %{op: :rename_enum_value, entity_type: @trip, attribute: :status, from: :no, to: false}
         ])
 
       assert current_enum_value(lens, @trip, :status, :no) == false
@@ -1970,7 +2047,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "takes the new-since marker for no value's name" do
       lens =
-        lens!([%{op: :add_enum_value, entity: @trip, attribute: :status, value: :active}])
+        lens!([%{op: :add_enum_value, entity_type: @trip, attribute: :status, value: :active}])
 
       assert current_enum_value(lens, @trip, :status, new_since()) == new_since()
     end
@@ -1980,13 +2057,19 @@ defmodule Hologram.Sync.LensTest do
     test "tells the current names of everything renamed, by the tab's name" do
       lens =
         lens!([
-          %{op: :rename_entity, from: @journey, to: @trip},
-          %{op: :rename_attribute, entity: @trip, from: :state, to: :status},
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
-          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer},
-          %{op: :rename_role, entity: @trip, from: :owner, to: :leader},
+          %{op: :rename_entity_type, from: @journey, to: @trip},
+          %{op: :rename_attribute, entity_type: @trip, from: :state, to: :status},
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :open,
+            to: :active
+          },
+          %{op: :rename_relationship, entity_type: @trip, from: :owner, to: :organizer},
+          %{op: :rename_role, entity_type: @trip, from: :owner, to: :leader},
           %{op: :rename_role, from: @staff, to: @admin},
-          %{op: :rename_attribute, entity: @stop, from: :state, to: :phase}
+          %{op: :rename_attribute, entity_type: @stop, from: :state, to: :phase}
         ])
 
       assert current_names(lens) == %{
@@ -2002,13 +2085,13 @@ defmodule Hologram.Sync.LensTest do
     test "leaves out what is new since and what was renamed and back" do
       lens =
         lens!([
-          %{op: :create_entity, entity: @stop},
-          %{op: :rename_attribute, entity: @stop, from: :name, to: :title},
-          %{op: :add_attribute, entity: @trip, name: :kind, type: :enum, opts: []},
-          %{op: :rename_enum_value, entity: @trip, attribute: :kind, from: :bus, to: :coach},
-          %{op: :add_relationship, entity: @trip, name: :guide, type: @stop, opts: []},
-          %{op: :rename_attribute, entity: @trip, from: :notes, to: :text},
-          %{op: :rename_attribute, entity: @trip, from: :text, to: :notes}
+          %{op: :create_entity_type, entity_type: @stop},
+          %{op: :rename_attribute, entity_type: @stop, from: :name, to: :title},
+          %{op: :add_attribute, entity_type: @trip, name: :kind, type: :enum, opts: []},
+          %{op: :rename_enum_value, entity_type: @trip, attribute: :kind, from: :bus, to: :coach},
+          %{op: :add_relationship, entity_type: @trip, name: :guide, type: @stop, opts: []},
+          %{op: :rename_attribute, entity_type: @trip, from: :notes, to: :text},
+          %{op: :rename_attribute, entity_type: @trip, from: :text, to: :notes}
         ])
 
       assert current_names(lens) == %{}
@@ -2026,7 +2109,7 @@ defmodule Hologram.Sync.LensTest do
     test "tells the role the tab calls by a name, or the name itself" do
       lens =
         lens!([
-          %{op: :rename_role, entity: @trip, from: :owner, to: :leader},
+          %{op: :rename_role, entity_type: @trip, from: :owner, to: :leader},
           %{op: :rename_role, from: @staff, to: @admin}
         ])
 
@@ -2039,7 +2122,7 @@ defmodule Hologram.Sync.LensTest do
   end
 
   describe "old_enum_order/3" do
-    defp enum_op(kind, fields), do: Enum.into(fields, %{op: kind, entity: Module17, line: 3})
+    defp enum_op(kind, fields), do: Enum.into(fields, %{op: kind, entity_type: Module17, line: 3})
 
     defp order_of_priority(ops, old_values \\ [:low, :medium, :high]) do
       definitions = %{
@@ -2050,7 +2133,7 @@ defmodule Hologram.Sync.LensTest do
       }
 
       ops
-      |> lens!(%{@model | entities: %{Module17 => definitions}})
+      |> lens!(%{@model | entity_types: %{Module17 => definitions}})
       |> old_enum_order(Module17, :priority)
     end
 
@@ -2102,8 +2185,8 @@ defmodule Hologram.Sync.LensTest do
     test "tells the old names of what was renamed, a to-one's reference field included" do
       lens =
         lens!([
-          %{op: :rename_attribute, entity: Module39, from: :points, to: :score},
-          %{op: :rename_relationship, entity: Module39, from: :player, to: :member}
+          %{op: :rename_attribute, entity_type: Module39, from: :points, to: :score},
+          %{op: :rename_relationship, entity_type: Module39, from: :player, to: :member}
         ])
 
       assert old_name?(lens, Module39, :points)
@@ -2116,7 +2199,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no reference field of a renamed to-many" do
       lens =
-        lens!([%{op: :rename_relationship, entity: Module39, from: :coaches, to: :mentors}])
+        lens!([%{op: :rename_relationship, entity_type: Module39, from: :coaches, to: :mentors}])
 
       assert old_name?(lens, Module39, :coaches)
       refute old_name?(lens, Module39, :coaches_id)
@@ -2136,7 +2219,9 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no name of what is new" do
       lens =
-        lens!([%{op: :add_attribute, entity: Module39, name: :kind, type: :string, opts: []}])
+        lens!([
+          %{op: :add_attribute, entity_type: Module39, name: :kind, type: :string, opts: []}
+        ])
 
       refute old_name?(lens, Module39, :kind)
     end
@@ -2146,8 +2231,8 @@ defmodule Hologram.Sync.LensTest do
     test "names the reference field by the relationship's old name, or tells it is new" do
       lens =
         lens!([
-          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer},
-          %{op: :add_relationship, entity: @trip, name: :guide, type: @stop, opts: []}
+          %{op: :rename_relationship, entity_type: @trip, from: :owner, to: :organizer},
+          %{op: :add_relationship, entity_type: @trip, name: :guide, type: @stop, opts: []}
         ])
 
       assert old_reference(lens, @trip, :organizer) == :owner_id
@@ -2159,7 +2244,7 @@ defmodule Hologram.Sync.LensTest do
   describe "reordered?/3" do
     @reorder_status %{
       op: :reorder_enum_values,
-      entity: @trip,
+      entity_type: @trip,
       attribute: :status,
       values: [:done, :draft]
     }
@@ -2169,7 +2254,7 @@ defmodule Hologram.Sync.LensTest do
       opts = [values: [:draft, :done]]
       model = trip_model([{:kind, :enum, opts}, {:status, :enum, opts}])
 
-      lens!(ops, put_in(model.entities[@stop], model.entities[@trip]))
+      lens!(ops, put_in(model.entity_types[@stop], model.entity_types[@trip]))
     end
 
     test "tells an enum attribute whose values were reordered, and changes no name" do
@@ -2193,12 +2278,18 @@ defmodule Hologram.Sync.LensTest do
         reordered_lens!([
           %{
             op: :add_enum_value,
-            entity: @trip,
+            entity_type: @trip,
             attribute: :status,
             value: :booked,
             opts: [after: :draft]
           },
-          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :draft, to: :planned}
+          %{
+            op: :rename_enum_value,
+            entity_type: @trip,
+            attribute: :status,
+            from: :draft,
+            to: :planned
+          }
         ])
 
       refute reordered?(lens, @trip, :status)
@@ -2208,9 +2299,9 @@ defmodule Hologram.Sync.LensTest do
       lens =
         reordered_lens!([
           @reorder_status,
-          %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
-          %{op: :rename_entity, from: @trip, to: @journey},
-          %{op: :rename_attribute, entity: @journey, from: :state, to: :phase}
+          %{op: :rename_attribute, entity_type: @trip, from: :status, to: :state},
+          %{op: :rename_entity_type, from: @trip, to: @journey},
+          %{op: :rename_attribute, entity_type: @journey, from: :state, to: :phase}
         ])
 
       assert reordered?(lens, @journey, :phase)
@@ -2222,8 +2313,8 @@ defmodule Hologram.Sync.LensTest do
       lens =
         reordered_lens!([
           @reorder_status,
-          %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
-          %{op: :rename_attribute, entity: @trip, from: :kind, to: :status}
+          %{op: :rename_attribute, entity_type: @trip, from: :status, to: :state},
+          %{op: :rename_attribute, entity_type: @trip, from: :kind, to: :status}
         ])
 
       assert reordered?(lens, @trip, :state)
@@ -2234,8 +2325,8 @@ defmodule Hologram.Sync.LensTest do
       lens =
         reordered_lens!([
           @reorder_status,
-          %{op: :rename_entity, from: @trip, to: @journey},
-          %{op: :rename_entity, from: @stop, to: @trip}
+          %{op: :rename_entity_type, from: @trip, to: @journey},
+          %{op: :rename_entity_type, from: @stop, to: @trip}
         ])
 
       assert reordered?(lens, @journey, :status)
@@ -2252,15 +2343,15 @@ defmodule Hologram.Sync.LensTest do
       ops = [
         add(:phase, :enum, values: [:draft, :done]),
         %{@reorder_status | attribute: :phase},
-        %{op: :create_entity, entity: @journey},
+        %{op: :create_entity_type, entity_type: @journey},
         %{
           op: :add_attribute,
-          entity: @journey,
+          entity_type: @journey,
           name: :status,
           type: :enum,
           opts: [values: [:draft, :done]]
         },
-        %{@reorder_status | entity: @journey}
+        %{@reorder_status | entity_type: @journey}
       ]
 
       lens = reordered_lens!(ops)
@@ -2277,7 +2368,7 @@ defmodule Hologram.Sync.LensTest do
         ])
 
       ops = [
-        modify(:note, type: :enum, values: [:draft, :done]),
+        update(:note, type: :enum, values: [:draft, :done]),
         %{@reorder_status | attribute: :note},
         @reorder_status
       ]
@@ -2322,7 +2413,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "is found under the names the attribute and its entity type have by then" do
-      rename_type = %{op: :rename_entity, from: @trip, to: @journey}
+      rename_type = %{op: :rename_entity_type, from: @trip, to: @journey}
       reorder = reorder([:done, :open, :draft])
 
       assert old_order([reorder, rename(:status, :state), rename_type], @journey, :state) ==
@@ -2332,7 +2423,7 @@ defmodule Hologram.Sync.LensTest do
                [
                  rename(:status, :state),
                  rename_type,
-                 %{reorder | attribute: :state, entity: @journey}
+                 %{reorder | attribute: :state, entity_type: @journey}
                ],
                @journey,
                :state
@@ -2365,9 +2456,15 @@ defmodule Hologram.Sync.LensTest do
     test "a put takes the old keys and revisions, without what is new since" do
       lens =
         resolved!([
-          %{op: :rename_attribute, entity: Module39, from: :points, to: :score},
-          %{op: :add_relationship, entity: Module39, name: :mentors, type: [Module34], opts: []},
-          %{op: :rename_relationship, entity: Module39, from: :buddy, to: :member}
+          %{op: :rename_attribute, entity_type: Module39, from: :points, to: :score},
+          %{
+            op: :add_relationship,
+            entity_type: Module39,
+            name: :mentors,
+            type: [Module34],
+            opts: []
+          },
+          %{op: :rename_relationship, entity_type: Module39, from: :buddy, to: :member}
         ])
 
       row = %Module39{
@@ -2399,7 +2496,9 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "a put keeps its mark as the client's own" do
-      lens = resolved!([%{op: :rename_attribute, entity: Module39, from: :points, to: :score}])
+      lens =
+        resolved!([%{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}])
+
       row = %Module39{id: @id_1, score: 5}
       own_put = Frame.put_entity(row, %{}, true)
 
@@ -2411,7 +2510,9 @@ defmodule Hologram.Sync.LensTest do
 
     test "a to-many renamed since goes under its old name, and its edges too, while its inverse keeps its own" do
       lens =
-        resolved!([%{op: :rename_relationship, entity: Module30, from: :likes, to: :follows}])
+        resolved!([
+          %{op: :rename_relationship, entity_type: Module30, from: :likes, to: :follows}
+        ])
 
       put = %{
         data: %{followers: [@id_2], follows: [@id_2], id: @id_1},
@@ -2428,7 +2529,9 @@ defmodule Hologram.Sync.LensTest do
 
     test "an inverse whose name the tab has for a renamed to-many is left out with its edges" do
       lens =
-        resolved!([%{op: :rename_relationship, entity: Module30, from: :followers, to: :follows}])
+        resolved!([
+          %{op: :rename_relationship, entity_type: Module30, from: :followers, to: :follows}
+        ])
 
       put = %{
         data: %{followers: [@id_1], follows: [@id_2], id: @id_1},
@@ -2444,7 +2547,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "an inverse whose name the tab has for a given to-many is left out with its edges" do
-      built = lens!([%{op: :add_role, entity: Module30, name: :viewer, opts: []}])
+      built = lens!([%{op: :add_role, entity_type: Module30, name: :viewer, opts: []}])
       given = %{followers: given_relationship({:constant, []}, [Module30])}
       lens = resolve(put_in(built.types[Module30].given, given), @entity_types)
 
@@ -2459,8 +2562,8 @@ defmodule Hologram.Sync.LensTest do
     test "the links among held rows go under the old names of their types and relationships" do
       lens =
         resolved!([
-          %{op: :rename_relationship, entity: @trip, from: :likes, to: :follows},
-          %{op: :rename_entity, from: @trip, to: Module30}
+          %{op: :rename_relationship, entity_type: @trip, from: :likes, to: :follows},
+          %{op: :rename_entity_type, from: @trip, to: Module30}
         ])
 
       links = edge_deltas(:put_relationship, ["follows", "followers"])
@@ -2476,7 +2579,13 @@ defmodule Hologram.Sync.LensTest do
     test "leaves out the links of a to-many new since" do
       lens =
         resolved!([
-          %{op: :add_relationship, entity: Module30, name: :follows, type: [Module30], opts: []}
+          %{
+            op: :add_relationship,
+            entity_type: Module30,
+            name: :follows,
+            type: [Module30],
+            opts: []
+          }
         ])
 
       links = edge_deltas(:put_relationship, ["follows", "followers"])
@@ -2487,7 +2596,13 @@ defmodule Hologram.Sync.LensTest do
     test "a to-many new since leaves out its set, its inverse's set and the edges of both" do
       lens =
         resolved!([
-          %{op: :add_relationship, entity: Module30, name: :follows, type: [Module30], opts: []}
+          %{
+            op: :add_relationship,
+            entity_type: Module30,
+            name: :follows,
+            type: [Module30],
+            opts: []
+          }
         ])
 
       put = %{
@@ -2504,7 +2619,9 @@ defmodule Hologram.Sync.LensTest do
 
     test "a to-one renamed since takes its old reference field" do
       lens =
-        resolved!([%{op: :rename_relationship, entity: Module30, from: :reply_to, to: :parent}])
+        resolved!([
+          %{op: :rename_relationship, entity_type: Module30, from: :reply_to, to: :parent}
+        ])
 
       put = %{
         data: %{body: "hi", id: @id_1, parent_id: @id_2},
@@ -2519,7 +2636,7 @@ defmodule Hologram.Sync.LensTest do
     test "a to-one new since leaves out its reference field and its revision" do
       lens =
         resolved!([
-          %{op: :add_relationship, entity: Module39, name: :member, type: Module34, opts: []}
+          %{op: :add_relationship, entity_type: Module39, name: :member, type: Module34, opts: []}
         ])
 
       row = %Module39{
@@ -2539,8 +2656,8 @@ defmodule Hologram.Sync.LensTest do
     test "a patch takes the old keys and revisions, a to-one's among them" do
       lens =
         resolved!([
-          %{op: :rename_relationship, entity: Module39, from: :buddy, to: :member},
-          %{op: :add_attribute, entity: Module39, name: :score, type: :integer, opts: []}
+          %{op: :rename_relationship, entity_type: Module39, from: :buddy, to: :member},
+          %{op: :add_attribute, entity_type: Module39, name: :score, type: :integer, opts: []}
         ])
 
       row = %Module39{
@@ -2566,12 +2683,12 @@ defmodule Hologram.Sync.LensTest do
         resolved!([
           %{
             op: :rename_enum_value,
-            entity: Module39,
+            entity_type: Module39,
             attribute: :category,
             from: :worker,
             to: :staff
           },
-          %{op: :rename_attribute, entity: Module39, from: :category, to: :kind}
+          %{op: :rename_attribute, entity_type: Module39, from: :category, to: :kind}
         ])
 
       put = %{
@@ -2594,7 +2711,7 @@ defmodule Hologram.Sync.LensTest do
     test "a row holding an enum value new since is dropped" do
       lens =
         resolved!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
       put = %{
@@ -2614,14 +2731,14 @@ defmodule Hologram.Sync.LensTest do
         resolved!([
           %{
             op: :rename_enum_value,
-            entity: Module39,
+            entity_type: Module39,
             attribute: :kind,
             from: :visitor,
             to: :guest
           },
           %{
             op: :add_enum_value,
-            entity: Module39,
+            entity_type: Module39,
             attribute: :kind,
             value: :staff,
             opts: [old_clients_get: :guest]
@@ -2644,7 +2761,7 @@ defmodule Hologram.Sync.LensTest do
     test "a patch of only what is new since is dropped, unless it carries verdicts" do
       lens =
         resolved!([
-          %{op: :add_attribute, entity: Module39, name: :score, type: :integer, opts: []}
+          %{op: :add_attribute, entity_type: Module39, name: :score, type: :integer, opts: []}
         ])
 
       patch = %{
@@ -2666,8 +2783,8 @@ defmodule Hologram.Sync.LensTest do
     test "drops, hashed drops and kept lists name the old type, and none of a type new since" do
       lens =
         resolved!([
-          %{op: :rename_entity, from: MyApp.Member, to: Module34},
-          %{op: :create_entity, entity: Module30}
+          %{op: :rename_entity_type, from: MyApp.Member, to: Module34},
+          %{op: :create_entity_type, entity_type: Module30}
         ])
 
       digests = %{digests: ["0123456789abcdef"], salt: "s"}
@@ -2689,7 +2806,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "a delta of a type new since is dropped, listed or not" do
       lens =
-        [%{op: :create_entity, entity: MyApp.Unlisted}]
+        [%{op: :create_entity_type, entity_type: MyApp.Unlisted}]
         |> lens!()
         |> resolve(@entity_types)
 
@@ -2699,7 +2816,7 @@ defmodule Hologram.Sync.LensTest do
     test "a type the lens changes nothing of passes as it is" do
       lens =
         resolved!([
-          %{op: :add_attribute, entity: Module39, name: :score, type: :integer, opts: []}
+          %{op: :add_attribute, entity_type: Module39, name: :score, type: :integer, opts: []}
         ])
 
       put = %{
@@ -2715,8 +2832,8 @@ defmodule Hologram.Sync.LensTest do
     test "a grant takes the old labels of its entity type and role" do
       lens =
         resolved!([
-          %{op: :rename_role, entity: Module39, from: :editor, to: :maintainer},
-          %{op: :rename_entity, from: MyApp.Member, to: Module34},
+          %{op: :rename_role, entity_type: Module39, from: :editor, to: :maintainer},
+          %{op: :rename_entity_type, from: MyApp.Member, to: Module34},
           %{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Staff}
         ])
 
@@ -2750,7 +2867,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "a grants keep list passes as it is" do
-      lens = resolved!([%{op: :add_role, entity: Module39, name: :guide, opts: []}])
+      lens = resolved!([%{op: :add_role, entity_type: Module39, name: :guide, opts: []}])
 
       keep = %{
         data: %{digests: ["0123456789abcdef"], salt: "s"},
@@ -2764,9 +2881,9 @@ defmodule Hologram.Sync.LensTest do
     test "a grant of a role or an entity type new since is dropped" do
       lens =
         resolved!([
-          %{op: :add_role, entity: Module39, name: :guide, opts: []},
-          %{op: :create_entity, entity: Module30},
-          %{op: :add_role, role: MyApp.Roles.Auditor, opts: []}
+          %{op: :add_role, entity_type: Module39, name: :guide, opts: []},
+          %{op: :create_entity_type, entity_type: Module30},
+          %{op: :create_role, role: MyApp.Roles.Auditor, opts: []}
         ])
 
       grant = fn entity_type, role ->
@@ -2793,8 +2910,8 @@ defmodule Hologram.Sync.LensTest do
     test "a types marker names the old types, without those new since" do
       lens =
         resolved!([
-          %{op: :rename_entity, from: MyApp.Member, to: Module34},
-          %{op: :create_entity, entity: Module30}
+          %{op: :rename_entity_type, from: MyApp.Member, to: Module34},
+          %{op: :create_entity_type, entity_type: Module30}
         ])
 
       assert message(lens, {:sync_synced, {:types, [Module30, Module34, Module39], 7}, "c", 9}) ==
@@ -2805,7 +2922,9 @@ defmodule Hologram.Sync.LensTest do
       lens = resolved!([])
 
       assert message(lens, {:sync_synced, :all, "c", nil}) == {:sync_synced, :all, "c", nil}
-      assert message(lens, {:sync_resync, :model_digest}) == {:sync_resync, :model_digest}
+
+      assert message(lens, {:sync_resync, :data_model_digest}) ==
+               {:sync_resync, :data_model_digest}
     end
   end
 
@@ -2918,7 +3037,10 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "has none for a row holding a value new since in a member that's only renamed" do
-      ops = [%{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}]
+      ops = [
+        %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
+      ]
+
       lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, [], ops)
 
       assert given_values(lens, member_row()) == {:ok, %{level: 12}}
@@ -3193,8 +3315,14 @@ defmodule Hologram.Sync.LensTest do
     test "a type can't for what a clause can say" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
-          %{op: :add_role, role: GlobalRole, opts: []}
+          %{
+            op: :add_enum_value,
+            entity_type: Module39,
+            attribute: :kind,
+            value: :staff,
+            opts: []
+          },
+          %{op: :create_role, role: GlobalRole, opts: []}
         ])
 
       for lens <- [lens, optional_member!()], type <- [Module39, RoleGrant] do
@@ -3257,7 +3385,7 @@ defmodule Hologram.Sync.LensTest do
     test "a row holding an enum value new since isn't servable" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
       refute servable?(lens, %Module39{kind: :staff})
@@ -3269,7 +3397,7 @@ defmodule Hologram.Sync.LensTest do
     test "a row holding an enum value old clients get as an older one is servable" do
       op = %{
         op: :add_enum_value,
-        entity: Module39,
+        entity_type: Module39,
         attribute: :kind,
         value: :staff,
         opts: [old_clients_get: :guest]
@@ -3285,7 +3413,7 @@ defmodule Hologram.Sync.LensTest do
     test "a row holding an enum value named new that the tab has is servable" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
       assert servable?(lens, %Module39{kind: :new})
@@ -3294,7 +3422,13 @@ defmodule Hologram.Sync.LensTest do
     test "a row holding an enum value renamed away from new is servable, and told under new" do
       lens =
         lens!([
-          %{op: :rename_enum_value, entity: Module39, attribute: :kind, from: :new, to: :guest}
+          %{
+            op: :rename_enum_value,
+            entity_type: Module39,
+            attribute: :kind,
+            from: :new,
+            to: :guest
+          }
         ])
 
       assert servable?(lens, %Module39{kind: :guest})
@@ -3314,8 +3448,14 @@ defmodule Hologram.Sync.LensTest do
     test "a row of an enum attribute new since is servable, since the attribute is left out" do
       lens =
         lens!([
-          %{op: :add_attribute, entity: Module39, name: :kind, type: :enum, opts: [values: [:a]]},
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{
+            op: :add_attribute,
+            entity_type: Module39,
+            name: :kind,
+            type: :enum,
+            opts: [values: [:a]]
+          },
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
       assert servable?(lens, %Module39{kind: :staff})
@@ -3324,9 +3464,9 @@ defmodule Hologram.Sync.LensTest do
     test "a grant naming an entity type or a role new since isn't servable" do
       lens =
         lens!([
-          %{op: :add_role, entity: Module39, name: :guide, opts: []},
-          %{op: :create_entity, entity: Module30},
-          %{op: :add_role, role: MyApp.Roles.Auditor, opts: []}
+          %{op: :add_role, entity_type: Module39, name: :guide, opts: []},
+          %{op: :create_entity_type, entity_type: Module30},
+          %{op: :create_role, role: MyApp.Roles.Auditor, opts: []}
         ])
 
       refute servable?(lens, %RoleGrant{entity_type: Module39, role: :guide})
@@ -3382,7 +3522,7 @@ defmodule Hologram.Sync.LensTest do
     test "a type with an enum value new since can hold rows the tab is kept from" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
       assert withholds?(lens, Module39)
@@ -3392,13 +3532,19 @@ defmodule Hologram.Sync.LensTest do
 
     test "a type's enum values new since keep nothing from the tab when it never gets them" do
       new_attribute = [
-        %{op: :add_attribute, entity: Module39, name: :kind, type: :enum, opts: [values: [:a]]},
-        %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+        %{
+          op: :add_attribute,
+          entity_type: Module39,
+          name: :kind,
+          type: :enum,
+          opts: [values: [:a]]
+        },
+        %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
       ]
 
       new_type = [
-        %{op: :create_entity, entity: Module39},
-        %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+        %{op: :create_entity_type, entity_type: Module39},
+        %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
       ]
 
       refute withholds?(lens!(new_attribute), Module39)
@@ -3410,7 +3556,7 @@ defmodule Hologram.Sync.LensTest do
       # to it stands for one added to a server-only enum attribute, which the tab is never sent.
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module21, attribute: :balance, value: :x, opts: []}
+          %{op: :add_enum_value, entity_type: Module21, attribute: :balance, value: :x, opts: []}
         ])
 
       refute withholds?(lens, Module21)
@@ -3419,17 +3565,21 @@ defmodule Hologram.Sync.LensTest do
 
     test "grants can be kept from the tab once a role or an entity type is new" do
       refute withholds?(
-               lens!([%{op: :rename_role, entity: Module39, from: :a, to: :b}]),
+               lens!([%{op: :rename_role, entity_type: Module39, from: :a, to: :b}]),
                RoleGrant
              )
 
       assert withholds?(
-               lens!([%{op: :add_role, entity: Module39, name: :guide, opts: []}]),
+               lens!([%{op: :add_role, entity_type: Module39, name: :guide, opts: []}]),
                RoleGrant
              )
 
-      assert withholds?(lens!([%{op: :add_role, role: MyApp.Roles.Auditor, opts: []}]), RoleGrant)
-      assert withholds?(lens!([%{op: :create_entity, entity: Module30}]), RoleGrant)
+      assert withholds?(
+               lens!([%{op: :create_role, role: MyApp.Roles.Auditor, opts: []}]),
+               RoleGrant
+             )
+
+      assert withholds?(lens!([%{op: :create_entity_type, entity_type: Module30}]), RoleGrant)
     end
   end
 
@@ -3437,10 +3587,28 @@ defmodule Hologram.Sync.LensTest do
     test "tells the values new since by attribute, without those renamed" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :coach, opts: []},
-          %{op: :rename_enum_value, entity: Module39, attribute: :kind, from: :a, to: :guest},
-          %{op: :rename_enum_value, entity: Module39, attribute: :size, from: :b, to: :large}
+          %{
+            op: :add_enum_value,
+            entity_type: Module39,
+            attribute: :kind,
+            value: :staff,
+            opts: []
+          },
+          %{
+            op: :add_enum_value,
+            entity_type: Module39,
+            attribute: :kind,
+            value: :coach,
+            opts: []
+          },
+          %{
+            op: :rename_enum_value,
+            entity_type: Module39,
+            attribute: :kind,
+            from: :a,
+            to: :guest
+          },
+          %{op: :rename_enum_value, entity_type: Module39, attribute: :size, from: :b, to: :large}
         ])
 
       assert new_enum_values(lens, Module39) == %{kind: [:coach, :staff]}
@@ -3450,8 +3618,14 @@ defmodule Hologram.Sync.LensTest do
     test "tells a value added and then renamed under its current name" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :crew, opts: []},
-          %{op: :rename_enum_value, entity: Module39, attribute: :kind, from: :crew, to: :staff}
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :crew, opts: []},
+          %{
+            op: :rename_enum_value,
+            entity_type: Module39,
+            attribute: :kind,
+            from: :crew,
+            to: :staff
+          }
         ])
 
       assert new_enum_values(lens, Module39) == %{kind: [:staff]}
@@ -3459,13 +3633,19 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no value of an attribute the tab is never sent" do
       new_attribute = [
-        %{op: :add_attribute, entity: Module39, name: :kind, type: :enum, opts: [values: [:a]]},
-        %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+        %{
+          op: :add_attribute,
+          entity_type: Module39,
+          name: :kind,
+          type: :enum,
+          opts: [values: [:a]]
+        },
+        %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
       ]
 
       # Module21's `balance` is server-only.
       server_only = [
-        %{op: :add_enum_value, entity: Module21, attribute: :balance, value: :x, opts: []}
+        %{op: :add_enum_value, entity_type: Module21, attribute: :balance, value: :x, opts: []}
       ]
 
       assert new_enum_values(lens!(new_attribute), Module39) == %{}
@@ -3477,13 +3657,13 @@ defmodule Hologram.Sync.LensTest do
     test "tells the entity types and the roles new since, without those renamed" do
       lens =
         lens!([
-          %{op: :create_entity, entity: Module30},
-          %{op: :add_role, entity: Module30, name: :owner, opts: []},
-          %{op: :rename_entity, from: @trip, to: Module34},
-          %{op: :add_role, entity: Module39, name: :guide, opts: []},
-          %{op: :add_role, entity: Module39, name: :coach, opts: []},
-          %{op: :rename_role, entity: Module39, from: :a, to: :b},
-          %{op: :add_role, role: @staff, opts: []},
+          %{op: :create_entity_type, entity_type: Module30},
+          %{op: :add_role, entity_type: Module30, name: :owner, opts: []},
+          %{op: :rename_entity_type, from: @trip, to: Module34},
+          %{op: :add_role, entity_type: Module39, name: :guide, opts: []},
+          %{op: :add_role, entity_type: Module39, name: :coach, opts: []},
+          %{op: :rename_role, entity_type: Module39, from: :a, to: :b},
+          %{op: :create_role, role: @staff, opts: []},
           %{op: :rename_role, from: MyApp.Roles.Boss, to: @admin}
         ])
 
@@ -3502,7 +3682,7 @@ defmodule Hologram.Sync.LensTest do
     test "a set leaves out the rows the tab is kept from" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
       staff = %Module39{id: @id_1, kind: :staff}
@@ -3529,7 +3709,13 @@ defmodule Hologram.Sync.LensTest do
     test "a set new since is left empty" do
       lens =
         lens!([
-          %{op: :add_relationship, entity: Module40, name: :players, type: [Module39], opts: []}
+          %{
+            op: :add_relationship,
+            entity_type: Module40,
+            name: :players,
+            type: [Module39],
+            opts: []
+          }
         ])
 
       row = %Module40{players: [%Module39{id: @id_1, kind: :guest}]}
@@ -3540,7 +3726,13 @@ defmodule Hologram.Sync.LensTest do
     test "an inverse of a to-many new since is left empty" do
       lens =
         lens!([
-          %{op: :add_relationship, entity: PolicyTask, name: :tags, type: [PolicyTag], opts: []}
+          %{
+            op: :add_relationship,
+            entity_type: PolicyTask,
+            name: :tags,
+            type: [PolicyTag],
+            opts: []
+          }
         ])
 
       # Module21's `tasks` is the inverse of Module20's `tags`.
@@ -3551,7 +3743,9 @@ defmodule Hologram.Sync.LensTest do
 
     test "an inverse whose name the tab has for a renamed to-many is left empty" do
       lens =
-        lens!([%{op: :rename_relationship, entity: Module30, from: :followers, to: :follows}])
+        lens!([
+          %{op: :rename_relationship, entity_type: Module30, from: :followers, to: :follows}
+        ])
 
       follow = %Module30{id: @id_2}
       row = %Module30{followers: [%Module30{id: @id_1}], follows: [follow]}
@@ -3563,7 +3757,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "an inverse whose name the tab has for a deleted to-many is left empty" do
-      built = lens!([%{op: :add_role, entity: Module30, name: :viewer, opts: []}])
+      built = lens!([%{op: :add_role, entity_type: Module30, name: :viewer, opts: []}])
       given = %{followers: given_relationship({:constant, []}, [Module30])}
       lens = put_in(built.types[Module30].given, given)
       follow = %Module30{id: @id_2}
@@ -3578,7 +3772,7 @@ defmodule Hologram.Sync.LensTest do
     test "a set not read with the row is left as it is" do
       lens =
         lens!([
-          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+          %{op: :add_enum_value, entity_type: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
       assert servable_members(lens, %Module40{}, &servable?(lens, &1)) == %Module40{}
@@ -3588,7 +3782,7 @@ defmodule Hologram.Sync.LensTest do
   describe "reordered_enums/1" do
     @reorder_priority %{
       op: :reorder_enum_values,
-      entity: Module24,
+      entity_type: Module24,
       attribute: :priority,
       values: [:low, :medium, :high]
     }
@@ -3605,19 +3799,19 @@ defmodule Hologram.Sync.LensTest do
       }
 
       ops
-      |> lens!(%{@model | entities: %{Module17 => definitions, Module24 => definitions}})
+      |> lens!(%{@model | entity_types: %{Module17 => definitions, Module24 => definitions}})
       |> reordered_enums()
       |> Enum.sort()
     end
 
     defp priority_op(kind, fields),
-      do: Enum.into(fields, %{op: kind, entity: Module24, attribute: :priority})
+      do: Enum.into(fields, %{op: kind, entity_type: Module24, attribute: :priority})
 
     test "tells the enums whose values were reordered, on every entity type" do
       ops = [
         @reorder_priority,
         %{@reorder_priority | attribute: :level},
-        %{@reorder_priority | entity: Module17}
+        %{@reorder_priority | entity_type: Module17}
       ]
 
       assert reordered_enums_of(ops, [:high, :medium, :low]) ==
@@ -3627,7 +3821,7 @@ defmodule Hologram.Sync.LensTest do
     test "tells none without a reorder, or once the attribute is deleted" do
       delete = %{
         op: :delete_attribute,
-        entity: Module24,
+        entity_type: Module24,
         line: 1,
         name: :priority,
         opts: [old_clients_get: :low]
@@ -3697,7 +3891,7 @@ defmodule Hologram.Sync.LensTest do
       model = trip_model([{:position, :integer, []}, {:rank, :integer, []}])
 
       for value <- [0, name(:position)] do
-        lens = lens!([modify(:rank, old_clients_get: value, type: :string)], model)
+        lens = lens!([update(:rank, old_clients_get: value, type: :string)], model)
 
         assert replaced_fields(lens) == [{@trip, :rank}]
       end
@@ -3707,11 +3901,11 @@ defmodule Hologram.Sync.LensTest do
       model = trip_model([{:rank, :integer, []}], [{:owner, @stop, []}])
 
       ops = [
-        modify(:rank, old_clients_get: 0, type: :string),
-        modify_relationship(:owner, old_clients_get: @id_1, optional: true),
+        update(:rank, old_clients_get: 0, type: :string),
+        update_relationship(:owner, old_clients_get: @id_1, optional: true),
         rename(:rank, :level),
         trip_op(:rename_relationship, from: :owner, to: :trip),
-        %{op: :rename_entity, from: @trip, to: RelatedItem}
+        %{op: :rename_entity_type, from: @trip, to: RelatedItem}
       ]
 
       replaced =
@@ -3723,14 +3917,14 @@ defmodule Hologram.Sync.LensTest do
 
       # Another attribute and to-one take the names.
       again = [
-        modify(:rank, old_clients_get: 0, type: :string),
-        modify_relationship(:owner, old_clients_get: @id_1, optional: true),
+        update(:rank, old_clients_get: 0, type: :string),
+        update_relationship(:owner, old_clients_get: @id_1, optional: true),
         delete(:rank, 0),
         delete_relationship(:owner, @id_1),
         add(:rank, :integer),
         trip_op(:add_relationship, name: :owner, opts: [], type: @stop),
         trip_op(:rename_relationship, from: :owner, to: :trip),
-        %{op: :rename_entity, from: @trip, to: RelatedItem}
+        %{op: :rename_entity_type, from: @trip, to: RelatedItem}
       ]
 
       assert again
@@ -3792,11 +3986,11 @@ defmodule Hologram.Sync.LensTest do
       tag_entry = %{trip_entry | attributes: []}
 
       entities = %{RelatedItem => item_entry, RelatedTag => tag_entry, RelatedTrip => trip_entry}
-      model = %{@model | entities: entities}
+      model = %{@model | entity_types: entities}
 
       add = %{
         op: :add_relationship,
-        entity: RelatedTrip,
+        entity_type: RelatedTrip,
         name: :tags,
         opts: [],
         type: [RelatedTag]
@@ -3805,7 +3999,7 @@ defmodule Hologram.Sync.LensTest do
       for {entity_type, path} <- [{RelatedTrip, [:tags_id]}, {RelatedItem, [:trip, :tags_id]}] do
         delete = %{
           op: :delete_attribute,
-          entity: entity_type,
+          entity_type: entity_type,
           line: 3,
           name: :code,
           opts: [old_clients_get: expression({:name, path})]
@@ -3827,13 +4021,13 @@ defmodule Hologram.Sync.LensTest do
       }
 
       tag_entry = %{entry | attributes: [], relationships: []}
-      model = %{@model | entities: %{RelatedTag => tag_entry, RelatedTrip => entry}}
-      modify = %{op: :modify_relationship, entity: RelatedTrip, line: 3, name: :tag}
+      model = %{@model | entity_types: %{RelatedTag => tag_entry, RelatedTrip => entry}}
+      update = %{op: :update_relationship, entity_type: RelatedTrip, line: 3, name: :tag}
 
       ops = [
-        Map.put(modify, :changes, optional: true, old_clients_get: @id_1),
-        Map.put(modify, :changes, type: [RelatedTag]),
-        %{op: :rename_relationship, entity: RelatedTrip, from: :tag, to: :tags}
+        Map.put(update, :changes, optional: true, old_clients_get: @id_1),
+        Map.put(update, :changes, type: [RelatedTag]),
+        %{op: :rename_relationship, entity_type: RelatedTrip, from: :tag, to: :tags}
       ]
 
       assert ops
@@ -3901,30 +4095,30 @@ defmodule Hologram.Sync.LensTest do
       migrations = [
         %{
           ops: [
-            %{op: :create_entity, entity: Module39},
-            %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
+            %{op: :create_entity_type, entity_type: Module39},
+            %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
         %{
-          ops: [%{op: :rename_attribute, entity: Module39, from: :points, to: :score}],
-          version: "20260102000000"
+          ops: [%{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}],
+          version: "20260102000000000"
         },
         %{
-          ops: [%{op: :rename_attribute, entity: Module39, from: :score, to: :points}],
-          version: "20260103000000"
+          ops: [%{op: :rename_attribute, entity_type: Module39, from: :score, to: :points}],
+          version: "20260103000000000"
         },
         %{
-          ops: [%{op: :rename_attribute, entity: Module39, from: :points, to: :score}],
-          version: "20260104000000"
+          ops: [%{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}],
+          version: "20260104000000000"
         }
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1",
-        "20260104000000" => "h2"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1",
+        "20260104000000000" => "h2"
       }
 
       overrides
@@ -3952,38 +4146,38 @@ defmodule Hologram.Sync.LensTest do
       migrations = [
         %{
           ops: [
-            %{op: :create_entity, entity: Module39},
-            %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []},
-            %{op: :add_attribute, entity: Module39, name: :score, type: :integer, opts: []}
+            %{op: :create_entity_type, entity_type: Module39},
+            %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []},
+            %{op: :add_attribute, entity_type: Module39, name: :score, type: :integer, opts: []}
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
         %{
           ops: [
-            %{op: :rename_attribute, entity: Module39, from: :points, to: :tmp},
-            %{op: :rename_attribute, entity: Module39, from: :score, to: :points},
-            %{op: :rename_attribute, entity: Module39, from: :tmp, to: :score}
+            %{op: :rename_attribute, entity_type: Module39, from: :points, to: :tmp},
+            %{op: :rename_attribute, entity_type: Module39, from: :score, to: :points},
+            %{op: :rename_attribute, entity_type: Module39, from: :tmp, to: :score}
           ],
-          version: "20260102000000"
+          version: "20260102000000000"
         },
         %{
           ops: [
             %{
               op: :add_attribute,
-              entity: Module39,
+              entity_type: Module39,
               name: :bonus,
               type: :integer,
               opts: [optional: true]
             }
           ],
-          version: "20260103000000"
+          version: "20260103000000000"
         }
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h1",
-        "20260103000000" => "h3"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h1",
+        "20260103000000000" => "h3"
       }
 
       assert for_digest("h1", history(recorded, migrations), @entity_types) == :error
@@ -3994,7 +4188,7 @@ defmodule Hologram.Sync.LensTest do
     test "serves a digest whose points differ only in the reorders after them" do
       reorder = %{
         op: :reorder_enum_values,
-        entity: Module39,
+        entity_type: Module39,
         attribute: :status,
         values: [:done, :draft]
       }
@@ -4002,25 +4196,25 @@ defmodule Hologram.Sync.LensTest do
       migrations = [
         %{
           ops: [
-            %{op: :create_entity, entity: Module39},
+            %{op: :create_entity_type, entity_type: Module39},
             %{
               op: :add_attribute,
-              entity: Module39,
+              entity_type: Module39,
               name: :status,
               type: :enum,
               opts: [values: [:draft, :done]]
             }
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
-        %{ops: [reorder], version: "20260102000000"},
-        %{ops: [%{reorder | values: [:draft, :done]}], version: "20260103000000"}
+        %{ops: [reorder], version: "20260102000000000"},
+        %{ops: [%{reorder | values: [:draft, :done]}], version: "20260103000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1"
       }
 
       assert {:ok, lens} = for_digest("h1", history(recorded, migrations), @entity_types)
@@ -4038,33 +4232,41 @@ defmodule Hologram.Sync.LensTest do
       add_value = %{
         op: :add_enum_value,
         attribute: :kind,
-        entity: Module39,
+        entity_type: Module39,
         opts: [old_clients_get: :guest],
         value: :staff
       }
 
-      delete_value = %{op: :delete_enum_value, attribute: :kind, entity: Module39, value: :staff}
+      delete_value = %{
+        op: :delete_enum_value,
+        attribute: :kind,
+        entity_type: Module39,
+        value: :staff
+      }
 
       kind = %{
         op: :add_attribute,
-        entity: Module39,
+        entity_type: Module39,
         name: :kind,
         opts: [values: [:guest]],
         type: :enum
       }
 
       migrations = [
-        %{ops: [%{op: :create_entity, entity: Module39}, kind], version: "20260101000000"},
-        %{ops: [add_value], version: "20260102000000"},
-        %{ops: [delete_value], version: "20260103000000"},
-        %{ops: [add_value], version: "20260104000000"}
+        %{
+          ops: [%{op: :create_entity_type, entity_type: Module39}, kind],
+          version: "20260101000000000"
+        },
+        %{ops: [add_value], version: "20260102000000000"},
+        %{ops: [delete_value], version: "20260103000000000"},
+        %{ops: [add_value], version: "20260104000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1",
-        "20260104000000" => "h2"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1",
+        "20260104000000000" => "h2"
       }
 
       assert {:ok, lens} = for_digest("h1", history(recorded, migrations), @entity_types)
@@ -4074,21 +4276,21 @@ defmodule Hologram.Sync.LensTest do
     # The type the second file deletes, the third creates again: the first and the third record one
     # digest, but only a tab of the first has rows of the deleted type.
     test "serves nothing for a digest whose points differ by a type deleted and created again" do
-      create = %{op: :create_entity, entity: Module39}
-      delete = %{op: :delete_entity, entity: Module39, opts: [old_clients_get: []]}
+      create = %{op: :create_entity_type, entity_type: Module39}
+      delete = %{op: :delete_entity_type, entity_type: Module39, opts: [old_clients_get: []]}
 
       migrations = [
-        %{ops: [create], version: "20260101000000"},
-        %{ops: [delete], version: "20260102000000"},
-        %{ops: [create], version: "20260103000000"},
-        %{ops: [delete], version: "20260104000000"}
+        %{ops: [create], version: "20260101000000000"},
+        %{ops: [delete], version: "20260102000000000"},
+        %{ops: [create], version: "20260103000000000"},
+        %{ops: [delete], version: "20260104000000000"}
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1",
-        "20260104000000" => "h2"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1",
+        "20260104000000000" => "h2"
       }
 
       # Both points have the type deleted after them.
@@ -4099,7 +4301,7 @@ defmodule Hologram.Sync.LensTest do
 
       assert for_digest(
                "h1",
-               history(Map.delete(recorded, "20260104000000"), kept),
+               history(Map.delete(recorded, "20260104000000000"), kept),
                @entity_types
              ) ==
                :error
@@ -4111,39 +4313,39 @@ defmodule Hologram.Sync.LensTest do
       readding = [
         %{
           ops: [
-            %{op: :create_entity, entity: Module39},
+            %{op: :create_entity_type, entity_type: Module39},
             %{
               op: :add_attribute,
-              entity: Module39,
+              entity_type: Module39,
               name: :points,
               type: :integer,
               opts: [optional: true]
             }
           ],
-          version: "20260101000000"
+          version: "20260101000000000"
         },
         %{
-          ops: [%{op: :delete_attribute, entity: Module39, name: :points}],
-          version: "20260102000000"
+          ops: [%{op: :delete_attribute, entity_type: Module39, name: :points}],
+          version: "20260102000000000"
         },
         %{
           ops: [
             %{
               op: :add_attribute,
-              entity: Module39,
+              entity_type: Module39,
               name: :points,
               type: :integer,
               opts: [optional: true]
             }
           ],
-          version: "20260103000000"
+          version: "20260103000000000"
         }
       ]
 
       recorded = %{
-        "20260101000000" => "h1",
-        "20260102000000" => "h2",
-        "20260103000000" => "h1"
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1"
       }
 
       assert for_digest("h1", history(recorded, readding), @entity_types) == :error
@@ -4162,7 +4364,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "serves nothing from a point before a recorded version the release lacks" do
       %{migrations: migrations, recorded: recorded} = history()
-      lacking = history(Map.put(recorded, "20260105000000", "h3"), migrations)
+      lacking = history(Map.put(recorded, "20260105000000000", "h3"), migrations)
 
       assert for_digest("h1", lacking, @entity_types) == :error
     end
@@ -4171,7 +4373,7 @@ defmodule Hologram.Sync.LensTest do
     # isn't what it read.
     test "serves nothing from a point after a recorded version the release lacks" do
       %{migrations: migrations, recorded: recorded} = history()
-      lacking = history(Map.put(recorded, "20260101120000", "h0"), migrations)
+      lacking = history(Map.put(recorded, "20260101120000000", "h0"), migrations)
 
       assert for_digest("h2", lacking, @entity_types) == :error
     end
@@ -4187,8 +4389,8 @@ defmodule Hologram.Sync.LensTest do
         end)
         |> Map.new(fn {version, model} -> {version, Model.digest(model)} end)
 
-      removed = Map.put(recorded, "20251231000000", "h0")
-      first_digest = recorded["20260101000000"]
+      removed = Map.put(recorded, "20251231000000000", "h0")
+      first_digest = recorded["20260101000000000"]
 
       assert {:ok, lens} = for_digest(first_digest, history(removed, migrations), @entity_types)
       assert old_attribute(lens, Module39, :score) == :points
@@ -4199,28 +4401,28 @@ defmodule Hologram.Sync.LensTest do
     test "serves nothing from a point an older file was applied after" do
       create = %{
         ops: [
-          %{op: :create_entity, entity: Module39},
-          %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
+          %{op: :create_entity_type, entity_type: Module39},
+          %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
         ],
-        version: "20260101000000"
+        version: "20260101000000000"
       }
 
       late = %{
-        ops: [%{op: :rename_attribute, entity: Module39, from: :points, to: :score}],
-        version: "20260102000000"
+        ops: [%{op: :rename_attribute, entity_type: Module39, from: :points, to: :score}],
+        version: "20260102000000000"
       }
 
       added = %{
         ops: [
           %{
             op: :add_attribute,
-            entity: Module39,
+            entity_type: Module39,
             name: :kind,
             type: :string,
             opts: [optional: true]
           }
         ],
-        version: "20260103000000"
+        version: "20260103000000000"
       }
 
       built_at =
@@ -4273,21 +4475,21 @@ defmodule Hologram.Sync.LensTest do
       ops = [
         %{
           op: :add_attribute,
-          entity: Module39,
+          entity_type: Module39,
           name: :score,
           type: :integer,
           opts: [backfill: name(:points)]
         },
         %{
           op: :delete_attribute,
-          entity: Module39,
+          entity_type: Module39,
           name: :points,
           line: 3,
           opts: [old_clients_get: name(:score)]
         }
       ]
 
-      deleting = List.replace_at(migrations, 3, %{ops: ops, version: "20260104000000"})
+      deleting = List.replace_at(migrations, 3, %{ops: ops, version: "20260104000000000"})
 
       assert {:ok, lens} = for_digest("h1", history(recorded, deleting), @entity_types)
 
@@ -4304,8 +4506,8 @@ defmodule Hologram.Sync.LensTest do
 
       deleting =
         List.replace_at(migrations, 3, %{
-          ops: [%{op: :delete_attribute, entity: Module39, name: :points}],
-          version: "20260104000000"
+          ops: [%{op: :delete_attribute, entity_type: Module39, name: :points}],
+          version: "20260104000000000"
         })
 
       assert for_digest("h1", history(recorded, deleting), @entity_types) == :error
@@ -4346,9 +4548,9 @@ defmodule Hologram.Sync.LensTest do
     test "returns whether the tab's label is of a type deleted since" do
       lens =
         resolved!([
-          %{op: :rename_entity, from: MyApp.Member, to: Module34},
-          %{op: :delete_entity, entity: Module34, opts: [old_clients_get: []]},
-          %{op: :create_entity, entity: Module34}
+          %{op: :rename_entity_type, from: MyApp.Member, to: Module34},
+          %{op: :delete_entity_type, entity_type: Module34, opts: [old_clients_get: []]},
+          %{op: :create_entity_type, entity_type: Module34}
         ])
 
       assert deleted_type?(lens, "MyApp.Member")
@@ -4360,8 +4562,8 @@ defmodule Hologram.Sync.LensTest do
     test "a label used again by a new type is the deleted one's" do
       lens =
         resolved!([
-          %{op: :delete_entity, entity: Module34, opts: [old_clients_get: []]},
-          %{op: :create_entity, entity: Module34}
+          %{op: :delete_entity_type, entity_type: Module34, opts: [old_clients_get: []]},
+          %{op: :create_entity_type, entity_type: Module34}
         ])
 
       assert deleted_type?(lens, label(Module34))
@@ -4373,8 +4575,8 @@ defmodule Hologram.Sync.LensTest do
     test "an old label names the current type the tab's type became" do
       lens =
         resolved!([
-          %{op: :rename_entity, from: MyApp.Member, to: Module34},
-          %{op: :create_entity, entity: Module30}
+          %{op: :rename_entity_type, from: MyApp.Member, to: Module34},
+          %{op: :create_entity_type, entity_type: Module30}
         ])
 
       assert current_type(lens, "MyApp.Member") == Module34
@@ -4387,7 +4589,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "an old label of a type the current model doesn't list names nothing" do
       lens =
-        [%{op: :rename_entity, from: MyApp.Member, to: MyApp.Unlisted}]
+        [%{op: :rename_entity_type, from: MyApp.Member, to: MyApp.Unlisted}]
         |> lens!()
         |> resolve(@entity_types)
 

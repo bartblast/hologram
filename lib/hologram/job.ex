@@ -84,7 +84,7 @@ defmodule Hologram.Job do
   framework's alone to write:
 
     * `status` - `:queued`, `:running`, `:done`, `:failed` or `:cancelled`
-    * `attempt` - how many runs have started
+    * `attempt` - the number of the job's latest attempt, 0 before the first one starts
     * `scheduled_at` - when the job is next due
     * `started_at` - when the latest run started, empty before the first one
     * `ended_at` - when the job ended, empty while it is queued, running or waiting for a retry
@@ -137,7 +137,7 @@ defmodule Hologram.Job do
   Each node runs up to 10 jobs of a type at once. A job type that should run fewer at once, or
   more, says so in its use line, with the number written out:
 
-      use Hologram.Job, max_concurrency: 2
+      use Hologram.Job, max_concurrency: [per_node: 2]
 
   The limit is per node and per job type, so a type running at its limit doesn't stop other types
   from starting theirs.
@@ -145,6 +145,7 @@ defmodule Hologram.Job do
 
   alias Hologram.Auth.Context
   alias Hologram.DB
+  alias Hologram.DB.DriverError
   alias Hologram.DB.Writer
   alias Hologram.Entity
   alias Hologram.Entity.Validator
@@ -157,7 +158,7 @@ defmodule Hologram.Job do
   # How many jobs of a type a node runs at once unless the type sets its own limit. A fixed number
   # rather than one worked out from the node, so the database connections the runs take can be
   # counted per node.
-  @default_max_concurrency 10
+  @default_max_concurrency [per_node: 10]
 
   # How many times a job runs before it is left failed unless the type sets its own limit. With the
   # wait between attempts (see Hologram.Job.Runner.retry_delay_ms/1) it spans about a day, so a job
@@ -183,9 +184,11 @@ defmodule Hologram.Job do
   defmacro __using__(opts) do
     Validator.validate_use_job_opts!(__CALLER__.module, opts)
 
-    max_attempts = Keyword.get(opts, :max_attempts, @default_max_attempts)
-    max_concurrency = Keyword.get(opts, :max_concurrency, @default_max_concurrency)
-    timeout = Keyword.get(opts, :timeout, @default_timeout)
+    job_options = [
+      max_attempts: Keyword.get(opts, :max_attempts, @default_max_attempts),
+      max_concurrency: Keyword.get(opts, :max_concurrency, @default_max_concurrency),
+      timeout: Keyword.get(opts, :timeout, @default_timeout)
+    ]
 
     quote do
       use Hologram.Entity
@@ -230,37 +233,19 @@ defmodule Hologram.Job do
       def __is_hologram_job__, do: true
 
       @doc """
-      Returns how many times a job of this type runs before it is left failed.
+      Returns the options of this job type, with defaults for the ones its use line doesn't set.
 
       ## Examples
 
-          iex> __job_max_attempts__()
-          10
+          iex> __job_options__()
+          [max_attempts: 10, max_concurrency: [per_node: 10], timeout: 3600000]
       """
-      @spec __job_max_attempts__() :: pos_integer
-      def __job_max_attempts__, do: unquote(max_attempts)
-
-      @doc """
-      Returns how many jobs of this type a node runs at once.
-
-      ## Examples
-
-          iex> __job_max_concurrency__()
-          10
-      """
-      @spec __job_max_concurrency__() :: pos_integer
-      def __job_max_concurrency__, do: unquote(max_concurrency)
-
-      @doc """
-      Returns how long a run of a job of this type may take, in milliseconds.
-
-      ## Examples
-
-          iex> __job_timeout__()
-          3600000
-      """
-      @spec __job_timeout__() :: pos_integer
-      def __job_timeout__, do: unquote(timeout)
+      @spec __job_options__() :: [
+              max_attempts: pos_integer,
+              max_concurrency: [per_node: pos_integer],
+              timeout: pos_integer
+            ]
+      def __job_options__, do: unquote(job_options)
     end
   end
 
@@ -280,7 +265,7 @@ defmodule Hologram.Job do
   Cancels the given job, so that it is never run again, and returns :ok.
 
   A job that is queued, for its first run or for a retry, or running becomes cancelled, with the time
-  in its ended_at. Its other fields stay as they are, the attempt count and the last error included.
+  in its ended_at. Its other fields stay as they are, the attempt and the last error included.
   A job that has already ended is left alone, and so is an id naming no row, both with :ok.
 
   The run of a running job is killed shortly after the cancel commits, on whichever node it runs. This
@@ -305,7 +290,7 @@ defmodule Hologram.Job do
   def cancel(job) when is_struct(job) do
     validate_job_type!(job.__struct__, "cancel")
 
-    Writer.cancel(job)
+    DriverError.convert(fn -> Writer.cancel(job) end)
   end
 
   @doc """
@@ -321,7 +306,7 @@ defmodule Hologram.Job do
   def cancel(job_type, id) do
     validate_job_type!(job_type, "cancel")
 
-    Writer.cancel(job_type, id)
+    DriverError.convert(fn -> Writer.cancel(job_type, id) end)
   end
 
   @doc """
@@ -330,8 +315,8 @@ defmodule Hologram.Job do
   The job is written as a row of its type, in whatever transaction the caller is already in, with
   its status queued and its actor the acting user. It runs after that transaction commits: a worker
   calls the job type's run/1 with the job and records the outcome on it. A run that fails or is cut
-  short is tried again, up to the job type's max_attempts/1. A transaction that rolls back leaves
-  no job, so nothing runs.
+  short is tried again, up to the job type's `:max_attempts` option. A transaction that rolls back
+  leaves no job, so nothing runs.
 
   The create settles who the job runs as, recorded in its actor_kind and actor:
 
@@ -359,10 +344,10 @@ defmodule Hologram.Job do
   @spec create(module, %{optional(atom) => any} | keyword, keyword) ::
           {:ok, Entity.t()} | {:error, %{atom => list(atom | {atom, any})}}
   def create(job_type, values \\ %{}, opts \\ []) do
-    job_type
-    |> build(values, opts)
-    |> Writer.create()
-    |> DB.hide_in_render()
+    job = build(job_type, values, opts)
+    result = DriverError.convert(fn -> Writer.create(job) end)
+
+    DB.hide_in_render(result)
   end
 
   @doc """
@@ -375,12 +360,9 @@ defmodule Hologram.Job do
   def create!(job_type, values \\ %{}, opts \\ []) do
     job = build(job_type, values, opts)
 
-    result =
-      job
-      |> Writer.create()
-      |> DB.hide_in_render()
+    result = DriverError.convert(fn -> Writer.create(job) end)
 
-    case result do
+    case DB.hide_in_render(result) do
       {:ok, written_job} ->
         written_job
 
@@ -400,25 +382,19 @@ defmodule Hologram.Job do
   end
 
   @doc """
-  Returns how many times a job of the given job type runs before it is left failed: the
-  `:max_attempts` its use line gives, 10 by default.
-  """
-  @spec max_attempts(module) :: pos_integer
-  def max_attempts(job_type), do: job_type.__job_max_attempts__()
+  Returns the options of the given job type, with defaults for the ones its use line doesn't set.
 
-  @doc """
-  Returns how many jobs of the given job type a node runs at once: the `:max_concurrency` its use
-  line gives, 10 by default.
-  """
-  @spec max_concurrency(module) :: pos_integer
-  def max_concurrency(job_type), do: job_type.__job_max_concurrency__()
+  ## Examples
 
-  @doc """
-  Returns how long a run of a job of the given job type may take, in milliseconds, before it is
-  killed and counted as a failed attempt: the `:timeout` its use line gives, 1 hour by default.
+      iex> options(MyApp.Jobs.ImportProducts)
+      [max_attempts: 3, max_concurrency: [per_node: 2], timeout: 3600000]
   """
-  @spec timeout(module) :: pos_integer
-  def timeout(job_type), do: job_type.__job_timeout__()
+  @spec options(module) :: [
+          max_attempts: pos_integer,
+          max_concurrency: [per_node: pos_integer],
+          timeout: pos_integer
+        ]
+  def options(job_type), do: job_type.__job_options__()
 
   @doc false
   @spec framework_attribute_names() :: list(atom)
@@ -429,7 +405,7 @@ defmodule Hologram.Job do
   end
 
   @doc """
-  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue and the reference to that user, who the job runs as, how many runs have started, when the job ended, the failure record, the node that ran the latest attempt, when the job is next due, when the latest run started, and the status.
+  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue and the reference to that user, who the job runs as, the number of the latest attempt, when the job ended, the failure record, the node that ran the latest attempt, when the job is next due, when the latest run started, and the status.
   """
   @spec framework_field_names() :: list(atom)
   def framework_field_names do

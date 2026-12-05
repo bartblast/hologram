@@ -893,7 +893,7 @@ export default class Hologram {
         pageSnapshot,
         globalThis.Hologram.initialPageDigest,
         $.#runtimeDigest(),
-        $.#dataModelDigest(),
+        $.#dataModelBundleDigest(),
       )
     );
   }
@@ -1715,7 +1715,7 @@ export default class Hologram {
     return `/hologram/chunk-${chunkDigest}.js`;
   }
 
-  static #dataModelDigest() {
+  static #dataModelBundleDigest() {
     return $.#bundleDigest("hologram/data-model.js");
   }
 
@@ -2932,7 +2932,7 @@ export default class Hologram {
         pageSnapshot,
         currentPageDigest,
         $.#runtimeDigest(),
-        $.#dataModelDigest(),
+        $.#dataModelBundleDigest(),
       ) ||
       LiveReload.holdsOldPageBundle(pageSnapshot.pageModule, currentPageDigest)
     );
@@ -3954,7 +3954,7 @@ export default class Hologram {
       pageSnapshot,
       LiveReload.heldPageDigest(pageSnapshot.pageModule),
       $.#runtimeDigest(),
-      $.#dataModelDigest(),
+      $.#dataModelBundleDigest(),
     );
 
     Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);
@@ -4142,7 +4142,7 @@ export default class Hologram {
         ScriptRegistry.isLoaded([digest]),
       ),
       componentRegistryEntries: ComponentRegistry.entries,
-      dataModelDigest: $.#dataModelDigest(),
+      dataModelBundleDigest: $.#dataModelBundleDigest(),
       // The identity the page's state was produced for. The snapshot is restored only for it: in
       // this document while the period lasts, in another when the tag matches (see
       // #isSnapshotOfCurrentIdentity and isDocumentSnapshotRestorable).

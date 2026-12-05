@@ -40,12 +40,12 @@ defmodule Hologram.Compiler.QueryChains do
     :>,
     :>=,
     :contains,
-    :contains_exact,
     :in,
     :not_in,
-    :starts_with,
-    :starts_with_exact
+    :starts_with
   ]
+
+  @search_operators [:contains, :starts_with]
 
   # The query-building stages by name, with the arities they're called with. Hologram.Query
   # delegates its function stages to Hologram.Query.Stage, which the macros call.
@@ -402,6 +402,16 @@ defmodule Hologram.Compiler.QueryChains do
     {operator, value(operand)}
   end
 
+  # A search with options only the run knows is checked as one without any, since the stages ask the
+  # same of its attribute and its term in every mode.
+  defp value(%IR.TupleType{data: [%IR.AtomType{value: operator}, operand, opts]})
+       when operator in @search_operators do
+    case literal(opts) do
+      {:ok, opts_term} -> {operator, value(operand), opts_term}
+      :error -> {operator, value(operand)}
+    end
+  end
+
   # A list mixing operators with stand-ins is one stand-in: a stand-in there may be an operator or a
   # plain value, and the stages take a list of only one kind.
   defp value(%IR.ListType{data: elements} = ir) do
@@ -424,9 +434,14 @@ defmodule Hologram.Compiler.QueryChains do
   defp operator_value_ir?(%IR.TupleType{data: [%IR.AtomType{value: operator}, _operand]}),
     do: operator in @operators
 
+  defp operator_value_ir?(%IR.TupleType{data: [%IR.AtomType{value: operator}, _operand, _opts]}),
+    do: operator in @search_operators
+
   defp operator_value_ir?(_ir), do: false
 
   defp operator_value?({operator, _operand}) when operator in @operators, do: true
+
+  defp operator_value?({operator, _operand, _opts}) when operator in @search_operators, do: true
 
   defp operator_value?(_value), do: false
 

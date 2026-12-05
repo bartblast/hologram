@@ -21,6 +21,14 @@ import {typeValid} from "../entity.mjs";
 // are mirrored, and the unit tests of both tiers pin the same words.
 
 const EQUALITY_OPERATORS = ["!=", "=="];
+
+// The data form asks for an exact search with an option, and a triple holds it as an operator of
+// its own, so every executor switches on one operator.
+const EXACT_SEARCH_OPERATORS = {
+  contains: "contains_exact",
+  starts_with: "starts_with_exact",
+};
+
 const MEMBERSHIP_OPERATORS = ["in", "not_in"];
 const ORDERABLE_TYPES = [
   "date",
@@ -33,12 +41,7 @@ const ORDERABLE_TYPES = [
 ];
 const ORDERING_OPERATORS = ["<", "<=", ">", ">="];
 const QUANTIFIERS = ["all", "any", "none"];
-const SEARCH_OPERATORS = [
-  "contains",
-  "contains_exact",
-  "starts_with",
-  "starts_with_exact",
-];
+const SEARCH_OPERATORS = ["contains", "starts_with"];
 
 // What a value of each type is, as the refusal of a value that doesn't fit it says.
 const TYPE_VALUES = {
@@ -84,6 +87,10 @@ function attributeOperand(value) {
     ].includes(value.data[0].value) &&
     isAttributeOperand(value.data[1])
   ) {
+    return value.data[1].data[1];
+  }
+
+  if (isSearchWithOptions(value) && isAttributeOperand(value.data[1])) {
     return value.data[1].data[1];
   }
 
@@ -733,6 +740,16 @@ function isQueryTerm(value) {
   return value !== null && typeof value === "object" && "entity" in value;
 }
 
+// A search written with options, {operator, term, options} - no other operator takes any.
+function isSearchWithOptions(value) {
+  return (
+    Type.isTuple(value) &&
+    value.data.length === 3 &&
+    Type.isAtom(value.data[0]) &&
+    SEARCH_OPERATORS.includes(value.data[0].value)
+  );
+}
+
 function isStruct(value, name) {
   if (!Type.isMap(value)) {
     return false;
@@ -754,7 +771,11 @@ function listTriples(name, list, entityType, scope) {
     );
   }
 
-  if (values.every(isConstraintTuple)) {
+  if (
+    values.every(
+      (value) => isConstraintTuple(value) || isSearchWithOptions(value),
+    )
+  ) {
     return values.flatMap((value) =>
       predicateTriples(name, value, entityType, scope),
     );
@@ -985,6 +1006,22 @@ function predicateTriples(name, value, entityType, scope) {
     return operatorTriples(name, value, entityType, scope);
   }
 
+  // An exact search is checked as the loose one, so that a refusal names the operator as it was
+  // written, and only the triple holds the exact operator.
+  if (isSearchWithOptions(value)) {
+    const [operator, operand, opts] = value.data;
+    const tripleOperator = searchOperator(name, operator.value, opts);
+
+    const [[tripleName, , tripleOperand]] = operatorTriples(
+      name,
+      Type.tuple([operator, operand]),
+      entityType,
+      scope,
+    );
+
+    return [[tripleName, tripleOperator, tripleOperand]];
+  }
+
   if (Type.isTuple(value)) {
     Interpreter.raiseMisuseError(
       `invalid filter value ${Interpreter.inspect(value)} for attribute ${inspectName(name)}`,
@@ -1034,7 +1071,7 @@ function quantifierClause(scope, quantifier, value, hints) {
 
 function raiseUnknownOperator(operator, name) {
   Interpreter.raiseMisuseError(
-    `unknown operator :${operator} in the filter predicate for attribute ${inspectName(name)} - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :contains_exact, :in, :not_in, :starts_with, :starts_with_exact`,
+    `unknown operator :${operator} in the filter predicate for attribute ${inspectName(name)} - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with`,
   );
 }
 
@@ -1182,6 +1219,25 @@ function inverseWriteFix(entityType, name, stage) {
 
 function relationshipNames(entityType) {
   return Object.keys(Model.entry(entityType).relationships);
+}
+
+// The operator a search's triple holds, for the one option a search takes.
+function searchOperator(name, operator, opts) {
+  if (Interpreter.isStrictlyEqual(opts, searchOptions("exact"))) {
+    return EXACT_SEARCH_OPERATORS[operator];
+  }
+
+  if (Interpreter.isStrictlyEqual(opts, searchOptions("loose"))) {
+    return operator;
+  }
+
+  Interpreter.raiseMisuseError(
+    `operator :${operator} on attribute ${inspectName(name)} takes one option, mode: :loose (the default) or mode: :exact, got: ${Interpreter.inspect(opts)}`,
+  );
+}
+
+function searchOptions(mode) {
+  return Type.keywordList([[Type.atom("mode"), Type.atom(mode)]]);
 }
 
 // A search term is matched as text, so it is a string - a nil term has no text to look for, and a
@@ -1408,10 +1464,22 @@ function termFromStruct(struct) {
 }
 
 // A normalized clause as the stages take it: a disjunction of clause lists, a quantifier over a
-// source with its clause list, or a triple, written as its name and an operator tuple.
+// source with its clause list, or a triple, written as its name and an operator tuple - an exact
+// search's with the option that asks for it.
 function structClause(clause) {
   if (clause.data.length === 3) {
     const [name, operator, value] = clause.data;
+
+    const writtenOperator = SEARCH_OPERATORS.find(
+      (candidate) => EXACT_SEARCH_OPERATORS[candidate] === operator.value,
+    );
+
+    if (writtenOperator) {
+      return Type.tuple([
+        name,
+        Type.tuple([Type.atom(writtenOperator), value, searchOptions("exact")]),
+      ]);
+    }
 
     return Type.tuple([name, Type.tuple([operator, value])]);
   }

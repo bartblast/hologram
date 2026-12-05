@@ -21,7 +21,7 @@ defmodule Hologram.Sync.Catchup.LimitsTest do
 
   defp seed(tx) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_digest", "authority")
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "data_model_digest", "authority")
     VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """

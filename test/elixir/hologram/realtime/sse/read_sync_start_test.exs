@@ -58,7 +58,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
   defp seed do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_digest", "authority")
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data_model_digest", "authority")
     VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
@@ -185,14 +185,14 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     end
 
     # A place the log still reaches, and an effect after it the client missed: the hold meets the
-    # model digest the place is compared against before the gap is.
+    # data model digest the place is compared against before the gap is.
     test "waits for the compile when a hold began before a returning client's catch-up" do
       on_exit(&Model.release/0)
 
       place = seed()
       seed()
 
-      # Named before the hold, which refuses the model digest a place names.
+      # Named before the hold, which refuses the data model digest a place names.
       cursor = Cursor.encode(place, Oplog.sync_tokens_digest(), @cursor_digest, types_digest(), 0)
 
       Model.hold()
@@ -329,7 +329,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     # A client of another model is sent only the types its bundle names, and its place names those -
     # here none, where the build syncs `Module2`.
     test "names the types an old client is served in the place it is handed" do
-      serving = %{lens: :a_lens, model_digest: Model.digest(), types: []}
+      serving = %{lens: :a_lens, data_model_digest: Model.digest(), types: []}
 
       assert {:ok, start} = read_sync_start(nil, nil, @policy_digest, false, true, serving)
 
@@ -363,7 +363,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
         synced_types: @synced_types
       })
 
-      serving = %{lens: :a_lens, model_digest: Model.digest(), types: []}
+      serving = %{lens: :a_lens, data_model_digest: Model.digest(), types: []}
 
       assert {:ok, start} = read_sync_start(nil, nil, @policy_digest, false, true, serving)
 
@@ -373,7 +373,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     # A live reload between the handshake and these reads can change the model the old client's lens
     # translates from, and the start is made again from the handshake.
     test "starts over when the model changed under an old client's lens after the handshake" do
-      serving = %{lens: :a_lens, model_digest: "0ld", types: [Module2]}
+      serving = %{lens: :a_lens, data_model_digest: "0ld", types: [Module2]}
 
       assert read_sync_start(nil, nil, @policy_digest, false, true, serving) == :rules_changed
     end
@@ -384,7 +384,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       # Filled with the build's own types, which the old client isn't served.
       cursor = Cursor.encode(place, Oplog.sync_tokens_digest(), @cursor_digest, types_digest(), 0)
 
-      serving = %{lens: :a_lens, model_digest: Model.digest(), types: []}
+      serving = %{lens: :a_lens, data_model_digest: Model.digest(), types: []}
 
       assert {:ok, %{cursor: nil, resync_reason: :synced_types}} =
                read_sync_start(cursor, nil, @policy_digest, false, true, serving)
@@ -554,7 +554,14 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   describe "start_applied_seq/2" do
     setup do
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -588,7 +595,14 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
     test "answers how far the replica's batches are applied" do
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -615,7 +629,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
       greeting = %{
         cursor: nil,
-        model_digest: "0ld",
+        data_model_digest: "0ld",
         page: MyApp.BoardPage,
         protocol_version: Frame.protocol_version(),
         synced_types: ["MyApp.OldTask"]

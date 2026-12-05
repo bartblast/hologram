@@ -28,27 +28,48 @@ defmodule Hologram.Mutation.Envelope do
 
   @edge_ops [:add_relationship, :delete_relationship]
 
+  # The largest number a bigint column holds.
+  @max_seq 9_223_372_036_854_775_807
+
   @ops "create, update, delete, cancel, add_relationship, delete_relationship"
 
   defstruct batch_id: nil,
+            data_model_digest: nil,
             instance_id: nil,
-            model_digest: nil,
             replica_id: nil,
             seq: nil,
             writes: []
 
   @type t :: %__MODULE__{
           batch_id: String.t() | nil,
+          data_model_digest: String.t() | nil,
           instance_id: String.t() | nil,
-          model_digest: String.t() | nil,
           replica_id: String.t() | nil,
           seq: non_neg_integer | nil,
           writes: list(Write.t())
         }
 
   @doc """
+  Returns the data model digest of the given decoded JSON object's batch, or what is wrong with it as
+  a message.
+
+  Only the spelling `Hologram.Entity.Model.digest/0` gives is taken, lowercase hex, since digests are
+  compared as text.
+  """
+  @spec data_model_digest(map) :: {:ok, String.t()} | {:error, String.t()}
+  def data_model_digest(raw) do
+    value = Map.get(raw, "data_model_digest")
+
+    if is_binary(value) and String.match?(value, ~r/\A[0-9a-f]{32}\z/) do
+      {:ok, value}
+    else
+      {:error, "data_model_digest must be 32 lowercase hex characters"}
+    end
+  end
+
+  @doc """
   Returns the identity of the given decoded JSON object's batch - its own id, its replica id, its
-  sequence number and the model digest it was built against - read the way `parse/1` reads
+  sequence number and the data model digest it was built against - read the way `parse/1` reads
   them, or `:error` when one of them is malformed. Asked before a batch built against an older model
   is rewritten, which its writes have to be before they can be parsed.
   """
@@ -56,17 +77,23 @@ defmodule Hologram.Mutation.Envelope do
           {:ok,
            %{
              batch_id: String.t(),
-             model_digest: String.t(),
+             data_model_digest: String.t(),
              replica_id: String.t(),
              seq: non_neg_integer
            }}
           | :error
   def identity(raw) do
     with {:ok, batch_id} <- batch_id(raw),
-         {:ok, replica_id} <- string(raw, "replica_id"),
-         {:ok, seq} <- non_negative_integer(raw, "seq"),
-         {:ok, model_digest} <- string(raw, "model_digest") do
-      {:ok, %{batch_id: batch_id, model_digest: model_digest, replica_id: replica_id, seq: seq}}
+         {:ok, replica_id} <- replica_id(raw),
+         {:ok, seq} <- seq(raw),
+         {:ok, data_model_digest} <- data_model_digest(raw) do
+      {:ok,
+       %{
+         batch_id: batch_id,
+         data_model_digest: data_model_digest,
+         replica_id: replica_id,
+         seq: seq
+       }}
     else
       {:error, _message} -> :error
     end
@@ -88,13 +115,13 @@ defmodule Hologram.Mutation.Envelope do
   def parse(raw) do
     with {:ok, batch_id} <- batch_id(raw),
          {:ok, instance_id} <- string(raw, "instance_id"),
-         {:ok, replica_id} <- string(raw, "replica_id"),
-         {:ok, seq} <- non_negative_integer(raw, "seq"),
-         {:ok, model_digest} <- string(raw, "model_digest") do
+         {:ok, replica_id} <- replica_id(raw),
+         {:ok, seq} <- seq(raw),
+         {:ok, data_model_digest} <- data_model_digest(raw) do
       envelope = %__MODULE__{
         batch_id: batch_id,
+        data_model_digest: data_model_digest,
         instance_id: instance_id,
-        model_digest: model_digest,
         replica_id: replica_id,
         seq: seq
       }
@@ -506,13 +533,6 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  defp non_negative_integer(raw, key) do
-    case Map.get(raw, key) do
-      value when is_integer(value) and value >= 0 -> {:ok, value}
-      _other -> {:error, "#{key} must be a non-negative integer"}
-    end
-  end
-
   defp parse_cancel(entry) do
     with {:ok, entity_type} <- entity_type(entry),
          :ok <- job_type(entity_type),
@@ -676,6 +696,17 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  # Only the spelling the server gives its replica ids is taken, since they are compared as text.
+  defp replica_id(raw) do
+    value = Map.get(raw, "replica_id")
+
+    if Validator.attribute_value_valid?(value, :uuid) do
+      {:ok, value}
+    else
+      {:error, "replica_id must be a lowercase UUID"}
+    end
+  end
+
   defp resolve_entity_type(label) do
     entity_type = String.to_existing_atom("Elixir." <> label)
 
@@ -721,6 +752,19 @@ defmodule Hologram.Mutation.Envelope do
 
       relationship ->
         {:ok, relationship}
+    end
+  end
+
+  defp seq(raw) do
+    case Map.get(raw, "seq") do
+      value when is_integer(value) and value > @max_seq ->
+        {:error, "seq must be at most #{@max_seq}"}
+
+      value when is_integer(value) and value >= 0 ->
+        {:ok, value}
+
+      _other ->
+        {:error, "seq must be a non-negative integer"}
     end
   end
 

@@ -2451,7 +2451,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertBoxedError(
         () => filter(task, predicates([["title", value]])),
         "Hologram.MisuseError",
-        "unknown operator :like in the filter predicate for attribute :title - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :contains_exact, :in, :not_in, :starts_with, :starts_with_exact",
+        "unknown operator :like in the filter predicate for attribute :title - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with",
       );
     });
 
@@ -3666,6 +3666,12 @@ describe("Elixir_Hologram_Query_Stage", () => {
     const search = (operator, operand) =>
       Type.tuple([Type.atom(operator), operand]);
 
+    const searchWith = (operator, operand, opts) =>
+      Type.tuple([Type.atom(operator), operand, opts]);
+
+    const mode = (name) =>
+      Type.keywordList([[Type.atom("mode"), Type.atom(name)]]);
+
     it("builds a search triple", () => {
       const query = filter(
         task,
@@ -3731,20 +3737,233 @@ describe("Elixir_Hologram_Query_Stage", () => {
       ]);
     });
 
-    it("builds a search triple under each search operator", () => {
-      for (const operator of [
-        "contains",
-        "contains_exact",
-        "starts_with",
-        "starts_with_exact",
+    it("builds a search triple under each search operator and mode", () => {
+      const term = Type.bitstring("ab");
+
+      const filterOf = (value) =>
+        filter(task, predicates([["title", value]])).filter;
+
+      for (const [operator, exactOperator] of [
+        ["contains", "contains_exact"],
+        ["starts_with", "starts_with_exact"],
       ]) {
-        const query = filter(
-          task,
-          predicates([["title", search(operator, Type.bitstring("ab"))]]),
+        assert.deepStrictEqual(filterOf(search(operator, term)), [
+          ["title", operator, "ab"],
+        ]);
+
+        assert.deepStrictEqual(
+          filterOf(searchWith(operator, term, mode("loose"))),
+          [["title", operator, "ab"]],
         );
 
-        assert.deepStrictEqual(query.filter, [["title", operator, "ab"]]);
+        assert.deepStrictEqual(
+          filterOf(searchWith(operator, term, mode("exact"))),
+          [["title", exactOperator, "ab"]],
+        );
       }
+    });
+
+    it("builds an exact search triple for a path", () => {
+      const query = filter(
+        project,
+        Type.list([
+          Type.tuple([
+            path("owner", "email"),
+            searchWith("contains", Type.bitstring("ab"), mode("exact")),
+          ]),
+        ]),
+      );
+
+      assert.deepStrictEqual(query.filter, [
+        [["owner", "email"], "contains_exact", "ab"],
+      ]);
+    });
+
+    it("builds an exact search triple inside a quantifier, searching for a row above's attribute", () => {
+      const outerName = Type.tuple([
+        Type.atom("outer"),
+        Type.integer(1),
+        Type.atom("name"),
+      ]);
+
+      const condition = predicates([
+        ["body", searchWith("contains", attribute(outerName), mode("exact"))],
+      ]);
+
+      const query = filter(
+        Type.alias(CHANNEL),
+        predicates([["any", Type.tuple([path("messages"), condition])]]),
+      );
+
+      assert.deepStrictEqual(query.filter, [
+        {
+          filter: [
+            ["body", "contains_exact", {attribute: {name: "name", outer: 1}}],
+          ],
+          quantifier: "any",
+          source: ["messages"],
+        },
+      ]);
+    });
+
+    it("builds an exact search triple searching for another string attribute", () => {
+      const value = searchWith(
+        "contains",
+        attribute(path("owner", "email")),
+        mode("exact"),
+      );
+
+      const query = filter(project, predicates([["name", value]]));
+
+      assert.deepStrictEqual(query.filter, [
+        ["name", "contains_exact", {attribute: ["owner", "email"]}],
+      ]);
+    });
+
+    it("builds search triples from a list of operator tuples, each in its mode", () => {
+      const value = Type.list([
+        searchWith("starts_with", Type.bitstring("ab"), mode("exact")),
+        searchWith("contains", Type.bitstring("cd"), mode("loose")),
+        Type.tuple([Type.atom("!="), Type.bitstring("abcd")]),
+      ]);
+
+      const query = filter(task, predicates([["title", value]]));
+
+      assert.deepStrictEqual(query.filter, [
+        ["title", "starts_with_exact", "ab"],
+        ["title", "contains", "cd"],
+        ["title", "!=", "abcd"],
+      ]);
+    });
+
+    it("raises on options a search doesn't take", () => {
+      const modeAtom = Type.atom("mode");
+      const caseAtom = Type.atom("case");
+      const exact = Type.atom("exact");
+
+      const refused = [
+        [Type.list(), "[]"],
+        [mode("fuzzy"), "[mode: :fuzzy]"],
+        [Type.keywordList([[caseAtom, exact]]), "[case: :exact]"],
+        [
+          Type.keywordList([
+            [modeAtom, exact],
+            [caseAtom, exact],
+          ]),
+          "[mode: :exact, case: :exact]",
+        ],
+        [
+          Type.keywordList([
+            [modeAtom, exact],
+            [modeAtom, exact],
+          ]),
+          "[mode: :exact, mode: :exact]",
+        ],
+        [exact, ":exact"],
+        [Type.map([[modeAtom, exact]]), "%{mode: :exact}"],
+      ];
+
+      for (const [opts, spelled] of refused) {
+        const value = searchWith("starts_with", Type.bitstring("ab"), opts);
+
+        const list = Type.list([
+          value,
+          search("contains", Type.bitstring("cd")),
+        ]);
+
+        for (const refusedValue of [value, list]) {
+          assertBoxedError(
+            () => filter(task, predicates([["title", refusedValue]])),
+            "Hologram.MisuseError",
+            `operator :starts_with on attribute :title takes one option, mode: :loose (the default) or mode: :exact, got: ${spelled}`,
+          );
+        }
+      }
+    });
+
+    it("raises on options a search doesn't take before the attribute's type and the term", () => {
+      for (const operand of [Type.nil(), attribute(Type.atom("x"))]) {
+        const value = searchWith("contains", operand, Type.list());
+
+        assertBoxedError(
+          () => filter(task, predicates([["position", value]])),
+          "Hologram.MisuseError",
+          "operator :contains on attribute :position takes one option, mode: :loose (the default) or mode: :exact, got: []",
+        );
+      }
+    });
+
+    it("raises on an unknown attribute before options a search doesn't take", () => {
+      const value = searchWith("contains", Type.bitstring("ab"), Type.list());
+
+      assertBoxedError(
+        () => filter(Type.alias(CHANNEL), predicates([["x", value]])),
+        "Hologram.MisuseError",
+        "unknown attribute :x in MyApp.Channel - known attributes: :id, :name, :owner_id",
+      );
+    });
+
+    // The test stand-in for Macro.inspect_atom/3 quotes an operator's name, which the bundle's
+    // transpiled function doesn't.
+    it("raises on options of an operator that takes none", () => {
+      const value = searchWith("==", Type.bitstring("ab"), mode("exact"));
+
+      assertBoxedError(
+        () => filter(task, predicates([["title", value]])),
+        "Hologram.MisuseError",
+        'invalid filter value {:"==", "ab", [mode: :exact]} for attribute :title',
+      );
+    });
+
+    it("raises on an operator a triple holds for an exact search", () => {
+      for (const operator of ["contains_exact", "starts_with_exact"]) {
+        const value = search(operator, Type.bitstring("ab"));
+
+        assertBoxedError(
+          () => filter(task, predicates([["title", value]])),
+          "Hologram.MisuseError",
+          `unknown operator :${operator} in the filter predicate for attribute :title - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with`,
+        );
+      }
+    });
+
+    it("names the operator as written when it refuses an exact search's term", () => {
+      const value = searchWith("starts_with", Type.nil(), mode("exact"));
+
+      assertBoxedError(
+        () => filter(task, predicates([["title", value]])),
+        "Hologram.MisuseError",
+        "invalid operand nil for operator :starts_with on attribute :title - a search term is a string",
+      );
+    });
+
+    it("names the operator as written when it refuses an exact search on an attribute that is not a string", () => {
+      for (const operand of [
+        Type.bitstring("1"),
+        attribute(Type.atom("title")),
+      ]) {
+        const value = searchWith("contains", operand, mode("exact"));
+
+        assertBoxedError(
+          () => filter(task, predicates([["position", value]])),
+          "Hologram.MisuseError",
+          "operator :contains requires a string attribute - attribute :position in MyApp.Task has type :integer",
+        );
+      }
+    });
+
+    it("names the operator as written when it refuses an exact search for the attribute itself", () => {
+      const value = searchWith(
+        "starts_with",
+        attribute(Type.atom("title")),
+        mode("exact"),
+      );
+
+      assertBoxedError(
+        () => filter(task, predicates([["title", value]])),
+        "Hologram.MisuseError",
+        "operator :starts_with compares attribute :title in MyApp.Task with itself",
+      );
     });
 
     it("builds a search triple with an empty term", () => {
@@ -4603,6 +4822,31 @@ describe("Elixir_Hologram_Query_Stage", () => {
         "Hologram.MisuseError",
         "unknown attribute :name in MyApp.Message - known attributes: :body, :channel_id, :id, :position",
       );
+    });
+
+    // The name is refused ahead of the options, which a search doesn't take here.
+    it("names the spelling that reads a search's operand only the bound row declares", () => {
+      const outerBody = outer(1, "body");
+      const exact = [[Type.atom("mode"), Type.atom("exact")]];
+
+      for (const opts of [Type.keywordList(exact), Type.list()]) {
+        const value = Type.tuple([
+          Type.atom("contains"),
+          attribute(outerBody),
+          opts,
+        ]);
+
+        assertBoxedError(
+          () =>
+            filterHinted(
+              Type.alias(CHANNEL),
+              quantified("messages", "body", value),
+              spelled("operand", 1, outerBody, ["message.body", "body"]),
+            ),
+          "Hologram.MisuseError",
+          "unknown attribute :body in MyApp.Channel - known attributes: :id, :name, :owner_id - MyApp.Message declares body, read as message.body",
+        );
+      }
     });
 
     it("names the spelling that reads an operand only the bound row declares", () => {
@@ -5549,6 +5793,45 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
 
       assert.deepStrictEqual(normalize(struct), normalize(built));
+    });
+
+    it("builds again the exact searches of a query the server built", () => {
+      const struct = serverQuery(CHANNEL, {
+        filter: [
+          triple("name", "starts_with_exact", Type.bitstring("Ge")),
+          Type.tuple([
+            Type.atom("or"),
+            Type.list([
+              Type.list([
+                triple("name", "contains_exact", Type.bitstring("a")),
+              ]),
+              Type.list([triple("name", "contains", Type.bitstring("b"))]),
+            ]),
+          ]),
+          Type.tuple([
+            Type.atom("any"),
+            Type.tuple([
+              Type.list([Type.atom("messages")]),
+              Type.list([
+                triple("body", "contains_exact", Type.bitstring("Hi")),
+              ]),
+            ]),
+          ]),
+        ],
+      });
+
+      // Any stage reads the struct's clauses in the order they were written.
+      assert.deepStrictEqual(take(struct, Type.integer(5)).filter, [
+        ["name", "starts_with_exact", "Ge"],
+        {
+          or: [[["name", "contains_exact", "a"]], [["name", "contains", "b"]]],
+        },
+        {
+          filter: [["body", "contains_exact", "Hi"]],
+          quantifier: "any",
+          source: ["messages"],
+        },
+      ]);
     });
 
     it("builds again what a query the server built includes, nested", () => {

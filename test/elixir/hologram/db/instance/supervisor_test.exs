@@ -94,13 +94,9 @@ defmodule Hologram.DB.Instance.SupervisorTest do
       start_supervised!(Store)
       Store.refuse_unowned()
 
-      sync = Application.fetch_env!(:hologram, :sync)
-      Application.put_env(:hologram, :sync, Keyword.put(sync, :pool_size, 0))
+      put_app_env(:sync, pool_size: 1)
 
-      on_exit(fn ->
-        Application.put_env(:hologram, :sync, sync)
-        :persistent_term.erase({FinalSeq, :published})
-      end)
+      on_exit(fn -> :persistent_term.erase({FinalSeq, :published}) end)
 
       instance = %{Instance.new(scratch_opts[:database]) | id: nil}
 

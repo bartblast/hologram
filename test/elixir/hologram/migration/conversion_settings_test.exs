@@ -18,19 +18,18 @@ defmodule Hologram.Migration.ConversionSettingsTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # Creates the attribute with one type, inserts a row holding the value and returns a function
   # changing the attribute to the other type.
   defp prepare_change(from_type, to_type, value) do
     create =
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :value,
           type: from_type,
           opts: [],
@@ -38,11 +37,11 @@ defmodule Hologram.Migration.ConversionSettingsTest do
         }
       ])
 
-    modify =
-      migration("20260813142237", [
+    update =
+      migration("20260813142237000", [
         %{
-          op: :modify_attribute,
-          entity: MyApp.Task,
+          op: :update_attribute,
+          entity_type: MyApp.Task,
           name: :value,
           changes: [type: to_type],
           line: 3
@@ -50,7 +49,7 @@ defmodule Hologram.Migration.ConversionSettingsTest do
       ])
 
     first_model = Model.fold(Model.empty(), create.ops)
-    full_model = Model.fold(first_model, modify.ops)
+    full_model = Model.fold(first_model, update.ops)
 
     :ok = run([create], first_model, @context)
 
@@ -62,7 +61,7 @@ defmodule Hologram.Migration.ConversionSettingsTest do
 
     {:ok, _result} = Connection.query(insert_statement, [value])
 
-    fn -> run([create, modify], full_model, @context) end
+    fn -> run([create, update], full_model, @context) end
   end
 
   defp migration(version, ops) do

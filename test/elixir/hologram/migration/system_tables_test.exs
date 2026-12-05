@@ -18,8 +18,7 @@ defmodule Hologram.Migration.SystemTablesTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # An upgrade step standing in for a later release's, creating a table that fails if it runs
@@ -61,7 +60,11 @@ defmodule Hologram.Migration.SystemTablesTest do
   # A database an earlier boot claimed and brought up to date, at layout 1 whatever steps the
   # running Hologram has.
   setup %{scratch: scratch} do
-    create = migration("20260813091522", [%{op: :create_entity, entity: MyApp.Task, line: 3}])
+    create =
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+      ])
+
     model = Model.fold(Model.empty(), create.ops)
 
     route(scratch, fn -> :ok = run([create], model, Map.put(@context, :system_upgrades, [])) end)

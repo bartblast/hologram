@@ -379,7 +379,7 @@ defmodule Hologram.Sync.Session do
   rescue
     # The frames and markers name the model the server runs, which a hold refuses to read. The
     # client comes back through the doors once it is released, as it does from a catch-up.
-    Hologram.StaleModelError -> {:stop, {:shutdown, :model_held}, state}
+    Hologram.StaleDataModelError -> {:stop, {:shutdown, :model_held}, state}
   end
 
   # A returning client waits its turn at the node's gate. It hasn't joined the node's sessions yet,
@@ -447,18 +447,18 @@ defmodule Hologram.Sync.Session do
     |> tell_part_unless_held(part)
     |> noreply_sleeping_when_idle()
   rescue
-    Hologram.StaleModelError -> {:stop, {:shutdown, :model_held}, state}
+    Hologram.StaleDataModelError -> {:stop, {:shutdown, :model_held}, state}
   end
 
   # The final limit moved in a round with nothing to read, so the numbers up to it are final, and
   # the client is told so in a frame of its own (see `Hologram.Sync.Live.route/4`). Telling it reads
-  # the model's digest, which a hold refuses, as for a part.
+  # the data model's digest, which a hold refuses, as for a part.
   def handle_info({:final, final_seq}, state) do
     state
     |> tell_final(final_seq)
     |> noreply_sleeping_when_idle()
   rescue
-    Hologram.StaleModelError -> {:stop, {:shutdown, :model_held}, state}
+    Hologram.StaleDataModelError -> {:stop, {:shutdown, :model_held}, state}
   end
 
   # The client went (see `Hologram.Sync.Outbox`), and there is no one left to tell anything.
@@ -788,7 +788,7 @@ defmodule Hologram.Sync.Session do
         |> catch_up_to(edge, state.read_final.())
     end
   rescue
-    Hologram.StaleModelError -> cut(state, {:shutdown, :model_held})
+    Hologram.StaleDataModelError -> cut(state, {:shutdown, :model_held})
   end
 
   # What the lens gives the client can be read from entity types that went with the model it leads
@@ -797,7 +797,7 @@ defmodule Hologram.Sync.Session do
   defp ensure_lens_running!(%{lens: nil}), do: :ok
 
   defp ensure_lens_running!(%{lens: lens}) do
-    if lens.model_digest != Model.digest(), do: raise(Hologram.StaleModelError)
+    if lens.data_model_digest != Model.digest(), do: raise(Hologram.StaleDataModelError)
 
     :ok
   end
@@ -809,7 +809,7 @@ defmodule Hologram.Sync.Session do
   defp related_reads(lens) do
     paths = Lens.related_paths(lens)
 
-    if paths != %{}, do: {lens.model_digest, paths}
+    if paths != %{}, do: {lens.data_model_digest, paths}
   end
 
   defp related_paths(nil), do: %{}
@@ -1102,7 +1102,7 @@ defmodule Hologram.Sync.Session do
       state
     end
   rescue
-    Hologram.StaleModelError -> cut(state, {:shutdown, :model_held})
+    Hologram.StaleDataModelError -> cut(state, {:shutdown, :model_held})
   end
 
   # One of the things a client asks, in the request with the given number:
@@ -1749,8 +1749,12 @@ defmodule Hologram.Sync.Session do
   # lens of the model before, the part's rows would reach the client under the wrong names - so
   # the session ends as under a hold, and the client comes back through the doors to a lens of the
   # model now running.
-  defp tell_client(%{lens: %Lens{model_digest: model_digest}} = state, message, translate) do
-    if model_digest == Model.digest(),
+  defp tell_client(
+         %{lens: %Lens{data_model_digest: data_model_digest}} = state,
+         message,
+         translate
+       ) do
+    if data_model_digest == Model.digest(),
       do: put_message(state, message, translate),
       else: cut(state, {:shutdown, :model_held})
   end
@@ -2329,7 +2333,7 @@ defmodule Hologram.Sync.Session do
   defp put_given(deltas, _rows, given, _state) when given == %{}, do: deltas
 
   defp put_given(deltas, rows, given, %{lens: lens}) do
-    if lens.model_digest == Model.digest() do
+    if lens.data_model_digest == Model.digest() do
       given_rows =
         for %entity_type{id: id} <- rows,
             row_given = given[entity_type][id],

@@ -21,7 +21,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
-  alias Hologram.StaleModelError
+  alias Hologram.StaleDataModelError
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
@@ -192,12 +192,16 @@ defmodule Hologram.Realtime.SSE do
     conn = Plug.Conn.fetch_query_params(conn)
 
     case conn.query_params do
-      %{"model_digest" => model_digest, "page" => page, "protocol_version" => protocol_version} =
+      %{
+        "data_model_digest" => data_model_digest,
+        "page" => page,
+        "protocol_version" => protocol_version
+      } =
           params ->
         %{
           cursor: params["cursor"],
+          data_model_digest: data_model_digest,
           lazy_types: parse_synced_types(params["lazy_types"]),
-          model_digest: model_digest,
           page: page_module(page),
           policy_digest: conn.assigns[:hologram_sync_policy_digest] || params["policy_digest"],
           protocol_version: parse_protocol_version(protocol_version),
@@ -661,7 +665,7 @@ defmodule Hologram.Realtime.SSE do
     # client filled without the checks holds rows carrying no verdicts. And the model the rows were
     # read under, which a migration can change at rest. Read once, so the place and the check of an
     # old client's lens below are of one model.
-    model_digest = Model.digest()
+    data_model_digest = Model.digest()
 
     lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)
 
@@ -670,7 +674,7 @@ defmodule Hologram.Realtime.SSE do
         synced_types,
         lazy_types,
         QueryCache.permission_checking?(),
-        model_digest
+        data_model_digest
       )
 
     resumes = resume? and cursor != nil
@@ -699,11 +703,12 @@ defmodule Hologram.Realtime.SSE do
       types_digest: types_digest
     }
 
-    if rules_unchanged?(policy_digest, cursor_digest) and model_unchanged?(serving, model_digest),
-      do: {:ok, start},
-      else: :rules_changed
+    if rules_unchanged?(policy_digest, cursor_digest) and
+         model_unchanged?(serving, data_model_digest),
+       do: {:ok, start},
+       else: :rules_changed
   rescue
-    StaleModelError -> :held
+    StaleDataModelError -> :held
   end
 
   # The number of the last rebuild the places the session hands over name: the node's, or the one
@@ -729,10 +734,10 @@ defmodule Hologram.Realtime.SSE do
 
   # An old client's lens translates rows of the model running when it was built, and a live reload
   # can have changed it since: the start is then made again, as for rules that changed.
-  defp model_unchanged?(%{lens: nil}, _model_digest), do: true
+  defp model_unchanged?(%{lens: nil}, _data_model_digest), do: true
 
-  defp model_unchanged?(%{model_digest: lens_model_digest}, model_digest),
-    do: lens_model_digest == model_digest
+  defp model_unchanged?(%{data_model_digest: lens_data_model_digest}, data_model_digest),
+    do: lens_data_model_digest == data_model_digest
 
   # The options a sync session is started with, for the given user and page, from what the start
   # read decided (see `read_sync_start/6`) - the rules too, by the cursor digest it read - and what
@@ -1383,7 +1388,7 @@ defmodule Hologram.Realtime.SSE do
 
   # In a test run a stream that belongs to no test has no database to sync from, and the handshake can
   # read it as well. A sandbox's rows are never committed, so nothing of them would be synced.
-  defp check_start(%{model_digest: _model_digest} = greeting) do
+  defp check_start(%{data_model_digest: _data_model_digest} = greeting) do
     cond do
       Instance.refused?() ->
         warn_unowned()
@@ -1602,7 +1607,7 @@ defmodule Hologram.Realtime.SSE do
   # A client that greets with no model reads no rows.
   defp of_current_model?(conn) do
     case greeting(conn) do
-      %{model_digest: model_digest} -> model_digest == Model.digest()
+      %{data_model_digest: data_model_digest} -> data_model_digest == Model.digest()
       _no_greeting -> true
     end
   end
@@ -1610,8 +1615,9 @@ defmodule Hologram.Realtime.SSE do
   defp warn_unowned do
     Logger.warning(
       "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to " <>
-        "use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or " <>
-        "Hologram.Test.E2ECase when it drives the app from its UI"
+        "use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the " <>
+        "test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other " <>
+        "browser or client needs async: false"
     )
   end
 

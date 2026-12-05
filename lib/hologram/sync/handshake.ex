@@ -17,7 +17,7 @@ defmodule Hologram.Sync.Handshake do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.Policy
-  alias Hologram.StaleModelError
+  alias Hologram.StaleDataModelError
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
 
@@ -45,16 +45,16 @@ defmodule Hologram.Sync.Handshake do
   `policy_digest` is the digest of the rules this build enforces (see `Hologram.Policy.digest/0`),
   read once here so that whatever the client is served is judged by the rules it was compared with.
   `stale_rules?` is whether the bundle was built with rules other than those - a deploy that
-  changed only policies leaves the model digest as it was, so a client is served with them either
-  way, and told the current ones beside its rows. A greeting naming no rules - a test client's,
-  every bundle names them - is taken as current. Never for a client of another model: the current
-  rules name what the current model calls things, and would be judged over rows in the client's
-  shape. It keeps its bundle's rules, which decide only what its pages offer.
+  changed only policies leaves the data model digest as it was, so a client is served with them
+  either way, and told the current ones beside its rows. A greeting naming no rules - a test
+  client's, every bundle names them - is taken as current. Never for a client of another model: the
+  current rules name what the current model calls things, and would be judged over rows in the
+  client's shape. It keeps its bundle's rules, which decide only what its pages offer.
 
   `serving` says how: `%{lens: nil, types: nil}` for a client of this model, sent the entity types
-  this build syncs as they are, and for one of another `%{lens: lens, model_digest: digest, types:
-  types}`, with the lens it is served through, the digest of the model the lens translates from and
-  the current entity types of the ones its greeting names. Every one has
+  this build syncs as they are, and for one of another `%{data_model_digest: digest, lens: lens,
+  types: types}`, with the lens it is served through, the digest of the data model the lens
+  translates from and the current entity types of the ones its greeting names. Every one has
   to be a type this build syncs: one only an older build's code read has no rows coming, so a client
   naming it is told to reload, and so is one whose greeting says nothing of its types - a bundle
   built before bundles named them, or one whose list was too long to carry. A type deleted since is
@@ -80,7 +80,7 @@ defmodule Hologram.Sync.Handshake do
   @spec check(map) ::
           {:sync, module, String.t() | nil, String.t(), boolean,
            %{
-             optional(:model_digest) => String.t(),
+             optional(:data_model_digest) => String.t(),
              lens: Lens.t() | nil,
              types: list(module) | nil
            }}
@@ -89,8 +89,8 @@ defmodule Hologram.Sync.Handshake do
           | :no_sync
   def check(greeting) do
     case greeting do
-      %{model_digest: model_digest, page: page, protocol_version: protocol_version} ->
-        check_greeting(greeting, page, protocol_version, model_digest)
+      %{data_model_digest: data_model_digest, page: page, protocol_version: protocol_version} ->
+        check_greeting(greeting, page, protocol_version, data_model_digest)
 
       _no_greeting ->
         :no_sync
@@ -99,14 +99,14 @@ defmodule Hologram.Sync.Handshake do
 
   # Every answer but the protocol's reads the data model, and a hold can begin between any two of
   # those reads, so meeting one anywhere is the same answer as arriving under it.
-  defp check_greeting(greeting, page, protocol_version, model_digest) do
+  defp check_greeting(greeting, page, protocol_version, data_model_digest) do
     cond do
       not Model.exists?() -> :no_sync
       protocol_version != Frame.protocol_version() -> {:reload, :protocol_version}
-      true -> sync_model(greeting, page, model_digest, Model.digest())
+      true -> sync_model(greeting, page, data_model_digest, Model.digest())
     end
   rescue
-    StaleModelError -> :held
+    StaleDataModelError -> :held
   end
 
   defp stale_rules?(nil, _policy_digest), do: false
@@ -127,24 +127,24 @@ defmodule Hologram.Sync.Handshake do
       else: {:reload, :sync_mode}
   end
 
-  defp sync_model(greeting, page, model_digest, _current_digest),
-    do: sync_old(greeting, page, model_digest)
+  defp sync_model(greeting, page, data_model_digest, _current_digest),
+    do: sync_old(greeting, page, data_model_digest)
 
   # The lens is of the model running when it was built, which a live reload can change before the
   # session starts - so the serving names it, and the start checks it still runs (see
   # `Hologram.Realtime.SSE.read_sync_start/6`).
-  defp sync_old(greeting, page, model_digest) do
+  defp sync_old(greeting, page, data_model_digest) do
     with labels when is_list(labels) <- greeting[:synced_types],
-         {:ok, built_lens} <- Lens.for_digest(model_digest),
+         {:ok, built_lens} <- Lens.for_digest(data_model_digest),
          lens = name_deleted_types(built_lens, labels),
          {:ok, types} <- served_types(lens, labels),
          :ok <- served_lazy_types(lens, greeting[:lazy_types], types) do
-      serving = %{lens: lens, model_digest: lens.model_digest, types: types}
+      serving = %{data_model_digest: lens.data_model_digest, lens: lens, types: types}
 
       {:sync, page, greeting[:cursor], Policy.digest(), false, serving}
     else
       {:reload, :sync_mode} -> {:reload, :sync_mode}
-      _unservable -> {:reload, :model_digest}
+      _unservable -> {:reload, :data_model_digest}
     end
   end
 

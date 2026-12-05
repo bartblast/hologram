@@ -5,8 +5,9 @@ defmodule Hologram.Migration.HistoryCheck do
   # never runs again, so an edit to its file changes what a replay of the history gives and nothing
   # of the database that already ran it.
 
-  alias Hologram.DB.TermCodec
   alias Hologram.Migration.Value
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.Serializer
 
   # What documents the code, types included. The sources are compared without it.
   @ignored_attributes [:doc, :moduledoc, :opaque, :spec, :type, :typedoc, :typep]
@@ -64,13 +65,15 @@ defmodule Hologram.Migration.HistoryCheck do
 
   defp comparable_node(node), do: node
 
-  # The text of the recorded ops is encoded anew, so it's spelled as the file's is: what jsonb gives
-  # back is formatted its own way. The text tells 0.0 from -0.0, which OTP 26 takes for equal.
+  # The ops of the file go through the stored format, as the recorded ones did, so a regex is its tuple
+  # on both sides. The bytes tell 0.0 from -0.0, which OTP 26 takes for equal.
   defp comparable_ops(ops) do
     ops
     |> Enum.map(&Map.delete(&1, :line))
     |> unname_functions()
-    |> TermCodec.encode()
+    |> Serializer.serialize_for_storage!()
+    |> Deserializer.deserialize_stored()
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
   end
 
   # A multi-line string holds the line endings of its file, which follow the checkout the build read.
@@ -90,8 +93,8 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   defp edited?(row, migration, hologram_version) do
-    recorded_source = row.source
-    source = Map.get(migration, :source)
+    recorded_source = row.source_code
+    source = Map.get(migration, :source_code)
     sources? = recorded_source != nil and source != nil
 
     cond do
@@ -124,7 +127,8 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
-  # The migrations of one run share their time.
+  # Rows recorded by hand or under a coarse clock can share a time, so one with a file at the same
+  # time counts as applied since.
   defp report_missing(row, rows_with_file, newest_version) do
     applied_since? =
       Enum.any?(rows_with_file, &(DateTime.compare(&1.applied_at, row.applied_at) != :lt))

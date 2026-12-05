@@ -509,7 +509,7 @@ defmodule Hologram.DB.DDL do
   :delete_role_grants empties the role grant store, the second op that touches rows
   rather than the schema. It too comes from the applier only, and for a stronger reason:
   the migration file has to SAY it deletes the grants, so the destruction is reviewed
-  rather than inferred from a designation change. A third such op, :rederive_grant_ids,
+  rather than inferred from a user entity type change. A third such op, :rederive_grant_ids,
   never reaches this function: the ids it writes are SHA-1 digests, which PostgreSQL can't
   compute, so the migrator derives them between grant_identity_statement/2 and
   grant_id_update_statement/1.

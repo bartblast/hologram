@@ -656,7 +656,13 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
         Job.create!(Module1, [], trust: true)
 
         Gateway.transaction(fn ->
-          Record.claim!("replica_1", 1, Entity.generate_id(), nil, "model_1")
+          Record.claim!(
+            UUID.uuid4(),
+            1,
+            Entity.generate_id(),
+            nil,
+            "0123456789abcdef0123456789abcdef"
+          )
         end)
       end)
 
@@ -677,7 +683,7 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       ]
 
       assert Enum.sort(filled_tables) ==
-               Enum.sort(["hologram_system.mutation", "hologram_system.oplog" | data_tables])
+               Enum.sort(["hologram_system.oplog", "hologram_system.write_batch" | data_tables])
 
       assert empty_slot!(hold_pid) == :ok
 

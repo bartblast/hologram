@@ -93,7 +93,7 @@ defmodule Hologram.Migration.Value.Resolver do
   @spec create_defaults!(list({atom, any}), %{atom => any}, module, target) ::
           list({atom, %{term: resolved, type: type}})
   def create_defaults!(pairs, model, entity_type, %{type: target_type} = target) do
-    for {name, type, opts} <- model.entities[target_type].attributes,
+    for {name, type, opts} <- model.entity_types[target_type].attributes,
         not Keyword.has_key?(pairs, name),
         default <- [Keyword.get(opts, :default)],
         not is_nil(default) do
@@ -275,7 +275,7 @@ defmodule Hologram.Migration.Value.Resolver do
 
   # Why a create can't be given the given to-one by the given key, its other one, or nil when it can.
   defp ambiguous_key_hint(key, member, context) do
-    case create_key(context.model.entities[context.created], key) do
+    case create_key(context.model.entity_types[context.created], key) do
       {_kind, ^member} ->
         nil
 
@@ -341,7 +341,7 @@ defmodule Hologram.Migration.Value.Resolver do
   defp created_type(_kind, {_name, target, _opts}, _owner), do: {:reference, target}
 
   defp entry!(owner, context) do
-    case context.model.entities do
+    case context.model.entity_types do
       %{^owner => entry} -> entry
       _entities -> refuse!(context, "reads #{inspect(owner)}, which doesn't exist at this op")
     end
@@ -774,7 +774,7 @@ defmodule Hologram.Migration.Value.Resolver do
           })
 
         {kind, member} =
-          context.model.entities
+          context.model.entity_types
           |> Map.fetch!(target_type)
           |> create_key(key)
 
