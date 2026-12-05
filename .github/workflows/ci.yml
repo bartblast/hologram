@@ -407,6 +407,7 @@ jobs:
       - name: Sample runner activity (Linux)
         if: runner.os == 'Linux'
         env:
+          PGCLIENTENCODING: UTF8
           PGPASSWORD: postgres
         run: |
           diagnostics="$RUNNER_TEMP/diagnostics"
@@ -416,9 +417,13 @@ jobs:
 
           printf '%s \\watch 5\n' "$ACTIVITY_QUERY" > "$RUNNER_TEMP/activity.sql"
 
-          nohup psql -h localhost -U postgres -d postgres -X --csv \
-            -f "$RUNNER_TEMP/activity.sql" -o "$diagnostics/activity.csv" \
-            > /dev/null 2> "$diagnostics/activity.err" &
+          # \watch stops for good on an error or a lost connection, so psql is started again.
+          nohup bash -c '
+            while true; do
+              psql -h localhost -U postgres -d postgres -X --csv -f "$RUNNER_TEMP/activity.sql"
+              sleep 5
+            done
+          ' > "$diagnostics/activity.csv" 2> "$diagnostics/activity.err" &
 
       # Step: Restore Postgres 16's server files on Windows, the folders "Start Postgres
       # (Windows)" unpacks from EDB's binaries zip on a miss. The key names the version, so a
@@ -588,7 +593,10 @@ jobs:
       - name: Sample runner activity (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        # Without the encoding psql can pick the console's, and then a query with a character
+        # outside it fails the sample.
         env:
+          PGCLIENTENCODING: UTF8
           PGPASSWORD: postgres
         run: |
           $diagnostics = "$env:RUNNER_TEMP\diagnostics"
@@ -613,14 +621,20 @@ jobs:
           }
           '@ | Set-Content "$env:RUNNER_TEMP\load.ps1"
 
-          # psql writes the samples itself (-o), since it flushes the file after each one.
+          # psql writes the samples itself (-o), since it flushes the file after each one. It is
+          # started again when \watch stops, as in the Linux step, each time with a new file,
+          # because -o empties an existing one.
           "$env:ACTIVITY_QUERY \watch 5" | Set-Content "$env:RUNNER_TEMP\activity.sql"
 
           @'
           $psql = "$env:RUNNER_TEMP\pgsql\bin\psql.exe"
-          $output = "$env:RUNNER_TEMP\diagnostics\activity.csv"
 
-          & $psql -h localhost -U postgres -d postgres -X --csv -f "$env:RUNNER_TEMP\activity.sql" -o $output
+          for ($run = 1; ; $run++) {
+            $output = "$env:RUNNER_TEMP\diagnostics\activity-$run.csv"
+
+            & $psql -h localhost -U postgres -d postgres -X --csv -f "$env:RUNNER_TEMP\activity.sql" -o $output
+            Start-Sleep -Seconds 5
+          }
           '@ | Set-Content "$env:RUNNER_TEMP\activity.ps1"
 
           # The errors are redirected inside the new process. With Start-Process's own redirects
@@ -652,7 +666,7 @@ jobs:
         if: ${{ failure() && runner.os == 'Linux' }}
         run: |
           mkdir -p "$RUNNER_TEMP/diagnostics"
-          sudo install -o "$(id -u)" -m 644 /var/log/postgresql/postgresql-*-main.log "$RUNNER_TEMP/diagnostics" || true
+          sudo install -o "$(id -u)" -m 644 /var/log/postgresql/postgresql-*-main.log "$RUNNER_TEMP/diagnostics"
 
       # Step: On failure, archive what the server and the machine were doing - a stalled
       # query is diagnosable only from this side, because the client's timeout destroys
