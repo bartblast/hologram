@@ -76,16 +76,16 @@ defmodule Hologram.ControllerMutationTest do
     :ok
   end
 
-  # An update Mutation.Module1 grants its author - refused with :not_found while the row it names
-  # is absent, and landing once it exists.
+  # An update Mutation.Module1 grants its author - refused with :entity_not_found while the row
+  # it names is absent, and landing once it exists.
   # Stamped a minute ahead - inside the clock allowance - so the update is newer than a row created
   # within that minute after it is built, and an evaluation of it lands rather than losing the merge.
   defp authored_write(id) do
     %{
       "op" => "update",
-      "type" => inspect(MutationModule1),
-      "id" => id,
-      "data" => %{"priority" => 9},
+      "entity_type" => inspect(MutationModule1),
+      "entity_id" => id,
+      "new_data" => %{"priority" => 9},
       "stamp" => (System.os_time(:millisecond) + 60_000) * 1000
     }
   end
@@ -129,9 +129,9 @@ defmodule Hologram.ControllerMutationTest do
   defp move_write(counter) do
     %{
       "op" => "update",
-      "type" => inspect(Module20),
-      "id" => counter.id,
-      "deltas" => %{"count" => 1},
+      "entity_type" => inspect(Module20),
+      "entity_id" => counter.id,
+      "attribute_ops" => %{"count" => %{"increment" => 1}},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -154,7 +154,7 @@ defmodule Hologram.ControllerMutationTest do
   # Names the session's user unless the batch says otherwise, as a tab serving that user does.
   defp post_batch(raw, session \\ @anonymous_session, opts \\ []) do
     raw
-    |> Map.put_new("actor_user_id", Auth.owner_key(session[:hologram_user_id]))
+    |> Map.put_new("actor_key", Auth.actor_key(session[:hologram_user_id]))
     |> Jason.encode!()
     |> post_body(session, opts)
   end
@@ -177,9 +177,9 @@ defmodule Hologram.ControllerMutationTest do
   defp public_write(id, opts \\ []) do
     %{
       "op" => "create",
-      "type" => inspect(MutationModule2),
-      "id" => id,
-      "data" => %{"public" => true},
+      "entity_type" => inspect(MutationModule2),
+      "entity_id" => id,
+      "new_data" => %{"public" => true},
       "stamp" => Keyword.get(opts, :stamp, System.os_time(:microsecond))
     }
   end
@@ -213,8 +213,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "confirmed",
-               "dropped" => %{},
-               "kept" => %{}
+               "overridden_values" => %{},
+               "replacement_values" => %{}
              }
 
       assert EntityOperations.get(MutationModule2, id) != nil
@@ -289,8 +289,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "confirmed",
-               "dropped" => %{},
-               "kept" => %{}
+               "overridden_values" => %{},
+               "replacement_values" => %{}
              }
 
       assert EntityOperations.get(MutationModule2, id) != nil
@@ -305,7 +305,7 @@ defmodule Hologram.ControllerMutationTest do
       raw =
         [public_write(id)]
         |> envelope()
-        |> Map.put("actor_user_id", nil)
+        |> Map.put("actor_key", nil)
 
       conn = post_batch(raw, session_of(user.id))
 
@@ -322,7 +322,7 @@ defmodule Hologram.ControllerMutationTest do
       raw =
         [public_write(id)]
         |> envelope()
-        |> Map.put("actor_user_id", Auth.owner_key(7))
+        |> Map.put("actor_key", Auth.actor_key(7))
 
       conn = post_batch(raw)
 
@@ -343,7 +343,7 @@ defmodule Hologram.ControllerMutationTest do
           replica_id: replica_id,
           replica_token: ReplicaIdentity.issue(replica_id, @hologram_session_id, "previous-user")
         )
-        |> Map.put("actor_user_id", Auth.owner_key("previous-user"))
+        |> Map.put("actor_key", Auth.actor_key("previous-user"))
 
       conn = post_batch(raw, session_of(user.id))
 
@@ -355,9 +355,9 @@ defmodule Hologram.ControllerMutationTest do
     test "answers a refused batch with the write and the reason" do
       write = %{
         "op" => "create",
-        "type" => inspect(Module19),
-        "id" => Entity.generate_id(),
-        "data" => %{"code" => "c"},
+        "entity_type" => inspect(Module19),
+        "entity_id" => Entity.generate_id(),
+        "new_data" => %{"code" => "c"},
         "stamp" => System.os_time(:microsecond)
       }
 
@@ -367,8 +367,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "rejected",
-               "write" => 0,
-               "reason" => Serializer.serialize!(%{slug: [:required]})
+               "rejection_write_index" => 0,
+               "rejection_reason" => Serializer.serialize!(%{slug: [:required]})
              }
     end
 
@@ -399,8 +399,8 @@ defmodule Hologram.ControllerMutationTest do
       # of them would answer alike with no replay at all.
       assert Jason.decode!(first.resp_body) == %{
                "status" => "rejected",
-               "write" => 0,
-               "reason" => Serializer.serialize!(:not_found)
+               "rejection_write_index" => 0,
+               "rejection_reason" => Serializer.serialize!(:entity_not_found)
              }
 
       assert EntityOperations.get(MutationModule1, id).priority == 5
@@ -467,8 +467,8 @@ defmodule Hologram.ControllerMutationTest do
 
       assert Jason.decode!(conn.resp_body) == %{
                "status" => "rejected",
-               "write" => nil,
-               "reason" => Serializer.serialize!(:stale_build)
+               "rejection_write_index" => nil,
+               "rejection_reason" => Serializer.serialize!(:unknown_data_model)
              }
     end
 

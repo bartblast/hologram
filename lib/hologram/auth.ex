@@ -36,6 +36,28 @@ defmodule Hologram.Auth do
   # only for the length of a rule's evaluation.
   @after_change :__after_change__
 
+  @doc false
+  # The text that names a session's user in the browser, or nil for a visitor: i and the digits for
+  # an integer, u and 22 base62 characters for an entity id, s and the text for any other string.
+  # As a JSON number, an integer past 2^53 would round into its neighbor, and the type letter keeps
+  # the id 1 and the id "1" apart, so two users never read as one owner. Browsers store this text
+  # across deploys, so its format must never change, which rules out inspect/1 and the term
+  # serializer, whose output can move between versions.
+  @spec actor_key(Server.identity_id() | nil) :: String.t() | nil
+  def actor_key(nil), do: nil
+
+  def actor_key(user_id) when is_integer(user_id), do: "i#{user_id}"
+
+  def actor_key(user_id) when is_binary(user_id) do
+    case canonical_id(user_id) do
+      nil ->
+        "s" <> user_id
+
+      entity_id ->
+        "u" <> entity_id
+    end
+  end
+
   # The checker a rule's exact clauses are evaluated with (see Hologram.Policy.Evaluator): what it
   # reads from a row marked by after_row/4, and from the rows reached from one, is the database as
   # the change would leave it. An unmarked row reads as stored, so a bare name keeps meaning the
@@ -571,28 +593,6 @@ defmodule Hologram.Auth do
   @spec canonical_id(any) :: Entity.id() | nil
   def canonical_id(id) do
     if Validator.attribute_value_valid?(id, :id), do: id
-  end
-
-  @doc false
-  # The text that names a session's user in the browser, or nil for a visitor: i and the digits for
-  # an integer, u and 22 base62 characters for an entity id, s and the text for any other string.
-  # As a JSON number, an integer past 2^53 would round into its neighbor, and the type letter keeps
-  # the id 1 and the id "1" apart, so two users never read as one owner. Browsers store this text
-  # across deploys, so its format must never change, which rules out inspect/1 and the term
-  # serializer, whose output can move between versions.
-  @spec owner_key(Server.identity_id() | nil) :: String.t() | nil
-  def owner_key(nil), do: nil
-
-  def owner_key(user_id) when is_integer(user_id), do: "i#{user_id}"
-
-  def owner_key(user_id) when is_binary(user_id) do
-    case canonical_id(user_id) do
-      nil ->
-        "s" <> user_id
-
-      entity_id ->
-        "u" <> entity_id
-    end
   end
 
   @doc """

@@ -745,7 +745,7 @@ defmodule Hologram.Controller do
           maybe_mint_replica(
             %{
               actorEntityId: Auth.canonical_id(current_user_id),
-              actorUserId: Auth.owner_key(current_user_id),
+              actorKey: Auth.actor_key(current_user_id),
               handshakeId: handshake_id,
               heartbeatIntervalMs: SSE.heartbeat_interval_ms(conn),
               identityTag: Session.identity_tag(conn),
@@ -975,12 +975,12 @@ defmodule Hologram.Controller do
   # than 403, since a 403 makes the client replace its replica id and token, and neither of these
   # two is about them.
   defp batch_of_session_user?(conn) do
-    session_owner =
+    session_actor_key =
       conn
       |> Session.get_user_id()
-      |> Auth.owner_key()
+      |> Auth.actor_key()
 
-    conn.body_params["actor_user_id"] == session_owner
+    conn.body_params["actor_key"] == session_actor_key
   end
 
   # The statement proves that the session presenting this replica id is the one it was minted for -
@@ -1600,7 +1600,7 @@ defmodule Hologram.Controller do
   defp maybe_put_identity(reply, client_identity, identity_tag, user_id) do
     identity = %{
       actorEntityId: Auth.canonical_id(user_id),
-      actorUserId: Auth.owner_key(user_id),
+      actorKey: Auth.actor_key(user_id),
       identityTag: identity_tag
     }
 
@@ -1668,7 +1668,7 @@ defmodule Hologram.Controller do
   # tokens the point was worked out under and the node's rebuild seq are plain JSON, which the data
   # layer reads as it is, so they are nested as they are rather than serialized as terms.
   #
-  # The acting user goes twice. As exact text (see Auth.owner_key/1), it names whose rows and queued
+  # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
   # ids. As the data layer reads it - a user entity's id, or nil for a user id no user entity can
   # have, like an app's own serial id - it is what the browser's rules and grants ask about, so they
@@ -1688,7 +1688,7 @@ defmodule Hologram.Controller do
        }) do
     fields = %{
       actorEntityId: Auth.canonical_id(mount_data.actor_user_id),
-      actorUserId: Auth.owner_key(mount_data.actor_user_id),
+      actorKey: Auth.actor_key(mount_data.actor_user_id),
       chunks: chunk_digests,
       componentRegistry: serialize_to_fragment(mount_data.component_registry),
       pageDigest: page_digest,

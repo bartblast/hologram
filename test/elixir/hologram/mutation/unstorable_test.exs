@@ -32,9 +32,9 @@ defmodule Hologram.Mutation.UnstorableTest do
   defp create_write(id, title) do
     %{
       "op" => "create",
-      "type" => inspect(Module8),
-      "id" => id,
-      "data" => %{"title" => title},
+      "entity_type" => inspect(Module8),
+      "entity_id" => id,
+      "new_data" => %{"title" => title},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -104,9 +104,9 @@ defmodule Hologram.Mutation.UnstorableTest do
   defp rejected(index, reason) do
     {:ok,
      %{
-       "reason" => Serializer.serialize!(reason),
-       "status" => "rejected",
-       "write" => index
+       "rejection_reason" => Serializer.serialize!(reason),
+       "rejection_write_index" => index,
+       "status" => "rejected"
      }}
   end
 
@@ -116,7 +116,7 @@ defmodule Hologram.Mutation.UnstorableTest do
 
     capture_log(fn ->
       assert run(envelope([create_write(id, @refused_title)]), %Server{}) ==
-               rejected(0, :unstorable)
+               rejected(0, :unstorable_value)
     end)
 
     assert EntityOperations.get(Module8, id) == nil
@@ -132,14 +132,14 @@ defmodule Hologram.Mutation.UnstorableTest do
 
     write = %{
       "op" => "update",
-      "type" => inspect(Module8),
-      "id" => row.id,
-      "data" => %{"title" => @refused_title},
+      "entity_type" => inspect(Module8),
+      "entity_id" => row.id,
+      "new_data" => %{"title" => @refused_title},
       "stamp" => row.__meta__.revisions.title + 1_000_000
     }
 
     capture_log(fn ->
-      assert run(envelope([write]), %Server{}) == rejected(0, :unstorable)
+      assert run(envelope([write]), %Server{}) == rejected(0, :unstorable_value)
     end)
 
     assert EntityOperations.get(Module8, row.id).title == "kept"
@@ -151,7 +151,7 @@ defmodule Hologram.Mutation.UnstorableTest do
     writes = [create_write(first_id, "fine"), create_write(Entity.generate_id(), @refused_title)]
 
     capture_log(fn ->
-      assert run(envelope(writes), %Server{}) == rejected(1, :unstorable)
+      assert run(envelope(writes), %Server{}) == rejected(1, :unstorable_value)
     end)
 
     assert EntityOperations.get(Module8, first_id) == nil
@@ -215,9 +215,9 @@ defmodule Hologram.Mutation.UnstorableTest do
 
       write = %{
         "op" => "create",
-        "type" => inspect(Module5),
-        "id" => id,
-        "data" => %{"title" => "x"},
+        "entity_type" => inspect(Module5),
+        "entity_id" => id,
+        "new_data" => %{"title" => "x"},
         "stamp" => System.os_time(:microsecond)
       }
 

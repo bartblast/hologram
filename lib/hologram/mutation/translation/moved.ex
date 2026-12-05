@@ -96,7 +96,7 @@ defmodule Hologram.Mutation.Translation.Moved do
     context =
       Map.merge(context, %{at_rest?: false, stamp: entry["stamp"], writes: [write | earlier]})
 
-    read(context, &follow_hops(entry["id"], hops, target, &1))
+    read(context, &follow_hops(entry["entity_id"], hops, target, &1))
   end
 
   @doc """
@@ -111,7 +111,7 @@ defmodule Hologram.Mutation.Translation.Moved do
       BatchRows.of_write(
         context.batch,
         Codec.encode_enum_value(reference.entity),
-        entry["id"],
+        entry["entity_id"],
         key
       )
 
@@ -132,7 +132,7 @@ defmodule Hologram.Mutation.Translation.Moved do
     context = Map.merge(context, %{at_rest?: true, stamp: entry["stamp"]})
 
     # One set to nil at the very stamp of the update would beat the row it sets.
-    case stored_reference(entry["id"], {reference.entity, reference.member}, context) do
+    case stored_reference(entry["entity_id"], {reference.entity, reference.member}, context) do
       {:ok, nil, revision, _created_at} ->
         revision < context.stamp and not points?(changes, revision, reference.field)
 
@@ -148,8 +148,9 @@ defmodule Hologram.Mutation.Translation.Moved do
     |> Enum.any?(fn {id, _revision} -> id != nil end)
   end
 
-  defp sets_reference?({%{"data" => data}, _key, _unreadable}, field) when is_map(data),
-    do: data[field] != nil
+  defp sets_reference?({%{"new_data" => new_data}, _key, _unreadable}, field)
+       when is_map(new_data),
+       do: new_data[field] != nil
 
   defp sets_reference?(_change, _field), do: false
 
@@ -196,7 +197,7 @@ defmodule Hologram.Mutation.Translation.Moved do
     label = Codec.encode_enum_value(type)
 
     context.writes
-    |> Enum.filter(&match?({%{"type" => ^label, "id" => ^id}, _key}, &1))
+    |> Enum.filter(&match?({%{"entity_type" => ^label, "entity_id" => ^id}, _key}, &1))
     |> Enum.reverse()
     |> BatchRows.new(fn _write -> MapSet.new() end)
     |> BatchRows.last(label, id)
@@ -256,8 +257,11 @@ defmodule Hologram.Mutation.Translation.Moved do
   # What the change leaves of a reference at rest, when it wins its merge.
   defp set_reference({entry, _key, _unreadable}, {_id, held} = current, field) do
     case entry do
-      %{"data" => %{^field => id}, "stamp" => stamp} when is_integer(stamp) ->
-        seen = if is_map(entry["based_on"]), do: Map.get(entry["based_on"], field, 0), else: 0
+      %{"new_data" => %{^field => id}, "stamp" => stamp} when is_integer(stamp) ->
+        seen =
+          if is_map(entry["base_revisions"]),
+            do: Map.get(entry["base_revisions"], field, 0),
+            else: 0
 
         case Merge.resolve(%{field => id}, %{field => seen}, stamp, %{field => held}) do
           {_winners, []} -> {id, max(stamp, held + 1)}

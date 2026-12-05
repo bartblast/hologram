@@ -211,7 +211,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
     |> refute_has(css("#grants", text: "editor:#{other_user.id}"))
     |> release_mutations()
 
-    assert [%{"write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0}] = await_rejected_writes(session)
 
     assert_text(session, css("#grants"), "editor:#{other_user.id}")
 

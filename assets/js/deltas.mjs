@@ -355,11 +355,11 @@ export default class Deltas {
 
   // The clock's receive rule: every revision that ARRIVES lifts the clock past it, so a stamp this
   // client authors is above everything the server has told it about - which is what lets a write's
-  // based_on be read as "the revision I saw" rather than as a guess.
+  // base_revisions be read as "the revision I saw" rather than as a guess.
   //
   // Deliberately about arrival rather than about what is kept, so it runs before a patch for an
   // unheld row is passed over and before a carried row already held is left alone. Neither of
-  // those can reach a based_on today (both concern rows this client either lacks or holds a
+  // those can reach a base_revisions today (both concern rows this client either lacks or holds a
   // filed copy of), so the conservative reading costs nothing and needs no case analysis.
   static #observeRevisions(row) {
     for (const revision of Object.values(row["$revisions"] ?? {})) {

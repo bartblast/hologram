@@ -267,17 +267,17 @@ defmodule Hologram.AuthContentionTest do
   # on the grant row as it stands.
   defp revocation_write(user_id, role, resource, row) do
     %{
-      "based_on" => stringify_keys(row.__meta__.revisions),
-      "data" => %{
+      "base_revisions" => stringify_keys(row.__meta__.revisions),
+      "entity_id" => row.id,
+      "entity_type" => inspect(RoleGrant),
+      "old_data" => %{
         "entity_id" => resource.id,
         "entity_type" => Codec.encode_enum_value(resource.__struct__),
         "role" => Atom.to_string(role),
         "user_id" => user_id
       },
-      "id" => row.id,
       "op" => "delete",
-      "stamp" => stamp_above(row),
-      "type" => inspect(RoleGrant)
+      "stamp" => stamp_above(row)
     }
   end
 
@@ -451,18 +451,18 @@ defmodule Hologram.AuthContentionTest do
       |> Map.keys()
       |> Enum.map(&String.to_existing_atom/1)
 
-    based_on =
+    base_revisions =
       row.__meta__.revisions
       |> Map.take(names)
       |> stringify_keys()
 
     %{
-      "based_on" => based_on,
-      "data" => values,
-      "id" => row.id,
+      "base_revisions" => base_revisions,
+      "entity_id" => row.id,
+      "entity_type" => inspect(row.__struct__),
+      "new_data" => values,
       "op" => "update",
-      "stamp" => stamp_above(row),
-      "type" => inspect(row.__struct__)
+      "stamp" => stamp_above(row)
     }
   end
 
@@ -645,7 +645,8 @@ defmodule Hologram.AuthContentionTest do
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
 
-    confirmed = {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+    confirmed =
+      {:ok, %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     message =
       "the acting user holds no role on Hologram.Test.Fixtures.Policy.Module1 #{inspect(resource.id)} that may revoke :owner"
@@ -653,9 +654,10 @@ defmodule Hologram.AuthContentionTest do
     rejected =
       {:ok,
        %{
-         "reason" => Serializer.serialize!(%Hologram.AccessDeniedError{message: message}),
+         "rejection_reason" =>
+           Serializer.serialize!(%Hologram.AccessDeniedError{message: message}),
          "status" => "rejected",
-         "write" => 0
+         "rejection_write_index" => 0
        }}
 
     results = {Task.await(by_alice), Task.await(by_bob)}
@@ -879,7 +881,8 @@ defmodule Hologram.AuthContentionTest do
                message:
                  "not allowed to update Hologram.Test.Fixtures.Policy.Module1 #{inspect(resource.id)} - no allow line that holds covers :priority"
              },
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
            }
 
     assert route(scratch, fn -> DB.read(Module1, resource.id) end).priority == 9
@@ -895,7 +898,8 @@ defmodule Hologram.AuthContentionTest do
                message:
                  "not allowed to update Hologram.Test.Fixtures.Policy.Module1 #{inspect(resource.id)} - no allow line that holds covers :priority"
              },
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
            }
 
     assert route(scratch, fn -> DB.read(Module1, resource.id) end).priority == 9
@@ -922,7 +926,8 @@ defmodule Hologram.AuthContentionTest do
                message:
                  "not allowed to delete Hologram.Test.Fixtures.Policy.Module40 #{inspect(resource.id)}"
              },
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
            }
 
     assert route(scratch, fn -> DB.read(Module40, resource.id) end).priority == 9
@@ -977,7 +982,8 @@ defmodule Hologram.AuthContentionTest do
            }
 
     assert Task.await(by_bob) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert route(scratch, fn -> DB.read(Module40, entity.id) end) == nil
     assert route(scratch, fn -> DB.read(Module2, parent.id) end).public == true
@@ -1075,7 +1081,8 @@ defmodule Hologram.AuthContentionTest do
     assert Task.await(trusted) == :ok
 
     assert Task.await(by_alice) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     stored = route(scratch, fn -> DB.read(Module1, resource.id) end)
     assert {stored.parent_id, stored.priority} == {parent.id, 9}
