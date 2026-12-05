@@ -36,6 +36,7 @@ defmodule Hologram.DB.IndexPlanTest do
   alias Hologram.Test.Fixtures.Entity.Module55
   alias Hologram.Test.Fixtures.Entity.Module56
   alias Hologram.Test.Fixtures.Entity.Module57
+  alias Hologram.Test.Fixtures.Entity.Module65
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @mapping Mapper.derive!(
@@ -1365,6 +1366,15 @@ defmodule Hologram.DB.IndexPlanTest do
       assert @mapping
              |> framework_plan()
              |> planned_columns(@module52) == []
+    end
+
+    test "gives the to-one leading a key an entity type declares with a condition an index of its " <>
+           "own" do
+      mapping = Mapper.derive!([Module1, Module65], [])
+
+      assert mapping
+             |> framework_plan()
+             |> planned_columns("test_fixtures_entity_module65") == [["workspace_id"]]
     end
 
     test "serves the leading column from a key whose condition is on that column alone" do

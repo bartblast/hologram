@@ -4450,6 +4450,101 @@ defmodule Hologram.Entity.ValidatorTest do
 
       assert InlineEntityFixture195.__uniques__() == [{[:big, :count], []}]
     end
+
+    test "rejects a pinned key whose condition names a field outside it" do
+      line = __ENV__.line + 12
+
+      expected_msg =
+        "#{location(line)}invalid unique [workspace, slug] in Hologram.Entity.ValidatorTest.InlineEntityFixture211 - its condition names :title, which is not a field of the key - a key's condition takes only != nil checks on the key's own fields"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture211 do
+          use Hologram.Entity
+
+          attribute :slug, :string
+          attribute :title, :string
+
+          unique ^[:workspace, :slug], when: title != nil
+
+          relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+        end
+      end
+    end
+
+    test "rejects a condition naming a to-one by its reference field when an element is pinned" do
+      line = __ENV__.line + 11
+
+      expected_msg =
+        "#{location(line)}invalid unique [workspace, slug] in Hologram.Entity.ValidatorTest.InlineEntityFixture212 - its condition names :workspace_id, which is not a field of the key - a key's condition takes only != nil checks on the key's own fields - a condition names a to-one as the key does: write workspace != nil"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture212 do
+          use Hologram.Entity
+
+          attribute :slug, :string
+
+          unique [^:workspace, slug], when: workspace_id != nil
+
+          relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+        end
+      end
+    end
+
+    test "accepts a pinned key whose condition names its own fields" do
+      defmodule InlineEntityFixture213 do
+        use Hologram.Entity
+
+        @key [:workspace, :slug]
+
+        attribute :slug, :string, optional: true
+
+        unique ^@key, when: slug != nil
+
+        relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+      end
+
+      assert InlineEntityFixture213.__uniques__() == [
+               {[:workspace, :slug], [when: [slug: {:!=, nil}]]}
+             ]
+    end
+
+    # A condition's name is always one of the key's fields, so the field check refuses it first.
+    test "rejects a key with a condition naming no field of the entity type as a field of the key" do
+      line = __ENV__.line + 11
+
+      expected_msg =
+        "#{location(line)}invalid unique [slug, title] in Hologram.Entity.ValidatorTest.InlineEntityFixture214 - :title is not an attribute or a to-one relationship of Hologram.Entity.ValidatorTest.InlineEntityFixture214"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture214 do
+          use Hologram.Entity
+
+          attribute :slug, :string
+
+          unique [slug, title], when: title != nil
+        end
+      end
+    end
+
+    test "rejects a key repeating an earlier one's fields with another condition" do
+      line = __ENV__.line + 14
+
+      expected_msg =
+        "#{location(line)}invalid unique [workspace, slug] in Hologram.Entity.ValidatorTest.InlineEntityFixture215 - unique [workspace, slug] already covers these fields"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture215 do
+          use Hologram.Entity
+
+          attribute :slug, :string, optional: true
+
+          relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+
+          unique [workspace, slug]
+          unique [workspace, slug], when: slug != nil
+        end
+      end
+    end
   end
 
   describe "validate_use_opts!/2" do

@@ -28,6 +28,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module52
+  alias Hologram.Test.Fixtures.Entity.Module65
   alias Hologram.Test.Fixtures.Role
 
   @context %{
@@ -1816,6 +1817,68 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert Introspection.schema().tables["test_fixtures_entity_module52"].indexes[
                "test_fixtures_entity_module52_workspace_id_slug_$uidx"
              ] == %{columns: ["workspace_id", "slug"], nulls_distinct: false, unique: true}
+    end
+
+    test "converges the partial index of a key declared with a condition, and finds nothing to " <>
+           "do on a second run" do
+      context = reconcile_context([Module1, Module65])
+
+      reconcile(context)
+
+      assert Introspection.schema() == expected_schema(context)
+
+      assert Introspection.schema().tables["test_fixtures_entity_module65"].indexes[
+               "test_fixtures_entity_module65_workspace_id_number_$uidx"
+             ] == %{
+               columns: ["workspace_id", "number"],
+               not_null: ["number"],
+               nulls_distinct: false,
+               unique: true
+             }
+
+      assert reconcile(context).ops == []
+    end
+
+    test "replaces the index of a key that gains a condition" do
+      name = "test_fixtures_entity_module65_workspace_id_number_$uidx"
+
+      [Module1, Module65]
+      |> reconcile_context()
+      |> update_mapping_indexes(
+        Module65,
+        &Map.update!(&1, name, fn index -> Map.delete(index, :not_null) end)
+      )
+      |> reconcile()
+
+      refute Map.has_key?(
+               Introspection.schema().tables["test_fixtures_entity_module65"].indexes[name],
+               :not_null
+             )
+
+      context = reconcile_context([Module1, Module65])
+      reconcile(context)
+
+      assert Introspection.schema() == expected_schema(context)
+    end
+
+    test "replaces the index of a key whose condition changed" do
+      name = "test_fixtures_entity_module65_workspace_id_number_$uidx"
+
+      [Module1, Module65]
+      |> reconcile_context()
+      |> update_mapping_indexes(
+        Module65,
+        &Map.update!(&1, name, fn index -> %{index | not_null: ["workspace_id", "number"]} end)
+      )
+      |> reconcile()
+
+      assert Introspection.schema().tables["test_fixtures_entity_module65"].indexes[name].not_null ==
+               ["workspace_id", "number"]
+
+      context = reconcile_context([Module1, Module65])
+      reconcile(context)
+
+      assert Introspection.schema() == expected_schema(context)
     end
 
     test "renames an index standing under an old name instead of rebuilding it" do

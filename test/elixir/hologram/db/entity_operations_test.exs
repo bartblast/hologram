@@ -35,6 +35,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
   alias Hologram.Test.Fixtures.Entity.Module58
+  alias Hologram.Test.Fixtures.Entity.Module65
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyModule17
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyModule19
@@ -1012,6 +1013,67 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, _entity} = create(keyed(Module53, a: "broken_a", b: "broken_b"))
 
       assert create(keyed(Module53, a: "broken_a", b: 123)) == {:error, %{b: [type: :string]}}
+    end
+
+    # Module65's key leaves out the rows holding nil in number, whatever their workspace.
+    test "stores any number of rows holding nil in the field a key's condition names" do
+      {:ok, workspace} = create(Module1.new())
+
+      for _index <- 1..3 do
+        assert {:ok, _entity} = create(Module65.new(workspace_id: workspace.id, number: nil))
+      end
+    end
+
+    test "returns the violation from the write itself for a key with a condition holding a value" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _entity} = create(Module65.new(workspace_id: workspace.id, number: 1))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module65.new(workspace_id: workspace.id, number: 1)) ==
+               {:error, %{number: [unique: key], workspace_id: [unique: key]}}
+    end
+
+    test "returns the violation from the write itself for a key repeated through nil in a field " <>
+           "its condition doesn't name" do
+      {:ok, _entity} = create(Module65.new(workspace_id: nil, number: 70_001))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module65.new(workspace_id: nil, number: 70_001)) ==
+               {:error, %{number: [unique: key], workspace_id: [unique: key]}}
+    end
+
+    # No write is attempted, so the key is asked about, and it leaves the row out.
+    test "admits a row holding nil in the field a key's condition names, asked beside a value " <>
+           "violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _entity} = create(Module65.new(workspace_id: workspace.id, number: nil))
+
+      assert create(Module65.new(workspace_id: workspace.id, number: nil, title: 123)) ==
+               {:error, %{title: [type: :string]}}
+    end
+
+    test "reports a key with a condition holding a value, asked beside a value violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _entity} = create(Module65.new(workspace_id: workspace.id, number: 2))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module65.new(workspace_id: workspace.id, number: 2, title: 123)) ==
+               {:error,
+                %{number: [unique: key], title: [type: :string], workspace_id: [unique: key]}}
+    end
+
+    test "reports a key repeated through nil in a field its condition doesn't name, asked beside " <>
+           "a value violation" do
+      {:ok, _entity} = create(Module65.new(workspace_id: nil, number: 70_002))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module65.new(workspace_id: nil, number: 70_002, title: 123)) ==
+               {:error,
+                %{number: [unique: key], title: [type: :string], workspace_id: [unique: key]}}
     end
 
     test "returns the violation from the write itself when a unique reference's target is taken" do
@@ -2900,6 +2962,79 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, second} = create(keyed(Module53, a: nil, b: "nil_other_advisory_free"))
 
       assert update(Module53, second.id, %{b: "nil_other_advisory_new", title: 123}) ==
+               {:error, %{title: [type: :string]}}
+    end
+
+    test "returns the violation from the write itself for a row given the value a key with a " <>
+           "condition holds" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module65.new(workspace_id: workspace.id, number: 1))
+      {:ok, second} = create(Module65.new(workspace_id: workspace.id, number: nil))
+
+      key = [:workspace_id, :number]
+
+      assert update(Module65, second.id, number: 1) ==
+               {:error, %{number: [unique: key], workspace_id: [unique: key]}}
+    end
+
+    test "frees a key with a condition for a row that leaves it by holding nil" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, first} = create(Module65.new(workspace_id: workspace.id, number: 1))
+      {:ok, _other} = create(Module65.new(workspace_id: workspace.id, number: nil))
+
+      assert update(Module65, first.id, number: nil) == :ok
+      assert {:ok, _second} = create(Module65.new(workspace_id: workspace.id, number: 1))
+    end
+
+    test "updates another field of a row outside a key's condition" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module65.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module65.new(workspace_id: workspace.id, number: nil))
+
+      assert update(Module65, second.id, title: "renamed") == :ok
+    end
+
+    test "moves a row outside a key's condition to where another such row is" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, other_workspace} = create(Module1.new())
+      {:ok, _first} = create(Module65.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module65.new(workspace_id: other_workspace.id, number: nil))
+
+      assert update(Module65, second.id, workspace_id: workspace.id) == :ok
+    end
+
+    # Each of these stops at the bad title, so the key is asked about advisorily.
+    test "reports a row given the value a key with a condition holds, asked beside a value " <>
+           "violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module65.new(workspace_id: workspace.id, number: 3))
+      {:ok, second} = create(Module65.new(workspace_id: workspace.id, number: nil))
+
+      key = [:workspace_id, :number]
+
+      assert update(Module65, second.id, %{number: 3, title: 123}) ==
+               {:error,
+                %{number: [unique: key], title: [type: :string], workspace_id: [unique: key]}}
+    end
+
+    test "admits a row leaving a key's condition, asked beside a value violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module65.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module65.new(workspace_id: workspace.id, number: 4))
+
+      assert update(Module65, second.id, %{number: nil, title: 123}) ==
+               {:error, %{title: [type: :string]}}
+    end
+
+    # The stored nil in number leaves the row out of the key, so it matches no row holding nil.
+    test "admits a row outside a key's condition moved to where another such row is, asked " <>
+           "beside a value violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, other_workspace} = create(Module1.new())
+      {:ok, _first} = create(Module65.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module65.new(workspace_id: other_workspace.id, number: nil))
+
+      assert update(Module65, second.id, %{title: 123, workspace_id: workspace.id}) ==
                {:error, %{title: [type: :string]}}
     end
 

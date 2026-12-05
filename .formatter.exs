@@ -17,6 +17,7 @@ exported_locals_without_parens = [
   role: 1,
   role: 2,
   unique: 1,
+  unique: 2,
 
   # Hologram.ErrorPage
   status: 1,

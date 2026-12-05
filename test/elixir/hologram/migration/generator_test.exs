@@ -13,6 +13,8 @@ defmodule Hologram.Migration.GeneratorTest do
   alias Hologram.Migration.Loader
   alias Hologram.Reflection
   alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Entity.Module1
+  alias Hologram.Test.Fixtures.Entity.Module65
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
@@ -3603,6 +3605,19 @@ defmodule Hologram.Migration.GeneratorTest do
         })
 
       plan = Diff.diff(Model.empty(), current)
+
+      assert plan.questions == []
+      assert Model.fold(Model.empty(), compile_rendered(plan)) == current
+    end
+
+    test "renders a file that replays to the model an entity type declaring a key's condition " <>
+           "gives" do
+      current = Model.from_modules([Module1, Module65])
+      plan = Diff.diff(Model.empty(), current)
+
+      assert current.entity_types[Module65].uniques == [
+               {[:workspace, :number], [when: [number: {:!=, nil}]]}
+             ]
 
       assert plan.questions == []
       assert Model.fold(Model.empty(), compile_rendered(plan)) == current

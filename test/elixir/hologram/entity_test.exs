@@ -447,6 +447,81 @@ defmodule Hologram.EntityTest do
                {[:workspace, :slug], []}
              ]
     end
+
+    test "returns a key's condition in the order the key names its fields, with no repeat" do
+      defmodule InlineEntityFixture176 do
+        use Hologram.Entity
+
+        unique [workspace, team, number], when: number != nil and team != nil and number != nil
+
+        attribute :number, :integer, optional: true
+        attribute :team, :string, optional: true
+
+        relationship :workspace, Module1
+      end
+
+      assert InlineEntityFixture176.__uniques__() == [
+               {[:workspace, :team, :number], [when: [team: {:!=, nil}, number: {:!=, nil}]]}
+             ]
+    end
+  end
+
+  describe "unique/2" do
+    test "raises the lowering's compile error on a condition naming a field outside the key" do
+      code = """
+      defmodule Hologram.EntityTest.InlineEntityFixture177 do
+        use Hologram.Entity
+
+        unique [workspace, slug], when: title != nil
+      end
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:4: a key's condition names title, which is not a field of the key [workspace, slug] - it takes only != nil checks on the key's own fields",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "raises the lowering's compile error on a to-one named by its reference field" do
+      code = """
+      defmodule Hologram.EntityTest.InlineEntityFixture178 do
+        use Hologram.Entity
+
+        unique [workspace, slug], when: workspace_id != nil
+      end
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:4: a key's condition names workspace_id, which is not a field of the key [workspace, slug] - it takes only != nil checks on the key's own fields - a condition names a to-one as the key does: write workspace != nil",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "raises the lowering's compile error on empty options" do
+      code = """
+      defmodule Hologram.EntityTest.InlineEntityFixture179 do
+        use Hologram.Entity
+
+        unique [workspace, slug], []
+      end
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:4: unique takes when: in its options, like unique [workspace, number], when: number != nil, got: []",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "raises the field list's compile error before the options'" do
+      code = """
+      defmodule Hologram.EntityTest.InlineEntityFixture180 do
+        use Hologram.Entity
+
+        unique slug, []
+      end
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:4: unique takes a list of fields written in place, or a pinned expression when the list comes from the surrounding code, got: slug - a single field is unique through its own option, unique: true on the attribute or the relationship",
+                   fn -> Code.eval_string(code) end
+    end
   end
 
   describe "allow/2" do

@@ -339,8 +339,8 @@ defmodule Hologram.Entity.Validator do
   is absent.
 
   A `unique: true` string has the whole of a btree entry, and the strings of a key declared with
-  unique share one (see `key_string_max_bytes/1`). A string under several unique indexes takes
-  the smallest of its bounds.
+  unique share one (see `key_string_max_bytes/1`), whatever the key's condition. A string under
+  several unique indexes takes the smallest of its bounds.
   """
   @spec unique_string_max_bytes(module) :: %{atom => pos_integer}
   def unique_string_max_bytes(entity_type) do
@@ -788,9 +788,10 @@ defmodule Hologram.Entity.Validator do
   since a key may name fields declared below it.
 
   Returns :ok, or raises Hologram.CompileError located at the first declaration that is not a list
-  of 2 to 32 distinct attribute and to-one relationship names, that repeats the fields of
-  an earlier one in any order, or that names a string whose default holds more bytes than the
-  key's index entry leaves it.
+  of 2 to 32 distinct attribute and to-one relationship names, whose condition names a field
+  outside the key, that repeats the fields of an earlier one in any order whatever their
+  conditions, or that names a string whose default holds more bytes than the key's index entry
+  leaves it.
   """
   @spec validate_uniques!(module) :: :ok
   def validate_uniques!(module) do
@@ -801,7 +802,7 @@ defmodule Hologram.Entity.Validator do
 
     declarations
     |> Enum.with_index()
-    |> Enum.each(fn {{fields, _opts, location}, index} ->
+    |> Enum.each(fn {{fields, opts, location}, index} ->
       earlier =
         declarations
         |> Enum.take(index)
@@ -809,6 +810,7 @@ defmodule Hologram.Entity.Validator do
 
       validate_unique_shape!(module, fields, location)
       Enum.each(fields, &validate_unique_field!(module, fields, &1, location))
+      validate_unique_condition!(module, fields, opts, location)
       validate_unique_repeat!(module, fields, earlier, location)
       validate_unique_defaults!(module, fields, location)
     end)
@@ -2355,6 +2357,38 @@ defmodule Hologram.Entity.Validator do
 
       :error ->
         :ok
+    end
+  end
+
+  # The lowering refuses a condition's name outside the key when the key's fields are written in
+  # place. A pinned list or element is known only here.
+  defp validate_unique_condition!(module, fields, opts, location) do
+    outside =
+      opts
+      |> Keyword.get(:when, [])
+      |> Enum.find(fn {field, _predicate} -> field not in fields end)
+
+    case outside do
+      nil ->
+        :ok
+
+      {field, _predicate} ->
+        raise_invalid_unique!(
+          module,
+          fields,
+          "its condition names #{inspect(field)}, which is not a field of the key - a key's condition takes only != nil checks on the key's own fields#{unique_condition_hint(field, fields)}",
+          location
+        )
+    end
+  end
+
+  # A condition names a to-one as the key does, by the relationship's name.
+  defp unique_condition_hint(field, fields) do
+    reference = Atom.to_string(field)
+
+    case Enum.find(fields, &("#{&1}_id" == reference)) do
+      nil -> ""
+      to_one -> " - a condition names a to-one as the key does: write #{to_one} != nil"
     end
   end
 

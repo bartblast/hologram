@@ -74,7 +74,8 @@ defmodule Hologram.Entity do
             relationship: 3,
             role: 1,
             role: 2,
-            unique: 1
+            unique: 1,
+            unique: 2
           ]
 
         import Hologram.Policy, only: [policy: 1]
@@ -441,8 +442,20 @@ defmodule Hologram.Entity do
 
   Nil counts as a value here: two rows holding nil in the same field of a key, and equal values
   in its other fields, share the key. A single field unique through its own option is different,
-  any number of rows can hold nil in it. The strings of a key share one index entry, so each
-  takes a `{:max_bytes, max_bytes}` bound smaller than a unique string's own.
+  any number of rows can hold nil in it.
+
+  A key leaves out the rows holding nil in a field its `when:` condition names, so any number of
+  them can share the rest of the key:
+
+      unique [workspace, employee_number], when: employee_number != nil
+      unique [workspace, team, number], when: team != nil and number != nil
+
+  The condition takes only `!= nil` checks on the key's own fields, a to-one named as the key
+  names it, joined with `and`. A nil in a field the condition doesn't name still counts as a
+  value.
+
+  The strings of a key share one index entry, so each takes a `{:max_bytes, max_bytes}` bound
+  smaller than a unique string's own.
 
   The refusal comes from the server, where the other rows are. A client writes the row to its
   own store first, online or not, and the server refuses the whole batch the write arrived in
@@ -451,14 +464,37 @@ defmodule Hologram.Entity do
   """
   @spec unique(Macro.t()) :: Macro.t()
   defmacro unique(fields) do
-    location = {__CALLER__.file, __CALLER__.line}
-    lowered_fields = Expression.unique_fields(fields, __CALLER__)
+    put_unique(fields, :error, __CALLER__)
+  end
+
+  @doc """
+  Declares a key that leaves out the rows holding nil in a field its `when:` condition names, see
+  `unique/1`.
+
+      unique [workspace, employee_number], when: employee_number != nil
+  """
+  @spec unique(Macro.t(), Macro.t()) :: Macro.t()
+  defmacro unique(fields, opts) do
+    put_unique(fields, {:ok, opts}, __CALLER__)
+  end
+
+  # The fields are lowered before the options, so a wrong field list is what a line with both
+  # wrong reports. The condition is lowered as written, nothing of it evaluated.
+  defp put_unique(fields, opts, caller) do
+    location = {caller.file, caller.line}
+    lowered_fields = Expression.unique_fields(fields, caller)
+
+    lowered_opts =
+      case opts do
+        {:ok, opts} -> Expression.unique_opts(opts, fields, :unique, caller)
+        :error -> []
+      end
 
     quote do
       Module.put_attribute(
         __MODULE__,
         :__uniques__,
-        {unquote(lowered_fields), [], unquote(location)}
+        {unquote(lowered_fields), unquote(lowered_opts), unquote(location)}
       )
     end
   end
@@ -1372,7 +1408,7 @@ defmodule Hologram.Entity do
     uniques =
       module
       |> Module.get_attribute(:__uniques__)
-      |> Enum.map(fn {fields, opts, _location} -> {fields, opts} end)
+      |> Enum.map(fn {fields, opts, _location} -> Model.normalize_unique(fields, opts) end)
       |> Enum.sort()
 
     quote do
@@ -1387,7 +1423,7 @@ defmodule Hologram.Entity do
       def __relationship_locations__, do: Map.new(@__relationship_locations__)
 
       @doc """
-      Returns the keys declared with unique for the compiled entity type, sorted - each a {fields, opts} tuple, fields the list of its field names, attributes and to-one relationships, in the order the declaration names them, and opts the key's options (empty for now).
+      Returns the keys declared with unique for the compiled entity type, sorted - each a {fields, opts} tuple, fields the list of its field names, attributes and to-one relationships, in the order the declaration names them, and opts the key's options - when: with the fields whose nil leaves a row out of the key, as {field, {:!=, nil}} checks in the key's field order, or none.
       """
       @spec __uniques__() :: list({list(atom), keyword})
       def __uniques__, do: unquote(uniques)
