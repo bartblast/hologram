@@ -98,6 +98,14 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert deserialize_stored(json) == %{__struct__: Hologram.File, path: "a.txt"}
     end
 
+    test "Hologram.Query struct" do
+      query = %Hologram.Query{entity: Module1, trust: true}
+
+      assert [query]
+             |> Serializer.serialize_for_storage!()
+             |> deserialize_stored() == [query]
+    end
+
     test "keeps the claim and the stamp of an entity" do
       entity = claiming_entity()
 
@@ -276,6 +284,33 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert_error Hologram.MisuseError,
                    "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
                    fn -> deserialize(4, data) end
+    end
+
+    test "map, Hologram.Query struct" do
+      data =
+        %Hologram.Query{entity: Module1, trust: true}
+        |> Serializer.serialize!()
+        |> Jason.decode!()
+        |> Enum.at(1)
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(4, data) end
+    end
+
+    test "map, Hologram.Query struct inside an entity in a list" do
+      query = %Hologram.Query{entity: Module1, trust: true}
+
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> Map.put(:priority, query)
+
+      json = Serializer.serialize!([entity])
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(json) end
     end
 
     test "map, with a path key" do
@@ -633,6 +668,36 @@ defmodule Hologram.Runtime.DeserializerTest do
 
       assert_error Hologram.MisuseError,
                    "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Query struct" do
+      data = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Query"],
+          ["__atom__:trust", "__atom__:true"]
+        ]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Query struct inside another term" do
+      query = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Query"],
+          ["__atom__:trust", "__atom__:true"]
+        ]
+      }
+
+      data = %{"type" => "list", "data" => [%{"type" => "tuple", "data" => [query]}]}
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
                    fn -> deserialize(1, data) end
     end
 

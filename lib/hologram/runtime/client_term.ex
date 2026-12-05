@@ -13,8 +13,8 @@ defmodule Hologram.Runtime.ClientTerm do
   Returns the given map or struct, built from what a browser sent, fit for server code.
 
   An entity's metadata loses its claim and its stamp, so the rules judge the write it carries,
-  whatever it claims. The rest of it, like recorded changes, is kept. A `%Hologram.File{}` raises
-  `Hologram.MisuseError`. Anything else is returned as is.
+  whatever it claims. The rest of it, like recorded changes, is kept. A `%Hologram.File{}` or a
+  `%Hologram.Query{}` raises `Hologram.MisuseError`. Anything else is returned as is.
   """
   @spec sanitize(map) :: map
   def sanitize(map)
@@ -33,6 +33,14 @@ defmodule Hologram.Runtime.ClientTerm do
     raise Hologram.MisuseError,
       message:
         "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action"
+  end
+
+  # A query can claim trust, and its operator and paging values reach the SQL text, so a browser
+  # can't send one. Queries the browser builds itself never reach the server as this struct.
+  def sanitize(%{__struct__: Hologram.Query}) do
+    raise Hologram.MisuseError,
+      message:
+        "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command"
   end
 
   def sanitize(map), do: map

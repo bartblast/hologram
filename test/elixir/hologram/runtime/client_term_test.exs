@@ -3,6 +3,7 @@ defmodule Hologram.Runtime.ClientTermTest do
   import Hologram.Runtime.ClientTerm
 
   alias Hologram.Entity.Metadata
+  alias Hologram.Test.Fixtures.Policy.Module1
 
   describe "sanitize/1" do
     test "resets the claim and the stamp of entity metadata" do
@@ -43,6 +44,18 @@ defmodule Hologram.Runtime.ClientTermTest do
       assert_error Hologram.MisuseError,
                    "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
                    fn -> sanitize(%Hologram.File{path: "/etc/passwd"}) end
+    end
+
+    test "Hologram.Query struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> sanitize(%Hologram.Query{entity: Module1, trust: true}) end
+    end
+
+    test "Hologram.Query struct missing keys" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> sanitize(%{__struct__: Hologram.Query, trust: true}) end
     end
 
     test "other map" do

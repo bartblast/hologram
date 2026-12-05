@@ -4,6 +4,7 @@ defmodule Hologram.Sync.RequestTest do
   import Hologram.Sync.Request
 
   alias Hologram.Runtime.Serializer
+  alias Hologram.Test.Fixtures.Policy.Module1
 
   @id_1 "02y1zRviSAYGVwSyzxs4pt"
   @id_2 "02y1zRviSAYGVwSyzxs4pu"
@@ -81,6 +82,15 @@ defmodule Hologram.Sync.RequestTest do
     test "nil for ones naming an atom this build doesn't have" do
       atom = "my_unknown_#{System.unique_integer([:positive])}"
       encoded_args = encode_args([4, %{"t" => "l", "d" => ["a" <> atom]}])
+
+      assert decode_args(encoded_args) == nil
+    end
+
+    test "nil for ones holding a query" do
+      encoded_args =
+        ["shoes", %Hologram.Query{entity: Module1, trust: true}]
+        |> spell_args()
+        |> encode_args()
 
       assert decode_args(encoded_args) == nil
     end
