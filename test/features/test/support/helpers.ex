@@ -2001,6 +2001,7 @@ defmodule HologramFeatureTests.Helpers do
     tables =
       [
         Account,
+        Badge,
         Bench,
         Binder,
         Booking,

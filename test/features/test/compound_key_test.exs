@@ -6,11 +6,16 @@ defmodule HologramFeatureTests.CompoundKeyTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias HologramFeatureTests.CompoundKeyPage
+  alias HologramFeatureTests.Entities.Badge
   alias HologramFeatureTests.Entities.Reaction
 
   @violations "%{emoji: [unique: [:reactor, :emoji]], reactor: [unique: [:reactor, :emoji]]}"
 
   @key_violation "{:error, #{@violations}}"
+
+  @team_violations "%{holder: [unique: [:holder, :team]], team: [unique: [:holder, :team]]}"
+
+  @number_violations "%{holder: [unique: [:holder, :number]], number: [unique: [:holder, :number]]}"
 
   defp await_server_reactions(expected_count) do
     Enum.reduce_while(1..100, [], fn _attempt, _acc ->
@@ -25,6 +30,13 @@ defmodule HologramFeatureTests.CompoundKeyTest do
     end)
   end
 
+  defp server_badges do
+    Badge
+    |> DB.read()
+    |> Enum.map(&{&1.holder, &1.team, &1.number})
+    |> Enum.sort()
+  end
+
   defp server_reactions do
     Reaction
     |> DB.read()
@@ -32,15 +44,20 @@ defmodule HologramFeatureTests.CompoundKeyTest do
     |> Enum.sort()
   end
 
-  # Reaction references nothing, so it truncates alone. Every test starts from the one row whose
-  # key the page's writes repeat.
+  # Badge and Reaction reference nothing, so they truncate alone. Every test starts from the one
+  # reaction and the one badge whose keys the page's writes repeat - the badge without a team.
   setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Reaction)}")
+    tables =
+      Enum.map_join([Badge, Reaction], ", ", &~s("hologram_data"."#{Mapper.table_name(&1)}"))
 
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
+    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
 
     %{emoji: "thumbs_up", reactor: "ann"}
     |> Reaction.new()
+    |> DB.create!()
+
+    %{holder: "ann", number: 7}
+    |> Badge.new()
     |> DB.create!()
 
     :ok
@@ -139,5 +156,56 @@ defmodule HologramFeatureTests.CompoundKeyTest do
 
     assert await_server_reactions(2) == [{"ann", "heart"}, {"ann", "thumbs_up"}]
     assert script_result(session, "return globalThis.Hologram.writes.rejected();") == []
+  end
+
+  feature "refuses a create repeating a key through nil, naming every field of the key", %{
+    session: session
+  } do
+    session
+    |> visit(CompoundKeyPage)
+    |> click(button("Leave a team out on the server"))
+    |> assert_text(css("#result"), "repeated_nil_key_{:error, #{@team_violations}}")
+
+    assert server_badges() == [{"ann", nil, 7}]
+  end
+
+  feature "rolls back a row written in the browser whose key is taken through nil", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(CompoundKeyPage)
+      |> assert_text(css("#badges"), "ann")
+
+    session
+    |> click(button("Leave a team out in the browser"))
+    |> assert_text(css("#result"), "left_team_out")
+
+    assert [%{"reason" => @team_violations, "rows" => [_row], "seq" => 1, "write" => 0}] =
+             await_rejected_writes(session)
+
+    assert_has(session, css("#badges li", count: 1))
+
+    assert server_badges() == [{"ann", nil, 7}]
+  end
+
+  feature "keeps every row left out of a key by its condition", %{session: session} do
+    session
+    |> visit(CompoundKeyPage)
+    |> click(button("Leave two numbers out"))
+    |> assert_text(css("#result"), "left_numbers_out_[:ok, :ok]")
+
+    assert server_badges() == [{"ann", nil, 7}, {"ann", "blue", nil}, {"ann", "red", nil}]
+  end
+
+  feature "refuses an update that gives a row a value its conditional key already holds", %{
+    session: session
+  } do
+    session
+    |> visit(CompoundKeyPage)
+    |> click(button("Give a badge a taken number"))
+    |> assert_text(css("#result"), "gave_taken_number_{:error, #{@number_violations}}")
+
+    assert server_badges() == [{"ann", nil, 7}, {"ann", "red", nil}]
   end
 end
