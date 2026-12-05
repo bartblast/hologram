@@ -35,7 +35,7 @@ defmodule Hologram.Entity.ModelTest do
 
   @first_build_msg "this code runs while its module compiles and needs the data model, which isn't built yet - move the code into a function"
 
-  @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+  @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
   # Creates a type and then rows of it.
   defp creating_ops(:add_relationship) do
@@ -242,7 +242,7 @@ defmodule Hologram.Entity.ModelTest do
       current()
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> current() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> current() end
     end
   end
 
@@ -314,7 +314,7 @@ defmodule Hologram.Entity.ModelTest do
       digest()
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> digest() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> digest() end
     end
   end
 
@@ -579,7 +579,9 @@ defmodule Hologram.Entity.ModelTest do
     test "raises when the model is under a hold" do
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> ensure_released!() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn ->
+        ensure_released!()
+      end
     end
 
     test ":ok for the compile when the model is under a hold" do
@@ -592,7 +594,9 @@ defmodule Hologram.Entity.ModelTest do
     test "Policy.build/1 checks it" do
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> Policy.build(Module1) end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn ->
+        Policy.build(Module1)
+      end
     end
 
     # Filled first, so that the check is the cached read's, not the model read's that fills it.
@@ -602,7 +606,7 @@ defmodule Hologram.Entity.ModelTest do
       Policy.expand_global_role(RoleModule1)
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn ->
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn ->
         Policy.expand_global_role(RoleModule1)
       end
     end
@@ -614,7 +618,9 @@ defmodule Hologram.Entity.ModelTest do
       RoleGrant.user_entity()
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> RoleGrant.user_entity() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn ->
+        RoleGrant.user_entity()
+      end
     end
   end
 
@@ -649,7 +655,7 @@ defmodule Hologram.Entity.ModelTest do
       entity_types()
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> entity_types() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> entity_types() end
     end
   end
 
@@ -3493,7 +3499,7 @@ defmodule Hologram.Entity.ModelTest do
       identified()
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> identified() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> identified() end
     end
   end
 
@@ -3588,7 +3594,7 @@ defmodule Hologram.Entity.ModelTest do
 
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> roles() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> roles() end
     end
   end
 
@@ -3616,7 +3622,7 @@ defmodule Hologram.Entity.ModelTest do
 
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> user_entity() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> user_entity() end
     end
   end
 
@@ -3715,7 +3721,7 @@ defmodule Hologram.Entity.ModelTest do
 
       hold()
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> exists?() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn -> exists?() end
     end
   end
 

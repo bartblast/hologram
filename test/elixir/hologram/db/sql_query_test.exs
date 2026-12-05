@@ -4,11 +4,11 @@ defmodule Hologram.DB.SQLQueryTest do
   import ExUnit.CaptureLog
   import Hologram.DB.SQLQuery
 
+  alias Hologram.DatabaseError
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.Entity
   alias Hologram.MisuseError
-  alias Hologram.SQLError
 
   # Reaches the server outside the sandbox: the path without an enclosing transaction opens a
   # transaction of its own, which the sandbox would turn into a savepoint.
@@ -160,7 +160,7 @@ defmodule Hologram.DB.SQLQueryTest do
     test "leaves the enclosing transaction usable after a refused write" do
       {:ok, id} =
         Connection.transaction(fn ->
-          assert {:error, %SQLError{code: :read_only_sql_transaction}} =
+          assert {:error, %DatabaseError{code: :read_only_sql_transaction}} =
                    run(@insert_returning_id_sql, [], [])
 
           insert_row()
@@ -174,7 +174,7 @@ defmodule Hologram.DB.SQLQueryTest do
     test "leaves the enclosing transaction usable after a statement error" do
       {:ok, id} =
         Connection.transaction(fn ->
-          assert {:error, %SQLError{code: :undefined_table}} =
+          assert {:error, %DatabaseError{code: :undefined_table}} =
                    run("SELECT * FROM nonexistent_table", [], [])
 
           insert_row()
@@ -319,7 +319,10 @@ defmodule Hologram.DB.SQLQueryTest do
           statement = "SELECT current_setting('statement_timeout')"
 
           {:ok, %Postgrex.Result{rows: [[timeout_before]]}} = Connection.query(statement)
-          {:error, %SQLError{code: :query_canceled}} = run("SELECT pg_sleep(1)", [], timeout: 50)
+
+          {:error, %DatabaseError{code: :query_canceled}} =
+            run("SELECT pg_sleep(1)", [], timeout: 50)
+
           {:ok, %Postgrex.Result{rows: [[timeout_after]]}} = Connection.query(statement)
 
           Connection.rollback({timeout_before, timeout_after})
@@ -331,7 +334,7 @@ defmodule Hologram.DB.SQLQueryTest do
     test "leaves the enclosing transaction usable after a cancelled statement" do
       {:ok, id} =
         Connection.transaction(fn ->
-          assert {:error, %SQLError{code: :query_canceled}} =
+          assert {:error, %DatabaseError{code: :query_canceled}} =
                    run("SELECT pg_sleep(1)", [], timeout: 50)
 
           insert_row()
@@ -489,7 +492,7 @@ defmodule Hologram.DB.SQLQueryTest do
         Connection.transaction(fn ->
           {:ok, _result} = run("SELECT pg_advisory_xact_lock($1)", [earlier_key], [])
 
-          assert {:error, %SQLError{code: :division_by_zero}} =
+          assert {:error, %DatabaseError{code: :division_by_zero}} =
                    run(
                      "SELECT pg_advisory_xact_lock($1), 1 / (random() * 0)::int",
                      [failed_key],
@@ -514,7 +517,7 @@ defmodule Hologram.DB.SQLQueryTest do
         Connection.transaction(fn ->
           {:ok, _result} = run("SELECT pg_advisory_xact_lock($1)", [earlier_key], [])
 
-          assert {:error, %SQLError{code: :read_only_sql_transaction}} =
+          assert {:error, %DatabaseError{code: :read_only_sql_transaction}} =
                    run(statement, [175_018], [])
 
           lock_free?(earlier_key)
@@ -551,7 +554,7 @@ defmodule Hologram.DB.SQLQueryTest do
           Connection.transaction(fn ->
             {:ok, _result} = run("SELECT pg_advisory_xact_lock($1)", [earlier_key], [])
 
-            assert {:error, %SQLError{code: :query_canceled}} =
+            assert {:error, %DatabaseError{code: :query_canceled}} =
                      run("SELECT pg_advisory_xact_lock($1)", [held_key], timeout: 50)
 
             id = insert_row()
@@ -603,7 +606,7 @@ defmodule Hologram.DB.SQLQueryTest do
       outcomes = Task.await_many([first, second], 10_000)
 
       assert Enum.count(outcomes, fn {answer, _own_free?} ->
-               match?({:error, %SQLError{code: :deadlock_detected}}, answer)
+               match?({:error, %DatabaseError{code: :deadlock_detected}}, answer)
              end) == 1
 
       assert Enum.count(outcomes, fn {answer, _own_free?} -> match?({:ok, _result}, answer) end) ==
@@ -612,7 +615,7 @@ defmodule Hologram.DB.SQLQueryTest do
       assert Enum.all?(outcomes, fn {_answer, own_free?} -> own_free? == false end)
     end
 
-    test "raises when a wait for a lock passes the enclosing transaction's deadline" do
+    test "returns an error with no code when a wait for a lock passes the enclosing transaction's deadline" do
       earlier_key = 175_019
       held_key = 175_020
 
@@ -623,16 +626,15 @@ defmodule Hologram.DB.SQLQueryTest do
               fn ->
                 {:ok, _result} = run("SELECT pg_advisory_xact_lock($1)", [earlier_key], [])
                 refute lock_free?(earlier_key)
-                send(self(), :reached_the_wait)
 
-                run("SELECT pg_advisory_xact_lock($1)", [held_key], [])
+                send(self(), {:answer, run("SELECT pg_advisory_xact_lock($1)", [held_key], [])})
               end,
               timeout: 2_000
             )
           end
         end)
 
-        assert_received :reached_the_wait
+        assert_received {:answer, {:error, %DatabaseError{code: nil}}}
       end)
     end
 
@@ -656,7 +658,7 @@ defmodule Hologram.DB.SQLQueryTest do
 
       assert run(@insert_given_id_sql, [id], []) ==
                {:error,
-                %SQLError{
+                %DatabaseError{
                   code: :read_only_sql_transaction,
                   message: read_only_message("cannot execute INSERT in a read-only transaction")
                 }}
@@ -671,7 +673,7 @@ defmodule Hologram.DB.SQLQueryTest do
 
       assert run(@remove_by_id_in_cte_sql, [id], []) ==
                {:error,
-                %SQLError{
+                %DatabaseError{
                   code: :read_only_sql_transaction,
                   message: read_only_message("cannot execute SELECT in a read-only transaction")
                 }}
@@ -686,7 +688,7 @@ defmodule Hologram.DB.SQLQueryTest do
 
       assert run(@lock_by_id_sql, [id], []) ==
                {:error,
-                %SQLError{
+                %DatabaseError{
                   code: :read_only_sql_transaction,
                   message:
                     read_only_message(
@@ -697,22 +699,49 @@ defmodule Hologram.DB.SQLQueryTest do
       delete_by_id(id)
     end
 
-    test "returns a statement error with the server's message" do
+    test "returns a statement error with the server's whole text" do
       assert run("SELECT * FROM nonexistent_table", [], []) ==
                {:error,
-                %SQLError{
+                %DatabaseError{
                   code: :undefined_table,
-                  message: ~s(relation "nonexistent_table" does not exist)
+                  message:
+                    ~s|ERROR 42P01 (undefined_table) relation "nonexistent_table" does not exist| <>
+                      "\n\n    query: SELECT * FROM nonexistent_table"
                 }}
     end
 
     test "cancels a statement past its timeout" do
       assert run("SELECT pg_sleep(1)", [], timeout: 50) ==
                {:error,
-                %SQLError{
+                %DatabaseError{
                   code: :query_canceled,
-                  message: "canceling statement due to statement timeout"
+                  message:
+                    "ERROR 57014 (query_canceled) canceling statement due to statement timeout"
                 }}
+    end
+
+    test "returns an error with no code when the driver can't handle a type" do
+      {result, _log} = with_log(fn -> run("SELECT '$.a'::jsonpath", [], []) end)
+
+      assert {:error, %DatabaseError{code: nil, message: "type `jsonpath` can not" <> _rest}} =
+               result
+    end
+
+    test "returns an error with no code when the pool turns the checkout away" do
+      assert {:error, %DatabaseError{code: nil, message: message}} =
+               run_on_refusing_pool(fn -> run("SELECT 1", [], []) end)
+
+      assert message =~ "connection not available"
+    end
+
+    test "returns an error when a statement of the enclosing transaction failed before" do
+      result =
+        Connection.transaction(fn ->
+          {:error, _error} = Connection.query("SELECT 1 / 0")
+          Connection.rollback(run("SELECT 1", [], []))
+        end)
+
+      assert {:error, {:error, %DatabaseError{code: :in_failed_sql_transaction}}} = result
     end
 
     test "raises on fewer params than placeholders" do

@@ -317,6 +317,16 @@ defmodule Hologram.DB.ModelHistoryTest do
       assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(data_model_digest)
     end
 
+    test "raises the error a failed lookup returns" do
+      assert_raise Postgrex.Error, ~r/in_failed_sql_transaction/, fn ->
+        Connection.transaction(fn ->
+          {:error, _error} = Connection.query("SELECT 1 / 0")
+
+          record_model(model(), "0.5.0")
+        end)
+      end
+    end
+
     test "rolls back with the caller's transaction" do
       data_model_digest = Model.digest(model())
 

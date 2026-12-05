@@ -5,12 +5,13 @@ defmodule Hologram.DB.SQLQuery do
   # subtransaction, answering Hologram's own result and error shapes. The public surface is on
   # Hologram.DB, which carries the docs.
 
+  alias Hologram.DatabaseError
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.DriverError
   alias Hologram.Entity.Validator
   alias Hologram.MisuseError
-  alias Hologram.SQLError
 
   # The bound a statement runs under unless the caller gives one - the driver's own default, which
   # every other read of the layer runs under.
@@ -63,8 +64,9 @@ defmodule Hologram.DB.SQLQuery do
   @doc """
   Runs the given statement with the given params inside a read-only subtransaction and returns
   {:ok, result} with the columns and rows, or {:error, error} for a statement the server refused,
-  cancelled or failed. A transaction-level advisory lock the statement names stays held until the
-  enclosing transaction ends.
+  cancelled or failed, or when there was no connection to run it on or it was lost. A
+  transaction-level advisory lock the statement names stays held until the enclosing transaction
+  ends.
 
   The one option is :timeout, the milliseconds the statement may run as a positive integer up to
   2_147_483_647, the largest PostgreSQL accepts, or :infinity - 15 seconds by default. The server
@@ -75,7 +77,7 @@ defmodule Hologram.DB.SQLQuery do
   outside a transaction, an unknown option, an invalid timeout, a param count that differs from
   the statement's placeholders, and a param the driver cannot send as its placeholder's type.
   """
-  @spec run(String.t(), list, keyword) :: {:ok, DB.sql_result()} | {:error, SQLError.t()}
+  @spec run(String.t(), list, keyword) :: {:ok, DB.sql_result()} | {:error, DatabaseError.t()}
   def run(statement, params, opts) do
     validate_no_session_state!(statement)
     statement_timeout = statement_timeout!(opts)
@@ -84,8 +86,8 @@ defmodule Hologram.DB.SQLQuery do
     # The savepoint is rolled back whether the read succeeded or failed, so a read leaves nothing
     # behind: its statement timeout goes, and so does whatever else read-only allows, like a
     # setting changed with set_config or a pg_notify. A statement that failed leaves the
-    # transaction in the failed state, where a commit answers {:error, :rollback} and loses the
-    # error, so the outcome travels as the rollback's reason.
+    # transaction in the failed state, where a commit raises an error of its own and loses the
+    # statement's, so the outcome travels as the rollback's reason.
     #
     # The exception is a statement that took a transaction-level advisory lock and succeeded. A
     # rollback gives back every lock taken in the savepoint, so this one is released instead, with
@@ -95,6 +97,12 @@ defmodule Hologram.DB.SQLQuery do
     # A transaction this opens carries no driver deadline: the driver's fires by closing the
     # connection, and the statement timeout set inside is the bound, one that cancels the
     # statement alone. Inside a caller's transaction that transaction's own deadline applies.
+    #
+    # The statements around the read, the ones that open and end the transaction or the savepoint,
+    # raise their failures, which the rescue answers like the read's own. Past the deadline of a
+    # caller's transaction the savepoint's rollback fails on the closed connection, and its error is
+    # answered rather than the statement's. The statement's can be :query_canceled, which is what the
+    # read's own timeout gives, where the caller's transaction goes on.
     {_status, {:sql_query, outcome}} =
       Connection.transaction(
         fn ->
@@ -112,6 +120,9 @@ defmodule Hologram.DB.SQLQuery do
       )
 
     outcome
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, DriverError.to_database_error(error)}
   end
 
   defp decode_rows(rows, oids) do
@@ -266,17 +277,10 @@ defmodule Hologram.DB.SQLQuery do
   end
 
   defp to_error(%Postgrex.Error{postgres: %{code: :read_only_sql_transaction, message: message}}) do
-    %SQLError{code: :read_only_sql_transaction, message: read_only_message(message)}
+    %DatabaseError{code: :read_only_sql_transaction, message: read_only_message(message)}
   end
 
-  defp to_error(%Postgrex.Error{postgres: %{code: code, message: message}}) do
-    %SQLError{code: code, message: message}
-  end
-
-  # A failure the server never answered, such as a lost connection.
-  defp to_error(exception) do
-    %SQLError{code: nil, message: Exception.message(exception)}
-  end
+  defp to_error(exception), do: DriverError.to_database_error(exception)
 
   defp validate_no_session_state!(statement) do
     cond do

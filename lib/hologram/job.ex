@@ -145,6 +145,7 @@ defmodule Hologram.Job do
 
   alias Hologram.Auth.Context
   alias Hologram.DB
+  alias Hologram.DB.DriverError
   alias Hologram.DB.Writer
   alias Hologram.Entity
   alias Hologram.Entity.Validator
@@ -289,7 +290,7 @@ defmodule Hologram.Job do
   def cancel(job) when is_struct(job) do
     validate_job_type!(job.__struct__, "cancel")
 
-    Writer.cancel(job)
+    DriverError.convert(fn -> Writer.cancel(job) end)
   end
 
   @doc """
@@ -305,7 +306,7 @@ defmodule Hologram.Job do
   def cancel(job_type, id) do
     validate_job_type!(job_type, "cancel")
 
-    Writer.cancel(job_type, id)
+    DriverError.convert(fn -> Writer.cancel(job_type, id) end)
   end
 
   @doc """
@@ -343,10 +344,10 @@ defmodule Hologram.Job do
   @spec create(module, %{optional(atom) => any} | keyword, keyword) ::
           {:ok, Entity.t()} | {:error, %{atom => list(atom | {atom, any})}}
   def create(job_type, values \\ %{}, opts \\ []) do
-    job_type
-    |> build(values, opts)
-    |> Writer.create()
-    |> DB.hide_in_render()
+    job = build(job_type, values, opts)
+    result = DriverError.convert(fn -> Writer.create(job) end)
+
+    DB.hide_in_render(result)
   end
 
   @doc """
@@ -359,12 +360,9 @@ defmodule Hologram.Job do
   def create!(job_type, values \\ %{}, opts \\ []) do
     job = build(job_type, values, opts)
 
-    result =
-      job
-      |> Writer.create()
-      |> DB.hide_in_render()
+    result = DriverError.convert(fn -> Writer.create(job) end)
 
-    case result do
+    case DB.hide_in_render(result) do
       {:ok, written_job} ->
         written_job
 

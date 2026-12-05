@@ -21,7 +21,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
-  alias Hologram.StaleModelError
+  alias Hologram.StaleDataModelError
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
@@ -708,7 +708,7 @@ defmodule Hologram.Realtime.SSE do
        do: {:ok, start},
        else: :rules_changed
   rescue
-    StaleModelError -> :held
+    StaleDataModelError -> :held
   end
 
   # The number of the last rebuild the places the session hands over name: the node's, or the one

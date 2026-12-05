@@ -159,7 +159,7 @@ defmodule Hologram.DB.ModelHistory do
       Serializer.serialize_for_storage!(model)
     ]
 
-    {:ok, _result} = Connection.query(statement, params)
+    Connection.query!(statement, params)
   end
 
   defp recorded?(digest) do
@@ -167,7 +167,7 @@ defmodule Hologram.DB.ModelHistory do
     SELECT EXISTS (SELECT FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $1)
     """
 
-    {:ok, %{rows: [[recorded?]]}} = Connection.query(statement, [encode_digest(digest)])
+    %{rows: [[recorded?]]} = Connection.query!(statement, [encode_digest(digest)])
 
     recorded?
   end
