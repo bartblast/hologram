@@ -187,10 +187,16 @@ defmodule Hologram.DB.Introspection do
   # asks and each is one of the index's key columns - nil otherwise. pg_get_expr prints one check
   # as ("a" IS NOT NULL) and several as (("a" IS NOT NULL) AND (b IS NOT NULL)), quoting a name
   # only when it isn't a lowercase identifier or is a reserved word, with a quote inside doubled.
+  # An index over expressions alone has no key columns, and its column list reads nil.
   defp not_null_columns(nil, _columns), do: nil
 
+  defp not_null_columns(_predicate, nil), do: nil
+
   defp not_null_columns(predicate, columns) do
-    checks = Enum.map(split_checks(predicate), &check_column/1)
+    checks =
+      predicate
+      |> split_checks()
+      |> Enum.map(&check_column/1)
 
     if checks != [] and Enum.all?(checks, &(&1 in columns)),
       do: Enum.filter(columns, &(&1 in checks))

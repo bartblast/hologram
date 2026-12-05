@@ -547,6 +547,17 @@ defmodule Hologram.DB.IntrospectionTest do
       assert definition.non_plain == [:expression]
     end
 
+    test "marks a unique index over expressions alone whose predicate asks a column for a value" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" (lower("a")) } <>
+            ~s{WHERE "a" IS NOT NULL}
+        )
+
+      assert definition.non_plain == [:expression, :predicate]
+      refute Map.has_key?(definition, :not_null)
+    end
+
     test "marks an index with INCLUDE columns" do
       definition =
         index_definition(~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a") INCLUDE ("b")})
