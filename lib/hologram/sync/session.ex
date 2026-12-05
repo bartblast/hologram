@@ -379,7 +379,7 @@ defmodule Hologram.Sync.Session do
   rescue
     # The frames and markers name the model the server runs, which a hold refuses to read. The
     # client comes back through the doors once it is released, as it does from a catch-up.
-    Hologram.StaleModelError -> {:stop, {:shutdown, :model_held}, state}
+    Hologram.StaleDataModelError -> {:stop, {:shutdown, :model_held}, state}
   end
 
   # A returning client waits its turn at the node's gate. It hasn't joined the node's sessions yet,
@@ -447,7 +447,7 @@ defmodule Hologram.Sync.Session do
     |> tell_part_unless_held(part)
     |> noreply_sleeping_when_idle()
   rescue
-    Hologram.StaleModelError -> {:stop, {:shutdown, :model_held}, state}
+    Hologram.StaleDataModelError -> {:stop, {:shutdown, :model_held}, state}
   end
 
   # The final limit moved in a round with nothing to read, so the numbers up to it are final, and
@@ -458,7 +458,7 @@ defmodule Hologram.Sync.Session do
     |> tell_final(final_seq)
     |> noreply_sleeping_when_idle()
   rescue
-    Hologram.StaleModelError -> {:stop, {:shutdown, :model_held}, state}
+    Hologram.StaleDataModelError -> {:stop, {:shutdown, :model_held}, state}
   end
 
   # The client went (see `Hologram.Sync.Outbox`), and there is no one left to tell anything.
@@ -788,7 +788,7 @@ defmodule Hologram.Sync.Session do
         |> catch_up_to(edge, state.read_final.())
     end
   rescue
-    Hologram.StaleModelError -> cut(state, {:shutdown, :model_held})
+    Hologram.StaleDataModelError -> cut(state, {:shutdown, :model_held})
   end
 
   # What the lens gives the client can be read from entity types that went with the model it leads
@@ -797,7 +797,7 @@ defmodule Hologram.Sync.Session do
   defp ensure_lens_running!(%{lens: nil}), do: :ok
 
   defp ensure_lens_running!(%{lens: lens}) do
-    if lens.data_model_digest != Model.digest(), do: raise(Hologram.StaleModelError)
+    if lens.data_model_digest != Model.digest(), do: raise(Hologram.StaleDataModelError)
 
     :ok
   end
@@ -1102,7 +1102,7 @@ defmodule Hologram.Sync.Session do
       state
     end
   rescue
-    Hologram.StaleModelError -> cut(state, {:shutdown, :model_held})
+    Hologram.StaleDataModelError -> cut(state, {:shutdown, :model_held})
   end
 
   # One of the things a client asks, in the request with the given number:

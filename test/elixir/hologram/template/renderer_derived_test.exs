@@ -25,7 +25,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Policy
   alias Hologram.Reflection
   alias Hologram.Server
-  alias Hologram.StaleModelError
+  alias Hologram.StaleDataModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Template.Renderer
@@ -1932,7 +1932,7 @@ defmodule Hologram.Template.RendererDerivedTest do
     test "answers no row or digest without a log while the data model is held" do
       log =
         capture_log(fn ->
-          assert try_session_user_rows(nil, fn -> raise StaleModelError end) == {nil, nil}
+          assert try_session_user_rows(nil, fn -> raise StaleDataModelError end) == {nil, nil}
         end)
 
       assert log == ""

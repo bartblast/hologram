@@ -723,7 +723,7 @@ defmodule Hologram.DB.Oplog do
     statement =
       "INSERT INTO #{qualified_table()} (#{column_list}) VALUES #{row_list}"
 
-    {:ok, _result} = Connection.query(statement, values)
+    Connection.query!(statement, values)
   end
 
   # Effects encoded by a stream are encoded a statement's worth at a time.
@@ -743,8 +743,8 @@ defmodule Hologram.DB.Oplog do
       EXISTS (SELECT FROM "#{Mapper.system_schema()}"."data_model" WHERE "digest" = $2)
     """
 
-    {:ok, %Postgrex.Result{rows: [[_notified, recorded?]]}} =
-      Connection.query(statement, [@channel, ModelHistory.encode_digest(data_model_digest)])
+    %Postgrex.Result{rows: [[_notified, recorded?]]} =
+      Connection.query!(statement, [@channel, ModelHistory.encode_digest(data_model_digest)])
 
     recorded?
   end

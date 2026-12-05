@@ -21,7 +21,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
-  alias Hologram.StaleModelError
+  alias Hologram.StaleDataModelError
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
@@ -708,7 +708,7 @@ defmodule Hologram.Realtime.SSE do
        do: {:ok, start},
        else: :rules_changed
   rescue
-    StaleModelError -> :held
+    StaleDataModelError -> :held
   end
 
   # The number of the last rebuild the places the session hands over name: the node's, or the one
@@ -1615,8 +1615,9 @@ defmodule Hologram.Realtime.SSE do
   defp warn_unowned do
     Logger.warning(
       "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to " <>
-        "use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or " <>
-        "Hologram.Test.E2ECase when it drives the app from its UI"
+        "use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the " <>
+        "test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other " <>
+        "browser or client needs async: false"
     )
   end
 

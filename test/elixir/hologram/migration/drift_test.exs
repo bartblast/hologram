@@ -75,12 +75,12 @@ defmodule Hologram.Migration.DriftTest do
 
   setup %{scratch: scratch} do
     create =
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.User, line: 3},
-        %{op: :create_entity, entity: MyApp.Task, line: 4},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
         %{
           op: :add_relationship,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :author,
           type: MyApp.User,
           opts: [optional: true],
@@ -179,8 +179,8 @@ defmodule Hologram.Migration.DriftTest do
            scratch: scratch
          } do
       drop =
-        migration("20260814091522", [
-          %{op: :delete_relationship, entity: MyApp.Task, name: :author, line: 3}
+        migration("20260814091522000", [
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :author, line: 3}
         ])
 
       post_model = Model.fold(model, drop.ops)
@@ -229,10 +229,10 @@ defmodule Hologram.Migration.DriftTest do
            scratch: scratch
          } do
       watchers =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{
             op: :add_relationship,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :watchers,
             type: [MyApp.User],
             opts: [],
@@ -316,11 +316,11 @@ defmodule Hologram.Migration.DriftTest do
       scratch: scratch
     } do
       newer =
-        migration("20260814091522", [
-          %{op: :create_entity, entity: MyApp.Project, line: 3},
+        migration("20260814091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Project, line: 3},
           %{
             op: :add_relationship,
-            entity: MyApp.Project,
+            entity_type: MyApp.Project,
             name: :owner,
             type: MyApp.User,
             opts: [optional: true],
@@ -374,10 +374,10 @@ defmodule Hologram.Migration.DriftTest do
       scratch: scratch
     } do
       code =
-        migration("20260814091522", [
+        migration("20260814091522000", [
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :code,
             type: :string,
             opts: [optional: true, unique: true],
@@ -386,10 +386,10 @@ defmodule Hologram.Migration.DriftTest do
         ])
 
       not_unique =
-        migration("20260815091522", [
+        migration("20260815091522000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :code,
             changes: [unique: false],
             line: 3
@@ -420,8 +420,8 @@ defmodule Hologram.Migration.DriftTest do
       scratch: scratch
     } do
       drop =
-        migration("20260814091522", [
-          %{op: :delete_relationship, entity: MyApp.Task, name: :author, line: 3}
+        migration("20260814091522000", [
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :author, line: 3}
         ])
 
       route(scratch, fn ->

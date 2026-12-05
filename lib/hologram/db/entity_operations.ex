@@ -121,7 +121,7 @@ defmodule Hologram.DB.EntityOperations do
     # invariant rather than something a caller can answer - it raises where create/1 explains.
     case Connection.transaction(fn -> insert_if_absent(entity) end) do
       {:ok, outcome} -> outcome
-      {:error, %Postgrex.Error{} = error} -> raise error
+      {:error, error} -> raise error
     end
   end
 

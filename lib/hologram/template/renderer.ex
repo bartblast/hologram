@@ -26,7 +26,7 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Reflection
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias Hologram.Server
-  alias Hologram.StaleModelError
+  alias Hologram.StaleDataModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Rebuild
@@ -657,7 +657,7 @@ defmodule Hologram.Template.Renderer do
     end
   rescue
     # A live reload holds the data model, which is no failure.
-    StaleModelError ->
+    StaleDataModelError ->
       {nil, nil}
 
     exception ->

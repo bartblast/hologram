@@ -3,14 +3,15 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
   import Hologram.Migration.HistoryCheck
 
-  alias Hologram.DB.TermCodec
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.Serializer
 
   @hologram_version "0.6.0"
-  @path "app/migrations/20260813091522.ex"
-  @version "20260813091522"
+  @path "app/migrations/20260813091522000.ex"
+  @version "20260813091522000"
 
   @fn_body """
-  modify_entity MyApp.Task do
+  update_entity_type MyApp.Task do
     add_attribute :slug, :string, backfill: fn title -> slug(title) end
   end
 
@@ -20,10 +21,10 @@ defmodule Hologram.Migration.HistoryCheckTest do
   """
 
   @ops_body """
-  create_entity MyApp.Task
-  create_entity MyApp.Tag
+  create_entity_type MyApp.Task
+  create_entity_type MyApp.Tag
 
-  modify_entity MyApp.Task do
+  update_entity_type MyApp.Task do
     add_attribute :title, :string
     add_attribute :rank, :integer, backfill: 7
   end
@@ -52,8 +53,8 @@ defmodule Hologram.Migration.HistoryCheckTest do
   defp record(migration, hologram_version \\ @hologram_version) do
     ops =
       migration.ops
-      |> TermCodec.encode()
-      |> TermCodec.decode()
+      |> Serializer.serialize_for_storage!()
+      |> Deserializer.deserialize_stored()
 
     %{
       applied_at: ~U[2026-08-13 09:30:00.000000Z],
@@ -73,6 +74,23 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     changed([row], [migration(body)], @hologram_version)
   end
+
+  defp reverse_map_entries(%{"t" => "m", "d" => entries}) do
+    reversed_entries =
+      entries
+      |> Enum.reverse()
+      |> reverse_map_entries()
+
+    %{"t" => "m", "d" => reversed_entries}
+  end
+
+  defp reverse_map_entries(%{"d" => items} = data) do
+    %{data | "d" => reverse_map_entries(items)}
+  end
+
+  defp reverse_map_entries(list) when is_list(list), do: Enum.map(list, &reverse_map_entries/1)
+
+  defp reverse_map_entries(data), do: data
 
   defp source(module, body) do
     """
@@ -95,39 +113,39 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports nothing for a pending file" do
       applied = migration(@ops_body)
-      pending = migration("delete_entity MyApp.Tag", "20260813142237")
+      pending = migration("delete_entity_type MyApp.Tag", "20260813142237000")
 
       assert changed([record(applied)], [applied, pending], @hologram_version) == []
     end
 
     test "reports a recorded migration with no file, older than the newest one" do
-      missing = migration("create_entity MyApp.Archive", "20260812080000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
       present = migration(@ops_body)
 
       assert changed([record(missing), record(present)], [present], @hologram_version) ==
-               [{:missing, "20260812080000", nil}]
+               [{:missing, "20260812080000000", nil}]
     end
 
     test "reports nothing for a recorded migration newer than every file" do
       present = migration(@ops_body)
-      newer = migration("delete_entity MyApp.Tag", "20260813142237")
+      newer = migration("delete_entity_type MyApp.Tag", "20260813142237000")
 
       assert changed([record(present), record(newer)], [present], @hologram_version) == []
     end
 
     test "reports nothing for a recorded migration with no file, applied after every one with a file" do
-      late = migration("create_entity MyApp.Archive", "20260812080000")
+      late = migration("create_entity_type MyApp.Archive", "20260812080000000")
       present = migration(@ops_body)
-      pending = migration("delete_entity MyApp.Tag", "20260813142237")
+      pending = migration("delete_entity_type MyApp.Tag", "20260813142237000")
       late_row = %{record(late) | applied_at: ~U[2026-08-13 09:30:00.000001Z]}
 
       assert changed([late_row, record(present)], [present, pending], @hologram_version) == []
     end
 
     test "reports a recorded migration with no file once a later one with a file is applied" do
-      missing = migration("create_entity MyApp.Archive", "20260812080000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
       present = migration(@ops_body)
-      later = migration("delete_entity MyApp.Tag", "20260813142237")
+      later = migration("delete_entity_type MyApp.Tag", "20260813142237000")
       missing_row = %{record(missing) | applied_at: ~U[2026-08-13 09:30:00.000001Z]}
       later_row = %{record(later) | applied_at: ~U[2026-08-14 09:30:00.000000Z]}
 
@@ -135,11 +153,11 @@ defmodule Hologram.Migration.HistoryCheckTest do
                [missing_row, record(present), later_row],
                [present, later],
                @hologram_version
-             ) == [{:missing, "20260812080000", nil}]
+             ) == [{:missing, "20260812080000000", nil}]
     end
 
     test "reports nothing for a recorded migration with no file when no file is applied" do
-      missing = migration("create_entity MyApp.Archive", "20260812080000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
 
       assert changed([record(missing)], [migration(@ops_body)], @hologram_version) == []
     end
@@ -154,16 +172,16 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports every migration that changed, in the order of the recorded ones" do
-      missing = migration("create_entity MyApp.Archive", "20260812080000")
-      same = migration("create_entity MyApp.Label", "20260812090000")
+      missing = migration("create_entity_type MyApp.Archive", "20260812080000000")
+      same = migration("create_entity_type MyApp.Label", "20260812090000000")
       recorded = migration(@ops_body)
-      edited = migration("create_entity MyApp.Task")
+      edited = migration("create_entity_type MyApp.Task")
 
       assert changed(
                [record(missing), record(same), record(recorded)],
                [same, edited],
                @hologram_version
-             ) == [{:missing, "20260812080000", nil}, {:edited, @version, @path}]
+             ) == [{:missing, "20260812080000000", nil}, {:edited, @version, @path}]
     end
   end
 
@@ -184,7 +202,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports nothing for the same regex, dates, floats and query backfill" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, optional: true, format: ~r/^[A-Z]+$/i
         add_attribute :due_on, :date, default: ~D[2026-08-13]
         add_attribute :ratio, :float, default: 1.0
@@ -195,12 +213,29 @@ defmodule Hologram.Migration.HistoryCheckTest do
       assert report(body, "\n" <> body) == []
     end
 
+    test "reports nothing for a row whose text lists map entries in another order" do
+      migration = migration(@ops_body)
+      json = Serializer.serialize_for_storage!(migration.ops)
+
+      reversed_json =
+        json
+        |> Jason.decode!()
+        |> reverse_map_entries()
+        |> Jason.encode!()
+
+      assert reversed_json != json
+
+      row = %{record(migration) | ops: Deserializer.deserialize_stored(reversed_json)}
+
+      assert changed([row], [migration], @hologram_version) == []
+    end
+
     test "reports reordered ops" do
       body = """
-      create_entity MyApp.Tag
-      create_entity MyApp.Task
+      create_entity_type MyApp.Tag
+      create_entity_type MyApp.Task
 
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :title, :string
         add_attribute :rank, :integer, backfill: 7
       end
@@ -226,14 +261,15 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports a float that lost its sign" do
-      body = "modify_entity MyApp.Task do\n  add_attribute :ratio, :float, default: -0.0\nend"
+      body =
+        "update_entity_type MyApp.Task do\n  add_attribute :ratio, :float, default: -0.0\nend"
 
       assert report(body, edit(body, "-0.0", "0.0")) == [{:edited, @version, @path}]
     end
 
     test "reports an edited regex, its options included" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :code, :string, optional: true, format: ~r/^[A-Z]+$/i
       end
       """
@@ -244,7 +280,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports an edited query backfill" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :label, :string, backfill: coalesce(title, "none")
       end
       """
@@ -253,24 +289,24 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports an added op" do
-      assert report(@ops_body, @ops_body <> "delete_entity MyApp.Tag") ==
+      assert report(@ops_body, @ops_body <> "delete_entity_type MyApp.Tag") ==
                [{:edited, @version, @path}]
     end
 
     test "reports a removed op" do
-      assert report(@ops_body, edit(@ops_body, "create_entity MyApp.Tag", "")) ==
+      assert report(@ops_body, edit(@ops_body, "create_entity_type MyApp.Tag", "")) ==
                [{:edited, @version, @path}]
     end
 
     test "reports a rename rewritten as a delete and an add" do
       recorded_body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         rename_attribute :name, :title
       end
       """
 
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         delete_attribute :name
         add_attribute :title, :string
       end
@@ -281,7 +317,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports an edited op with no source on either side" do
       recorded = %{migration(@ops_body) | source_code: nil}
-      edited = migration("create_entity MyApp.Task")
+      edited = migration("create_entity_type MyApp.Task")
       sourceless = Map.delete(edited, :source_code)
 
       assert changed([record(recorded)], [sourceless], @hologram_version) ==
@@ -290,7 +326,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports ops that differ under the same Hologram version though the source doesn't" do
       %{ops: [op | rest]} = recorded = migration(@ops_body)
-      row = record(%{recorded | ops: [%{op | entity: MyApp.Other} | rest]})
+      row = record(%{recorded | ops: [%{op | entity_type: MyApp.Other} | rest]})
 
       assert changed([row], [recorded], @hologram_version) == [{:edited, @version, @path}]
     end
@@ -303,7 +339,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports nothing for the same old_clients_get fn compiled as another module" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         delete_attribute :slug, old_clients_get: fn title -> String.upcase(title) end
       end
       """
@@ -316,7 +352,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
     test "reports nothing for a comment or formatting edit" do
       body = """
       # The tasks.
-      modify_entity(MyApp.Task) do
+      update_entity_type(MyApp.Task) do
         add_attribute(:slug, :string,
           backfill: fn(title) -> (slug(title)) end
         )
@@ -467,14 +503,14 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports two fns that swapped" do
       body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :slug, :string, backfill: fn title -> String.downcase(title) end
         add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
       end
       """
 
       swapped_body = """
-      modify_entity MyApp.Task do
+      update_entity_type MyApp.Task do
         add_attribute :slug, :string, backfill: fn title -> String.upcase(title) end
         add_attribute :code, :string, backfill: fn title -> String.downcase(title) end
       end

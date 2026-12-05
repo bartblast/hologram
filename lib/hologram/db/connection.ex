@@ -18,6 +18,7 @@ defmodule Hologram.DB.Connection do
 
   alias DBConnection.Holder
   alias DBConnection.OwnershipError
+  alias Hologram.DatabaseError
   alias Hologram.DB
   alias Hologram.DB.EctoGuard
   alias Hologram.DB.Instance
@@ -230,7 +231,9 @@ defmodule Hologram.DB.Connection do
 
     case Process.get(@transaction_key) do
       {:transaction, connection, 1} ->
-        Postgrex.rollback(connection, reason)
+        # Marked as the caller's, since the driver answers a lost transaction with a reason of its own
+        # (see run_transaction/3).
+        Postgrex.rollback(connection, {@rollback_throw, reason})
 
       {:transaction, _connection, depth} ->
         throw({@rollback_throw, depth, reason})
@@ -492,11 +495,13 @@ defmodule Hologram.DB.Connection do
     end
   end
 
+  # The deadlock comes as a DatabaseError when the function called a public function of the data layer.
   defp rerun_own_transaction(fun) do
     transaction(fun)
   rescue
-    error in Postgrex.Error ->
+    error in [DatabaseError, Postgrex.Error] ->
       case error do
+        %DatabaseError{code: :deadlock_detected} -> rerun_own_transaction(fun)
         %Postgrex.Error{postgres: %{code: :deadlock_detected}} -> rerun_own_transaction(fun)
         _other -> reraise error, __STACKTRACE__
       end
@@ -609,6 +614,10 @@ defmodule Hologram.DB.Connection do
     end
   end
 
+  # A transaction whose connection was closed between two statements, or whose function went on after
+  # a statement in it failed, isn't committed, and the driver answers {:error, :rollback} rather than
+  # raising. A caller's own reason comes back marked by rollback/1, so a bare one is always the
+  # driver's.
   defp run_transaction(connection, fun, opts) do
     result =
       Postgrex.transaction(
@@ -631,7 +640,18 @@ defmodule Hologram.DB.Connection do
     # the end of the block never runs then, and the transaction has already rolled back.
     refuse_ecto_call!()
 
-    result
+    case result do
+      {:ok, _value} ->
+        result
+
+      {:error, {@rollback_throw, reason}} ->
+        {:error, reason}
+
+      {:error, :rollback} ->
+        raise DBConnection.ConnectionError,
+              "the transaction was rolled back instead of committed - its connection was closed " <>
+                "or a statement in it failed"
+    end
   after
     Process.delete(@ecto_call_key)
   end

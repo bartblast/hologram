@@ -1036,6 +1036,26 @@ defmodule Hologram.DB.OplogTest do
       assert Enum.all?(rows, &(&1.authority == "trust"))
     end
 
+    test "raises the error a failed insert returns" do
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert_raise Postgrex.Error, ~r/in_failed_sql_transaction/, fn ->
+        Connection.transaction(fn ->
+          {:error, _error} = Connection.query("SELECT 1 / 0")
+
+          append([effect])
+        end)
+      end
+    end
+
+    test "raises the error a failed announcement returns" do
+      refuse_announcements(channel())
+
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert_raise Postgrex.Error, ~r/announcement refused/, fn -> append([effect]) end
+    end
+
     test "records an entity's attributes under the type's declared name" do
       effect = %{
         op: :create,

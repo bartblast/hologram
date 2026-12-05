@@ -57,11 +57,11 @@ defmodule Hologram.Sync.Lens.RelatedContentionTest do
   # The tab's trips had a city, deleted since, which is their place's now.
   defp lens do
     model = Model.from_modules(@entity_types)
-    add = %{op: :add_attribute, entity: Module1, name: :city, opts: [], type: :string}
+    add = %{op: :add_attribute, entity_type: Module1, name: :city, opts: [], type: :string}
 
     delete = %{
       op: :delete_attribute,
-      entity: Module1,
+      entity_type: Module1,
       line: 3,
       name: :city,
       opts: [old_clients_get: %Value{term: {:name, [:place, :city]}}]

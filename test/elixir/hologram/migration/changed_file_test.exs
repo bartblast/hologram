@@ -24,16 +24,16 @@ defmodule Hologram.Migration.ChangedFileTest do
     hologram_version: "0.5.0"
   }
 
-  @edited_warning "Hologram: migration 20260813091522 (app/migrations/20260813091522.ex) no longer " <>
+  @edited_warning "Hologram: migration 20260813091522000 (app/migrations/20260813091522000.ex) no longer " <>
                     "matches what this database ran on 2026-08-13 - restore the file as it was " <>
                     "then, and make the change in a new migration"
 
-  @missing_warning "Hologram: migration 20260813142237, which this database ran on 2026-08-13, has " <>
+  @missing_warning "Hologram: migration 20260813142237000, which this database ran on 2026-08-13, has " <>
                      "no file in this release - if it was deleted, restore it as it was " <>
                      "then, and make the change in a new migration"
 
   # The file of a pending migration, for a boot that has to take the lock.
-  @pending_version "20260815080000"
+  @pending_version "20260815080000000"
 
   # An upgrade step standing in for a later release's.
   @probe_step {2, [~s{CREATE TABLE "hologram_system"."upgrade_probe" ("id" integer)}]}
@@ -41,7 +41,7 @@ defmodule Hologram.Migration.ChangedFileTest do
   defp add_attribute(name, backfill) do
     %{
       op: :add_attribute,
-      entity: MyApp.Task,
+      entity_type: MyApp.Task,
       name: name,
       type: :integer,
       opts: [backfill: backfill],
@@ -104,16 +104,16 @@ defmodule Hologram.Migration.ChangedFileTest do
   # A database an earlier boot brought up to date.
   setup %{scratch: scratch} do
     chain = [
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 2},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 2},
         add_attribute(:rank, 7)
       ]),
       # Nothing of it is left in the model, so a chain without its file still produces the model.
-      migration("20260813142237", [
+      migration("20260813142237000", [
         add_attribute(:scratch, 1),
-        %{op: :delete_attribute, entity: MyApp.Task, name: :scratch, line: 4}
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :scratch, line: 4}
       ]),
-      migration("20260814080000", [add_attribute(:size, 1)])
+      migration("20260814080000000", [add_attribute(:size, 1)])
     ]
 
     model = fold(chain)

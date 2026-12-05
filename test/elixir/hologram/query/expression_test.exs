@@ -233,7 +233,7 @@ defmodule Hologram.Query.ExpressionTest do
 
     test "lowers a search" do
       assert lower_condition(~s|starts_with(path, "public/", mode: :exact)|) ==
-               [path: {:starts_with_exact, "public/"}]
+               [path: {:starts_with, "public/", mode: :exact}]
     end
 
     test "lowers all and none with a condition" do
@@ -1439,10 +1439,10 @@ defmodule Hologram.Query.ExpressionTest do
 
     test "lowers a search with mode: :exact" do
       assert lower_predicates(~s|starts_with(code, "AB-", mode: :exact)|) ==
-               [code: {:starts_with_exact, "AB-"}]
+               [code: {:starts_with, "AB-", mode: :exact}]
 
       assert lower_predicates(~s|contains(code, "-1", mode: :exact)|) ==
-               [code: {:contains_exact, "-1"}]
+               [code: {:contains, "-1", mode: :exact}]
     end
 
     test "lowers a search with mode: :loose" do
@@ -2089,10 +2089,20 @@ defmodule Hologram.Query.ExpressionTest do
                    fn -> lower_predicates("any(message <- messages, created_at < created_at)") end
     end
 
-    test "raises on an exact search operator tuple as a keyword value" do
+    test "raises on a search operator tuple with a mode as a keyword value" do
       assert_error Hologram.CompileError,
-                   ~s|lib/my_app/queries.ex:7: a keyword predicate is an equality, got: [code: {:contains_exact, "-1"}] - write it as an expression: contains(code, "-1", mode: :exact)|,
-                   fn -> lower_predicates(~s|[code: {:contains_exact, "-1"}]|) end
+                   ~s|lib/my_app/queries.ex:12: a keyword predicate is an equality, got: [code: {:contains, "-1", mode: :exact}] - write it as an expression: contains(code, "-1", mode: :exact)|,
+                   fn -> lower_predicates(~s|[code: {:contains, "-1", mode: :exact}]|) end
+
+      assert_error Hologram.CompileError,
+                   ~s|lib/my_app/queries.ex:12: a keyword predicate is an equality, got: [code: {:starts_with, "AB", mode: :loose}] - write it as an expression: starts_with(code, "AB", mode: :loose)|,
+                   fn -> lower_predicates(~s|[code: {:starts_with, "AB", mode: :loose}]|) end
+    end
+
+    test "raises on a search operator tuple with a mode a search doesn't take as a keyword value" do
+      assert_error Hologram.CompileError,
+                   ~s|lib/my_app/queries.ex:12: a keyword predicate is an equality, got: [code: {:contains, "-1", mode: :fuzzy}] - a comparison, a membership or a range is written as an expression|,
+                   fn -> lower_predicates(~s|[code: {:contains, "-1", mode: :fuzzy}]|) end
     end
 
     test "raises on an operator expression as a comparison operand" do

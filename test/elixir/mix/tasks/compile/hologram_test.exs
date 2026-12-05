@@ -103,7 +103,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   @num_pages Enum.count(Reflection.list_pages())
 
-  @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+  @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
   # An entity type whose attribute and relationship derive the same column. The entity macro
   # refuses that collision while the module compiles, so the entity contract is written by hand
@@ -1619,7 +1619,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       File.mkdir_p!(migrations_dir)
 
       migrations_dir
-      |> Path.join("20260813091522.ex")
+      |> Path.join("20260813091522000.ex")
       |> File.write!("")
 
       [opts: Keyword.put(opts, :app_dir, app_dir)]
@@ -2718,7 +2718,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert_error RuntimeError, "hook failed", fn -> run(failing_opts) end
 
-      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> Model.entity_types() end
+      assert_error Hologram.StaleDataModelError, @stale_data_model_msg, fn ->
+        Model.entity_types()
+      end
     end
 
     test "a compile drops the cached policy dependency index", %{opts: opts} do

@@ -1742,7 +1742,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       unstorable_context =
         [Module1, Module2]
         |> reconcile_context()
-        |> Map.put(:model, %{Model.from_modules([Module1, Module2]) | user_entity: self()})
+        |> Map.put(:model, %{Model.from_modules([Module1, Module2]) | user_entity_type: self()})
 
       assert_raise ArgumentError, fn -> reconcile(unstorable_context) end
 

@@ -1,13 +1,13 @@
-defmodule HologramClusterTests.Migrations.V20261203140000 do
+defmodule HologramClusterTests.Migrations.V20261203140000000 do
   @moduledoc false
 
   use Hologram.Migration
 
-  create_entity HologramClusterTests.Entities.Address do
+  create_entity_type HologramClusterTests.Entities.Address do
     add_attribute :city, :string
   end
 
-  modify_entity HologramClusterTests.Entities.Trip do
+  update_entity_type HologramClusterTests.Entities.Trip do
     add_relationship :address, HologramClusterTests.Entities.Address, backfill: create(city: city)
     delete_attribute :city, old_clients_get: address.city
 
@@ -21,7 +21,7 @@ defmodule HologramClusterTests.Migrations.V20261203140000 do
 
     delete_relationship :driver, old_clients_get: leader
 
-    modify_relationship :guide, type: [HologramClusterTests.Entities.Guide], optional: false
+    update_relationship :guide, type: [HologramClusterTests.Entities.Guide], optional: false
     rename_relationship :guide, :guides
   end
 end

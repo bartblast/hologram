@@ -60,7 +60,7 @@ defmodule Hologram.Job.RunnerTest do
   # A job of the outcome fixture on its last attempt, so that a run failing leaves it failed.
   defp job(outcome, user \\ nil) do
     job = fresh_job(outcome, user)
-    attempt = Job.max_attempts(Module3) - 1
+    attempt = Job.options(Module3)[:max_attempts] - 1
 
     :ok = EntityOperations.update(Module3, job.id, %{attempt: attempt})
 
@@ -98,6 +98,20 @@ defmodule Hologram.Job.RunnerTest do
       Connection.query(statement, [Codec.encode(entity_id, :id)])
 
     List.flatten(rows)
+  end
+
+  describe "cancel/1" do
+    test "raises the error a failed announcement returns" do
+      job = job(:ok)
+      :ok = EntityOperations.update(Module3, job.id, %{status: :running})
+
+      # The update's own announcement has to pass for the cancel's to be reached.
+      refuse_announcements(cancel_channel())
+
+      assert_raise Postgrex.Error, ~r/announcement refused/, fn ->
+        cancel(%{job | status: :running})
+      end
+    end
   end
 
   describe "cancel_channel/0" do
@@ -1071,7 +1085,7 @@ defmodule Hologram.Job.RunnerTest do
 
       :ok =
         EntityOperations.update(Module3, job.id, %{
-          attempt: Job.max_attempts(Module3),
+          attempt: Job.options(Module3)[:max_attempts],
           status: :running
         })
 
@@ -1123,7 +1137,7 @@ defmodule Hologram.Job.RunnerTest do
 
       :ok =
         EntityOperations.update(Module3, module_3_job.id, %{
-          attempt: Job.max_attempts(Module3),
+          attempt: Job.options(Module3)[:max_attempts],
           status: :running
         })
 
