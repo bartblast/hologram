@@ -21,8 +21,7 @@ defmodule Hologram.Migration.ChangedFileTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   @edited_warning "Hologram: migration 20260813091522000 (app/migrations/20260813091522000.ex) no longer " <>
@@ -79,6 +78,15 @@ defmodule Hologram.Migration.ChangedFileTest do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
   end
 
+  # To the day the warnings name, each file keeping its own time in the order they ran.
+  defp move_applied_at do
+    execute("""
+    UPDATE "hologram_system"."migration"
+    SET "applied_at" = '2026-08-13 09:15:22+00'::timestamptz +
+      ("applied_at" - (SELECT min("applied_at") FROM "hologram_system"."migration"))
+    """)
+  end
+
   defp replace_marker(attrs) do
     execute(~s(DELETE FROM "hologram_system"."database"))
 
@@ -110,7 +118,11 @@ defmodule Hologram.Migration.ChangedFileTest do
 
     model = fold(chain)
 
-    route(scratch, fn -> :ok = run(chain, model, @context) end)
+    route(scratch, fn ->
+      :ok = run(chain, model, @context)
+
+      move_applied_at()
+    end)
 
     [chain: chain, edited_chain: edit_first(chain), model: model]
   end

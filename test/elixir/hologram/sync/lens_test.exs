@@ -2736,7 +2736,9 @@ defmodule Hologram.Sync.LensTest do
       lens = resolved!([])
 
       assert message(lens, {:sync_synced, :all, "c", nil}) == {:sync_synced, :all, "c", nil}
-      assert message(lens, {:sync_resync, :model_digest}) == {:sync_resync, :model_digest}
+
+      assert message(lens, {:sync_resync, :data_model_digest}) ==
+               {:sync_resync, :data_model_digest}
     end
   end
 

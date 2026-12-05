@@ -12,13 +12,18 @@ defmodule Hologram.Mutation.Record do
   # either commits with an answer or takes the claim with it.
   #
   # A batch the evaluator REFUSED is written afterwards instead, on its own statement - its claim
-  # rolled back with everything else the transaction did - and it keeps the batch as it arrived,
-  # each NUL spelled as U+FFFD, beside the answer, since its rows reached no log and exist nowhere
-  # else on the server. So is a batch holding a value the server couldn't read, which never had a
-  # transaction to roll back.
+  # rolled back with everything else the transaction did - and it keeps the batch's writes as they
+  # arrived, each NUL spelled as U+FFFD, beside the answer, since its rows reached no log and exist
+  # nowhere else on the server. So is a batch holding a value the server couldn't read, which never
+  # had a transaction to roll back.
   #
-  # A landed batch's envelope is not kept: the rows it wrote are in the oplog under
-  # mutation_ref, keyed by the same pair, so keeping it here would keep every write twice.
+  # A landed batch's writes are not kept: the rows it wrote are in the oplog under mutation_ref,
+  # keyed by the same pair, so keeping them here would keep every write twice.
+  #
+  # Only this module knows the columns. The rest of the code has the answer as the wire carries it:
+  # "dropped" is overridden_values, "kept" is replacement_values, "left_out" is untranslated_values,
+  # "write" is rejection_write_index and "reason" is rejection_reason. An empty map or list is saved
+  # as NULL.
   #
   # The id of a batch recorded with no actor is the only proof that a resend of it is its sender's,
   # so nothing else Hologram writes names it: not mutation_ref, a log line or an error.
@@ -26,6 +31,7 @@ defmodule Hologram.Mutation.Record do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
 
   @doc """
   Claims the record for the given batch in the caller's transaction and returns :ok.
@@ -35,22 +41,23 @@ defmodule Hologram.Mutation.Record do
   is answered from its record rather than applied again.
   """
   @spec claim!(String.t(), non_neg_integer, String.t(), String.t() | nil, String.t()) :: :ok
-  def claim!(replica_id, seq, batch_id, actor_id, model_digest) do
+  def claim!(replica_id, seq, batch_id, actor_id, data_model_digest) do
     # A conflict inserts nothing rather than raising, because PostgreSQL logs a unique violation
     # with the key it met, which can be the batch id.
     statement = """
-    INSERT INTO "#{Mapper.system_schema()}"."mutation"
-      ("replica_id", "seq", "batch_id", "actor_id", "model_digest")
-    VALUES ($1, $2, $3, $4, $5)
+    INSERT INTO "#{Mapper.system_schema()}"."write_batch"
+      ("id", "processed_at", "actor_id", "replica_id", "seq", "data_model_digest")
+    VALUES ($1, $2, $3, $4, $5, $6)
     ON CONFLICT DO NOTHING
     """
 
     params = [
-      replica_id,
-      seq,
       Codec.encode(batch_id, :id),
+      DateTime.utc_now(:microsecond),
       Codec.encode(actor_id, :id),
-      model_digest
+      Codec.encode(replica_id, :uuid),
+      seq,
+      ModelHistory.encode_digest(data_model_digest)
     ]
 
     case Connection.query!(statement, params) do
@@ -60,20 +67,37 @@ defmodule Hologram.Mutation.Record do
   end
 
   @doc """
-  Records the answer the given batch got, with each NUL spelled as U+FFFD, in the caller's
-  transaction, and returns :ok.
+  Records the confirmation the given batch got, with each NUL spelled as U+FFFD, in the caller's
+  transaction, and returns :ok. A batch from an older data model comes with its translation, which
+  is how it was rewritten for the current one.
   """
-  @spec complete!(String.t(), non_neg_integer, map) :: :ok
-  def complete!(replica_id, seq, result) do
+  @spec complete!(String.t(), non_neg_integer, map, map | nil) :: :ok
+  def complete!(replica_id, seq, %{"status" => "confirmed"} = answer, translation \\ nil) do
     statement = """
-    UPDATE "#{Mapper.system_schema()}"."mutation" SET "result" = $3
+    UPDATE "#{Mapper.system_schema()}"."write_batch"
+    SET
+      "processed_at" = $3,
+      "status" = 'confirmed',
+      "translation" = $4,
+      "untranslated_values" = $5,
+      "overridden_values" = $6,
+      "replacement_values" = $7
     WHERE "replica_id" = $1 AND "seq" = $2
     """
 
+    params = [
+      Codec.encode(replica_id, :uuid),
+      seq,
+      DateTime.utc_now(:microsecond),
+      encode_json(translation),
+      encode_json(answer["left_out"]),
+      encode_json(answer["dropped"]),
+      encode_json(answer["kept"])
+    ]
+
     # Answering a batch that was never claimed is a broken invariant rather than something a
     # caller can be told - the claim and the answer are two halves of one transaction.
-    {:ok, %Postgrex.Result{num_rows: 1}} =
-      Connection.query(statement, [replica_id, seq, without_nul(result)])
+    {:ok, %Postgrex.Result{num_rows: 1}} = Connection.query(statement, params)
 
     :ok
   end
@@ -92,36 +116,50 @@ defmodule Hologram.Mutation.Record do
   an answer or takes the claim back with it.
 
   The sender and the answer come back together because a caller needs both: an answer is only ever
-  replayed to the user who earned it.
+  replayed to the user who earned it. The translation is nil for a batch that wasn't rewritten, and
+  for a refused one.
   """
   @spec find(String.t(), non_neg_integer, String.t()) ::
           %{
             actor_id: String.t() | nil,
             matched_by: :batch_id | :pair,
             replica_id: String.t(),
-            result: map | nil
+            result: map | nil,
+            translation: map | nil
           }
           | nil
   def find(replica_id, seq, batch_id) do
     # One statement, so both keys are looked up in one snapshot.
     statement = """
-    SELECT "actor_id", "replica_id", "result", "batch_id" = $3 AS "same_batch"
-    FROM "#{Mapper.system_schema()}"."mutation"
-    WHERE "batch_id" = $3 OR ("replica_id" = $1 AND "seq" = $2)
+    SELECT
+      "actor_id",
+      "replica_id",
+      "translation",
+      "id" = $3 AS "same_batch",
+      "status",
+      "untranslated_values",
+      "overridden_values",
+      "replacement_values",
+      "rejection_write_index",
+      "rejection_reason"
+    FROM "#{Mapper.system_schema()}"."write_batch"
+    WHERE "id" = $3 OR ("replica_id" = $1 AND "seq" = $2)
     ORDER BY "same_batch" DESC
     LIMIT 1
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} =
-      Connection.query(statement, [replica_id, seq, Codec.encode(batch_id, :id)])
+    params = [Codec.encode(replica_id, :uuid), seq, Codec.encode(batch_id, :id)]
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
     case rows do
-      [[actor_id, recorded_replica_id, result, same_batch?]] ->
+      [[actor_id, recorded_replica_id, translation, same_batch? | answer_columns]] ->
         %{
           actor_id: Codec.decode(actor_id, :id),
           matched_by: if(same_batch?, do: :batch_id, else: :pair),
-          replica_id: recorded_replica_id,
-          result: result
+          replica_id: Codec.decode(recorded_replica_id, :uuid),
+          result: decode_answer(answer_columns),
+          translation: translation
         }
 
       [] ->
@@ -139,41 +177,63 @@ defmodule Hologram.Mutation.Record do
   @spec highest_confirmed_seq(String.t()) :: non_neg_integer | nil
   def highest_confirmed_seq(replica_id) do
     statement = """
-    SELECT max("seq") FROM "#{Mapper.system_schema()}"."mutation"
-    WHERE "replica_id" = $1 AND "result"->>'status' = 'confirmed'
+    SELECT max("seq") FROM "#{Mapper.system_schema()}"."write_batch"
+    WHERE "replica_id" = $1 AND "status" = 'confirmed'
     """
 
-    %Postgrex.Result{rows: [[seq]]} = Connection.query!(statement, [replica_id])
+    %Postgrex.Result{rows: [[seq]]} =
+      Connection.query!(statement, [Codec.encode(replica_id, :uuid)])
 
     seq
   end
 
   @doc """
-  Records the given batch as refused - the batch as it arrived, with each NUL spelled as U+FFFD,
+  Records the given batch as refused - its writes as they arrived, with each NUL spelled as U+FFFD,
   and the answer it got, bound to the user who sent it - and returns :ok.
 
   A record already under either key is left as it is and nothing is recorded, so two arrivals of one
   refused batch do not collide, nor do two batches under one number.
   """
-  @spec refuse!(String.t(), non_neg_integer, String.t(), String.t(), String.t(), map, map) :: :ok
-  def refuse!(replica_id, seq, batch_id, actor_id, model_digest, envelope, answer) do
+  @spec refuse!(String.t(), non_neg_integer, String.t(), String.t(), String.t(), list, map) :: :ok
+  def refuse!(
+        replica_id,
+        seq,
+        batch_id,
+        actor_id,
+        data_model_digest,
+        writes,
+        %{"status" => "rejected"} = answer
+      ) do
     # Outside any transaction by intent: the refusal already took the batch's transaction back, if
     # it got as far as having one, and this is the one statement that outlives it.
     statement = """
-    INSERT INTO "#{Mapper.system_schema()}"."mutation"
-      ("replica_id", "seq", "batch_id", "actor_id", "model_digest", "envelope", "result")
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    INSERT INTO "#{Mapper.system_schema()}"."write_batch" (
+      "id",
+      "processed_at",
+      "actor_id",
+      "replica_id",
+      "seq",
+      "data_model_digest",
+      "status",
+      "rejection_write_index",
+      "rejection_reason",
+      "rejected_writes"
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, 'rejected', $7, $8, $9)
     ON CONFLICT DO NOTHING
     """
 
+    # The reason needs no NUL taken out: it's JSON, which spells one as an escape.
     params = [
-      replica_id,
-      seq,
       Codec.encode(batch_id, :id),
+      DateTime.utc_now(:microsecond),
       Codec.encode(actor_id, :id),
-      model_digest,
-      without_nul(envelope),
-      answer
+      Codec.encode(replica_id, :uuid),
+      seq,
+      ModelHistory.encode_digest(data_model_digest),
+      answer["write"],
+      answer["reason"],
+      encode_json(writes)
     ]
 
     {:ok, _result} = Connection.query(statement, params)
@@ -181,8 +241,26 @@ defmodule Hologram.Mutation.Record do
     :ok
   end
 
+  # The answer as the wire carries it, from its columns in the order find/3 selects them. Only a batch
+  # from an older model can have something left out, so "left_out" is there only when something was.
+  defp decode_answer([nil | _columns]), do: nil
+
+  defp decode_answer(["confirmed", left_out, dropped, kept, _write, _reason]) do
+    answer = %{"dropped" => dropped || %{}, "kept" => kept || %{}, "status" => "confirmed"}
+
+    if left_out, do: Map.put(answer, "left_out", left_out), else: answer
+  end
+
+  defp decode_answer(["rejected", _left_out, _dropped, _kept, write, reason]) do
+    %{"reason" => reason, "status" => "rejected", "write" => write}
+  end
+
+  defp encode_json(value) when value in [%{}, []], do: nil
+
+  defp encode_json(value), do: without_nul(value)
+
   # A jsonb column can't hold a NUL in any string, and a batch carrying one is among those refused,
-  # so the kept copy spells each NUL as U+FFFD. So does an answer, which can name a value an older
+  # so the kept writes spell each NUL as U+FFFD. So does a confirmation, which can name a value an older
   # build's write sent that no current write carries, so nothing checked it. Keys too: jsonb refuses
   # a NUL in a key the same way. Two keys differing only there would become one, and only keys the
   # parser ignores can.

@@ -92,7 +92,7 @@ describe("SyncStream", () => {
     SyncStream.rowsChangedSinceRender = false;
     SyncStream.rules = null;
     SyncStream.served = false;
-    SyncStream.servedModelDigest = null;
+    SyncStream.servedDataModelDigest = null;
     SyncStream.refusedReason = null;
     SyncStream.stopReason = null;
     SyncStream.syncCursor = null;
@@ -108,8 +108,8 @@ describe("SyncStream", () => {
       JSON.stringify({
         applied_seq: null,
         cursor: null,
+        data_model_digest: "a3f9c2",
         deltas: {put_entity: {[TASK]: rows}},
-        model_digest: "a3f9c2",
         protocol_version: 1,
       });
 
@@ -129,6 +129,7 @@ describe("SyncStream", () => {
 
     beforeEach(() => {
       globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
         model: {
           [TASK]: {
             attributes: {
@@ -145,7 +146,6 @@ describe("SyncStream", () => {
             serverOnly: [],
           },
         },
-        modelDigest: "a3f9c2",
         protocolVersion: 1,
       };
 
@@ -407,13 +407,13 @@ describe("SyncStream", () => {
 
     it("tells the server what the bundle speaks, what it was built against, and where it is", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
 
       assert.deepStrictEqual(SyncStream.buildGreeting(pageModule), {
-        model_digest: "a3f9c2",
+        data_model_digest: "a3f9c2",
         page: "MyApp.BoardPage",
         policy_digest: "0123456789abcdef",
         protocol_version: 1,
@@ -422,7 +422,7 @@ describe("SyncStream", () => {
 
     it("names the entity types the bundle reads rows of", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card", "MyApp.List"],
@@ -436,7 +436,7 @@ describe("SyncStream", () => {
 
     it("names an empty list for a bundle reading rows of no type", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: [],
@@ -447,7 +447,7 @@ describe("SyncStream", () => {
 
     it("names no types for a bundle built before bundles named them", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -466,7 +466,7 @@ describe("SyncStream", () => {
       );
 
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: [label, "Y"],
@@ -495,7 +495,7 @@ describe("SyncStream", () => {
       const label = "MyApp.Card".padEnd(100, "x");
 
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: Array.from(
@@ -516,8 +516,8 @@ describe("SyncStream", () => {
 
     it("names the entity types the bundle syncs lazily", () => {
       globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
         lazyTypes: ["MyApp.Card"],
-        modelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card", "MyApp.List"],
@@ -531,8 +531,8 @@ describe("SyncStream", () => {
 
     it("names an empty list for a bundle syncing no type lazily", () => {
       globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
         lazyTypes: [],
-        modelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card"],
@@ -543,7 +543,7 @@ describe("SyncStream", () => {
 
     it("names no lazy types for a bundle built before bundles named them", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: ["MyApp.Card"],
@@ -564,8 +564,8 @@ describe("SyncStream", () => {
       );
 
       globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
         lazyTypes: ["Y", "Z"],
-        modelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
         syncedTypes: [label, "X"],
@@ -586,7 +586,7 @@ describe("SyncStream", () => {
       // The bundle DOES carry sync here, or this would answer nothing for a reason that has
       // nothing to do with which tab leads.
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -603,7 +603,7 @@ describe("SyncStream", () => {
     // What a tab that stops leading has to close (see DataLayer.followIdentity).
     it("remembers whether it asked for sync", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -629,7 +629,7 @@ describe("SyncStream", () => {
     // with.
     it("keeps a count the client can't count yet when it greets with no place", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -654,7 +654,7 @@ describe("SyncStream", () => {
     // to be cleared; the tab greets again once that is settled.
     it("says nothing for a tab still settling the lead it took", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -681,7 +681,7 @@ describe("SyncStream", () => {
 
     it("says nothing before the page has mounted", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -693,7 +693,7 @@ describe("SyncStream", () => {
     // everything it may see.
     it("names the place the client has been brought up to", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -702,7 +702,7 @@ describe("SyncStream", () => {
 
       assert.deepStrictEqual(SyncStream.buildGreeting(pageModule), {
         cursor: "Nzc4LjA",
-        model_digest: "a3f9c2",
+        data_model_digest: "a3f9c2",
         page: "MyApp.BoardPage",
         policy_digest: "0123456789abcdef",
         protocol_version: 1,
@@ -711,7 +711,7 @@ describe("SyncStream", () => {
 
     it("names no place for a client arriving with nothing", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -724,7 +724,7 @@ describe("SyncStream", () => {
     // fill's markers would sweep nothing there.
     it("tells the group it starts over when it names no place", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -745,7 +745,7 @@ describe("SyncStream", () => {
     // the next page load as one the stream vouched for.
     it("drops the stored rows when it names no place", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -759,7 +759,7 @@ describe("SyncStream", () => {
 
     it("keeps the stored rows when it names a place", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -774,7 +774,7 @@ describe("SyncStream", () => {
 
     it("tells the group nothing when it names a place", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -791,7 +791,7 @@ describe("SyncStream", () => {
     // far its own writes are in.
     it("presents the replica identity the browser holds", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -807,7 +807,7 @@ describe("SyncStream", () => {
     // server reads an id with no statement as no identity at all.
     it("presents neither half when the browser holds no identity", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -820,7 +820,7 @@ describe("SyncStream", () => {
 
     it("presents neither half for an id with no statement beside it", () => {
       globalThis.Hologram.sync = {
-        modelDigest: "a3f9c2",
+        dataModelDigest: "a3f9c2",
         policyDigest: "0123456789abcdef",
         protocolVersion: 1,
       };
@@ -1095,9 +1095,9 @@ describe("SyncStream", () => {
       ["synced", {cursor: null, scope: "all"}],
     ]) {
       it(`tells the group the server's model with the state a first ${event} frame tells it`, () => {
-        let toldModelDigest;
+        let toldDataModelDigest;
         postingState.callsFake(() => {
-          toldModelDigest = SyncStream.servedModelDigest;
+          toldDataModelDigest = SyncStream.servedDataModelDigest;
         });
 
         sinon.stub(Durability, "persistFrame").resolves();
@@ -1107,7 +1107,7 @@ describe("SyncStream", () => {
           eventSource.listeners[event]({
             data: JSON.stringify({
               ...frame,
-              model_digest: "b7e1d4",
+              data_model_digest: "b7e1d4",
               protocol_version: 1,
             }),
           });
@@ -1115,16 +1115,16 @@ describe("SyncStream", () => {
           Tabs.name = null;
         }
 
-        assert.equal(toldModelDigest, "b7e1d4");
+        assert.equal(toldDataModelDigest, "b7e1d4");
       });
     }
 
     // A returning tab is first sent a resync, which names no model, and its refill's frames reach the
     // other tabs only once they are stored.
     it("tells the group a model the server names after the first frame", () => {
-      const toldModelDigests = [];
+      const toldDataModelDigests = [];
       postingState.callsFake(() => {
-        toldModelDigests.push(SyncStream.servedModelDigest);
+        toldDataModelDigests.push(SyncStream.servedDataModelDigest);
       });
 
       sinon.stub(Durability, "persistFrame").returns(new Promise(() => {}));
@@ -1140,8 +1140,8 @@ describe("SyncStream", () => {
           data: JSON.stringify({
             applied_seq: null,
             cursor: null,
+            data_model_digest: "b7e1d4",
             deltas: {},
-            model_digest: "b7e1d4",
             protocol_version: 1,
           }),
         });
@@ -1149,7 +1149,7 @@ describe("SyncStream", () => {
         Tabs.name = null;
       }
 
-      assert.deepStrictEqual(toldModelDigests, [null, "b7e1d4"]);
+      assert.deepStrictEqual(toldDataModelDigests, [null, "b7e1d4"]);
     });
 
     it("tells the group nothing again for a model it told already", () => {
@@ -1160,8 +1160,8 @@ describe("SyncStream", () => {
         data: JSON.stringify({
           applied_seq: null,
           cursor: null,
+          data_model_digest: "b7e1d4",
           deltas: {},
-          model_digest: "b7e1d4",
           protocol_version: 1,
         }),
       };
@@ -1317,8 +1317,8 @@ describe("SyncStream", () => {
           {
             applied_seq: null,
             cursor: "Nzc4LjA",
+            data_model_digest: "a3f9c2",
             deltas: {put_entity: {[TASK]: [{id: "t1", title: "Draft copy"}]}},
-            model_digest: "a3f9c2",
             protocol_version: 1,
           },
           overrides,
@@ -1342,6 +1342,7 @@ describe("SyncStream", () => {
 
     beforeEach(() => {
       globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
         model: {
           [TASK]: {
             attributes: {
@@ -1354,7 +1355,6 @@ describe("SyncStream", () => {
             serverOnly: [],
           },
         },
-        modelDigest: "a3f9c2",
         protocolVersion: 1,
       };
     });
@@ -2198,9 +2198,9 @@ describe("SyncStream", () => {
       JSON.stringify({protocol_version: 1, reason: reason});
 
     it("records why the server stopped serving the tab", () => {
-      eventSource.listeners.sync_reload({data: envelope("model_digest")});
+      eventSource.listeners.sync_reload({data: envelope("data_model_digest")});
 
-      assert.equal(SyncStream.stopReason, "model_digest");
+      assert.equal(SyncStream.stopReason, "data_model_digest");
     });
 
     // The tab reading a reason is older than the server that sends it, so a reason it has never
@@ -2213,7 +2213,7 @@ describe("SyncStream", () => {
 
     // The render is what puts the notice in front of the person.
     it("schedules a render", () => {
-      eventSource.listeners.sync_reload({data: envelope("model_digest")});
+      eventSource.listeners.sync_reload({data: envelope("data_model_digest")});
 
       assert.equal(animationFrames.length, 1);
     });
@@ -2225,9 +2225,9 @@ describe("SyncStream", () => {
 
       SyncStream.renderScheduled = false;
 
-      eventSource.listeners.sync_reload({data: envelope("model_digest")});
+      eventSource.listeners.sync_reload({data: envelope("data_model_digest")});
 
-      assert.equal(SyncStream.stopReason, "model_digest");
+      assert.equal(SyncStream.stopReason, "data_model_digest");
       assert.equal(animationFrames.length, 1);
     });
 
@@ -2235,30 +2235,30 @@ describe("SyncStream", () => {
     it("stays stopped through the frames of a stream served afterwards", () => {
       sinon.stub(Durability, "persistFrame");
 
-      eventSource.listeners.sync_reload({data: envelope("model_digest")});
+      eventSource.listeners.sync_reload({data: envelope("data_model_digest")});
 
       eventSource.listeners.synced({
         data: JSON.stringify({cursor: null, protocol_version: 1, scope: "all"}),
       });
 
-      assert.equal(SyncStream.stopReason, "model_digest");
+      assert.equal(SyncStream.stopReason, "data_model_digest");
     });
 
     it("keeps the model over a reason that comes later, and schedules no second render", () => {
-      eventSource.listeners.sync_reload({data: envelope("model_digest")});
+      eventSource.listeners.sync_reload({data: envelope("data_model_digest")});
 
       // As though the scheduled render had run, without running one.
       SyncStream.renderScheduled = false;
 
       eventSource.listeners.sync_reload({data: envelope("protocol_version")});
 
-      assert.equal(SyncStream.stopReason, "model_digest");
+      assert.equal(SyncStream.stopReason, "data_model_digest");
       assert.equal(animationFrames.length, 1);
     });
 
     // Restarting the page would throw away what the person was doing, so the person chooses when.
     it("leaves the page where it is", () => {
-      eventSource.listeners.sync_reload({data: envelope("model_digest")});
+      eventSource.listeners.sync_reload({data: envelope("data_model_digest")});
 
       sinon.assert.notCalled(globalThis.window.location.reload);
     });
@@ -2282,7 +2282,7 @@ describe("SyncStream", () => {
 
   describe("servedAcrossModels()", () => {
     beforeEach(() => {
-      globalThis.Hologram.sync = {modelDigest: "a3f9c2", model: {}};
+      globalThis.Hologram.sync = {dataModelDigest: "a3f9c2", model: {}};
     });
 
     afterEach(() => {
@@ -2324,22 +2324,22 @@ describe("SyncStream", () => {
       SyncStream.receiveFrame("sync_deltas", {
         applied_seq: null,
         cursor: null,
+        data_model_digest: "b7e1d4",
         deltas: {},
-        model_digest: "b7e1d4",
       });
 
-      assert.equal(SyncStream.servedModelDigest, "b7e1d4");
+      assert.equal(SyncStream.servedDataModelDigest, "b7e1d4");
     });
 
     // A client caught up with nothing to be told receives only the marker.
     it("notes the model a completeness marker names", () => {
       SyncStream.receiveFrame("synced", {
         cursor: null,
-        model_digest: "b7e1d4",
+        data_model_digest: "b7e1d4",
         scope: "all",
       });
 
-      assert.equal(SyncStream.servedModelDigest, "b7e1d4");
+      assert.equal(SyncStream.servedDataModelDigest, "b7e1d4");
     });
   });
 
@@ -2456,14 +2456,14 @@ describe("SyncStream", () => {
     const deltas = JSON.stringify({
       applied_seq: null,
       cursor: "place-old",
+      data_model_digest: "a3f9c2",
       deltas: {},
-      model_digest: "a3f9c2",
     });
 
     const synced = JSON.stringify({
       applied_seq: null,
       cursor: "place-old",
-      model_digest: "a3f9c2",
+      data_model_digest: "a3f9c2",
       scope: "all",
     });
 
@@ -2586,14 +2586,14 @@ describe("SyncStream", () => {
     const deltas = JSON.stringify({
       applied_seq: null,
       cursor: "place-old",
+      data_model_digest: "a3f9c2",
       deltas: {},
-      model_digest: "a3f9c2",
     });
 
     const synced = JSON.stringify({
       applied_seq: null,
       cursor: "place-old",
-      model_digest: "a3f9c2",
+      data_model_digest: "a3f9c2",
       scope: "all",
     });
 
@@ -2733,9 +2733,9 @@ describe("SyncStream", () => {
 
     // The write endpoint translates a batch of an older model its history places.
     it("is false when the model stopped the tab", () => {
-      SyncStream.receiveFrame("sync_reload", {reason: "model_digest"});
+      SyncStream.receiveFrame("sync_reload", {reason: "data_model_digest"});
 
-      assert.equal(SyncStream.stopReason, "model_digest");
+      assert.equal(SyncStream.stopReason, "data_model_digest");
       assert.isFalse(SyncStream.holdsWrites());
     });
 
@@ -2780,6 +2780,7 @@ describe("SyncStream", () => {
       // The refill's own frames are ingested here rather than stubbed, so the model the ingest
       // reads has to be the one a page would have been built with.
       globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
         model: {
           [TASK]: {
             attributes: {id: "id", title: "string"},
@@ -2787,7 +2788,6 @@ describe("SyncStream", () => {
             serverOnly: [],
           },
         },
-        modelDigest: "a3f9c2",
         protocolVersion: 1,
       };
 
@@ -2924,10 +2924,10 @@ describe("SyncStream", () => {
         data: JSON.stringify({
           applied_seq: null,
           cursor: null,
+          data_model_digest: "a3f9c2",
           deltas: {
             put_entity: {[TASK]: [{id: "t1", title: "as it now stands"}]},
           },
-          model_digest: "a3f9c2",
           protocol_version: 1,
         }),
       });
@@ -3328,11 +3328,11 @@ describe("SyncStream", () => {
 
     beforeEach(() => {
       globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
         model: {
           [NOTE]: {attributes, relationships: {}, serverOnly: []},
           [TASK]: {attributes, relationships: {}, serverOnly: []},
         },
-        modelDigest: "a3f9c2",
         protocolVersion: 1,
       };
 
@@ -3641,8 +3641,8 @@ describe("SyncStream", () => {
       JSON.stringify({
         applied_seq: null,
         cursor: "Nzc4LjA",
+        data_model_digest: "a3f9c2",
         deltas: {},
-        model_digest: "a3f9c2",
         protocol_version: 1,
       });
 
@@ -3757,7 +3757,10 @@ describe("SyncStream", () => {
         });
 
         eventSource.listeners.sync_reload({
-          data: JSON.stringify({protocol_version: 1, reason: "model_digest"}),
+          data: JSON.stringify({
+            protocol_version: 1,
+            reason: "data_model_digest",
+          }),
         });
 
         eventSource.listeners.sync_rules({

@@ -25,14 +25,14 @@ defmodule Hologram.Migration.LoaderTest do
                  version: "20260813091522000",
                  path: "app/migrations/20260813091522000.ex",
                  ops: [%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}],
-                 source: nil,
+                 source_code: nil,
                  module: earlier
                },
                %{
                  version: "20260813142237000",
                  path: "app/migrations/20260813142237000.ex",
                  ops: [%{op: :delete_entity_type, entity_type: MyApp.Archive, line: 4}],
-                 source: nil,
+                 source_code: nil,
                  module: later
                }
              ]

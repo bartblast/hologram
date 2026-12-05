@@ -229,8 +229,8 @@ defmodule HologramFeatureTests.MultiTabTest do
     await_pending_writes(following, 0)
 
     assert [
-             %{seq: 1, result: %{"status" => "confirmed"}},
-             %{seq: 2, result: %{"status" => "confirmed"}}
+             %{seq: 1, status: "confirmed"},
+             %{seq: 2, status: "confirmed"}
            ] = mutation_record_rows(replica)
   end
 

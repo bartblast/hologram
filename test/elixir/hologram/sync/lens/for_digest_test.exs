@@ -26,7 +26,7 @@ defmodule Hologram.Sync.Lens.ForDigestTest do
         do: key
   end
 
-  # Records a migration as applied, and returns the digest of the model it produces.
+  # Records a migration as applied, and returns the digest of the data model it produces.
   defp record_migration do
     ops = [%{op: :create_entity_type, entity_type: MyApp.Task, line: 4}]
     model = Model.fold(Model.empty(), ops)
@@ -46,9 +46,9 @@ defmodule Hologram.Sync.Lens.ForDigestTest do
   # placed only along a history that leads to the running model, and nothing is kept, since
   # generating the migration changes the files without changing the model.
   test "serves nothing and keeps nothing while the release's files fold to another model" do
-    model_digest = record_migration()
+    data_model_digest = record_migration()
 
-    assert Lens.for_digest(model_digest) == :error
+    assert Lens.for_digest(data_model_digest) == :error
     assert Lens.for_digest("made-up") == :error
     assert kept_keys() == []
   end
@@ -79,7 +79,7 @@ defmodule Hologram.Sync.Lens.ForDigestTest do
   # An old tab is answered by its stream's process, whose heap is capped, and reading a history
   # lists every module of the release.
   test "answers a stream running under the heap cap" do
-    model_digest = record_migration()
+    data_model_digest = record_migration()
 
     test_pid = self()
 
@@ -88,7 +88,7 @@ defmodule Hologram.Sync.Lens.ForDigestTest do
         Process.put(:"$callers", [test_pid])
         :ok = SSE.configure_backpressure_safety_net()
 
-        send(test_pid, {:answer, Lens.for_digest(model_digest)})
+        send(test_pid, {:answer, Lens.for_digest(data_model_digest)})
       end)
 
     assert_receive {:DOWN, ^ref, :process, ^stream, reason}, 5_000

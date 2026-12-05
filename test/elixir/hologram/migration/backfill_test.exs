@@ -27,8 +27,7 @@ defmodule Hologram.Migration.BackfillTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # A string attribute arriving on a populated table: its sort and search key companions

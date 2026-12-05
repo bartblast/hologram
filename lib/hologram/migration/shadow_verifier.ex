@@ -157,8 +157,7 @@ defmodule Hologram.Migration.ShadowVerifier do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      timestamp: DateTime.utc_now(:microsecond)
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
     }
   end
 

@@ -40,11 +40,11 @@ defmodule Hologram.Migration.HistoryCheckTest do
   defp migration(body, version \\ @version) do
     module = compile_migration(version, body)
 
-    Map.put(module.__hologram_migration__(), :source, source(inspect(module), body))
+    Map.put(module.__hologram_migration__(), :source_code, source(inspect(module), body))
   end
 
   defp module_name(migration) do
-    [_line, name] = Regex.run(~r/defmodule (\S+) do/, migration.source)
+    [_line, name] = Regex.run(~r/defmodule (\S+) do/, migration.source_code)
 
     name
   end
@@ -58,10 +58,10 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     %{
       applied_at: ~U[2026-08-13 09:30:00.000000Z],
+      data_model_digest: "abc123",
       hologram_version: hologram_version,
-      model_digest: "abc123",
       ops: ops,
-      source: migration.source,
+      source_code: migration.source_code,
       version: migration.version
     }
   end
@@ -316,9 +316,9 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports an edited op with no source on either side" do
-      recorded = %{migration(@ops_body) | source: nil}
+      recorded = %{migration(@ops_body) | source_code: nil}
       edited = migration("create_entity_type MyApp.Task")
-      sourceless = Map.delete(edited, :source)
+      sourceless = Map.delete(edited, :source_code)
 
       assert changed([record(recorded)], [sourceless], @hologram_version) ==
                [{:edited, @version, @path}]
@@ -379,10 +379,10 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
       # The body has the line endings of this file, which a Windows checkout may hold as CRLF.
       migration = migration(body)
-      lf_source = String.replace(migration.source, "\r\n", "\n")
+      lf_source = String.replace(migration.source_code, "\r\n", "\n")
 
-      lf_migration = %{migration | source: lf_source}
-      crlf_migration = %{migration | source: String.replace(lf_source, "\n", "\r\n")}
+      lf_migration = %{migration | source_code: lf_source}
+      crlf_migration = %{migration | source_code: String.replace(lf_source, "\n", "\r\n")}
 
       assert changed([record(lf_migration)], [crlf_migration], @hologram_version) == []
       assert changed([record(crlf_migration)], [lf_migration], @hologram_version) == []
@@ -396,9 +396,14 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports nothing for a renamed module that calls its own function by its name" do
       migration = migration(@fn_body)
-      source = edit(migration.source, "-> slug(title)", "-> MyApp.V#{@version}.slug(title)")
-      recorded = %{migration | source: edit(source, module_name(migration), "MyApp.V#{@version}")}
-      renamed = %{migration | source: edit(recorded.source, "MyApp.V", "Other.V")}
+      source = edit(migration.source_code, "-> slug(title)", "-> MyApp.V#{@version}.slug(title)")
+
+      recorded = %{
+        migration
+        | source_code: edit(source, module_name(migration), "MyApp.V#{@version}")
+      }
+
+      renamed = %{migration | source_code: edit(recorded.source_code, "MyApp.V", "Other.V")}
 
       assert changed([record(recorded)], [renamed], @hologram_version) == []
     end
@@ -406,20 +411,28 @@ defmodule Hologram.Migration.HistoryCheckTest do
     test "reports nothing for a renamed module named by an atom" do
       migration = migration(@fn_body)
       name = module_name(migration)
-      recorded = %{migration | source: edit(migration.source, name, ~s(:"Elixir.MyApp.V1"))}
-      renamed = %{migration | source: edit(migration.source, name, ~s(:"Elixir.Other.V1"))}
+
+      recorded = %{
+        migration
+        | source_code: edit(migration.source_code, name, ~s(:"Elixir.MyApp.V1"))
+      }
+
+      renamed = %{
+        migration
+        | source_code: edit(migration.source_code, name, ~s(:"Elixir.Other.V1"))
+      }
 
       assert changed([record(recorded)], [renamed], @hologram_version) == []
     end
 
     test "reports a nil edited to the module's own name" do
       migration = migration(@fn_body)
-      source = edit(migration.source, "-> slug(title)", "-> nil")
+      source = edit(migration.source_code, "-> slug(title)", "-> nil")
       own_name = module_name(migration)
       own_name_source = edit(source, "-> nil", "-> #{own_name}")
 
-      row = record(%{migration | source: source})
-      edited = %{migration | source: own_name_source}
+      row = record(%{migration | source_code: source})
+      edited = %{migration | source_code: own_name_source}
 
       assert changed([row], [edited], @hologram_version) == [{:edited, @version, @path}]
     end
@@ -517,7 +530,11 @@ defmodule Hologram.Migration.HistoryCheckTest do
       migration = migration(@fn_body)
       ops = Enum.map(migration.ops, &%{&1 | opts: Map.new(&1.opts)})
       recorded = %{migration | ops: ops}
-      edited = %{recorded | source: edit(recorded.source, "@separator \"-\"", "@separator \"+\"")}
+
+      edited = %{
+        recorded
+        | source_code: edit(recorded.source_code, "@separator \"-\"", "@separator \"+\"")
+      }
 
       assert changed([record(recorded)], [recorded], @hologram_version) == []
 
@@ -526,7 +543,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports nothing when the recorded source is missing" do
-      recorded = %{migration(@fn_body) | source: nil}
+      recorded = %{migration(@fn_body) | source_code: nil}
       body = edit(@fn_body, "@separator \"-\"", "@separator \"+\"")
 
       assert changed([record(recorded)], [migration(body)], @hologram_version) == []
@@ -537,14 +554,15 @@ defmodule Hologram.Migration.HistoryCheckTest do
       body = edit(@fn_body, "@separator \"-\"", "@separator \"+\"")
       edited = migration(body)
 
-      assert changed([record(recorded)], [%{edited | source: nil}], @hologram_version) == []
+      assert changed([record(recorded)], [%{edited | source_code: nil}], @hologram_version) == []
 
-      assert changed([record(recorded)], [Map.delete(edited, :source)], @hologram_version) == []
+      assert changed([record(recorded)], [Map.delete(edited, :source_code)], @hologram_version) ==
+               []
     end
 
     test "reports a recorded source that doesn't parse, unless the file holds the same text" do
       migration = migration(@fn_body)
-      unparsable = %{migration | source: "defmodule ("}
+      unparsable = %{migration | source_code: "defmodule ("}
 
       assert changed([record(unparsable)], [migration], @hologram_version) ==
                [{:edited, @version, @path}]
@@ -554,8 +572,12 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "compares the source of a file that opens with other code than its module" do
       migration = migration(@fn_body)
-      aliased = %{migration | source: "alias MyApp.Task\n\n" <> migration.source}
-      renamed = %{aliased | source: edit(aliased.source, "defmodule ", "defmodule Other.")}
+      aliased = %{migration | source_code: "alias MyApp.Task\n\n" <> migration.source_code}
+
+      renamed = %{
+        aliased
+        | source_code: edit(aliased.source_code, "defmodule ", "defmodule Other.")
+      }
 
       assert changed([record(aliased)], [renamed], @hologram_version) == []
 
@@ -602,8 +624,8 @@ defmodule Hologram.Migration.HistoryCheckTest do
     } do
       report = [{:edited, @version, @path}]
 
-      assert changed([%{row | source: nil}], [migration], @hologram_version) == report
-      assert changed([row], [%{migration | source: nil}], @hologram_version) == report
+      assert changed([%{row | source_code: nil}], [migration], @hologram_version) == report
+      assert changed([row], [%{migration | source_code: nil}], @hologram_version) == report
     end
 
     test "reports nothing for the same ops" do

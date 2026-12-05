@@ -29,7 +29,7 @@ defmodule Hologram.DB.ModelHistoryContentionTest do
       scratch_opts: scratch_opts
     } do
       model = Model.from_modules([Module1])
-      model_digest = Model.digest(model)
+      data_model_digest = Model.digest(model)
 
       route(scratch, fn ->
         {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
@@ -47,7 +47,7 @@ defmodule Hologram.DB.ModelHistoryContentionTest do
           end)
 
         assert Task.await(recorder, 30_000) == :ok
-        assert fetch_model(model_digest) == {:ok, %{hologram_version: "0.5.0", model: model}}
+        assert fetch_model(data_model_digest) == {:ok, %{hologram_version: "0.5.0", model: model}}
       end)
     end
   end

@@ -103,7 +103,7 @@ defmodule Hologram.ControllerMutationTest do
   end
 
   defp envelope(writes, opts \\ []) do
-    replica_id = Keyword.get(opts, :replica_id, Entity.generate_id())
+    replica_id = Keyword.get(opts, :replica_id, UUID.uuid4())
 
     replica_token =
       Keyword.get(
@@ -114,8 +114,8 @@ defmodule Hologram.ControllerMutationTest do
 
     raw = %{
       "batch_id" => Entity.generate_id(),
+      "data_model_digest" => Keyword.get(opts, :data_model_digest, Model.digest()),
       "instance_id" => @instance_id,
-      "model_digest" => Keyword.get(opts, :model_digest, Model.digest()),
       "replica_id" => replica_id,
       "seq" => 1,
       "writes" => writes
@@ -192,7 +192,7 @@ defmodule Hologram.ControllerMutationTest do
 
   # The batch as a browser sends it again after a 403: the same batch under the pair it was handed.
   defp under_new_pair(raw, session_id, user_id) do
-    replica_id = Entity.generate_id()
+    replica_id = UUID.uuid4()
 
     %{
       raw
@@ -259,7 +259,7 @@ defmodule Hologram.ControllerMutationTest do
 
     test "applies the batch under the session's user" do
       user = create_user("publisher@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       raw = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
 
@@ -273,7 +273,7 @@ defmodule Hologram.ControllerMutationTest do
     test "applies a signed-in user's batch under an identity minted before they signed in" do
       user = create_user("signed-in-later@example.com")
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       # Bound to the session, as an anonymous visitor's identity is. Signing in does not rotate the
       # session id, so the statement keeps working in that session afterwards.
@@ -335,7 +335,7 @@ defmodule Hologram.ControllerMutationTest do
     test "answers a batch of another user with a conflict even when its token is theirs" do
       user = create_user("next-user@example.com")
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       raw =
         [public_write(id)]
@@ -374,7 +374,7 @@ defmodule Hologram.ControllerMutationTest do
 
     test "answers a refused batch posted again with what its first arrival got" do
       user = create_user("resender@example.com")
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       id = Entity.generate_id()
       raw = envelope([authored_write(id)], replica_id: replica_id)
 
@@ -410,7 +410,7 @@ defmodule Hologram.ControllerMutationTest do
       user = create_user("key-changed@example.com")
       row = create_counter(10)
       session = session_of(user.id)
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
       raw = envelope([move_write(row)], replica_id: replica_id)
 
       first = post_batch(raw, session)
@@ -456,7 +456,10 @@ defmodule Hologram.ControllerMutationTest do
     end
 
     test "answers a batch built against a model the history can't place with no write" do
-      raw = envelope([public_write(Entity.generate_id())], model_digest: "other")
+      raw =
+        envelope([public_write(Entity.generate_id())],
+          data_model_digest: "fedcba9876543210fedcba9876543210"
+        )
 
       conn = post_batch(raw)
 
@@ -476,6 +479,15 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.state == :sent
       assert conn.status == 400
       assert conn.resp_body == "writes must be a list"
+    end
+
+    test "answers a batch whose data model digest is malformed as a bad request" do
+      conn = post_batch(envelope([], data_model_digest: "other"))
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 400
+      assert conn.resp_body == "data_model_digest must be 32 lowercase hex characters"
     end
 
     test "answers a body that is no JSON object as a bad request" do
@@ -655,7 +667,7 @@ defmodule Hologram.ControllerMutationTest do
 
     test "refuses a batch whose replica token is not genuine" do
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       raw =
         envelope([public_write(id)],
@@ -677,7 +689,7 @@ defmodule Hologram.ControllerMutationTest do
 
       raw =
         envelope([public_write(id)],
-          replica_token: ReplicaIdentity.issue(Entity.generate_id(), @hologram_session_id, nil)
+          replica_token: ReplicaIdentity.issue(UUID.uuid4(), @hologram_session_id, nil)
         )
 
       conn = post_batch(raw)
@@ -692,7 +704,7 @@ defmodule Hologram.ControllerMutationTest do
     test "refuses a batch whose replica belongs to another user" do
       user = create_user("victim@example.com")
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       raw =
         envelope([public_write(id)],
@@ -711,7 +723,7 @@ defmodule Hologram.ControllerMutationTest do
 
     test "refuses a batch whose replica belongs to another session" do
       id = Entity.generate_id()
-      replica_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
 
       raw =
         envelope([public_write(id)],

@@ -119,7 +119,7 @@ export default class OldDatabases {
   }
 
   // A verdict from the server, which ends the batch whichever way it went.
-  static #conclude(record, answer, {group, modelDigest, owner}) {
+  static #conclude(record, answer, {dataModelDigest, group, owner}) {
     $.#answered.add(record.id);
     $.#retryAttempts = 0;
 
@@ -128,7 +128,7 @@ export default class OldDatabases {
     if (answer.status === "rejected" && $.#owner() === owner) {
       const batch = Batch.fromRecord(record);
 
-      batch.modelDigest = modelDigest;
+      batch.dataModelDigest = dataModelDigest;
 
       Batches.listRejected(batch, answer);
 
@@ -264,7 +264,7 @@ export default class OldDatabases {
 
   // Sends the first batch of the queue, as read now: a tab of the old bundle can have sent the one
   // behind the last send here, or filed another.
-  static async #sendFirst({group, modelDigest, name, owner}) {
+  static async #sendFirst({dataModelDigest, group, name, owner}) {
     const queued = await Durability.oldBatch(name, owner);
 
     // Gone, or on its way to being deleted.
@@ -291,7 +291,7 @@ export default class OldDatabases {
           }
 
           answer = await Batches.answerFor(Batch.fromRecord(record), {
-            modelDigest,
+            dataModelDigest,
             replica,
           });
         }
@@ -317,7 +317,7 @@ export default class OldDatabases {
 
           answer = await Batches.answerFor(
             Batch.fromRecord({...record, seq: spare.seq}),
-            {modelDigest, replica: spare.replica},
+            {dataModelDigest, replica: spare.replica},
           );
         }
       } catch (error) {
@@ -358,7 +358,7 @@ export default class OldDatabases {
       $.#conclude(
         record,
         isOwnPair ? answer : {...answer, other_replica: true},
-        {group, modelDigest, owner},
+        {dataModelDigest, group, owner},
       );
     }
 

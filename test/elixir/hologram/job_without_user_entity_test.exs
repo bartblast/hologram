@@ -167,8 +167,8 @@ defmodule Hologram.JobWithoutUserEntityTest do
       raw = %{
         "batch_id" => "02wTiQpCtbKJxz7pUTfNFC",
         "instance_id" => "i1",
-        "replica_id" => "c1",
-        "model_digest" => "h",
+        "replica_id" => "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "data_model_digest" => "0123456789abcdef0123456789abcdef",
         "seq" => 1,
         "writes" => [write]
       }

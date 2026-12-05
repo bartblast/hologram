@@ -134,8 +134,7 @@ defmodule HologramFeatureTests.E2ECaseTest do
 
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
 
-    assert [%{result: %{"status" => "confirmed"}, seq: 1}] =
-             mutation_record_rows(first_replica_id)
+    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(first_replica_id)
   end
 
   feature "runs a command, and the job it creates as the session's user", %{session: session} do

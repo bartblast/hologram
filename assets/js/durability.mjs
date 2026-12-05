@@ -261,12 +261,13 @@ export default class Durability {
     );
   }
 
-  // `hologram.<layout>.<protocol version>.<model digest>` - a bundle carrying another store layout,
-  // speaking another sync protocol or built against another model opens a database of its own.
+  // `hologram.<layout>.<protocol version>.<data model digest>` - a bundle carrying another store
+  // layout, speaking another sync protocol or built against another model opens a database of its
+  // own.
   //
   // The framework's half comes first and the app's second, broad before narrow: the layout is
   // Hologram's own and moves when the shape of the store does, the protocol is Hologram's too and
-  // moves when what the stream sends does, and the model digest is the app's and moves on any
+  // moves when what the stream sends does, and the data model digest is the app's and moves on any
   // deploy that touches an entity. That also leaves the stable half as a prefix -
   // `hologram.<layout>.` names every database of one shape, which is a prefix test rather than a
   // parse for anything that ever has to gate on a shape it cannot read.
@@ -284,7 +285,7 @@ export default class Durability {
   static databaseName() {
     const sync = globalThis.Hologram.sync;
 
-    return `hologram.${LAYOUT}.${sync.protocolVersion}.${sync.modelDigest}`;
+    return `hologram.${LAYOUT}.${sync.protocolVersion}.${sync.dataModelDigest}`;
   }
 
   // The group of the given user's tabs over this database, so that two owners the store tells apart
@@ -1066,8 +1067,8 @@ export default class Durability {
     );
   }
 
-  // The databases of older bundles this browser still holds, as `{clock, modelDigest, name}`, in
-  // the order the given owner's batches are to be sent: by the first stamp of the first batch
+  // The databases of older bundles this browser still holds, as `{clock, dataModelDigest, name}`,
+  // in the order the given owner's batches are to be sent: by the first stamp of the first batch
   // waiting, or by the clock where nothing waits or no write of the batch carries a stamp (a cancel
   // carries none).
   //
@@ -1089,7 +1090,7 @@ export default class Durability {
     const names = await Durability.#otherNames();
 
     const found = await Promise.all(
-      names.map(({modelDigest, name}) =>
+      names.map(({dataModelDigest, name}) =>
         Durability.#overConnection(name, async (db) => {
           const transaction = db.transaction([META, QUEUE], "readonly");
           const meta = transaction.objectStore(META);
@@ -1107,7 +1108,7 @@ export default class Durability {
           const stamped = first?.writes.find(({stamp}) => stamp !== undefined);
 
           return {
-            database: {clock: clock ?? 0, modelDigest, name},
+            database: {clock: clock ?? 0, dataModelDigest, name},
             order: stamped?.stamp ?? clock ?? 0,
           };
         }),
@@ -2029,7 +2030,7 @@ export default class Durability {
   }
 
   // The databases of other bundles of this store layout, by the name databaseName gives them: the
-  // protocol is an integer and the model digest lowercase hex.
+  // protocol is an integer and the data model digest lowercase hex.
   static async #otherNames() {
     let databases;
 
@@ -2066,7 +2067,7 @@ export default class Durability {
           pattern.test(name) &&
           !Durability.#deleting.has(name),
       )
-      .map(({name}) => ({modelDigest: pattern.exec(name)[1], name}));
+      .map(({name}) => ({dataModelDigest: pattern.exec(name)[1], name}));
   }
 
   // Runs the given work over a connection of its own to another bundle's database, and answers what

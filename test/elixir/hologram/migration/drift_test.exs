@@ -36,8 +36,7 @@ defmodule Hologram.Migration.DriftTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # The index plan's for the reference the chain declares - the only index here besides the

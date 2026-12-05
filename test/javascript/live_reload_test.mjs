@@ -243,7 +243,7 @@ describe("LiveReload", () => {
     });
 
     it("another data model bundle", () => {
-      const stamped = {...snapshot, dataModelDigest: "model-1"};
+      const stamped = {...snapshot, dataModelBundleDigest: "model-1"};
 
       assert.isTrue(
         LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
@@ -255,7 +255,7 @@ describe("LiveReload", () => {
     });
 
     it("a data model bundle the snapshot was taken without", () => {
-      const stamped = {...snapshot, dataModelDigest: null};
+      const stamped = {...snapshot, dataModelBundleDigest: null};
 
       assert.isFalse(
         LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
@@ -288,7 +288,7 @@ describe("LiveReload", () => {
       assert.isFalse(
         LiveReload.snapshotFits(
           {
-            dataModelDigest: "model-1",
+            dataModelBundleDigest: "model-1",
             pageDigest: null,
             runtimeDigest: "runtime-1",
           },
@@ -303,7 +303,7 @@ describe("LiveReload", () => {
       assert.isTrue(
         LiveReload.snapshotFits(
           {
-            dataModelDigest: "model-1",
+            dataModelBundleDigest: "model-1",
             pageDigest: null,
             runtimeDigest: "runtime-1",
           },
@@ -334,7 +334,7 @@ describe("LiveReload", () => {
   // Unlike snapshotFits(), whether live reload is on or not.
   describe("snapshotMatches()", () => {
     const snapshot = {
-      dataModelDigest: "model-1",
+      dataModelBundleDigest: "model-1",
       pageDigest: "page-1",
       runtimeDigest: "runtime-1",
     };
@@ -348,7 +348,7 @@ describe("LiveReload", () => {
     it("another data model, taken with no code stamped", () => {
       assert.isFalse(
         LiveReload.snapshotMatches(
-          {dataModelDigest: "model-1"},
+          {dataModelBundleDigest: "model-1"},
           "page-1",
           "runtime-1",
           "model-2",
@@ -359,7 +359,7 @@ describe("LiveReload", () => {
     it("the data model it was taken with, taken with no code stamped", () => {
       assert.isTrue(
         LiveReload.snapshotMatches(
-          {dataModelDigest: "model-1"},
+          {dataModelBundleDigest: "model-1"},
           "page-1",
           "runtime-1",
           "model-1",

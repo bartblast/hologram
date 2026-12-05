@@ -196,11 +196,11 @@ defmodule Hologram.DB.SchemaReconciler do
   checked and registered first, so the changes are checked by the names they leave), lock the
   tables the ops change (see `Hologram.DB.TableLock`), apply the renames and introspect again, pre-flight data validation
   (transformations the existing rows cannot follow fail with the ways out before the DDL that
-  would apply them runs), render and apply the DDL, and update the managed-object registry from
-  the changes. After the transaction commits, each system table upgrade, each destructive action
-  and each join table rename is logged as one concise line, and the data model the context carries
-  is recorded (see `Hologram.DB.ModelHistory`). The context carries :mapping plus the guard facts
-  (:otp_app, :env), and optionally :plan, the indexes the model leaves to `Hologram.DB.IndexPlan` -
+  would apply them runs), render and apply the DDL, and update the registry of reconciled schema
+  objects from the changes. After the transaction commits, each system table upgrade, each
+  destructive action and each join table rename is logged as one concise line, and the data model
+  the context carries is recorded (see `Hologram.DB.ModelHistory`). The context carries :mapping
+  plus the guard facts (:otp_app, :env), and optionally :plan, the indexes the model leaves to `Hologram.DB.IndexPlan` -
   the target holds them beside the model's own, and they go through the same diff, alien check and
   registry. Without one, the plan is the framework's own lookups'. It may also carry :model, the
   term of the data model the mapping is derived from, without which none is recorded, together with
@@ -244,19 +244,21 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Returns the managed-object registry as a set of {kind, parent, name} tuples - kind is
-  one of :table, :column, :constraint, :index, or :enum_type, and parent is the owning
-  table name (an empty string for standalone objects: tables and enum types).
+  Returns the registry of reconciled schema objects as a set of {kind, table_name, name} tuples -
+  kind is one of :table, :column, :constraint, :index, or :enum, and table_name is the table the
+  object is on (nil for a table and an enum, which are on none).
   """
   @spec registry() :: MapSet.t()
   def registry do
-    statement =
-      ~s(SELECT "kind", "parent", "name" FROM "#{Mapper.system_schema()}"."schema_object")
+    statement = """
+    SELECT "kind", "table_name", "name"
+    FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    """
 
     {:ok, %{rows: rows}} = Connection.query(statement)
 
-    MapSet.new(rows, fn [kind, parent, name] ->
-      {String.to_existing_atom(kind), parent, name}
+    MapSet.new(rows, fn [kind, table_name, name] ->
+      {String.to_existing_atom(kind), table_name, name}
     end)
   end
 
@@ -310,15 +312,16 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Applies the given change ops to the managed-object registry, in the caller's
+  Applies the given change ops to the registry of reconciled schema objects, in the caller's
   transaction.
 
   Create and add ops register the objects they produce (a created table registers
   itself, its columns, and its primary key constraint) - drop ops deregister them (a
-  dropped table takes everything parented to it) - a constraint, index or enum type
-  rename updates the registered name, and a table rename renames the table's row and
-  re-parents every row under it. Ops that change an object without changing its identity
-  (column alterations, enum value changes, rebuilds) leave the registry untouched.
+  dropped table takes everything on it) - a constraint, index or enum type rename
+  updates the registered name, and a table rename updates the table's own row and the
+  table name in the rows of everything on it. Ops that change an object without changing
+  its identity (column alterations, enum value changes, rebuilds) leave the registry
+  untouched.
   Registration is idempotent - stale rows from out-of-contract edits never fail it.
   """
   @spec update_registry(list(%{atom => any})) :: :ok
@@ -507,7 +510,7 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   defp check_alien!(%{op: :drop_enum_type} = op, registry) do
-    if {:enum_type, "", op.enum_type} not in registry do
+    if {:enum, nil, op.enum_type} not in registry do
       raise_alien!(~s(enum type "#{op.enum_type}"))
     end
   end
@@ -521,13 +524,13 @@ defmodule Hologram.DB.SchemaReconciler do
   defp check_alien!(%{op: :drop_index} = op, registry) do
     index = op.index
 
-    if not Enum.any?(registry, &match?({:index, _parent, ^index}, &1)) do
+    if not Enum.any?(registry, &match?({:index, _table_name, ^index}, &1)) do
       raise_alien!(~s(index "#{op.index}"))
     end
   end
 
   defp check_alien!(%{op: :drop_table} = op, registry) do
-    if {:table, "", op.table} not in registry do
+    if {:table, nil, op.table} not in registry do
       raise_alien!(~s(table "#{op.table}"))
     end
   end
@@ -675,13 +678,13 @@ defmodule Hologram.DB.SchemaReconciler do
     {renames ++ changes, upgraded}
   end
 
-  defp deregister(kind, parent, name) do
+  defp deregister(kind, table_name, name) do
     statement = """
-    DELETE FROM "#{Mapper.system_schema()}"."schema_object"
-    WHERE "kind" = $1 AND "parent" = $2 AND "name" = $3
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = $1 AND "table_name" IS NOT DISTINCT FROM $2 AND "name" = $3
     """
 
-    {:ok, _result} = Connection.query(statement, [Atom.to_string(kind), parent, name])
+    {:ok, _result} = Connection.query(statement, [Atom.to_string(kind), table_name, name])
 
     :ok
   end
@@ -853,12 +856,12 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp record_op(%{op: :alter_column}), do: :ok
 
-  defp record_op(%{op: :create_enum_type} = op), do: register(:enum_type, "", op.enum_type)
+  defp record_op(%{op: :create_enum_type} = op), do: register(:enum, nil, op.enum_type)
 
   defp record_op(%{op: :create_index} = op), do: register(:index, op.table, op.index)
 
   defp record_op(%{op: :create_table} = op) do
-    register(:table, "", op.table)
+    register(:table, nil, op.table)
 
     op.columns
     |> Map.keys()
@@ -869,7 +872,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp record_op(%{op: :drop_column} = op), do: deregister(:column, op.table, op.column)
 
-  defp record_op(%{op: :drop_enum_type} = op), do: deregister(:enum_type, "", op.enum_type)
+  defp record_op(%{op: :drop_enum_type} = op), do: deregister(:enum, nil, op.enum_type)
 
   defp record_op(%{op: :drop_foreign_key} = op) do
     deregister(:constraint, op.table, op.constraint)
@@ -877,7 +880,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp record_op(%{op: :drop_index} = op) do
     statement = """
-    DELETE FROM "#{Mapper.system_schema()}"."schema_object"
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
     WHERE "kind" = 'index' AND "name" = $1
     """
 
@@ -888,8 +891,8 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp record_op(%{op: :drop_table} = op) do
     statement = """
-    DELETE FROM "#{Mapper.system_schema()}"."schema_object"
-    WHERE ("kind" = 'table' AND "name" = $1) OR "parent" = $1
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE ("kind" = 'table' AND "name" = $1) OR "table_name" = $1
     """
 
     {:ok, _result} = Connection.query(statement, [op.table])
@@ -899,39 +902,40 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp record_op(%{op: :rebuild_enum_type}), do: :ok
 
+  # Registered again rather than updated, so a stale row under the new name doesn't fail it. Only
+  # when the registry had it under the old name: no alien check comes before this rename.
   defp record_op(%{op: :rename_constraint} = op) do
     statement = """
-    UPDATE "#{Mapper.system_schema()}"."schema_object"
-    SET "name" = $1
-    WHERE "kind" = 'constraint' AND "parent" = $2 AND "name" = $3
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = 'constraint' AND "table_name" = $1 AND "name" = $2
     """
 
-    {:ok, _result} = Connection.query(statement, [op.to, op.table, op.from])
+    {:ok, %{num_rows: deleted_count}} = Connection.query(statement, [op.table, op.from])
 
-    :ok
+    if deleted_count > 0, do: register(:constraint, op.table, op.to), else: :ok
   end
 
   # A stale row under the new name goes first, so registration stays idempotent.
   defp record_op(%{op: :rename_enum_type} = op) do
     statement = """
-    DELETE FROM "#{Mapper.system_schema()}"."schema_object"
-    WHERE "kind" = 'enum_type' AND "parent" = '' AND "name" IN ($1, $2)
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = 'enum' AND "name" IN ($1, $2)
     """
 
     {:ok, _result} = Connection.query(statement, [op.from, op.to])
 
-    register(:enum_type, "", op.to)
+    register(:enum, nil, op.to)
   end
 
   defp record_op(%{op: :rename_enum_value}), do: :ok
 
   # By name alone, the way the alien check found it and a drop deregisters it: index names are
-  # unique in the data schema, whatever parent a row states. Every row under either name goes,
+  # unique in the data schema, whatever table a row states. Every row under either name goes,
   # stale ones included, and the index registers again under its new name and table - so
   # registration stays idempotent.
   defp record_op(%{op: :rename_index} = op) do
     statement = """
-    DELETE FROM "#{Mapper.system_schema()}"."schema_object"
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
     WHERE "kind" = 'index' AND "name" IN ($1, $2)
     """
 
@@ -940,44 +944,45 @@ defmodule Hologram.DB.SchemaReconciler do
     register(:index, op.table, op.to)
   end
 
-  # The table's own row, and the parent of every row under it - its columns, constraints and
-  # indexes move with it. Stale rows under the new name go first, so registration stays
-  # idempotent.
+  # The table's own row, and the table name in the rows of everything on it - its columns,
+  # constraints and indexes move with it. Stale rows under the new name go first, so registration
+  # stays idempotent.
   defp record_op(%{op: :rename_table} = op) do
     system_schema = Mapper.system_schema()
 
     stale_statement = """
-    DELETE FROM "#{system_schema}"."schema_object"
-    WHERE ("kind" = 'table' AND "parent" = '' AND "name" = $1) OR "parent" = $1
+    DELETE FROM "#{system_schema}"."reconciled_schema_object"
+    WHERE ("kind" = 'table' AND "name" = $1) OR "table_name" = $1
     """
 
     table_statement = """
-    UPDATE "#{system_schema}"."schema_object"
+    UPDATE "#{system_schema}"."reconciled_schema_object"
     SET "name" = $1
-    WHERE "kind" = 'table' AND "parent" = '' AND "name" = $2
+    WHERE "kind" = 'table' AND "name" = $2
     """
 
-    children_statement = """
-    UPDATE "#{system_schema}"."schema_object"
-    SET "parent" = $1
-    WHERE "parent" = $2
+    table_name_statement = """
+    UPDATE "#{system_schema}"."reconciled_schema_object"
+    SET "table_name" = $1
+    WHERE "table_name" = $2
     """
 
     {:ok, _result} = Connection.query(stale_statement, [op.to])
     {:ok, _result} = Connection.query(table_statement, [op.to, op.from])
-    {:ok, _result} = Connection.query(children_statement, [op.to, op.from])
+    {:ok, _result} = Connection.query(table_name_statement, [op.to, op.from])
 
     :ok
   end
 
-  defp register(kind, parent, name) do
+  defp register(kind, table_name, name) do
     statement = """
-    INSERT INTO "#{Mapper.system_schema()}"."schema_object" ("kind", "parent", "name")
+    INSERT INTO "#{Mapper.system_schema()}"."reconciled_schema_object"
+      ("kind", "table_name", "name")
     VALUES ($1, $2, $3)
     ON CONFLICT DO NOTHING
     """
 
-    {:ok, _result} = Connection.query(statement, [Atom.to_string(kind), parent, name])
+    {:ok, _result} = Connection.query(statement, [Atom.to_string(kind), table_name, name])
 
     :ok
   end
@@ -987,18 +992,19 @@ defmodule Hologram.DB.SchemaReconciler do
   # system_schema_upgrades/0.
   #
   # The database table is the managed-database marker (single row, written by write_marker/1 at
-  # the claim) - the schema_object table is the managed-object registry - the migration table
-  # records the applied migration versions - the model table keeps the term of each data model
-  # under its digest (see `Hologram.DB.ModelHistory`) -
+  # the claim) - the reconciled_schema_object table is the registry of the objects schema
+  # reconciliation created, each with the table it is on, which a table and an enum don't have -
+  # the migration table records the applied migration versions - the data_model table keeps the
+  # definition of each data model under its digest (see `Hologram.DB.ModelHistory`) -
   # the oplog table records the effect each write had, written in the writing transaction and read
   # by the dispatcher -
-  # the mutation table records each batch of client writes the server ANSWERED, by the
-  # client that sent it and that client's sequence number, and by the batch's own id. Either key
+  # the write_batch table records each batch of client writes the server ANSWERED, by the
+  # replica that sent it and that replica's sequence number, and by the batch's own id. Either key
   # stops a second record, and the id is what answers a batch arriving twice, under whichever
-  # client identity. The table also keeps a refused batch as it arrived, since its rows reached no
-  # log.
+  # replica. The table also keeps a refused batch's writes as they arrived, since its rows reached
+  # no log.
   #
-  # The envelope column is filled for a refused batch only. A batch that LANDED has its rows
+  # The rejected_writes column is filled for a refused batch only. A batch that LANDED has its rows
   # in the oplog under mutation_ref, keyed by the same pair, so keeping them here would keep
   # every write twice - a refused batch's rows are nowhere else, which is what this column is
   # for. A refused batch's claim rolls back with its transaction, and its row is written
@@ -1008,6 +1014,14 @@ defmodule Hologram.DB.SchemaReconciler do
   # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The tx
   # column, defaulted to the writing transaction's own id, and inserted_at tell an entry from a
   # later one given the same seq after the server lost the first's commit.
+  #
+  # The migration table's seq is the order the files ran in, which differs from version when an older
+  # file is merged late. It only goes up, since files run one at a time under the migration lock, and
+  # it can have gaps, since a number taken by a transaction that didn't commit isn't used again. What
+  # runs next is still decided by version.
+  #
+  # The data_model table's id can have gaps too: a rolled back transaction leaves one, and so do two
+  # nodes recording the same new model at once, which each take a number while only one row is kept.
   #
   # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
   # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
@@ -1027,8 +1041,8 @@ defmodule Hologram.DB.SchemaReconciler do
   # per-row tree descent on a table every entity write appends to. A btree here would put
   # its rightmost page in the path of every write in the system to serve a read nothing does yet.
   #
-  # No foreign key ties a model_digest to the model table: checking one locks the model's row, the
-  # same row for every write of the fleet.
+  # No foreign key ties a data_model_digest to the data_model table: checking one locks the model's
+  # row, the same row for every write of the fleet.
   #
   # A unique index on the constant true keeps its table at one row, since every row has the same
   # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
@@ -1038,6 +1052,13 @@ defmodule Hologram.DB.SchemaReconciler do
   # <table>_<column>_$enum as in entity tables, and PostgreSQL refuses any other value. A later
   # value is added with ALTER TYPE ... ADD VALUE. An upgrade step can run that, but nothing can use
   # the new value until the boot's transaction commits.
+  #
+  # The database and reconciled_schema_object tables have no primary key: the first has one row, and
+  # a key can't cover the second's table_name, which can be NULL. With a publication for all tables,
+  # PostgreSQL refuses updates and deletes on a table it can't identify the rows of, so both have the
+  # replica identity FULL, which identifies a row by all its columns. The table of the sync token
+  # renewed on write loss has no key either and needs none of this: it's unlogged, so it's never
+  # published.
   #
   # Every environment gets the same tables, and which of them a database uses follows
   # from how it is managed: reconciliation writes the registry and never the migration
@@ -1067,23 +1088,52 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE UNIQUE INDEX "database_$uidx" ON "#{system_schema}"."database" ((true))
       """,
       """
+      ALTER TABLE "#{system_schema}"."database" REPLICA IDENTITY FULL
+      """,
+      """
+      CREATE SEQUENCE "#{system_schema}"."migration_seq_$seq" AS integer
+      """,
+      """
       CREATE TABLE "#{system_schema}"."migration" (
-        "version" text NOT NULL,
+        "version" bigint NOT NULL,
+        "seq" integer NOT NULL
+          DEFAULT pg_catalog.nextval('"#{system_schema}"."migration_seq_$seq"'::pg_catalog.regclass),
         "applied_at" timestamptz NOT NULL,
-        "model_digest" text NOT NULL,
-        "ops" jsonb NOT NULL,
-        "source" text,
         "hologram_version" text NOT NULL,
-        PRIMARY KEY ("version")
+        "source_code" text,
+        "ops" jsonb NOT NULL,
+        "data_model_digest" bytea NOT NULL,
+        CONSTRAINT "migration_$pk" PRIMARY KEY ("version"),
+        CONSTRAINT "migration_seq_$uidx" UNIQUE ("seq")
       )
       """,
       """
-      CREATE TABLE "#{system_schema}"."model" (
-        "digest" text PRIMARY KEY,
-        "term" jsonb NOT NULL,
+      ALTER SEQUENCE "#{system_schema}"."migration_seq_$seq"
+      OWNED BY "#{system_schema}"."migration"."seq"
+      """,
+      """
+      CREATE SEQUENCE "#{system_schema}"."data_model_id_$seq" AS integer
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."data_model" (
+        "id" integer NOT NULL
+          DEFAULT pg_catalog.nextval('"#{system_schema}"."data_model_id_$seq"'::pg_catalog.regclass),
+        "digest" bytea NOT NULL,
+        "recorded_at" timestamptz NOT NULL,
         "hologram_version" text NOT NULL,
-        "recorded_at" timestamptz NOT NULL DEFAULT now()
+        "definition" jsonb NOT NULL,
+        CONSTRAINT "data_model_$pk" PRIMARY KEY ("id"),
+        CONSTRAINT "data_model_digest_$uidx" UNIQUE ("digest")
       )
+      """,
+      """
+      ALTER SEQUENCE "#{system_schema}"."data_model_id_$seq"
+      OWNED BY "#{system_schema}"."data_model"."id"
+      """,
+      # In the database, for whoever reads the table without this code.
+      """
+      COMMENT ON COLUMN "#{system_schema}"."data_model"."digest" IS
+      'Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it.'
       """,
       """
       CREATE SEQUENCE "#{system_schema}"."oplog_seq_seq"
@@ -1109,7 +1159,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "entity_id" uuid NOT NULL,
         "data" jsonb,
         "tx" xid8 NOT NULL DEFAULT pg_current_xact_id(),
-        "model_digest" text NOT NULL,
+        "data_model_digest" text NOT NULL,
         "mutation_ref" jsonb,
         "revisions" jsonb,
         "old" jsonb,
@@ -1159,25 +1209,114 @@ defmodule Hologram.DB.SchemaReconciler do
       AS SELECT gen_random_uuid() AS "value"
       """,
       """
-      CREATE TABLE "#{system_schema}"."mutation" (
-        "replica_id" text NOT NULL,
-        "seq" bigint NOT NULL,
-        "batch_id" uuid NOT NULL UNIQUE,
+      CREATE TYPE "#{system_schema}"."write_batch_status_$enum" AS ENUM ('confirmed', 'rejected')
+      """,
+      # A batch that isn't rejected has no rejection columns. A rejected one has a reason and none of
+      # a confirmed one's columns, and its write index and its writes can be empty.
+      """
+      CREATE TABLE "#{system_schema}"."write_batch" (
+        "id" uuid NOT NULL,
+        "processed_at" timestamptz NOT NULL,
         "actor_id" uuid,
-        "model_digest" text NOT NULL,
-        "result" jsonb,
-        "envelope" jsonb,
-        "answered_at" timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY ("replica_id", "seq")
+        "replica_id" uuid NOT NULL,
+        "seq" bigint NOT NULL,
+        "data_model_digest" bytea NOT NULL,
+        "status" "#{system_schema}"."write_batch_status_$enum",
+        "translation" jsonb,
+        "untranslated_values" jsonb,
+        "overridden_values" jsonb,
+        "replacement_values" jsonb,
+        "rejection_write_index" integer,
+        "rejection_reason" text,
+        "rejected_writes" jsonb,
+        CONSTRAINT "write_batch_$pk" PRIMARY KEY ("id"),
+        CONSTRAINT "write_batch_replica_id_seq_$uidx" UNIQUE ("replica_id", "seq"),
+        CONSTRAINT "write_batch_status_$check" CHECK (
+          CASE WHEN "status" = 'rejected'
+            THEN "rejection_reason" IS NOT NULL
+              AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values") = 0
+            ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
+          END
+        )
       )
       """,
       """
-      CREATE TABLE "#{system_schema}"."schema_object" (
-        "kind" text NOT NULL,
-        "parent" text NOT NULL,
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."id" IS
+      'The batch''s ID, the same when another replica sends the batch again.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."processed_at" IS
+      'When the server processed the batch, by the app server''s clock.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."actor_id" IS
+      'The user who sent the batch. Empty for a visitor, and for a user whose ID isn''t an entity ID.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."replica_id" IS
+      'The replica that sent the batch, which is one browser''s copy of the data.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."seq" IS
+      'The batch''s number among its replica''s batches, which is the order the replica sends them in.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."data_model_digest" IS
+      'The data model the batch was made under, which can be older than the server''s.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."status" IS
+      'confirmed or rejected. Empty only inside the transaction that applies the batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."translation" IS
+      'How a batch from an older data model was rewritten for the current one.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."untranslated_values" IS
+      'Values of a batch from an older data model that weren''t saved, because the current data model has no place for them.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."overridden_values" IS
+      'Values that weren''t saved because the database kept what it had. For a delete that lost to a newer edit, the entity''s fields, with empty values unless it''s a role grant.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."replacement_values" IS
+      'What the browser puts in place of its own values.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejection_write_index" IS
+      'The position of the write the batch was rejected for. Empty when the reason is about the whole batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejection_reason" IS
+      'Why the batch was rejected.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejected_writes" IS
+      'The writes of a rejected batch as they arrived, without the rest of the message.'
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."reconciled_schema_object_kind_$enum"
+      AS ENUM ('column', 'constraint', 'enum', 'index', 'table')
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."reconciled_schema_object" (
+        "kind" "#{system_schema}"."reconciled_schema_object_kind_$enum" NOT NULL,
+        "table_name" text,
         "name" text NOT NULL,
-        PRIMARY KEY ("kind", "parent", "name")
+        CONSTRAINT "reconciled_schema_object_kind_table_name_name_$uidx"
+          UNIQUE NULLS NOT DISTINCT ("kind", "table_name", "name"),
+        CONSTRAINT "reconciled_schema_object_table_name_$check"
+          CHECK (("table_name" IS NULL) = ("kind" IN ('table', 'enum')))
       )
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."reconciled_schema_object"."table_name" IS
+      'The table a column, a constraint or an index is on. Empty for a table and for an enum.'
+      """,
+      """
+      ALTER TABLE "#{system_schema}"."reconciled_schema_object" REPLICA IDENTITY FULL
       """
     ]
   end

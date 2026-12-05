@@ -23,7 +23,7 @@ defmodule HologramSyncBenchmark.DB do
   @sync_application_name "hologram_sync"
 
   # Hologram's own tables a case's runs fill: the log and the record of browser batches.
-  @log_tables ["oplog", "mutation"]
+  @log_tables ["oplog", "write_batch"]
 
   @type stats :: %{
           active_ms: float,
@@ -249,7 +249,7 @@ defmodule HologramSyncBenchmark.DB do
   end
 
   @doc """
-  Empties Hologram's log and mutation record, and returns :ok.
+  Empties Hologram's log and its record of browser batches, and returns :ok.
 
   For between the steps of a case, with no server node running: each step starts from an empty
   log, so what a step reads of it is its own.

@@ -4130,6 +4130,58 @@ defmodule Hologram.Query.StageTest do
     end
   end
 
+  describe "ordered_references/2" do
+    test "returns the names compared with each ordering operator" do
+      filter = [{:a, :<, 1}, {:b, :<=, 2}, {:c, :>, 3}, {:d, :>=, 4}]
+
+      assert ordered_references(filter, [[]]) == [{[], :a}, {[], :b}, {[], :c}, {[], :d}]
+    end
+
+    test "returns both sides of a comparison" do
+      assert ordered_references([{:b, :<, {:attribute, [:c, :d]}}], [[]]) ==
+               [{[], :b}, {[:c], :d}]
+    end
+
+    test "walks the alternatives of a disjunction" do
+      filter = [{:or, [[{:a, :==, true}], [{:b, :>=, 1}]]}]
+
+      assert ordered_references(filter, [[]]) == [{[], :b}]
+    end
+
+    test "returns a quantifier's names with the relationships to the row each is read on" do
+      filter = [{:any, {[:messages], [{:a, :==, 1}, {:b, :>, {:attribute, {:outer, 1, :c}}}]}}]
+
+      assert ordered_references(filter, [[:channel], []]) == [
+               {[:channel, :messages], :b},
+               {[:channel], :c}
+             ]
+    end
+
+    test "resolves a name of an outer row through its prefix" do
+      filter = [{:a, :<, {:attribute, {:outer, 1, :b}}}]
+
+      assert ordered_references(filter, [[:messages], [:channel]]) == [
+               {[:messages], :a},
+               {[:channel], :b}
+             ]
+    end
+
+    test "returns nothing compared another way" do
+      filter = [
+        {:a, :==, 1},
+        {:b, :!=, {:attribute, :c}},
+        {:d, :in, [1, 2]},
+        {:e, :not_in, [1, 2]},
+        {:f, :contains, "x"},
+        {:g, :contains_exact, "x"},
+        {:h, :starts_with, "x"},
+        {:i, :starts_with_exact, "x"}
+      ]
+
+      assert ordered_references(filter, [[]]) == []
+    end
+  end
+
   describe "paginate/2" do
     test "accepts a placeholder page" do
       query = paginate(Module2, page: %Placeholder{name: :page}, size: 20)

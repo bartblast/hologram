@@ -1640,6 +1640,8 @@ defmodule Hologram.Migration.ValueTest do
         add_attribute :value, :string, backfill: fn title -> coalesce(title, ^@fallback) end
       end
       @fallback "b"
+
+      def fallback, do: @fallback
       """
 
       [op] = compile_migration("20260813091522000", body).__hologram_migration__().ops
@@ -1837,8 +1839,13 @@ defmodule Hologram.Migration.ValueTest do
             ~S[{title, _} |> match?({"a", 1})],
             ~S[{title, _} |> Kernel.match?({"a", 1})]
           ] do
-        assert %Value{term: {:coalesce, [_title, {:value, "true"}]}} =
-                 backfill("fn title -> coalesce(title, ^to_string(#{match})) end")
+        # The compiler warns that the title the pattern binds is unused.
+        {value, _diagnostics} =
+          Code.with_diagnostics(fn ->
+            backfill("fn title -> coalesce(title, ^to_string(#{match})) end")
+          end)
+
+        assert %Value{term: {:coalesce, [_title, {:value, "true"}]}} = value
       end
     end
 
@@ -1908,9 +1915,11 @@ defmodule Hologram.Migration.ValueTest do
 
     test "leaves a malformed cond in a pin to the compiler" do
       for cond_body <- ["cond do end", "cond do 1 end", "cond do [1] end"] do
-        assert_raise CompileError, fn ->
-          backfill("fn title -> coalesce(title, ^(#{cond_body})) end")
-        end
+        Code.with_diagnostics(fn ->
+          assert_raise CompileError, fn ->
+            backfill("fn title -> coalesce(title, ^(#{cond_body})) end")
+          end
+        end)
       end
     end
 
@@ -1934,11 +1943,16 @@ defmodule Hologram.Migration.ValueTest do
             ~s|fn title -> query("a" <> "b") end|,
             "fn title -> ~D[2020-01-01] end",
             "fn title -> [1] end",
-            "fn title -> %{a: 1} end",
-            "fn title -> coalesce(^@a, ^@b) end"
+            "fn title -> %{a: 1} end"
           ] do
         assert refusal(expression) =~ "write it without the fn"
       end
+
+      # The compiler warns that the attributes aren't set.
+      {message, _diagnostics} =
+        Code.with_diagnostics(fn -> refusal("fn title -> coalesce(^@a, ^@b) end") end)
+
+      assert message =~ "write it without the fn"
     end
 
     test "refuses query(...) holding only a pin" do
@@ -2210,8 +2224,13 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     test "refuses a query naming its type through an attribute" do
-      assert refusal("fn id -> @mod.Stop |> filter(trip_id == ^id) |> count() end") =~
-               "names the type it queries by its module"
+      # The compiler warns that the attribute isn't set.
+      {message, _diagnostics} =
+        Code.with_diagnostics(fn ->
+          refusal("fn id -> @mod.Stop |> filter(trip_id == ^id) |> count() end")
+        end)
+
+      assert message =~ "names the type it queries by its module"
     end
 
     test "refuses no arguments" do
@@ -2219,7 +2238,11 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     test "refuses an unpinned attribute in a query body, naming the pin" do
-      assert refusal("fn title -> coalesce(title, @fallback) end") =~ "pinned: ^@fallback"
+      # The compiler warns that the attribute isn't set.
+      {message, _diagnostics} =
+        Code.with_diagnostics(fn -> refusal("fn title -> coalesce(title, @fallback) end") end)
+
+      assert message =~ "pinned: ^@fallback"
     end
 
     test "refuses a name that isn't an argument" do
@@ -2302,6 +2325,8 @@ defmodule Hologram.Migration.ValueTest do
         add_attribute :value, :string, backfill: fn title -> coalesce(title, @fallback) end
       end
       @fallback "b"
+
+      def fallback, do: @fallback
 
       defp coalesce(left, right), do: left || right
       """
@@ -2416,6 +2441,8 @@ defmodule Hologram.Migration.ValueTest do
           add_attribute :value, :string, backfill: fn title -> title <> @suffix end
         end
         @suffix "?"
+
+        def suffix, do: @suffix
         """)
 
       assert module.__backfill_0__("a") == "a!"

@@ -144,9 +144,9 @@ defmodule Hologram.Sync.SessionTest do
     %{
       actor_id: nil,
       data: data,
+      data_model_digest: "h",
       entity_id: entity_id,
       inserted_at: @logged_at,
-      model_digest: "h",
       mutation_ref: mutation_ref,
       old: nil,
       op: op,
@@ -715,7 +715,14 @@ defmodule Hologram.Sync.SessionTest do
       moved = create("moved while away")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -1451,7 +1458,7 @@ defmodule Hologram.Sync.SessionTest do
     # its user's away - an entry of the gap naming it, at its place.
     defp logged_grant_delete(grant) do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_digest", "authority")
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "data_model_digest", "authority")
       VALUES ('delete', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
       RETURNING "seq"
       """
@@ -2928,7 +2935,14 @@ defmodule Hologram.Sync.SessionTest do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -2944,7 +2958,14 @@ defmodule Hologram.Sync.SessionTest do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -2962,7 +2983,14 @@ defmodule Hologram.Sync.SessionTest do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.claim!(
+          @replica_id,
+          5,
+          Entity.generate_id(),
+          nil,
+          "0123456789abcdef0123456789abcdef"
+        )
+
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -5196,7 +5224,7 @@ defmodule Hologram.Sync.SessionTest do
           %{op: :rename_entity_type, from: MyApp.OldLazy, to: LazyModule}
         ])
 
-      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_digest: Model.digest()}
+      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | data_model_digest: Model.digest()}
       session = start_lazy_session!(lens: resolved)
 
       {held, deltas} =
@@ -5493,7 +5521,7 @@ defmodule Hologram.Sync.SessionTest do
 
       resolved = Lens.resolve(lens, [Module2, Module39, Module40, PolicyModule1, RoleGrant])
 
-      %{resolved | model_digest: Model.digest()}
+      %{resolved | data_model_digest: Model.digest()}
     end
 
     defp create_member(kind) do
@@ -5571,7 +5599,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {:ok, lens} = Lens.build(model, ops)
 
-      %{Lens.resolve(lens, [Module2, Module39]) | model_digest: Model.digest()}
+      %{Lens.resolve(lens, [Module2, Module39]) | data_model_digest: Model.digest()}
     end
 
     test "fills and patches with what the migrations say for the members they deleted" do
@@ -5645,7 +5673,7 @@ defmodule Hologram.Sync.SessionTest do
       }
 
       {:ok, built} = Lens.build(%{Model.empty() | entity_types: %{Module2 => entry}}, [op])
-      lens = %{Lens.resolve(built, [Module2]) | model_digest: Model.digest()}
+      lens = %{Lens.resolve(built, [Module2]) | data_model_digest: Model.digest()}
       task = create("filled")
 
       assert [%{data: %{c: "filled"}, id: id, op: :put_entity}] = fill_returning(lens)
@@ -5658,7 +5686,7 @@ defmodule Hologram.Sync.SessionTest do
       op = %{op: :update_attribute, changes: changes, entity_type: Module2, line: 3, name: :b}
       {:ok, lens} = Lens.build(%{Model.empty() | entity_types: %{Module2 => entry}}, [op])
 
-      %{Lens.resolve(lens, [Module2]) | model_digest: Model.digest()}
+      %{Lens.resolve(lens, [Module2]) | data_model_digest: Model.digest()}
     end
 
     test "fills and patches with the values of a retyped attribute cast back" do
@@ -5807,7 +5835,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(lens: lens, synced_types: [Module2])
       await_fill()
 
-      :sys.replace_state(session, fn state -> put_in(state.lens.model_digest, "0ld") end)
+      :sys.replace_state(session, fn state -> put_in(state.lens.data_model_digest, "0ld") end)
       ref = Process.monitor(session)
 
       task = create("first")
@@ -5848,7 +5876,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(lens: tab_lens(), synced_types: [Module2])
       await_fill()
 
-      :sys.replace_state(session, fn state -> put_in(state.lens.model_digest, "0ld") end)
+      :sys.replace_state(session, fn state -> put_in(state.lens.data_model_digest, "0ld") end)
       ref = Process.monitor(session)
 
       DB.update!(Module2, task.id, c: "after")
@@ -5895,7 +5923,7 @@ defmodule Hologram.Sync.SessionTest do
       }
 
       {:ok, built} = Lens.build(Model.empty(), [op])
-      lens = %{Lens.resolve(built, [Module39, RoleGrant]) | model_digest: Model.digest()}
+      lens = %{Lens.resolve(built, [Module39, RoleGrant]) | data_model_digest: Model.digest()}
 
       start_session!(lens: lens, synced_types: [Module39])
       await_fill()
@@ -6371,7 +6399,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {:ok, lens} = Lens.build(model, Enum.reverse(deletes, later_ops))
 
-      %{Lens.resolve(lens, types) | model_digest: Model.digest()}
+      %{Lens.resolve(lens, types) | data_model_digest: Model.digest()}
     end
 
     # A client whose trips had a :tag, turned since into the to-many :tags.
@@ -6396,7 +6424,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {:ok, lens} = Lens.build(model, [widen, rename])
 
-      %{Lens.resolve(lens, types) | model_digest: Model.digest()}
+      %{Lens.resolve(lens, types) | data_model_digest: Model.digest()}
     end
 
     defp remove_tag(trip, tag) do
@@ -6899,7 +6927,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_reading_session!([city_member()])
       await_fill()
 
-      :sys.replace_state(session, fn state -> put_in(state.lens.model_digest, "0ld") end)
+      :sys.replace_state(session, fn state -> put_in(state.lens.data_model_digest, "0ld") end)
       ref = Process.monitor(session)
 
       route([update_related(trip, name: "renamed")])
@@ -6914,7 +6942,7 @@ defmodule Hologram.Sync.SessionTest do
       rename = %{from: RelatedItem, line: 4, op: :rename_entity_type, to: MyApp.Gone}
       %{types: %{RelatedTrip => entry}} = lens = reading_lens([item_count_member()], [rename])
 
-      %{lens | model_digest: "0ld", types: %{RelatedTag => %{entry | old: RelatedTag}}}
+      %{lens | data_model_digest: "0ld", types: %{RelatedTag => %{entry | old: RelatedTag}}}
     end
 
     test "fills nothing through a lens of a model no longer running" do
@@ -6987,7 +7015,7 @@ defmodule Hologram.Sync.SessionTest do
 
       # The module doesn't exist, as after a live reload that took the entity type away.
       rename = %{from: RelatedItem, line: 4, op: :rename_entity_type, to: MyApp.Gone}
-      lens = %{reading_lens([item_count_member()], [rename]) | model_digest: "0ld"}
+      lens = %{reading_lens([item_count_member()], [rename]) | data_model_digest: "0ld"}
 
       test_pid = self()
 
@@ -7124,7 +7152,7 @@ defmodule Hologram.Sync.SessionTest do
       lens =
         update_in(built.types[LazyOrder], &%{&1 | given: given, relationships: new_members})
 
-      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | data_model_digest: Model.digest()}
 
       session_opts
       |> Keyword.merge(lens: resolved, synced_types: [LazyOrder])
@@ -7171,7 +7199,7 @@ defmodule Hologram.Sync.SessionTest do
           %{op: :create_entity_type, entity_type: LazyOrder}
         ])
 
-      lens = %{Lens.resolve(built, [LazyOrder]) | model_digest: Model.digest()}
+      lens = %{Lens.resolve(built, [LazyOrder]) | data_model_digest: Model.digest()}
       label = Codec.encode_enum_value(LazyOrder)
       key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
 
@@ -7684,7 +7712,7 @@ defmodule Hologram.Sync.SessionTest do
 
       start = fn ops ->
         {:ok, lens} = Lens.build(model, ops)
-        resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
+        resolved = %{Lens.resolve(lens, [LazyOrder]) | data_model_digest: Model.digest()}
 
         start_lazy_session!(lens: resolved, read_query: spied_read(), synced_types: [LazyOrder])
       end
@@ -7711,7 +7739,7 @@ defmodule Hologram.Sync.SessionTest do
 
       model = %{Model.empty() | entity_types: %{LazyOrder => entry}}
       {:ok, lens} = Lens.build(model, ops)
-      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_digest: Model.digest()}
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | data_model_digest: Model.digest()}
 
       start_lazy_session!([lens: resolved, synced_types: [LazyOrder]] ++ opts)
     end
@@ -9556,7 +9584,7 @@ defmodule Hologram.Sync.SessionTest do
   # it can stand where the test needs it among the effects the test makes up.
   defp overtake(row, log_seq, batch_seq) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_digest", "authority", "mutation_ref")
+    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "data_model_digest", "authority", "mutation_ref")
     VALUES ($1, 'update', $2, $3, 'h', 'framework', $4)
     """
 

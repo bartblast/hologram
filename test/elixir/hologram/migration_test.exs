@@ -300,9 +300,12 @@ defmodule Hologram.MigrationTest do
       end
       """
 
-      assert_raise ArgumentError, fn ->
-        compile_migration("20260813091522000", body)
-      end
+      # Elixir 1.19 also warns that the call in the op will fail.
+      Code.with_diagnostics(fn ->
+        assert_raise ArgumentError, fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end)
     end
   end
 
@@ -376,21 +379,21 @@ defmodule Hologram.MigrationTest do
                  },
                  %{op: :delete_entity_type, entity_type: MyApp.Archive, line: 8}
                ],
-               source: nil
+               source_code: nil
              }
     end
 
     test "returns the text of the file the module is in" do
       {module, source} = compile_migration_file("# Żółty: the comments are kept too.")
 
-      assert module.__hologram_migration__().source == source
+      assert module.__hologram_migration__().source_code == source
     end
 
     test "returns no text of a file holding a NUL, which the database refuses" do
       {module, source} = compile_migration_file(~s(@moduledoc "a) <> <<0>> <> ~s("))
 
       assert source =~ <<0>>
-      assert module.__hologram_migration__().source == nil
+      assert module.__hologram_migration__().source_code == nil
     end
 
     test "returns no ops for a module without any" do
@@ -1014,6 +1017,8 @@ defmodule Hologram.MigrationTest do
 
         defmacrop o, do: quote(do: @o)
         @o "2"
+
+        def read_o, do: @o
         """)
 
       assert [

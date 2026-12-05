@@ -746,7 +746,7 @@ export default class Tabs {
     // the rows, and a returning tab's own first frame names none (see SyncStream.markServedBy).
     for (const message of Tabs.#held) {
       if (message.kind === "state") {
-        SyncStream.noteServedModel(message.servedModelDigest);
+        SyncStream.noteServedModel(message.servedDataModelDigest);
       }
     }
 
@@ -945,7 +945,7 @@ export default class Tabs {
         lazyTypes: LocalDatabase.lazyTypes(),
         replica: Replica.current(),
         rules: SyncStream.rulesForGroup(),
-        servedModelDigest: SyncStream.servedModelDigest,
+        servedDataModelDigest: SyncStream.servedDataModelDigest,
         stopReason: SyncStream.stopReason,
         syncTokensDigest: LocalDatabase.syncTokensDigest(),
         synced: completeness.all ? ["all"] : [],
@@ -1128,7 +1128,7 @@ export default class Tabs {
     // What model the server runs: the group syncs one, so a tab joining it goes to its next
     // page afresh whenever the tab that answered would. Ahead of any read of the store, since it
     // says nothing about the rows and a navigation during the read has to know it.
-    SyncStream.noteServedModel(message.servedModelDigest);
+    SyncStream.noteServedModel(message.servedDataModelDigest);
 
     if (Tabs.#isOfOtherLazyTypes(message)) {
       if (!Tabs.leader) {
