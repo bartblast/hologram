@@ -4,6 +4,7 @@ defmodule Hologram.Job.WorkerTest do
   import ExUnit.CaptureLog
   import Hologram.Job.Worker
 
+  alias Hologram.DatabaseError
   alias Hologram.DB.Instance
   alias Hologram.Job.Runner
   alias Hologram.Job.Worker
@@ -697,6 +698,74 @@ defmodule Hologram.Job.WorkerTest do
       send(run, :finish)
 
       assert_receive {:DOWN, ^run_ref, :process, ^run, :normal}, @timeout_ms
+    end
+
+    # What a look raises through the data layer's own functions. Stopped at, like the driver's error, so
+    # the types after it aren't looked at, and tried again at the next wake.
+    test "tries again after a look the data layer couldn't get a database connection for" do
+      queues = start_queues(%{})
+      {:ok, refusing} = Agent.start_link(fn -> false end)
+      stub = queued_stub(self(), queues)
+
+      queued = fn job_type, skip_ids, count ->
+        if job_type == Module1 and Agent.get(refusing, & &1) do
+          raise %DatabaseError{code: nil, message: "connection not available"}
+        end
+
+        stub.(job_type, skip_ids, count)
+      end
+
+      worker = start_worker_on!(queues, queued: queued)
+      await_first_look()
+      :sys.get_state(worker)
+
+      Agent.update(refusing, fn _refusing -> true end)
+      add_jobs(queues, Module3, ["a"])
+
+      log =
+        capture_log(fn ->
+          wake(worker)
+          :sys.get_state(worker)
+        end)
+
+      assert log =~
+               "the job worker couldn't get a database connection, and tries again by the next " <>
+                 "poll: connection not available"
+
+      refute_received {:ran, Module3, "a"}
+
+      Agent.update(refusing, fn _refusing -> false end)
+      wake(worker)
+
+      assert_receive {:ran, Module3, "a"}, @timeout_ms
+    end
+
+    test "looks at the types after one whose look the server refused" do
+      queues = start_queues(%{})
+      stub = queued_stub(self(), queues)
+
+      queued = fn
+        Module1, _skip_ids, _count ->
+          raise %DatabaseError{code: :undefined_table, message: "no such table"}
+
+        job_type, skip_ids, count ->
+          stub.(job_type, skip_ids, count)
+      end
+
+      log =
+        capture_log(fn ->
+          worker = start_worker_on!(queues, queued: queued)
+          await_first_look()
+
+          add_jobs(queues, Module3, ["a"])
+          wake(worker)
+
+          assert_receive {:ran, Module3, "a"}, @timeout_ms
+          :sys.get_state(worker)
+        end)
+
+      assert log =~ "the job worker failed to look for jobs"
+      assert log =~ "no such table"
     end
 
     # A run the fill started before a later type's look failed is still the worker's to hear from:

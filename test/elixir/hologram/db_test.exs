@@ -49,6 +49,14 @@ defmodule Hologram.DBTest do
 
   @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
+  # Runs the function on a pool that turns every checkout away.
+  defp assert_checkout_refused(fun) do
+    error = assert_raise DatabaseError, fn -> run_on_refusing_pool(fun) end
+
+    assert error.code == nil
+    assert error.message =~ "connection not available"
+  end
+
   defp assert_user_delete_refused(user, fun) do
     assert_error MisuseError, Validator.user_delete_message(Module14), fn -> fun.() end
 
@@ -59,6 +67,27 @@ defmodule Hologram.DBTest do
     [email: email]
     |> Module14.new()
     |> create!()
+  end
+
+  # Runs the function on a connection of its own rather than in the sandbox, so that its outermost
+  # transaction is a real one, whose time limit the driver enforces by closing the connection.
+  defp run_on_own_connection(fun) do
+    connection = start_supervised!({Postgrex, Config.connection_opts(pool_size: 1)})
+
+    Connection.with_connection(connection, fn ->
+      # A transaction's time limit counts the wait for the connection, so a connect still in progress
+      # would spend it.
+      Connection.query!("SELECT 1")
+
+      fun.()
+    end)
+  end
+
+  # A connection the app opened itself, as it does to another database.
+  defp start_app_connection do
+    opts = Config.connection_opts(pool_size: 1)
+
+    start_supervised!(Supervisor.child_spec({Postgrex, opts}, id: :app_connection))
   end
 
   # A server that answers every connection the way PostgreSQL does while it starts up: a FATAL
@@ -130,6 +159,14 @@ defmodule Hologram.DBTest do
         {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
       end
     end
+  end
+
+  # Waits for the time limit of the transaction the calling process is in to pass and the driver to
+  # close its connection, without sending anything on it.
+  defp wait_until_closed do
+    {:transaction, connection, 1} = Process.get({Connection, :transaction})
+
+    wait_until(fn -> DBConnection.status(connection) == :error end, 5_000)
   end
 
   # The boot steps wait before they touch the database: each is left waiting on a pool that
@@ -784,6 +821,26 @@ defmodule Hologram.DBTest do
       assert Context.in_render(fn -> create(entity) end) ==
                {:error, %{label: [unique: [:label, :token]], token: [unique: [:label, :token]]}}
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> create(Module1.new()) end)
+    end
+
+    test "raises DatabaseError with the server's code and whole text" do
+      error =
+        assert_raise DatabaseError, fn ->
+          transaction(fn ->
+            {:error, _error} = Connection.query("SELECT 1 / 0")
+            create(Module1.new())
+          end)
+        end
+
+      assert error.code == :in_failed_sql_transaction
+
+      assert error.message =~
+               "ERROR 25P02 (in_failed_sql_transaction) current transaction is aborted, " <>
+                 "commands ignored until end of transaction block"
+    end
   end
 
   describe "create!/1" do
@@ -995,6 +1052,10 @@ defmodule Hologram.DBTest do
         Context.in_render(fn -> create!(entity) end)
       end
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> create!(Module1.new()) end)
+    end
   end
 
   describe "delete/2" do
@@ -1016,6 +1077,10 @@ defmodule Hologram.DBTest do
       assert_error MisuseError, Validator.user_delete_message(Module14), fn ->
         delete(Module14, Entity.generate_id())
       end
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> delete(Module1, Entity.generate_id()) end)
     end
   end
 
@@ -1072,6 +1137,10 @@ defmodule Hologram.DBTest do
         |> Module14.new()
         |> delete()
       end
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> delete(Module1.new()) end)
     end
   end
 
@@ -1135,6 +1204,10 @@ defmodule Hologram.DBTest do
 
       assert_user_delete_refused(user, fn -> delete!(user) end)
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> delete!(Module1.new()) end)
+    end
   end
 
   describe "delete!/2" do
@@ -1176,6 +1249,10 @@ defmodule Hologram.DBTest do
       user = create_user("delete-bang-2@example.com")
 
       assert_user_delete_refused(user, fn -> delete!(Module14, user.id) end)
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> delete!(Module1, Entity.generate_id()) end)
     end
   end
 
@@ -1727,6 +1804,136 @@ defmodule Hologram.DBTest do
 
       assert read(Module19, Process.get(:earlier_id)) == nil
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> transaction(fn -> flunk("the function ran") end) end)
+    end
+
+    # A trigger stands in for the other session whose locks the write would cross.
+    test "has a write inside it raise DatabaseError when it's aborted as a deadlock victim" do
+      Connection.query!(
+        "CREATE FUNCTION pg_temp.abort_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = 'deadlock_detected'; END $$"
+      )
+
+      Connection.query!(
+        "CREATE TRIGGER abort_write BEFORE INSERT ON hologram_data.#{table_name(Module1)} FOR EACH ROW EXECUTE FUNCTION pg_temp.abort_write()"
+      )
+
+      transaction(fn ->
+        error = assert_raise DatabaseError, fn -> create(Module1.new()) end
+
+        assert error.code == :deadlock_detected
+        assert error.message =~ "ERROR 40P01 (deadlock_detected) deadlock detected"
+
+        {:error, :aborted}
+      end)
+    end
+
+    test "raises DatabaseError when its time limit passes while a statement runs" do
+      entity = Module1.new()
+
+      # The sandbox transaction holds the lock the read waits for.
+      Connection.query!(
+        "LOCK TABLE hologram_data.#{table_name(Module2)} IN ACCESS EXCLUSIVE MODE"
+      )
+
+      capture_log(fn ->
+        error =
+          assert_raise DatabaseError, fn ->
+            run_on_own_connection(fn ->
+              transaction(
+                fn ->
+                  create!(entity)
+                  {:ok, read(Module2)}
+                end,
+                timeout: 1_000
+              )
+            end)
+          end
+
+        assert error.code == nil
+      end)
+
+      assert read(Module1, entity.id) == nil
+    end
+
+    test "raises DatabaseError when its time limit passes between statements" do
+      entity = Module1.new()
+
+      expected_msg =
+        "the transaction was rolled back instead of committed - its connection was closed or a " <>
+          "statement in it failed"
+
+      capture_log(fn ->
+        error =
+          assert_raise DatabaseError, fn ->
+            run_on_own_connection(fn ->
+              transaction(
+                fn ->
+                  create!(entity)
+                  wait_until_closed()
+                  :ok
+                end,
+                timeout: 1_000
+              )
+            end)
+          end
+
+        assert error == %DatabaseError{code: nil, message: expected_msg}
+      end)
+
+      assert read(Module1, entity.id) == nil
+    end
+
+    test "lets a driver error of the app's own connection propagate unchanged and rolls back" do
+      app_connection = start_app_connection()
+
+      run_on_own_connection(fn ->
+        error =
+          assert_raise Postgrex.Error, fn ->
+            transaction(fn ->
+              Process.put(:entity_id, create!(Module1.new()).id)
+              Postgrex.query!(app_connection, "SELECT 1 / 0", [])
+              :ok
+            end)
+          end
+
+        assert error.postgres.code == :division_by_zero
+        assert read(Module1, Process.get(:entity_id)) == nil
+      end)
+    end
+
+    test "lets a driver error of the app's own connection propagate from a nested call, undoing only its write" do
+      app_connection = start_app_connection()
+
+      {:ok, {error, outer_id}} =
+        transaction(fn ->
+          outer = create!(Module1.new())
+
+          error =
+            assert_raise Postgrex.Error, fn ->
+              transaction(fn ->
+                Process.put(:inner_id, create!(Module1.new()).id)
+                Postgrex.query!(app_connection, "SELECT 1 / 0", [])
+                :ok
+              end)
+            end
+
+          {:ok, {error, outer.id}}
+        end)
+
+      assert error.postgres.code == :division_by_zero
+      assert read(Module1, outer_id)
+      assert read(Module1, Process.get(:inner_id)) == nil
+    end
+
+    test "lets a driver error of the app's own connection propagate through every nested call" do
+      error = DBConnection.ConnectionError.exception("my message")
+
+      assert_error DBConnection.ConnectionError, "my message", fn ->
+        transaction(fn -> transaction(fn -> raise error end) end)
+      end
+    end
   end
 
   describe "update/3" do
@@ -1802,6 +2009,10 @@ defmodule Hologram.DBTest do
       assert_error MisuseError, expected_msg, fn ->
         update(Module32, entity.id, message_count: 3)
       end
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> update(Module2, Entity.generate_id(), c: "after") end)
     end
   end
 
@@ -1960,6 +2171,12 @@ defmodule Hologram.DBTest do
         end)
       end
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      entity = put_attribute(Module2.new(), :c, "after")
+
+      assert_checkout_refused(fn -> update!(entity) end)
+    end
   end
 
   describe "update!/3" do
@@ -2058,6 +2275,10 @@ defmodule Hologram.DBTest do
 
       assert error.reason == %{c_id: [:not_found]}
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      assert_checkout_refused(fn -> update!(Module2, Entity.generate_id(), c: "after") end)
+    end
   end
 
   describe "update/1" do
@@ -2084,6 +2305,12 @@ defmodule Hologram.DBTest do
           "would overwrite concurrent changes to fields you didn't touch."
 
       assert_error MisuseError, expected_msg, fn -> update(entity) end
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      entity = put_attribute(Module2.new(), :c, "after")
+
+      assert_checkout_refused(fn -> update(entity) end)
     end
   end
 end

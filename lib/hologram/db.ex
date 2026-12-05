@@ -11,6 +11,7 @@ defmodule Hologram.DB do
   alias Hologram.DatabaseError
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
+  alias Hologram.DB.DriverError
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Instance
@@ -127,8 +128,8 @@ defmodule Hologram.DB do
 
   A write PostgreSQL aborts as a deadlock victim - its holds crossing another transaction's
   locks - is run again and answers the way it would have a moment later, a refusal included.
-  Inside a caller's transaction the deadlock error propagates instead, and the caller's
-  transaction is the one to retry.
+  Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
+  instead, and the caller's transaction is the one to retry.
 
   A server-only attribute holding `%Hologram.Entity.ServerOnly{}`, which stands for a server-only
   value in an entity sent to the browser, counts as not set: the server writes it as its declared
@@ -148,9 +149,9 @@ defmodule Hologram.DB do
     validate_not_job!(entity.__struct__)
     Validator.validate_writable!(entity.__struct__)
 
-    entity
-    |> Writer.create()
-    |> hide_in_render()
+    result = DriverError.convert(fn -> Writer.create(entity) end)
+
+    hide_in_render(result)
   end
 
   @doc """
@@ -203,8 +204,8 @@ defmodule Hologram.DB do
 
   A delete PostgreSQL aborts as a deadlock victim - its holds crossing another transaction's
   locks - is run again and answers the way it would have a moment later, a refusal included.
-  Inside a caller's transaction the deadlock error propagates instead, and the caller's
-  transaction is the one to retry.
+  Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
+  instead, and the caller's transaction is the one to retry.
   """
   @spec delete(module, Entity.id()) ::
           :ok | {:error, %{referenced_by: module, relationship: atom}}
@@ -212,7 +213,7 @@ defmodule Hologram.DB do
     Validator.validate_writable!(entity_type)
     Validator.validate_deletable!(entity_type)
 
-    Writer.delete(entity_type, id)
+    DriverError.convert(fn -> Writer.delete(entity_type, id) end)
   end
 
   @doc """
@@ -241,15 +242,15 @@ defmodule Hologram.DB do
 
   A delete PostgreSQL aborts as a deadlock victim - its holds crossing another transaction's
   locks - is run again and answers the way it would have a moment later, a refusal included.
-  Inside a caller's transaction the deadlock error propagates instead, and the caller's
-  transaction is the one to retry.
+  Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
+  instead, and the caller's transaction is the one to retry.
   """
   @spec delete(Entity.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
     Validator.validate_deletable!(entity.__struct__)
 
-    Writer.delete(entity)
+    DriverError.convert(fn -> Writer.delete(entity) end)
   end
 
   @doc """
@@ -365,11 +366,13 @@ defmodule Hologram.DB do
     if rendering?, do: assert_no_server_only_references!(term)
 
     result =
-      if term.trust or not Context.session?() do
-        QueryRunner.run(term, mapping())
-      else
-        QueryRunner.run_policied(term, mapping(), Context.actor_user_id())
-      end
+      DriverError.convert(fn ->
+        if term.trust or not Context.session?() do
+          QueryRunner.run(term, mapping())
+        else
+          QueryRunner.run_policied(term, mapping(), Context.actor_user_id())
+        end
+      end)
 
     if rendering? do
       Entity.strip_server_only_deep(result)
@@ -577,14 +580,15 @@ defmodule Hologram.DB do
   goes past doesn't undo the writes around it. In the browser only the server judges the value a
   counter move lands on, so a move past a bound still answers :ok, as update/1 says. An exception
   rolls the transaction back and re-raises. A write verb called inside it is not run again when
-  PostgreSQL aborts the transaction as a deadlock victim - the error propagates, and this
-  transaction is the one to retry.
+  PostgreSQL aborts the transaction as a deadlock victim - it raises Hologram.DatabaseError with the
+  code :deadlock_detected, and this transaction is the one to retry.
 
   The `timeout:` option is the milliseconds from this call until the transaction has to be done,
   the wait for a free connection included, or `:infinity`, and is fifteen seconds by default. Past
-  it the driver closes the connection, the running statement raises DBConnection.ConnectionError
-  and the transaction is lost. A nested call's `timeout:` is ignored, since the outermost
-  transaction's bound is the one that applies.
+  it the driver closes the connection and the transaction is lost: the statement running then, or the
+  next one, raises Hologram.DatabaseError, or the end of the transaction does when no statement
+  follows. A nested call's `timeout:` is ignored, since the outermost transaction's bound is the one
+  that applies.
 
   A nested call costs two statements (SAVEPOINT and RELEASE, three when it rolls back), and
   PostgreSQL caches 64 subtransactions per session - a transaction opening more than that, such
@@ -599,7 +603,8 @@ defmodule Hologram.DB do
   An Ecto query run inside this function makes the transaction fail with Hologram.MisuseError
   naming the query, at the next data layer statement, at a rollback, or when the function
   returns, and the data layer's writes roll back. Ecto can't be stopped at the call, so what it
-  wrote may already be committed. An exception the function raises itself propagates unchanged.
+  wrote may already be committed. An exception the function raises itself propagates unchanged, a
+  database driver's error from a connection of the app's own included.
   Keep every Ecto call outside the transaction: one made in another process isn't seen, nor is one
   that overrides its telemetry event, and a preload of several associations may or may not be
   caught, because Ecto runs it in parallel tasks when more than one association needs a query.
@@ -607,7 +612,18 @@ defmodule Hologram.DB do
   @spec transaction((-> :ok | {:ok, any} | {:error, any}), keyword) ::
           :ok | {:ok, any} | {:error, any}
   def transaction(fun, opts \\ []) do
-    case Connection.transaction(fn -> settle_transaction(fun.()) end, opts) do
+    run = fn ->
+      fun
+      |> DriverError.wrap()
+      |> settle_transaction()
+    end
+
+    outcome =
+      DriverError.unwrap(fn ->
+        DriverError.convert(fn -> Connection.transaction(run, opts) end)
+      end)
+
+    case outcome do
       {:ok, result} -> result
       {:error, _reason} = error -> error
     end
@@ -660,15 +676,15 @@ defmodule Hologram.DB do
 
   An update PostgreSQL aborts as a deadlock victim - its holds crossing another transaction's
   locks - is run again and answers the way it would have a moment later, a refusal included.
-  Inside a caller's transaction the deadlock error propagates instead, and the caller's
-  transaction is the one to retry.
+  Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
+  instead, and the caller's transaction is the one to retry.
   """
   @spec update(module, Entity.id(), map | keyword) ::
           :ok | {:error, %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes) do
     Validator.validate_writable!(entity_type)
 
-    Writer.update(entity_type, id, changes)
+    DriverError.convert(fn -> Writer.update(entity_type, id, changes) end)
   end
 
   @doc """
@@ -702,8 +718,8 @@ defmodule Hologram.DB do
 
   An update PostgreSQL aborts as a deadlock victim - its holds crossing another transaction's
   locks - is run again and answers the way it would have a moment later, a refusal included.
-  Inside a caller's transaction the deadlock error propagates instead, and the caller's
-  transaction is the one to retry.
+  Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
+  instead, and the caller's transaction is the one to retry.
 
   Returns {:error, violations} for a refused value exactly as update/3 does. A moved attribute is
   judged on the value the write leaves, so a move that would cross a declared bound is reported
@@ -714,7 +730,7 @@ defmodule Hologram.DB do
   def update(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
 
-    Writer.update(entity)
+    DriverError.convert(fn -> Writer.update(entity) end)
   end
 
   @doc """

@@ -18,6 +18,7 @@ defmodule Hologram.DB.Connection do
 
   alias DBConnection.Holder
   alias DBConnection.OwnershipError
+  alias Hologram.DatabaseError
   alias Hologram.DB
   alias Hologram.DB.EctoGuard
   alias Hologram.DB.Instance
@@ -494,11 +495,13 @@ defmodule Hologram.DB.Connection do
     end
   end
 
+  # The deadlock comes as a DatabaseError when the function called a public function of the data layer.
   defp rerun_own_transaction(fun) do
     transaction(fun)
   rescue
-    error in Postgrex.Error ->
+    error in [DatabaseError, Postgrex.Error] ->
       case error do
+        %DatabaseError{code: :deadlock_detected} -> rerun_own_transaction(fun)
         %Postgrex.Error{postgres: %{code: :deadlock_detected}} -> rerun_own_transaction(fun)
         _other -> reraise error, __STACKTRACE__
       end

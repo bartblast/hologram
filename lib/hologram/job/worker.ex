@@ -20,6 +20,7 @@ defmodule Hologram.Job.Worker do
 
   require Logger
 
+  alias Hologram.DatabaseError
   alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.DB.Oplog
@@ -281,6 +282,14 @@ defmodule Hologram.Job.Worker do
     %{state | timed_out: MapSet.delete(state.timed_out, ref), timers: timers}
   end
 
+  # A connection the pool couldn't hand over, or one that was lost, comes as a DatabaseError with no
+  # code from the data layer's public functions, and as the driver's error from Connection.
+  defp connection_error?(%DatabaseError{code: nil}), do: true
+
+  defp connection_error?(%DBConnection.ConnectionError{}), do: true
+
+  defp connection_error?(_error), do: false
+
   defp default_release(run_lock), do: &RunLock.release(run_lock, Runner.lock_name(&1, &2))
 
   defp default_run(run_lock), do: &Runner.process(&1, &2, run_lock)
@@ -368,26 +377,12 @@ defmodule Hologram.Job.Worker do
     Hologram.StaleDataModelError ->
       :stop
 
-    error in DBConnection.ConnectionError ->
-      if logging == :logged do
-        Logger.warning(
-          "Hologram: the job worker couldn't get a database connection, and tries again by " <>
-            "the next poll: " <> Exception.message(error)
-        )
-      end
-
-      :stop
-
     error ->
-      if logging == :logged do
-        Logger.error(
-          "Hologram: the job worker failed to look for jobs, to fail the runs cut short or to " <>
-            "stop the runs of cancelled jobs, and tries again by the next poll: " <>
-            Exception.format(:error, error, __STACKTRACE__)
-        )
-      end
+      answer = if connection_error?(error), do: :stop, else: :skip
 
-      :skip
+      if logging == :logged, do: log_failure(answer, error, __STACKTRACE__)
+
+      answer
   end
 
   # Synchronous, and untrappable, since the runs are started with :brutal_kill: once this returns
@@ -418,6 +413,21 @@ defmodule Hologram.Job.Worker do
     end
 
     :ok
+  end
+
+  defp log_failure(:skip, error, stacktrace) do
+    Logger.error(
+      "Hologram: the job worker failed to look for jobs, to fail the runs cut short or to " <>
+        "stop the runs of cancelled jobs, and tries again by the next poll: " <>
+        Exception.format(:error, error, stacktrace)
+    )
+  end
+
+  defp log_failure(:stop, error, _stacktrace) do
+    Logger.warning(
+      "Hologram: the job worker couldn't get a database connection, and tries again by " <>
+        "the next poll: " <> Exception.message(error)
+    )
   end
 
   defp pass_over(state, job_type, id) do

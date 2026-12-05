@@ -6,7 +6,9 @@ defmodule Hologram.DBReadTest do
 
   alias Hologram.Auth
   alias Hologram.Auth.Context
+  alias Hologram.DatabaseError
   alias Hologram.DB
+  alias Hologram.DB.Connection
   alias Hologram.Entity
   alias Hologram.MisuseError
   alias Hologram.Query.Placeholder
@@ -437,6 +439,40 @@ defmodule Hologram.DBReadTest do
       assert entity.id == vault.id
       assert Entity.server_only?(entity.code)
     end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      error =
+        assert_raise DatabaseError, fn -> run_on_refusing_pool(fn -> DB.read(Module2) end) end
+
+      assert error.code == nil
+      assert error.message =~ "connection not available"
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away in a session" do
+      error =
+        assert_raise DatabaseError, fn ->
+          run_on_refusing_pool(fn -> as_user(nil, fn -> DB.read(PolicyModule2) end) end)
+        end
+
+      assert error.code == nil
+      assert error.message =~ "connection not available"
+    end
+
+    test "raises DatabaseError with the server's code and whole text" do
+      error =
+        assert_raise DatabaseError, fn ->
+          DB.transaction(fn ->
+            {:error, _error} = Connection.query("SELECT 1 / 0")
+            {:ok, DB.read(Module2)}
+          end)
+        end
+
+      assert error.code == :in_failed_sql_transaction
+
+      assert error.message =~
+               "ERROR 25P02 (in_failed_sql_transaction) current transaction is aborted, " <>
+                 "commands ignored until end of transaction block\n\n    query: SELECT"
+    end
   end
 
   describe "read/2" do
@@ -518,6 +554,16 @@ defmodule Hologram.DBReadTest do
       assert_error MisuseError, expected_msg, fn ->
         as_user(user, fn -> DB.read(term, entity.id) end)
       end
+    end
+
+    test "raises DatabaseError when the pool turns the checkout away" do
+      error =
+        assert_raise DatabaseError, fn ->
+          run_on_refusing_pool(fn -> DB.read(Module2, Entity.generate_id()) end)
+        end
+
+      assert error.code == nil
+      assert error.message =~ "connection not available"
     end
   end
 end

@@ -8,6 +8,7 @@ defmodule Hologram.DB.ConnectionTest do
 
   alias DBConnection.Ownership
   alias Ecto.Adapters.SQL.Sandbox
+  alias Hologram.DatabaseError
   alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Instance
@@ -1423,6 +1424,36 @@ defmodule Hologram.DB.ConnectionTest do
         retry_on_deadlock(fn ->
           case count_run(runs) do
             1 -> raise @unique_violation_error
+            _run -> :landed
+          end
+        end)
+      end
+
+      assert Agent.get(runs, & &1) == 1
+    end
+
+    test "reruns the transaction when a public function in it raised the deadlock" do
+      {:ok, runs} = Agent.start_link(fn -> 0 end)
+
+      result =
+        retry_on_deadlock(fn ->
+          case count_run(runs) do
+            1 -> raise %DatabaseError{code: :deadlock_detected, message: "my message"}
+            _run -> :landed
+          end
+        end)
+
+      assert result == {:ok, :landed}
+      assert Agent.get(runs, & &1) == 2
+    end
+
+    test "reraises a DatabaseError with another code" do
+      {:ok, runs} = Agent.start_link(fn -> 0 end)
+
+      assert_error DatabaseError, "my message", fn ->
+        retry_on_deadlock(fn ->
+          case count_run(runs) do
+            1 -> raise %DatabaseError{code: :unique_violation, message: "my message"}
             _run -> :landed
           end
         end)
