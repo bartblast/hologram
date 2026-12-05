@@ -2182,7 +2182,7 @@ defmodule Hologram.Migration.ExtractTest do
         fn -> insert_trip("a", street: random_text(3000)) end,
         create_address([street: [unique: true]], [extract(street: field(:street))]),
         ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
+          "attribute's rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
           "change the expression or the rule"
       )
     end
@@ -2295,7 +2295,7 @@ defmodule Hologram.Migration.ExtractTest do
         end,
         create_address([street: [max_length: 4]], [extract(street: field(:street))]),
         ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must be at most 4 characters (1 row) - change the " <>
+          "attribute's rules: must be at most 4 characters (1 row) - change the " <>
           "expression or the rule"
       )
     end
@@ -2309,7 +2309,7 @@ defmodule Hologram.Migration.ExtractTest do
           extract(street: field(:street))
         ]),
         ~s(the backfill of column "kind" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must be at most 2 characters (1 row) - change the " <>
+          "attribute's rules: must be at most 2 characters (1 row) - change the " <>
           "expression or the rule"
       )
     end
@@ -2358,7 +2358,7 @@ defmodule Hologram.Migration.ExtractTest do
           add_unique(MyApp.Address, [:street, :city])
         ]),
         ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 1335 bytes (the most its unique index can carry) (1 row) - " <>
+          "attribute's rules: must hold at most 1335 bytes (the most its unique index can carry) (1 row) - " <>
           "change the expression or the rule"
       )
     end
@@ -2394,7 +2394,7 @@ defmodule Hologram.Migration.ExtractTest do
           )
         ]),
         ~s(the backfill of column "copy" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
+          "attribute's rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
           "change the expression or the rule"
       )
     end
@@ -2448,7 +2448,7 @@ defmodule Hologram.Migration.ExtractTest do
         &insert_main_trip/0,
         ops,
         ~s(the backfill of column "note" on table "my_app_address" writes values breaking the ) <>
-          "attribute's declared rules: must hold at most 1335 bytes (the most its unique index " <>
+          "attribute's rules: must hold at most 1335 bytes (the most its unique index " <>
           "can carry) (1 row) - change the expression or the rule"
       )
     end

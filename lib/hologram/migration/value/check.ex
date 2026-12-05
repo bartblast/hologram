@@ -30,7 +30,7 @@ defmodule Hologram.Migration.Value.Check do
   resolves against the model right before its op. A create one fills a to-one whose target stands
   there and isn't the op's own type, and gives the target's own fields and to-ones, with each
   required one given or declaring a default. A constant one must suit the member's type and
-  its declared rules as they stand after the op, and fit the byte bound of any unique index over
+  its rules as they stand after the op, and fit the byte bound of any unique index over
   the member standing while it fills - one the table had before the file - and, unless the file
   later casts the member to another type, converting the value, of any the file leaves, which it
   builds after it commits. The renderer renders a file's ops in chunks, each from the model at its
