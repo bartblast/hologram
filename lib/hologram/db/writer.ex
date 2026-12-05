@@ -27,8 +27,11 @@ defmodule Hologram.DB.Writer do
   # row no rule judged, so it's refused and rolled back. An update learns which targets were absent
   # from its own judging; an evaluated create reads every reference it sets before its rule does.
 
+  require Hologram.Query
+
   alias Hologram.Auth
   alias Hologram.Auth.Context
+  alias Hologram.DB
   alias Hologram.DB.Authority
   alias Hologram.DB.Clock
   alias Hologram.DB.Connection
@@ -41,6 +44,7 @@ defmodule Hologram.DB.Writer do
   alias Hologram.Job.Runner
   alias Hologram.MisuseError
   alias Hologram.Policy
+  alias Hologram.Query
   alias Hologram.Reflection
 
   # What a write no rule reading the row after the change covers is judged with.
@@ -125,10 +129,14 @@ defmodule Hologram.DB.Writer do
     end
   end
 
+  # With `return: :entity` a successful update answers {:ok, entity} - see read_back/3 - and
+  # without it :ok, so a caller that doesn't use the entity pays for no read.
   @doc false
-  @spec update(struct) ::
-          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
-  def update(entity) do
+  @spec update(struct, keyword) ::
+          :ok
+          | {:ok, Entity.t() | nil}
+          | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
+  def update(entity, opts \\ []) do
     %Metadata{attribute_ops: attribute_ops, relationship_ops: relationship_ops, stamp: stamp} =
       entity.__meta__
 
@@ -176,6 +184,7 @@ defmodule Hologram.DB.Writer do
           )
         end)
         |> refuse_unjudged_targets!(row, judged)
+        |> answer(entity_type, entity.id, authority, opts)
       end)
 
     applied
@@ -186,9 +195,11 @@ defmodule Hologram.DB.Writer do
   # updated raw, inside a transaction of the verb's own, so a deadlock PostgreSQL resolves against
   # it is rerun like any other.
   @doc false
-  @spec update(module, String.t(), map | keyword) ::
-          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
-  def update(entity_type, id, changes) do
+  @spec update(module, String.t(), map | keyword, keyword) ::
+          :ok
+          | {:ok, Entity.t() | nil}
+          | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
+  def update(entity_type, id, changes, opts \\ []) do
     # Before the names are judged, which calls a job's framework field unknown when the model gives
     # it no column.
     refuse_framework_fields!(entity_type, change_names(changes))
@@ -212,12 +223,17 @@ defmodule Hologram.DB.Writer do
           entity_type
           |> update_as(id, changes, clock_opts(judged.clock_stamp), authority)
           |> refuse_unjudged_targets!(row, judged)
+          |> answer(entity_type, id, authority, opts)
         end)
 
       applied
     else
       {:ok, applied} =
-        Connection.retry_on_deadlock(fn -> update_as(entity_type, id, changes, [], authority) end)
+        Connection.retry_on_deadlock(fn ->
+          entity_type
+          |> update_as(id, changes, [], authority)
+          |> answer(entity_type, id, authority, opts)
+        end)
 
       applied
     end
@@ -370,6 +386,12 @@ defmodule Hologram.DB.Writer do
   # evaluated. No claim and no session is the trusted tier, and writes raw.
   defp authority(%{__meta__: %Metadata{claim: claim}}), do: Authority.resolve(claim)
 
+  defp answer(:ok, entity_type, id, authority, opts) do
+    if opts[:return] == :entity, do: {:ok, read_back(entity_type, id, authority)}, else: :ok
+  end
+
+  defp answer(result, _entity_type, _id, _authority, _opts), do: result
+
   defp delete_as(entity_type, id, authority) do
     Authority.with_authority(authority, fn -> EntityOperations.delete(entity_type, id) end)
   end
@@ -445,6 +467,20 @@ defmodule Hologram.DB.Writer do
   # judge, so it's refused and rolled back with its oplog entry and its creator's grants. Worded as
   # the rule's own refusal, since whether a row exists isn't something a refusal may say. A create
   # the foreign key refused answers with its violations, as it would have anyway.
+  # What DB.read answers for the row right after the update, read inside the update's own
+  # transaction, so no other write lands in between. A write the rules judged reads through the
+  # user's policies, so an update that takes away the user's read access answers nil. A trusted
+  # write, or one outside a session, reads raw and always finds the row.
+  defp read_back(entity_type, id, :rules), do: DB.read(entity_type, id)
+
+  defp read_back(entity_type, id, _authority) do
+    entity_type
+    |> Query.filter(id: ^id)
+    |> Query.one()
+    |> Query.trust()
+    |> DB.read()
+  end
+
   defp refuse_absent_references!({:ok, _created}, entity, [_field | _rest]) do
     raise_denied!(:create, entity)
   end

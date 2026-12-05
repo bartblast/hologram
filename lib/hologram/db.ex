@@ -581,7 +581,7 @@ defmodule Hologram.DB do
   {:error, violations} or raises through its bang, and the transaction stays usable. Only the
   function's result decides whether the transaction commits, so a refused write the function
   goes past doesn't undo the writes around it. In the browser only the server judges the value a
-  counter move lands on, so a move past a bound still answers :ok, as update/1 says. An exception
+  counter move lands on, so a move past a bound still succeeds, as update/1 says. An exception
   rolls the transaction back and re-raises. A write verb called inside it is not run again when
   PostgreSQL aborts the transaction as a deadlock victim - it raises Hologram.DatabaseError with the
   code :deadlock_detected, and this transaction is the one to retry.
@@ -643,8 +643,8 @@ defmodule Hologram.DB do
   sets on a job included, raises Hologram.MisuseError - as do empty changes and a change to
   `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one.
 
-  Returns :ok, {:error, :entity_not_found} when no entity has the given id, or
-  {:error, violations} - the map Entity.validate/2 returns, naming each
+  Returns {:ok, entity}, the entity as described below, {:error, :entity_not_found} when no entity
+  has the given id, or {:error, violations} - the map Entity.validate/2 returns, naming each
   field the changes leave breaking a declaration: the declared constraints a changed value
   breaks (type, enum values, the required-nil rule, the constraint options), :unique for a
   changed unique
@@ -681,19 +681,32 @@ defmodule Hologram.DB do
   locks - is run again and answers the way it would have a moment later, a refusal included.
   Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
   instead, and the caller's transaction is the one to retry.
+
+  The returned entity is what DB.read/2 would return right after the update, read inside the
+  update's own transaction, so no other write lands in between. It holds the values the database
+  holds once the update is written, so a moved counter shows where the database's value landed,
+  another writer's moves included, and inside a caller's transaction it shows the transaction's own
+  writes. Like any read it records no changes, and its relationships and derived fields are
+  Hologram.Entity.NotIncluded. In a session it is read through the session user's :read policies,
+  so an update that takes away the user's right to read the entity returns {:ok, nil}. A trusted
+  update, or one outside a session, always returns the entity.
   """
   @spec update(module, Entity.id(), map | keyword) ::
-          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
+          {:ok, Entity.t() | nil}
+          | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes) do
     Validator.validate_writable!(entity_type)
 
-    DriverError.convert(fn -> Writer.update(entity_type, id, changes) end)
+    DriverError.convert(fn -> Writer.update(entity_type, id, changes, return: :entity) end)
   end
 
   @doc """
   Writes the changes recorded on the given entity struct - the values put on it with
   put_attribute, the amounts recorded with increment and decrement, and the edges recorded with
-  add_relationship and delete_relationship - in one transaction, and returns :ok.
+  add_relationship and delete_relationship - in one transaction, and returns {:ok, entity}, the
+  entity as update/3 returns it: the database's values, read inside the update's transaction,
+  nothing recorded, relationships and derived fields not included, and nil in a session when the
+  update takes away the user's right to read it.
 
   Only recorded changes are written: a field set directly on the struct is not among them, and a
   struct carrying nothing recorded raises Hologram.MisuseError, as do a change to a field the
@@ -727,28 +740,30 @@ defmodule Hologram.DB do
   Returns {:error, :entity_not_found} when no entity has the struct's id, and {:error, violations}
   for a refused value, exactly as update/3 does. A moved attribute is
   judged on the value the write leaves, so a move that would cross a declared bound is reported
-  the same way. In the browser only the server can judge that value: the call answers :ok and the
+  the same way. In the browser only the server can judge that value: the call succeeds and the
   move applies at once, and if the server refuses it, all of the action's writes roll back.
   """
   @spec update(Entity.t()) ::
-          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
+          {:ok, Entity.t() | nil}
+          | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
 
-    DriverError.convert(fn -> Writer.update(entity) end)
+    DriverError.convert(fn -> Writer.update(entity, return: :entity) end)
   end
 
   @doc """
-  Like update/1, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like update/1, returning the entity (or nil) instead of {:ok, entity}, and raising
+  Hologram.WriteError instead of returning {:error, ...}.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a conflict
   takes update/1. A denied write raises Hologram.AccessDeniedError from either.
   """
-  @spec update!(Entity.t()) :: :ok
+  @spec update!(Entity.t()) :: Entity.t() | nil
   def update!(entity) when is_struct(entity) do
     case update(entity) do
-      :ok ->
-        :ok
+      {:ok, updated} ->
+        updated
 
       {:error, :entity_not_found} ->
         raise_entity_not_found!(entity.__struct__, entity.id)
@@ -765,16 +780,17 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Like update/3, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like update/3, returning the entity (or nil) instead of {:ok, entity}, and raising
+  Hologram.WriteError instead of returning {:error, ...}.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a conflict
   takes update/3.
   """
-  @spec update!(module, Entity.id(), map | keyword) :: :ok
+  @spec update!(module, Entity.id(), map | keyword) :: Entity.t() | nil
   def update!(entity_type, id, changes) do
     case update(entity_type, id, changes) do
-      :ok ->
-        :ok
+      {:ok, updated} ->
+        updated
 
       {:error, :entity_not_found} ->
         raise_entity_not_found!(entity_type, id)

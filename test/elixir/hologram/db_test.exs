@@ -4,7 +4,10 @@ defmodule Hologram.DBTest do
 
   import ExUnit.CaptureLog
   import Hologram.DB
-  import Hologram.Query, only: [decrement: 3, put_attribute: 3]
+
+  import Hologram.Query,
+    only: [decrement: 3, filter: 2, include: 2, increment: 3, one: 1, put_attribute: 3]
+
   import Hologram.Test, only: [as_user: 2]
 
   alias Hologram.AccessDeniedError
@@ -19,7 +22,9 @@ defmodule Hologram.DBTest do
   alias Hologram.DB.ModelHistory
   alias Hologram.DB.Schema
   alias Hologram.Entity
+  alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
+  alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.Validator
   alias Hologram.MisuseError
   alias Hologram.Query
@@ -37,10 +42,12 @@ defmodule Hologram.DBTest do
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module32
+  alias Hologram.Test.Fixtures.Entity.Module33
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
   alias Hologram.Test.Fixtures.Entity.Module59
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.TCPProxy
   alias Hologram.Test.TLSProxy
   alias Hologram.WriteError
@@ -59,6 +66,36 @@ defmodule Hologram.DBTest do
     [email: email]
     |> Module14.new()
     |> create!()
+  end
+
+  # A message in a channel, read with the channel and the derived channel_name included.
+  defp create_channel_message do
+    put_derived_definitions([Module32, Module33])
+
+    channel = create!(Module32.new(name: "general"))
+
+    message =
+      %{body: "before", channel_id: channel.id, position: 1}
+      |> Module33.new()
+      |> create!()
+
+    Module33
+    |> filter(id: ^message.id)
+    |> one()
+    |> include([channel, channel_name])
+    |> read()
+  end
+
+  # A row the user may update as its editor and read only while it's public.
+  defp create_public_row_for_editor(user) do
+    row =
+      %{priority: 5, public: true}
+      |> PolicyModule1.new()
+      |> create!()
+
+    :ok = Hologram.Auth.grant_role(user, :editor, row)
+
+    row
   end
 
   # Runs the function on a connection of its own rather than in the sandbox, so that its outermost
@@ -1570,7 +1607,7 @@ defmodule Hologram.DBTest do
           update(Module2, entity.id, c: "after")
         end)
 
-      assert result == :ok
+      assert {:ok, %Module2{c: "after"}} = result
       assert read(Module2, entity.id).c == "after"
     end
 
@@ -1709,7 +1746,8 @@ defmodule Hologram.DBTest do
           {:ok, {refusal, update(Module19, second.id, slug: "nested_update_free")}}
         end)
 
-      assert result == {:ok, {{:error, %{slug: [:unique]}}, :ok}}
+      assert {:ok, {{:error, %{slug: [:unique]}}, {:ok, %Module19{slug: "nested_update_free"}}}} =
+               result
     end
 
     test "returns a refused write's violations inside a transaction and keeps it usable" do
@@ -1953,6 +1991,55 @@ defmodule Hologram.DBTest do
       assert update(Module2, Entity.generate_id(), c: "after") == {:error, :entity_not_found}
     end
 
+    test "returns the entity as the database holds it after the update" do
+      message = create_channel_message()
+
+      assert {:ok, %Module33{} = updated} = update(Module33, message.id, body: "after")
+
+      assert updated.id == message.id
+      assert updated.body == "after"
+      assert updated.position == 1
+      assert updated.channel_id == message.channel_id
+      assert %NotIncluded{} = updated.channel
+      assert %NotIncluded{} = updated.channel_name
+      assert %Metadata{attribute_ops: %{}, relationship_ops: %{}} = updated.__meta__
+    end
+
+    test "returns the entity with the transaction's own writes inside a transaction" do
+      {:ok, entity} =
+        %{c: "before"}
+        |> Module2.new()
+        |> create()
+
+      result =
+        transaction(fn ->
+          {:ok, _updated} = update(Module2, entity.id, c: "after")
+          update(Module2, entity.id, a: true)
+        end)
+
+      assert {:ok, %Module2{a: true, c: "after"}} = result
+    end
+
+    test "returns nil in a session when the update takes away the user's read access" do
+      user = create_user("update-3-unreadable@example.com")
+      row = create_public_row_for_editor(user)
+
+      assert as_user(user.id, fn -> update(PolicyModule1, row.id, public: false) end) ==
+               {:ok, nil}
+
+      assert read(PolicyModule1, row.id).public == false
+    end
+
+    test "returns the entity outside a session, whatever the read rules" do
+      row =
+        %{priority: 5, public: false}
+        |> PolicyModule1.new()
+        |> create!()
+
+      assert {:ok, %PolicyModule1{priority: 6, public: false}} =
+               update(PolicyModule1, row.id, priority: 6)
+    end
+
     test "returns the unique violation from the write itself" do
       {:ok, first} =
         %{slug: "held"}
@@ -2057,11 +2144,26 @@ defmodule Hologram.DBTest do
         |> Module2.new()
         |> create()
 
-      assert entity
-             |> put_attribute(:c, "after")
-             |> update!() == :ok
+      assert %Module2{c: "after"} =
+               entity
+               |> put_attribute(:c, "after")
+               |> update!()
 
       assert read(Module2, entity.id).c == "after"
+    end
+
+    test "returns nil in a session when the update takes away the user's read access" do
+      user = create_user("update-bang-1-unreadable@example.com")
+      row = create_public_row_for_editor(user)
+
+      result =
+        as_user(user.id, fn ->
+          row
+          |> put_attribute(:public, false)
+          |> update!()
+        end)
+
+      assert result == nil
     end
 
     test "lets a denied claim propagate" do
@@ -2232,13 +2334,20 @@ defmodule Hologram.DBTest do
       assert error.reason == :entity_not_found
     end
 
-    test "returns :ok" do
+    test "returns the updated entity" do
       {:ok, entity} =
         %{slug: "before"}
         |> Module19.new()
         |> create()
 
-      assert update!(Module19, entity.id, slug: "after") == :ok
+      assert %Module19{slug: "after"} = update!(Module19, entity.id, slug: "after")
+    end
+
+    test "returns nil in a session when the update takes away the user's read access" do
+      user = create_user("update-bang-3-unreadable@example.com")
+      row = create_public_row_for_editor(user)
+
+      assert as_user(user.id, fn -> update!(PolicyModule1, row.id, public: false) end) == nil
     end
 
     test "raises a write error naming every change violation" do
@@ -2349,11 +2458,73 @@ defmodule Hologram.DBTest do
         |> Module2.new()
         |> create()
 
-      assert entity
-             |> put_attribute(:c, "after")
-             |> update() == :ok
+      assert {:ok, %Module2{c: "after"}} =
+               entity
+               |> put_attribute(:c, "after")
+               |> update()
 
       assert read(Module2, entity.id).c == "after"
+    end
+
+    test "returns the entity as the database holds it, with nothing recorded and nothing included" do
+      message = create_channel_message()
+
+      assert %Module32{} = message.channel
+      assert message.channel_name == "general"
+
+      assert {:ok, %Module33{} = updated} =
+               message
+               |> put_attribute(:body, "after")
+               |> update()
+
+      assert updated.body == "after"
+      assert updated.channel_id == message.channel_id
+      assert %NotIncluded{} = updated.channel
+      assert %NotIncluded{} = updated.channel_name
+      assert %Metadata{attribute_ops: %{}, relationship_ops: %{}} = updated.__meta__
+    end
+
+    test "returns the value the database holds after an increment, not the struct's preview" do
+      message = create_channel_message()
+
+      {:ok, _updated} =
+        message
+        |> increment(:position, 1)
+        |> update()
+
+      stale = increment(message, :position, 1)
+
+      assert stale.position == 2
+      assert {:ok, %Module33{position: 3}} = update(stale)
+    end
+
+    test "returns nil in a session when the update takes away the user's read access" do
+      user = create_user("update-1-unreadable@example.com")
+      row = create_public_row_for_editor(user)
+
+      result =
+        as_user(user.id, fn ->
+          row
+          |> put_attribute(:public, false)
+          |> update()
+        end)
+
+      assert result == {:ok, nil}
+    end
+
+    test "returns the entity in a session for a trusted update the user may no longer read" do
+      user = create_user("update-1-trusted@example.com")
+      row = create_public_row_for_editor(user)
+
+      result =
+        as_user(user.id, fn ->
+          row
+          |> put_attribute(:public, false)
+          |> Query.trust()
+          |> update()
+        end)
+
+      assert {:ok, %PolicyModule1{public: false}} = result
     end
 
     test "raises a teaching error for a struct carrying nothing recorded" do
