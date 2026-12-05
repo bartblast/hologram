@@ -770,10 +770,13 @@ describe("OldDatabases", () => {
       );
     });
 
-    it("deletes a confirmed batch with values left out", async () => {
+    it("deletes a confirmed batch with untranslated values", async () => {
       await holdOpen();
 
-      sendStub.resolves({...confirmed(), left_out: {0: ["title"]}});
+      sendStub.resolves({
+        ...confirmed(),
+        untranslated_values: {0: {title: "Old title"}},
+      });
 
       await OldDatabases.drain();
 
