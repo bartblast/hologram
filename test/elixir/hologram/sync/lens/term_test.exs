@@ -856,7 +856,7 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert to_old(lens!([@reorder_previous_status]), term) == {:ok, term}
     end
 
-    test "refuses the enum once a newer value has taken a deleted one's place" do
+    test "refuses the enum once a newer value placed elsewhere has taken a deleted one's name" do
       ops = [
         %{
           op: :add_enum_value,
@@ -868,9 +868,19 @@ defmodule Hologram.Sync.Lens.TermTest do
         %{op: :delete_enum_value, entity_type: Task, attribute: :status, value: :todo}
       ]
 
-      assert refused?(filter(Project, any(next_tasks)), ops)
-      assert refused?(include(Project, late_tasks), ops)
-      refute refused?(filter(Project, any(done_tasks)), ops)
+      moved_lens = phase_lens!([:todo, :done], ops, :status)
+      kept_lens = phase_lens!([:done, :todo], ops, :status)
+
+      for query <- [filter(Project, any(next_tasks)), include(Project, late_tasks)] do
+        term = Stage.normalize(query)
+
+        assert to_old(moved_lens, term) == :error
+        assert to_old(kept_lens, term) == {:ok, term}
+      end
+
+      unordered_term = Stage.normalize(filter(Project, any(done_tasks)))
+
+      assert to_old(moved_lens, unordered_term) == {:ok, unordered_term}
     end
 
     test "names a field the enum's order has no say in" do
