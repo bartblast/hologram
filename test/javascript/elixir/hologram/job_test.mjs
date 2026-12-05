@@ -204,26 +204,24 @@ describe("Elixir_Hologram_Job", () => {
           });
         }
 
-        it("raises for a job this client does not hold, and appends nothing", () => {
+        it("answers {:error, :entity_not_found} for a job this client does not hold, and appends nothing", () => {
           putJob("running");
 
-          assertBoxedError(
-            () => cancelling(ABSENT_ID),
-            "Hologram.MisuseError",
-            `cannot cancel MyApp.Jobs.Notify - no entity with id "${ABSENT_ID}"`,
+          assert.deepStrictEqual(
+            cancelling(ABSENT_ID),
+            Type.tuple([Type.atom("error"), Type.atom("entity_not_found")]),
           );
 
           assert.deepStrictEqual(Batches.current().writes, []);
         });
 
-        it("raises for a job deleted earlier in the action", () => {
+        it("answers {:error, :entity_not_found} for a job deleted earlier in the action", () => {
           putJob("running");
           Elixir_Hologram_DB["delete/2"](notify, Type.bitstring(JOB_ID));
 
-          assertBoxedError(
-            () => cancelling(JOB_ID),
-            "Hologram.MisuseError",
-            `cannot cancel MyApp.Jobs.Notify - no entity with id "${JOB_ID}"`,
+          assert.deepStrictEqual(
+            cancelling(JOB_ID),
+            Type.tuple([Type.atom("error"), Type.atom("entity_not_found")]),
           );
 
           assert.equal(Batches.current().writes.length, 1);
@@ -238,6 +236,26 @@ describe("Elixir_Hologram_Job", () => {
             "Hologram.MisuseError",
             "cancel was called outside an action - a client write happens inside an action, whose writes ship together when it returns",
           );
+        });
+
+        it("raises when no action is open, for a job this client does not hold", () => {
+          Batches.reset();
+
+          assertBoxedError(
+            () => cancelling(ABSENT_ID),
+            "Hologram.MisuseError",
+            "cancel was called outside an action - a client write happens inside an action, whose writes ship together when it returns",
+          );
+        });
+
+        it("raises for a malformed id, and appends nothing", () => {
+          assertBoxedError(
+            () => cancelling("constructor"),
+            "Hologram.MisuseError",
+            'invalid id "constructor" - entity ids are strings of 22 base62 characters',
+          );
+
+          assert.deepStrictEqual(Batches.current().writes, []);
         });
 
         it("raises when the write takes the batch over its size limit", () => {

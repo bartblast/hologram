@@ -4,10 +4,11 @@ import {
   appendWrites,
   createEntity,
   currentBatch,
-  heldRow,
+  entityNotFound,
   raiseWriteError,
   structField,
   structValues,
+  validateId,
   writeRefusal,
 } from "./db.mjs";
 import Bitstring from "../../bitstring.mjs";
@@ -61,13 +62,19 @@ function build(jobType, values, opts) {
 
 // The write names the job and nothing else: the server sets the status under its own clock, so there
 // is no stamp and nothing it was based on. It's sent whatever status the held row shows, since that
-// can be out of date and the server's is the one that counts.
+// can be out of date and the server's is the one that counts. A job this client doesn't hold
+// answers {:error, :entity_not_found}, as the data verbs do.
 function cancelJob(type, id) {
+  validateId(id);
+
   const jobId = Bitstring.toText(id);
+  const batch = currentBatch("cancel");
 
-  heldRow(type, jobId, "cancel");
+  if (LocalDatabase.getRow(type, jobId) === null) {
+    return entityNotFound();
+  }
 
-  appendWrites(currentBatch("cancel"), {
+  appendWrites(batch, {
     entity_id: jobId,
     entity_type: type,
     op: "cancel",
