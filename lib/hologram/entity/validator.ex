@@ -303,7 +303,8 @@ defmodule Hologram.Entity.Validator do
   # A value a write built against an older model carried for an attribute retyped since.
   def requirement_description({:cast, type}), do: "can't be cast to #{inspect(type)}"
 
-  def requirement_description({:counter, _type}), do: "can't be moved by a counter"
+  def requirement_description({:not_incrementable, _type}),
+    do: "can't be incremented or decremented"
 
   @doc """
   Returns the violations of the given attribute's type and constraints by the given value, each a
@@ -1630,8 +1631,8 @@ defmodule Hologram.Entity.Validator do
     end
   end
 
-  # Postgres caps enum labels at 63 bytes and silently truncates longer ones - a truncated
-  # label would no longer decode back to the value it was stored for.
+  # PostgreSQL refuses an enum label past 63 bytes with an error that doesn't say what the label is
+  # for, so it's checked here first.
   defp validate_enum_label_length!(module, kind, value) do
     label = Codec.encode(value, :enum)
     label_size = byte_size(label)

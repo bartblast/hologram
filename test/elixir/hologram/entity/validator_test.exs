@@ -422,6 +422,11 @@ defmodule Hologram.Entity.ValidatorTest do
 
       assert requirement_description({:max_bytes, 6}) ==
                "must hold at most 6 bytes (the most its unique index can carry)"
+
+      assert requirement_description({:cast, :integer}) == "can't be cast to :integer"
+
+      assert requirement_description({:not_incrementable, :float}) ==
+               "can't be incremented or decremented"
     end
   end
 

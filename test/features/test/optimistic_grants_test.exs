@@ -52,11 +52,13 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
 
   # Signs the session in and gives its user the given role on the document as trusted code, then
   # reloads: the reload is what makes the page hold the session user, and what fills it with the
-  # grants that user now has.
+  # grants that user now has. The log is settled before the reload so the reloaded page starts past
+  # the grant: the page before it may have got the grant live, which leaves its place below it.
   defp sign_in_as(session, document, role) do
     sign_in(session)
 
     Auth.grant_role(session_user(), role, document)
+    await_log_settled()
 
     session
     |> reload()
@@ -183,9 +185,12 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
   end
 
   # The stale-client case. The session user's owner row is removed from the store with a raw
-  # DELETE, which writes nothing to the log - so the browser is never told and keeps judging by a
-  # row the server no longer has. Its gate lets the revocation through; the server's refuses it,
-  # and the batch rolls back.
+  # DELETE, which writes nothing to the log, and the browser keeps judging by a row the server no
+  # longer has. Its gate lets the revocation through; the server's refuses it, and the batch rolls
+  # back. The server tells a browser of a logged change by reading the row as it stands then, so if
+  # it told the browser of the owner grant after the DELETE, it would tell it the row is gone.
+  # Waiting until the browser holds a place past the grant leaves the unlogged DELETE as the only
+  # change it is never told of.
   feature "brings a revoked role back when the server refuses", %{
     session: session,
     document: document,
@@ -193,7 +198,10 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
   } do
     Auth.grant_role(other_user, :editor, document)
 
-    session = sign_in_as(session, document, :owner)
+    session =
+      session
+      |> sign_in_as(document, :owner)
+      |> await_local_place_past_log()
 
     owner_grant_id =
       RoleGrant.derive_id(session_user().id, Document, document.id, :owner)

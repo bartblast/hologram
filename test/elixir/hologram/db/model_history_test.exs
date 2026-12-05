@@ -282,6 +282,24 @@ defmodule Hologram.DB.ModelHistoryTest do
     end
   end
 
+  describe "model_id/1" do
+    test "returns the ID of the model recorded under the digest" do
+      data_model_digest = Model.digest(model())
+      record_model(data_model_digest, model(), "0.5.0")
+
+      assert [[id, _digest, _recorded_at, _hologram_version]] = rows(data_model_digest)
+      assert model_id(data_model_digest) == id
+    end
+
+    test "returns nil for a digest no model is recorded under" do
+      assert model_id(Model.digest(model())) == nil
+    end
+
+    test "raises for a digest that isn't hex" do
+      assert_raise ArgumentError, fn -> model_id("unknown") end
+    end
+  end
+
   describe "record_model/2" do
     test "records the model under its digest" do
       assert record_model(model(), "0.5.0") == :ok

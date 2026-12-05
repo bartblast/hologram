@@ -76,6 +76,13 @@ defmodule HologramFeatureTests.DataApiTest do
     |> assert_text(css("#result"), "updated_into_duplicate_{:error, %{handle: [:unique]}}")
   end
 
+  feature "answers an update with the entity it wrote", %{session: session} do
+    session
+    |> visit(DataApiPage)
+    |> click(button("Rename an account"))
+    |> assert_text(css("#result"), "renamed_account_after")
+  end
+
   feature "refuses deleting a row another entity still references, naming the referencer", %{
     session: session
   } do
@@ -84,7 +91,7 @@ defmodule HologramFeatureTests.DataApiTest do
     |> click(button("Delete referenced product"))
     |> assert_text(
       css("#result"),
-      "deleted_referenced_{:error, %{referenced_by: HologramFeatureTests.Entities.Review, relationship: :product}}"
+      "deleted_referenced_{:error, {:referenced_by, %{entity_type: HologramFeatureTests.Entities.Review, relationship: :product}}}"
     )
   end
 

@@ -4180,7 +4180,7 @@ defmodule MyApp.TodoTest do
   end
 
   test "marks a todo as done", %{todo: todo} do
-    :ok = DB.update(Todo, todo.id, done: true)
+    {:ok, _todo} = DB.update(Todo, todo.id, done: true)
 
     assert [%Todo{done: true}] = DB.read(Todo)
   end
