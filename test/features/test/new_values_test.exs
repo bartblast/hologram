@@ -160,7 +160,9 @@ defmodule HologramFeatureTests.NewValuesTest do
 
     release_mutations(session)
 
-    assert [%{"reason" => reason, "seq" => 1, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionReason" => reason, "rejectionWriteIndex" => 0, "seq" => 1}] =
+             await_rejected_writes(session)
+
     assert reason =~ "no allow line that holds covers :squad"
 
     assert_text(session, css("#errands"), "squad=#{start.id}")
@@ -187,7 +189,9 @@ defmodule HologramFeatureTests.NewValuesTest do
 
     release_mutations(session)
 
-    assert [%{"reason" => reason, "seq" => 1, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionReason" => reason, "rejectionWriteIndex" => 0, "seq" => 1}] =
+             await_rejected_writes(session)
+
     assert reason =~ "no allow line that holds covers :squad"
 
     assert_text(session, css("#errands"), "squad=#{start.id}")
