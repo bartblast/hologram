@@ -881,6 +881,46 @@ defmodule Hologram.DB.MapperTest do
              }
     end
 
+    test "derives the not-null columns of a key with a condition, in the key's column order" do
+      model = %{
+        Model.empty()
+        | entity_types: %{
+            Nonexistent.Ghost => %{
+              attributes: [
+                {:name, :string, []},
+                {:rank, :integer, [optional: true]},
+                {:size, :integer, [optional: true]}
+              ],
+              relationships: [{:owner, Nonexistent.Ghost, [optional: true]}],
+              roles: [],
+              uniques: [
+                {[:rank, :name, :owner], [when: [rank: {:!=, nil}, owner: {:!=, nil}]]},
+                {[:owner, :size], [when: [size: {:!=, nil}]]}
+              ]
+            }
+          },
+          roles: [],
+          user_entity_type: nil
+      }
+
+      mapping = derive_from_model!(model)
+
+      assert mapping[Nonexistent.Ghost].indexes == %{
+               "nonexistent_ghost_rank_name_owner_id_$uidx" => %{
+                 columns: ["rank", "name", "owner_id"],
+                 not_null: ["rank", "owner_id"],
+                 nulls_distinct: false,
+                 unique: true
+               },
+               "nonexistent_ghost_owner_id_size_$uidx" => %{
+                 columns: ["owner_id", "size"],
+                 not_null: ["size"],
+                 nulls_distinct: false,
+                 unique: true
+               }
+             }
+    end
+
     test "cuts a key's index name that does not fit, keeping its digest and kind" do
       long_field = :aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       long = Atom.to_string(long_field)

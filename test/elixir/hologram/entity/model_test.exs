@@ -1254,6 +1254,81 @@ defmodule Hologram.Entity.ModelTest do
              ]
     end
 
+    test "adds a key with a condition, its checks in key order without repeats" do
+      model =
+        task_model(%{
+          attributes: [{:kind, :string, []}, {:number, :integer, [optional: true]}],
+          relationships: [{:owner, MyApp.User, [optional: true]}]
+        })
+
+      ops = [
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:owner, :kind, :number],
+          opts: [when: [number: {:!=, nil}, owner: {:!=, nil}, number: {:!=, nil}]],
+          line: 3
+        }
+      ]
+
+      assert fold(model, ops).entity_types[MyApp.Task].uniques == [
+               {[:owner, :kind, :number], [when: [owner: {:!=, nil}, number: {:!=, nil}]]}
+             ]
+    end
+
+    test "two spellings of one condition give one model digest" do
+      model =
+        task_model(%{
+          attributes: [{:kind, :string, []}, {:number, :integer, [optional: true]}],
+          relationships: [{:owner, MyApp.User, [optional: true]}]
+        })
+
+      digest_of = fn conditions ->
+        op = %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:owner, :kind, :number],
+          opts: [when: conditions],
+          line: 3
+        }
+
+        digest(fold(model, [op]))
+      end
+
+      assert digest_of.(number: {:!=, nil}, owner: {:!=, nil}) ==
+               digest_of.(owner: {:!=, nil}, number: {:!=, nil}, owner: {:!=, nil})
+    end
+
+    test "deletes a key with a condition by its fields" do
+      model =
+        task_model(%{
+          attributes: [{:kind, :string, []}, {:slug, :string, [optional: true]}],
+          uniques: [{[:kind, :slug], [when: [slug: {:!=, nil}]]}]
+        })
+
+      ops = [%{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3}]
+
+      assert fold(model, ops).entity_types[MyApp.Task].uniques == []
+    end
+
+    test "a key's condition follows the rename of an attribute and of a to-one relationship it checks" do
+      model =
+        task_model(%{
+          attributes: [{:kind, :string, []}, {:slug, :string, [optional: true]}],
+          relationships: [{:owner, MyApp.User, [optional: true]}],
+          uniques: [{[:owner, :kind, :slug], [when: [owner: {:!=, nil}, slug: {:!=, nil}]]}]
+        })
+
+      ops = [
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3},
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :owner, to: :author, line: 4}
+      ]
+
+      assert fold(model, ops).entity_types[MyApp.Task].uniques == [
+               {[:author, :kind, :handle], [when: [author: {:!=, nil}, handle: {:!=, nil}]]}
+             ]
+    end
+
     test "a key stays with its entity type through a rename of the type" do
       model =
         task_model(%{
@@ -1728,6 +1803,67 @@ defmodule Hologram.Entity.ModelTest do
 
           expected_msg =
             "invalid key #{inspect(fields)} on MyApp.Task - a key is a list of 2 to 32 distinct field names"
+
+          assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
+        end
+      )
+    end
+
+    test "raises when adding a key with a condition on a field outside the key" do
+      model =
+        task_model(%{
+          attributes: [
+            {:kind, :string, []},
+            {:slug, :string, []},
+            {:title, :string, [optional: true]}
+          ]
+        })
+
+      ops = [
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}, title: {:!=, nil}]],
+          line: 3
+        }
+      ]
+
+      expected_msg =
+        "key [:kind, :slug] on MyApp.Task has a condition on :title, which is not a field of the key - a key's condition takes only != nil checks on the key's own fields"
+
+      assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
+    end
+
+    test "raises when adding a key with options other than a list of != nil checks" do
+      model = task_model(%{attributes: [{:kind, :string, []}, {:slug, :string, []}]})
+
+      Enum.each(
+        [
+          [unknown: true],
+          [when: []],
+          [when: [slug: {:!=, nil}], when: [kind: {:!=, nil}]],
+          [when: [slug: {:==, nil}]],
+          [when: [slug: {:!=, 1}]],
+          [when: [{"slug", {:!=, nil}}]],
+          [when: [{:slug, {:!=, nil}} | :kind]],
+          [when: {:slug, {:!=, nil}}],
+          :when,
+          nil
+        ],
+        fn opts ->
+          ops = [
+            %{
+              op: :add_unique,
+              entity_type: MyApp.Task,
+              fields: [:kind, :slug],
+              opts: opts,
+              line: 3
+            }
+          ]
+
+          expected_msg =
+            "invalid options #{inspect(opts)} of key [:kind, :slug] on MyApp.Task - a key takes only when:, a list of {field, {:!=, nil}} checks"
 
           assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
         end

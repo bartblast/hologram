@@ -158,7 +158,8 @@ defmodule Hologram.Entity.Model do
   The term carries declared facts only: :entity_types maps each entity type module to its
   :attributes, :relationships, and :roles in the reflection tuple shapes and its :uniques, the
   keys declared with unique, each a {fields, opts} tuple of its field names in declared order and
-  its options, and :roles
+  its options (a :when holds the != nil checks a row passes to be covered by the key, see
+  `normalize_unique/2`), and :roles
   lists the global roles in the shape an entity type's roles have, each one its module with its
   opts. Members and global roles are sorted by name and every opts keyword list is sorted by key,
   so two terms describing the same model always compare equal. A role's :extends is stored as a
@@ -283,6 +284,35 @@ defmodule Hologram.Entity.Model do
 
       identified ->
         identified
+    end
+  end
+
+  @doc """
+  Returns the given key's fields with its options in normal form.
+
+  A key's :when is a list of `{field, {:!=, nil}}` checks, the rows the key covers. It's kept in
+  the order the key names the fields, with no check repeated, so two spellings of one condition
+  give one term and one model digest. A :when naming a field outside the key keeps that check
+  after the key's own ones.
+  """
+  @spec normalize_unique(list(atom), keyword) :: {list(atom), keyword}
+  def normalize_unique(fields, opts) do
+    case Keyword.fetch(opts, :when) do
+      {:ok, conditions} ->
+        positions =
+          fields
+          |> Enum.with_index()
+          |> Map.new()
+
+        normalized =
+          conditions
+          |> Enum.uniq()
+          |> Enum.sort_by(fn {field, _predicate} -> Map.get(positions, field, length(fields)) end)
+
+        {fields, Keyword.put(opts, :when, normalized)}
+
+      :error ->
+        {fields, opts}
     end
   end
 
@@ -439,13 +469,14 @@ defmodule Hologram.Entity.Model do
     entry = fetch_entity!(model, op.entity_type)
 
     validate_key_shape!(op)
+    validate_key_opts!(op)
     Enum.each(op.fields, &validate_key_field!(entry, op, &1))
     validate_key_absent!(entry, op)
 
     put_in(
       model,
       [:entity_types, op.entity_type, :uniques],
-      Enum.sort([{op.fields, op.opts} | entry.uniques])
+      Enum.sort([normalize_unique(op.fields, op.opts) | entry.uniques])
     )
   end
 
@@ -1007,14 +1038,32 @@ defmodule Hologram.Entity.Model do
     {renamed, new_opts}
   end
 
-  # A key names its fields, so it follows the rename of one: the index stays, over the same
-  # column under its new name.
+  # A key names its fields, in its fields and in its condition, so it follows the rename of one:
+  # the index stays, over the same column under its new name.
   defp rename_key_field(model, entity_type, from, to) do
     update_in(model, [:entity_types, entity_type, :uniques], fn keys ->
       keys
-      |> Enum.map(fn {fields, opts} -> {retarget_targets(fields, from, to), opts} end)
+      |> Enum.map(fn {fields, opts} ->
+        {retarget_targets(fields, from, to), rename_condition_field(opts, from, to)}
+      end)
       |> Enum.sort()
     end)
+  end
+
+  defp rename_condition_field(opts, from, to) do
+    case Keyword.fetch(opts, :when) do
+      {:ok, conditions} ->
+        renamed =
+          Enum.map(conditions, fn
+            {^from, predicate} -> {to, predicate}
+            condition -> condition
+          end)
+
+        Keyword.put(opts, :when, renamed)
+
+      :error ->
+        opts
+    end
   end
 
   defp rename_member(model, entity_type, list_key, kind, from, to) do
@@ -1492,6 +1541,45 @@ defmodule Hologram.Entity.Model do
             "a key is a list of 2 to 32 distinct field names"
     end
   end
+
+  # Only a hand-written op reaches these, since the declaration and the migration DSL lower a
+  # condition themselves. An op's fields can come from a call, so a check on a field outside the
+  # key is known only here.
+  defp validate_key_opts!(op) do
+    conditions = valid_key_conditions(op.opts)
+
+    if conditions == :error do
+      raise Hologram.CompileError,
+        message:
+          "invalid options #{inspect(op.opts)} of key #{inspect(op.fields)} on " <>
+            "#{inspect(op.entity_type)} - a key takes only when:, a list of " <>
+            "{field, {:!=, nil}} checks"
+    end
+
+    case Enum.find(conditions, fn {field, _predicate} -> field not in op.fields end) do
+      nil ->
+        :ok
+
+      {field, _predicate} ->
+        raise Hologram.CompileError,
+          message:
+            "key #{inspect(op.fields)} on #{inspect(op.entity_type)} has a condition on " <>
+              "#{inspect(field)}, which is not a field of the key - a key's condition takes " <>
+              "only != nil checks on the key's own fields"
+    end
+  end
+
+  defp valid_key_conditions([]), do: []
+
+  defp valid_key_conditions(when: [_condition | _rest] = conditions) do
+    valid? =
+      not List.improper?(conditions) and
+        Enum.all?(conditions, &match?({field, {:!=, nil}} when is_atom(field), &1))
+
+    if valid?, do: conditions, else: :error
+  end
+
+  defp valid_key_conditions(_opts), do: :error
 
   # A key cannot outlive a field it names, and dropping it with the field would loosen what
   # the rows may repeat without the file saying so - the same reason a user entity type change

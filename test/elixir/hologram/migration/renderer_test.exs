@@ -2981,6 +2981,39 @@ defmodule Hologram.Migration.RendererTest do
       refute Enum.any?(result.transactional, &(&1[:from] == "my_app_task_kind_slug_$uidx"))
     end
 
+    test "builds a key with a condition added before a rename of a checked attribute under the renamed names" do
+      pre = model(%{MyApp.Task => %{attributes: [{:kind, :string, []}, {:slug, :string, []}]}})
+
+      ops = [
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 3
+        },
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :create_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_handle_$uidx",
+                 columns: ["kind", "handle"],
+                 not_null: ["handle"],
+                 nulls_distinct: false,
+                 unique: true
+               }
+             ] = result.tail
+
+      assert result.post_model.entity_types[MyApp.Task].uniques == [
+               {[:kind, :handle], [when: [handle: {:!=, nil}]]}
+             ]
+    end
+
     test "builds a unique index added before an entity rename on the renamed table" do
       pre = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
@@ -3501,6 +3534,48 @@ defmodule Hologram.Migration.RendererTest do
              ]
 
       assert result.post_model.entity_types[MyApp.Task].uniques == [{[:kind, :handle], []}]
+    end
+
+    test "renames a key's index with an attribute its condition checks" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :integer, []}, {:slug, :integer, []}],
+            relationships: [{:owner, MyApp.User, []}],
+            uniques: [
+              {[:kind, :slug], [when: [slug: {:!=, nil}]]},
+              {[:owner, :slug], [when: [owner: {:!=, nil}, slug: {:!=, nil}]]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      ops = [
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3},
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :owner, to: :author, line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert result.tail == []
+
+      assert Enum.filter(result.transactional, &(&1.op == :rename_index)) == [
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_kind_slug_$uidx",
+                 to: "my_app_task_kind_handle_$uidx"
+               },
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_owner_id_slug_$uidx",
+                 to: "my_app_task_owner_id_handle_$uidx"
+               },
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_owner_id_handle_$uidx",
+                 to: "my_app_task_author_id_handle_$uidx"
+               }
+             ]
     end
 
     test "renames a key's index with a to-one relationship it names" do

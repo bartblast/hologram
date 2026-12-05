@@ -246,6 +246,30 @@ defmodule Hologram.DB.ModelHistoryTest do
       assert Model.digest(read_model) == data_model_digest
     end
 
+    test "returns a model with a key's condition, its digest the same" do
+      model = %{
+        Model.empty()
+        | entity_types: %{
+            Hologram.Test.ModelHistoryKeyed => %{
+              attributes: [{:number, :integer, [optional: true]}, {:title, :string, []}],
+              relationships: [{:owner, Hologram.Test.ModelHistoryKeyed, [optional: true]}],
+              roles: [],
+              uniques: [
+                {[:owner, :number, :title], [when: [owner: {:!=, nil}, number: {:!=, nil}]]}
+              ]
+            }
+          }
+      }
+
+      data_model_digest = Model.digest(model)
+
+      record_model(model, "0.5.0")
+
+      assert {:ok, %{model: read_model}} = fetch_model(data_model_digest)
+      assert read_model == model
+      assert Model.digest(read_model) == data_model_digest
+    end
+
     test "returns a model naming modules that don't exist" do
       missing_model = %{
         Model.empty()

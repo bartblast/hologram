@@ -443,19 +443,39 @@ defmodule Hologram.DB.Mapper do
   # One entry per key declared with unique, over its fields' columns in the order the declaration
   # names them - an attribute's own column, a to-one's reference column. Nulls compare as values,
   # unlike for a unique attribute: two rows holding nil in the same field of the key, and equal
-  # values in the others, repeat it. A to-one leading a key needs no plain index of its own,
-  # since this one serves a lookup by the reference, and the index plan counts it (see
-  # Hologram.DB.IndexPlan.select/2).
+  # values in the others, repeat it. A key with a condition covers only the rows holding a value
+  # in each field it checks: its :not_null lists their columns, in the key's column order, for
+  # the index's WHERE. A to-one leading a key without a condition needs no plain index of its
+  # own, since this one serves a lookup by the reference. One leading a key with a condition does
+  # unless the condition checks only the to-one, since the rows outside the condition are missing
+  # from the index. The index plan counts both (see Hologram.DB.IndexPlan.select/2).
   defp key_entries(entity_type, entry, segments) do
     relationship_names = Enum.map(entry.relationships, fn {name, _type, _opts} -> name end)
 
-    Enum.map(entry.uniques, fn {fields, _opts} ->
+    Enum.map(entry.uniques, fn {fields, opts} ->
       columns = Enum.map(fields, &key_column(&1, relationship_names))
 
       {fit_identifier(segments, columns, "$uidx"),
-       %{columns: columns, nulls_distinct: false, unique: true},
+       key_definition(columns, fields, opts, relationship_names),
        "unique #{QueryExpression.source_names(fields)} in #{inspect(entity_type)}"}
     end)
+  end
+
+  defp key_definition(columns, fields, opts, relationship_names) do
+    definition = %{columns: columns, nulls_distinct: false, unique: true}
+
+    case Keyword.get(opts, :when, []) do
+      [] ->
+        definition
+
+      conditions ->
+        checked = Enum.map(conditions, fn {field, {:!=, nil}} -> field end)
+
+        not_null =
+          for field <- fields, field in checked, do: key_column(field, relationship_names)
+
+        Map.put(definition, :not_null, not_null)
+    end
   end
 
   # One step at a time, re-measuring after each, so a name only loses what it has to.
