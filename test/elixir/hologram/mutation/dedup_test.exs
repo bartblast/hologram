@@ -34,7 +34,7 @@ defmodule Hologram.Mutation.DedupTest do
     %{
       "batch_id" => Keyword.get(opts, :batch_id, Entity.generate_id()),
       "instance_id" => "i1",
-      "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
+      "replica_id" => Keyword.get(opts, :replica_id, UUID.uuid4()),
       "data_model_digest" => Model.digest(),
       "seq" => Keyword.get(opts, :seq, 1),
       # A batch of no writes: what is under test is the claim rather than anything the writes do, so
@@ -75,7 +75,7 @@ defmodule Hologram.Mutation.DedupTest do
 
   defp record_row_count do
     {:ok, %Postgrex.Result{rows: [[count]]}} =
-      Connection.query(~s|SELECT count(*) FROM "hologram_system"."mutation"|)
+      Connection.query(~s|SELECT count(*) FROM "hologram_system"."write_batch"|)
 
     count
   end
@@ -163,7 +163,8 @@ defmodule Hologram.Mutation.DedupTest do
              actor_id: nil,
              matched_by: :batch_id,
              replica_id: batch["replica_id"],
-             result: @confirmed
+             result: @confirmed,
+             translation: nil
            }
 
     assert route(scratch, fn -> record_row_count() end) == 1
@@ -281,7 +282,8 @@ defmodule Hologram.Mutation.DedupTest do
              actor_id: user_id,
              matched_by: :batch_id,
              replica_id: batch["replica_id"],
-             result: @confirmed
+             result: @confirmed,
+             translation: nil
            }
 
     assert route(scratch, fn -> record_row_count() end) == 1

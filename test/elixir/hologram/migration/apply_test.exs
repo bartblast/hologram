@@ -89,21 +89,21 @@ defmodule Hologram.Migration.ApplyTest do
 
   setup do
     chain = [
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [],
           line: 4
         }
       ]),
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [optional: true],
@@ -144,7 +144,7 @@ defmodule Hologram.Migration.ApplyTest do
                ]
 
         assert Enum.map(applied_migration_rows(), fn {version, _applied_at} -> version end) ==
-                 ["20260813091522", "20260813142237"]
+                 ["20260813091522000", "20260813142237000"]
       end)
     end
 
@@ -158,7 +158,7 @@ defmodule Hologram.Migration.ApplyTest do
         assert run(chain, model, @context) == :ok
         time_after = DateTime.utc_now(:microsecond)
 
-        assert [{"20260813091522", first_at}, {"20260813142237", second_at}] =
+        assert [{"20260813091522000", first_at}, {"20260813142237000", second_at}] =
                  applied_migration_rows()
 
         assert DateTime.compare(time_before, first_at) != :gt
@@ -173,8 +173,8 @@ defmodule Hologram.Migration.ApplyTest do
       scratch: scratch
     } do
       late =
-        migration("20260813120000", [
-          %{op: :create_entity, entity: MyApp.Project, line: 3}
+        migration("20260813120000000", [
+          %{op: :create_entity_type, entity_type: MyApp.Project, line: 3}
         ])
 
       late_chain = List.insert_at(chain, 1, late)
@@ -184,7 +184,11 @@ defmodule Hologram.Migration.ApplyTest do
         assert run(chain, model, @context) == :ok
         assert run(late_chain, late_model, @context) == :ok
 
-        assert versions_in_seq_order() == ["20260813091522", "20260813142237", "20260813120000"]
+        assert versions_in_seq_order() == [
+                 "20260813091522000",
+                 "20260813142237000",
+                 "20260813120000000"
+               ]
       end)
     end
 
@@ -234,10 +238,10 @@ defmodule Hologram.Migration.ApplyTest do
       scratch: scratch
     } do
       unique =
-        migration("20260814142237", [
+        migration("20260814142237000", [
           %{
-            op: :modify_attribute,
-            entity: MyApp.Task,
+            op: :update_attribute,
+            entity_type: MyApp.Task,
             name: :priority,
             changes: [unique: true],
             line: 3
@@ -265,11 +269,11 @@ defmodule Hologram.Migration.ApplyTest do
     # value a row holds reads back as the same 128-bit number.
     test "keeps the values of an attribute changed from :uuid to :id", %{scratch: scratch} do
       create =
-        migration("20260813091522", [
-          %{op: :create_entity, entity: MyApp.Task, line: 3},
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
           %{
             op: :add_attribute,
-            entity: MyApp.Task,
+            entity_type: MyApp.Task,
             name: :ref,
             type: :uuid,
             opts: [],
@@ -277,13 +281,19 @@ defmodule Hologram.Migration.ApplyTest do
           }
         ])
 
-      modify =
-        migration("20260813142237", [
-          %{op: :modify_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id], line: 3}
+      update =
+        migration("20260813142237000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :ref,
+            changes: [type: :id],
+            line: 3
+          }
         ])
 
       first_model = Model.fold(Model.empty(), create.ops)
-      full_model = Model.fold(first_model, modify.ops)
+      full_model = Model.fold(first_model, update.ops)
 
       insert_statement = """
       INSERT INTO "hologram_data"."my_app_task" ("id", "ref", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
@@ -295,7 +305,7 @@ defmodule Hologram.Migration.ApplyTest do
 
         {:ok, _result} = Connection.query(insert_statement)
 
-        assert run([create, modify], full_model, @context) == :ok
+        assert run([create, update], full_model, @context) == :ok
 
         {:ok, %{rows: rows}} =
           Connection.query(~s|SELECT "ref"::text FROM "hologram_data"."my_app_task"|)

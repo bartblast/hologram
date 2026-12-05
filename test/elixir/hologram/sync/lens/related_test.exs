@@ -60,11 +60,11 @@ defmodule Hologram.Sync.Lens.RelatedTest do
   end
 
   defp given_member(name, type, term, opts, model \\ Model.from_modules(@entity_types)) do
-    add = %{op: :add_attribute, entity: Module1, name: name, opts: opts, type: type}
+    add = %{op: :add_attribute, entity_type: Module1, name: name, opts: opts, type: type}
 
     delete = %{
       op: :delete_attribute,
-      entity: Module1,
+      entity_type: Module1,
       line: 3,
       name: name,
       opts: [old_clients_get: %Value{term: term}]
@@ -84,7 +84,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
   # A nilable :title the tab's trips had, read from the :label of the given type, which was deleted
   # after it and is what the given term says.
   defp replaced_member(term, entity_type, label_term) do
-    type = [entity: entity_type, name: :label]
+    type = [entity_type: entity_type, name: :label]
     add = Map.new([op: :add_attribute, opts: [optional: true], type: :string] ++ type)
     opts = [old_clients_get: %Value{term: label_term}]
     delete = Map.new([op: :delete_attribute, line: 4, opts: opts] ++ type)
@@ -100,19 +100,19 @@ defmodule Hologram.Sync.Lens.RelatedTest do
   # A :tag the tab's trips had, turned since into the to-many :tags.
   defp widened_lens(opts, option \\ []) do
     model = Model.from_modules(@entity_types)
-    tags = %{entity: Module1, name: :tags, op: :delete_relationship, opts: []}
-    tag = %{entity: Module1, name: :tag, op: :add_relationship, opts: opts, type: Module3}
+    tags = %{entity_type: Module1, name: :tags, op: :delete_relationship, opts: []}
+    tag = %{entity_type: Module1, name: :tag, op: :add_relationship, opts: opts, type: Module3}
     changes = [{:type, [Module3]} | option]
 
     widen = %{
       changes: changes,
-      entity: Module1,
+      entity_type: Module1,
       line: 3,
       name: :tag,
-      op: :modify_relationship
+      op: :update_relationship
     }
 
-    rename = %{entity: Module1, from: :tag, op: :rename_relationship, to: :tags}
+    rename = %{entity_type: Module1, from: :tag, op: :rename_relationship, to: :tags}
 
     old_model = Enum.reduce([tags, tag], model, &Model.fold_op(&2, &1))
     {:ok, lens} = Lens.build(old_model, [widen, rename])

@@ -82,20 +82,18 @@ defmodule Hologram.Entity.Derived.Validator do
   defp answer_reads(owner, {:query, %Query{source: {owner, chain}} = term}) do
     {hops, [set_name]} = Enum.split(chain, -1)
 
-    sort_reads =
-      if bounded_term?(term),
-        do: Enum.uniq(deciding_sort_keys(term) ++ sequence_sort_keys(term)),
-        else: sequence_sort_keys(term)
+    deciding_reads =
+      term
+      |> Derived.deciding_sort_keys()
+      |> Enum.map(&resolved_name(term.entity, &1))
+
+    sort_reads = Enum.uniq(deciding_reads ++ sequence_sort_keys(term))
 
     [{Entity.path_target(owner, hops), set_name} | sort_reads] ++
       clause_names(term.filter, [term.entity, owner])
   end
 
   defp answer_reads(_owner, {:value, _value}), do: []
-
-  defp bounded_term?(%Query{cardinality: :one}), do: true
-
-  defp bounded_term?(%Query{skip: skip, take: take}), do: skip not in [nil, 0] or take != nil
 
   defp clause_names(clauses, scope) do
     Enum.flat_map(clauses, fn
@@ -177,14 +175,6 @@ defmodule Hologram.Entity.Derived.Validator do
     end)
     |> Hologram.Derived.cycles()
     |> Enum.map(&cycle_violation/1)
-  end
-
-  # The sort keys that can decide which rows a bound keeps. An id is unique, so no key after it ever
-  # decides.
-  defp deciding_sort_keys(term) do
-    term.sort
-    |> Enum.take_while(fn {key, _direction} -> key != :id end)
-    |> Enum.map(fn {key, _direction} -> resolved_name(term.entity, key) end)
   end
 
   # The sequence numbers a query orders by, wherever they sit in its sort, since a list ordered by one

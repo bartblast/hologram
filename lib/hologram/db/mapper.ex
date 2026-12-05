@@ -260,7 +260,7 @@ defmodule Hologram.DB.Mapper do
 
   @doc """
   Returns the name of the PostgreSQL schema the framework's own bookkeeping tables live in - the
-  managed-database marker, the migration history, the operations log, the mutation record and the
+  managed-database marker, the migration history, the operations log, the write batches and the
   registry of reconciled schema objects - unquoted.
   """
   @spec system_schema() :: String.t()
@@ -316,7 +316,7 @@ defmodule Hologram.DB.Mapper do
   def validate_required_to_one_cycles!(entity_types) do
     entity_types
     |> Model.from_modules()
-    |> Map.fetch!(:entities)
+    |> Map.fetch!(:entity_types)
     |> validate_model_cycles!()
   end
 
@@ -716,16 +716,17 @@ defmodule Hologram.DB.Mapper do
   # empty schema" true, the premise a history replayed from empty rests on.
   #
   # Which entity type is the user one comes from the term, not from reflection: a replayed
-  # history states the designation as it stood at that point, so a history spanning a
+  # history states that type as it stood at that point, so a history spanning a
   # rename of the user entity type derives the store at every point rather than losing it
   # until the rename lands. The store's fixed part comes from the term too (its :role_grant).
-  defp put_role_grant(%{entities: entities} = model) do
-    user_entity = model.user_entity
+  defp put_role_grant(%{entity_types: entity_types} = model) do
+    user_entity_type = model.user_entity_type
 
-    if entities == %{} or is_nil(user_entity) or not Map.has_key?(entities, user_entity) do
-      entities
+    if entity_types == %{} or is_nil(user_entity_type) or
+         not Map.has_key?(entity_types, user_entity_type) do
+      entity_types
     else
-      Map.put(entities, RoleGrant, role_grant_entry(model, user_entity))
+      Map.put(entity_types, RoleGrant, role_grant_entry(model, user_entity_type))
     end
   end
 
@@ -735,9 +736,9 @@ defmodule Hologram.DB.Mapper do
   # the designated user entity type. So a replayed history, or a stored term, derives the store as
   # it stood at that point, with no op declaring it. The identity rides on this entry alone, for
   # the store's unique index (see framework_index_entries/2).
-  defp role_grant_entry(model, user_entity) do
-    entity_types = Map.keys(model.entities)
-    global_role_modules = Map.keys(model.roles)
+  defp role_grant_entry(model, user_entity_type) do
+    entity_types = Map.keys(model.entity_types)
+    global_role_modules = Keyword.keys(model.roles)
 
     validate_grant_labels!(entity_types, "entity type")
     validate_grant_labels!(global_role_modules, "global role")
@@ -745,7 +746,7 @@ defmodule Hologram.DB.Mapper do
     entity_type_values = Enum.sort_by(entity_types, &Codec.encode(&1, :enum))
 
     entity_role_names =
-      Enum.flat_map(model.entities, fn {_entity_type, entry} ->
+      Enum.flat_map(model.entity_types, fn {_entity_type, entry} ->
         Enum.map(entry.roles, fn {name, _opts} -> name end)
       end)
 
@@ -756,7 +757,7 @@ defmodule Hologram.DB.Mapper do
       |> Enum.sort_by(&Codec.encode(&1, :enum))
 
     shape =
-      RoleGrant.fill_shape(model.role_grant, entity_type_values, role_values, user_entity)
+      RoleGrant.fill_shape(model.role_grant, entity_type_values, role_values, user_entity_type)
 
     %{
       attributes: shape.attributes,

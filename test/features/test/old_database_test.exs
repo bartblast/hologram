@@ -247,7 +247,7 @@ defmodule HologramFeatureTests.OldDatabaseTest do
 
     # Nothing of it was in the page's own queue, and it went out as the old bundle would send it.
     assert_script_result(session, "return globalThis.Hologram.durability.storedBatches();", 0)
-    assert [%{seq: 1, result: %{"status" => "confirmed"}}] = mutation_record_rows(replica_id)
+    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(replica_id)
 
     session
     |> await_no_database(name)

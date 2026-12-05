@@ -33,7 +33,10 @@ defmodule HologramFeatureTests.StoppedTabTest do
   # the notice as the person reads it.
   defp notice, do: css("#hologram-reload-notice", text: @notice_text)
 
-  defp make_stale(session, field \\ "dataModelDigest", value \\ "'not-this-build'") do
+  # No build has this digest, so the server can't place it in its history.
+  @unknown_digest "0123456789abcdef0123456789abcdef"
+
+  defp make_stale(session, field \\ "dataModelDigest", value \\ "'#{@unknown_digest}'") do
     execute_script(session, "globalThis.Hologram.sync.#{field} = #{value};")
   end
 

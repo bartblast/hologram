@@ -10,15 +10,15 @@ defmodule Mix.Tasks.Holo.Db.Reset do
 
   A missing database is created. A present one loses Hologram's two schemas, hologram_data and
   hologram_system, with all their data, and nothing else, so the tables of an Ecto repo sharing
-  the database stay. The schema is then built from the model, and the seeds file
-  `app/seeds.exs` runs when the project has one.
+  the database stay. The schema is then built from the data model, and the seeds
+  file `app/seeds.exs` runs when the project has one.
 
   ## The test database
 
   Test runs never use the configured test database: each run gets a database of its own (see
   `Hologram.Test.setup/0`). The reset makes the configured one the database for a manual session
   in the test env, like `MIX_ENV=test HOLOGRAM_START=1 iex -S mix`. A test boot doesn't build the
-  schema, so run the reset again after a model change, before the next such session.
+  schema, so run the reset again after a data model change, before the next such session.
 
   The test env reset also drops what earlier test runs left behind on the server, by name: the
   run databases of the configured database with the copies their runs made for their tests, the

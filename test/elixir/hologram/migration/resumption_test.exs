@@ -72,11 +72,11 @@ defmodule Hologram.Migration.ResumptionTest do
 
   setup do
     create =
-      migration("20260813091522", [
-        %{op: :create_entity, entity: MyApp.Task, line: 3},
+      migration("20260813091522000", [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :title,
           type: :string,
           opts: [],
@@ -85,10 +85,10 @@ defmodule Hologram.Migration.ResumptionTest do
       ])
 
     backfilled =
-      migration("20260813142237", [
+      migration("20260813142237000", [
         %{
           op: :add_attribute,
-          entity: MyApp.Task,
+          entity_type: MyApp.Task,
           name: :priority,
           type: :integer,
           opts: [backfill: 7],
@@ -132,7 +132,7 @@ defmodule Hologram.Migration.ResumptionTest do
         # Each file recorded exactly once, and the prefix keeps the time the interrupted
         # deploy wrote: the resumed run started at the first pending file rather than
         # replaying one already recorded.
-        assert [^prefix_row, {"20260813142237", _applied_at}] = applied_migration_rows()
+        assert [^prefix_row, {"20260813142237000", _applied_at}] = applied_migration_rows()
       end)
     end
 
