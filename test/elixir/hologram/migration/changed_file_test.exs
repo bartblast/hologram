@@ -223,7 +223,7 @@ defmodule Hologram.Migration.ChangedFileTest do
     } do
       renamed_chain =
         Enum.map(chain, fn migration ->
-          %{migration | ops: Enum.map(migration.ops, &%{&1 | entity: My.App.Task})}
+          %{migration | ops: Enum.map(migration.ops, &%{&1 | entity_type: My.App.Task})}
         end)
 
       route(scratch, fn ->
