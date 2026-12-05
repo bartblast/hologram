@@ -1229,6 +1229,11 @@ defmodule Hologram.Entity.Validator do
       [] ->
         []
 
+      # The default minimum alone, which every otherwise unbounded string gets: only the empty
+      # string is shorter, so the value's code points needn't be listed to answer it.
+      [min_length: 1] ->
+        if value == "", do: [{name, {:min_length, 1}}], else: []
+
       length_opts ->
         count = length(String.codepoints(value))
         Enum.flat_map(length_opts, &length_key_errors(name, count, &1))
