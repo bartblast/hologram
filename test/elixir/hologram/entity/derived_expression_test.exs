@@ -2049,7 +2049,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
-    test "raises on a query word, an operator or if in the arguments of a query builder the body is a call to" do
+    test "raises on a query word in the arguments of a query builder the body is a call to" do
       for body <- [
             "recent(sort(messages, created_at))",
             "recent(sort(messages, desc: created_at))",
@@ -2057,9 +2057,7 @@ defmodule Hologram.Entity.DerivedExpressionTest do
             "recent(messages, ^@limit, sort(messages, created_at))",
             "messages |> filter(pinned == true) |> recent()",
             "recent(latest(count(messages)))",
-            "MyApp.Queries.recent(count(messages))",
-            "recent(messages, name <> \"!\")",
-            "recent(messages, if(score > 1, do: 1, else: 2))"
+            "MyApp.Queries.recent(count(messages))"
           ] do
         expected_msg =
           "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: #{formatted(body)} - wrap the whole body in query(...)"
@@ -2075,16 +2073,39 @@ defmodule Hologram.Entity.DerivedExpressionTest do
       end
     end
 
+    test "raises on a value computed from the row in the arguments of a query builder" do
+      for value <- [
+            ~s|name <> "!"|,
+            "name <> @label",
+            "if(score > 1, do: 1, else: 2)",
+            "(score > 1) |> if(do: 1, else: 2)"
+          ],
+          body <- [
+            "recent(messages, #{value})",
+            "MyApp.Queries.recent(messages, #{value})",
+            "query(recent(messages, #{value}))",
+            "count(recent(messages, #{value}))"
+          ] do
+        spelled =
+          value
+          |> String.replace("(score > 1) |> if(", "if(score > 1, ")
+          |> formatted()
+
+        expected_msg =
+          "lib/my_app/channel.ex:12: #{@field} passes #{spelled} to a query builder - a query builder takes fields, constants and queries, not a value computed from the row"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          lower("fn messages, name, score -> #{body} end")
+        end
+      end
+    end
+
     test "names the module attributes to pin when a query builder's arguments hold query words" do
       for {body, marked_body, pins} <- [
             {"recent(sort(messages, created_at), @limit)",
              "recent(sort(messages, created_at), ^@limit)", "^@limit"},
             {"messages |> take(^@count) |> recent(@limit, @label, @limit)",
-             "messages |> take(^@count) |> recent(^@limit, ^@label, ^@limit)",
-             "^@limit, ^@label"},
-            {"recent(messages, name <> @label)", "recent(messages, name <> ^@label)", "^@label"},
-            {"recent(messages, if(score > @limit, do: 1))",
-             "recent(messages, if(score > ^@limit, do: 1))", "^@limit"}
+             "messages |> take(^@count) |> recent(^@limit, ^@label, ^@limit)", "^@limit, ^@label"}
           ] do
         expected_msg =
           "lib/my_app/channel.ex:12: #{@field} mixes a function call with query words, got: #{formatted(body)} - wrap the whole body in query(...), and pin its module attributes there: #{pins}"
@@ -2103,8 +2124,6 @@ defmodule Hologram.Entity.DerivedExpressionTest do
     test "raises what a body mixing a query builder call with query words is refused for inside query(...) too" do
       for {body, reason} <- [
             {"recent(sort(messages, created_at), String.upcase(name))",
-             "calls String.upcase/1 - #{@vocabulary_reason}"},
-            {"recent(name <> String.upcase(name))",
              "calls String.upcase/1 - #{@vocabulary_reason}"},
             {"recent(messages, score > 1)",
              "holds the condition score > 1 where a value goes - a condition stands as all that query(...) wraps or as the condition of if"},

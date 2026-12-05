@@ -337,7 +337,16 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   # An argument of a query builder takes a list written out, like any other literal. A list elsewhere
-  # stands only on the right side of in.
+  # stands only on the right side of in. A value <> or if computes from the row is refused, since the
+  # builder builds its query before any row is read.
+  defp builder_argument({:__block__, _meta, [ast]}, state), do: builder_argument(ast, state)
+
+  defp builder_argument({:|>, _meta, [left, right]}, state) do
+    left
+    |> Macro.pipe(right, 0)
+    |> builder_argument(state)
+  end
+
   defp builder_argument({:^, _meta, [expr]} = pin, state) when is_list(expr) do
     cond do
       not written_out?(expr) -> elixir_position(pin, :query, state)
@@ -347,9 +356,20 @@ defmodule Hologram.Entity.DerivedExpression do
   end
 
   defp builder_argument(ast, state) do
-    if is_list(ast) and written_out?(ast),
-      do: Macro.expand_literals(ast, state.env),
-      else: elixir_position(ast, :query, state)
+    cond do
+      computed_value?(ast) ->
+        compile_error!(
+          "#{state.field} passes #{Macro.to_string(ast)} to a query builder - a query builder takes fields, constants and queries, not a value computed from the row",
+          ast,
+          state
+        )
+
+      is_list(ast) and written_out?(ast) ->
+        Macro.expand_literals(ast, state.env)
+
+      true ->
+        elixir_position(ast, :query, state)
+    end
   end
 
   # Whether the given lowered body calls a query builder - the build resolves such a body by
@@ -405,6 +425,12 @@ defmodule Hologram.Entity.DerivedExpression do
   defp compile_error!(message, ast, state) do
     raise Hologram.CompileError, message: message, file: state.env.file, line: line(ast, state)
   end
+
+  defp computed_value?({:<>, _meta, [_left, _right]}), do: true
+
+  defp computed_value?({:if, _meta, [_condition, clauses]}), do: do_clause?(clauses)
+
+  defp computed_value?(_ast), do: false
 
   defp concat_operands({:<>, _meta, [left, right]}),
     do: concat_operands(left) ++ concat_operands(right)
