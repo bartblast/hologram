@@ -36,6 +36,8 @@ defmodule HologramFeatureTests.SignedInRuleTest do
 
   # Only the stream brings the row created after the fill, so the lists that hold it are a render
   # of the browser's own database, with can? answered in the browser rather than by the server.
+  # The server check tests wait for that row before asking the server, so they compare the
+  # browser's answer with the server's rather than the server's render with the server's.
   feature "shows a visitor only the public wiki pages and lets them update none", %{
     session: session
   } do
@@ -76,9 +78,16 @@ defmodule HologramFeatureTests.SignedInRuleTest do
     session
     |> visit(SignedInRulePage)
     |> await_local_fill()
+    |> mark_this_page_load()
+
+    create_wiki_page("gamma", true)
+
+    session
+    |> assert_text(css("#wiki_pages"), ~r/^alpha,gamma$/)
     |> assert_text(css("#updatable_wiki_pages"), ~r/^$/)
     |> click(button("Check on server"))
     |> assert_text(css("#result"), ~r/^server_updatable_$/)
+    |> assert_same_page_load()
   end
 
   feature "answers a signed-in user's update check on the server the way the browser does", %{
@@ -88,8 +97,15 @@ defmodule HologramFeatureTests.SignedInRuleTest do
     |> visit(SignedInRulePage)
     |> log_in()
     |> await_local_fill()
-    |> assert_text(css("#updatable_wiki_pages"), ~r/^alpha,beta$/)
+    |> mark_this_page_load()
+
+    create_wiki_page("gamma", false)
+
+    session
+    |> assert_text(css("#wiki_pages"), ~r/^alpha,beta,gamma$/)
+    |> assert_text(css("#updatable_wiki_pages"), ~r/^alpha,beta,gamma$/)
     |> click(button("Check on server"))
-    |> assert_text(css("#result"), ~r/^server_updatable_alpha,beta$/)
+    |> assert_text(css("#result"), ~r/^server_updatable_alpha,beta,gamma$/)
+    |> assert_same_page_load()
   end
 end
