@@ -20,7 +20,8 @@ defmodule Hologram.DB.Oplog do
   alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
-  alias Hologram.Mutation.Ref
+  alias Hologram.Job.Ref, as: JobRef
+  alias Hologram.Mutation.Ref, as: MutationRef
 
   @channel "hologram_oplog"
 
@@ -105,18 +106,27 @@ defmodule Hologram.DB.Oplog do
   effect written outside one records none - a command's write, a seed's, the framework's own. It
   is what lets a client tell the effects of its own writes apart from everyone else's when they
   arrive on the stream.
+
+  The job whose code is running is read from the ambient context too (see `Hologram.Job.Ref`), with
+  its attempt. An effect written outside a job's code records none, like the updates Hologram makes
+  when it claims a job and when it records how the run ended. A job cancelled by a job's code records
+  the one whose code it was.
   """
   @spec append(list(map)) :: :ok
   def append([]), do: :ok
 
   def append(effects) do
     {data_model_digest, model} = Model.identified()
-    batch = Ref.get()
+    batch = MutationRef.get()
+    job = JobRef.get()
 
     written = %{
       actor_id: Codec.encode(Context.actor_entity_id(), :id),
       authority: Authority.get(),
       data_model_digest: data_model_digest,
+      job_attempt: job[:attempt],
+      job_id: Codec.encode(job[:id], :id),
+      job_type: job && Codec.encode_enum_value(job.type),
       replica_id: Codec.encode(batch[:replica_id], :uuid),
       write_batch_seq: batch[:seq]
     }
@@ -140,8 +150,8 @@ defmodule Hologram.DB.Oplog do
 
   The given data model digest is the one of the model the migration leaves, which the running model
   can be past. The caller has recorded that model already, in the same transaction, and this raises
-  when it isn't recorded. The entries carry no actor and no batch of client writes, and their authority
-  is the migration's.
+  when it isn't recorded. The entries carry no actor, no batch of client writes and no job, and their
+  authority is the migration's.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
   def append_encoded([], _data_model_digest), do: :ok
@@ -151,6 +161,9 @@ defmodule Hologram.DB.Oplog do
       actor_id: nil,
       authority: :migration,
       data_model_digest: data_model_digest,
+      job_attempt: nil,
+      job_id: nil,
+      job_type: nil,
       replica_id: nil,
       write_batch_seq: nil
     }
@@ -779,7 +792,8 @@ defmodule Hologram.DB.Oplog do
     statement = """
     INSERT INTO "#{system_schema}"."oplog" (
       "seq", "written_at", "server_written_at", "actor_id", "replica_id", "write_batch_seq",
-      "authority", "data_model_id", "op", "entity_type", "entity_id", "new_data", "old_data"
+      "job_type", "job_id", "job_attempt", "authority", "data_model_id", "op", "entity_type",
+      "entity_id", "new_data", "old_data"
     )
     SELECT
       COALESCE("effect"."seq", #{next_seq_sql()}),
@@ -788,7 +802,10 @@ defmodule Hologram.DB.Oplog do
       $2::uuid,
       $3::uuid,
       $4::bigint,
-      $5::text::"#{system_schema}"."oplog_authority_$enum",
+      $5::text::"#{system_schema}"."oplog_entity_type_$enum",
+      $6::uuid,
+      $7::integer,
+      $8::text::"#{system_schema}"."oplog_authority_$enum",
       "effect"."data_model_id",
       "effect"."op"::"#{system_schema}"."oplog_op_$enum",
       "effect"."entity_type"::"#{system_schema}"."oplog_entity_type_$enum",
@@ -799,8 +816,8 @@ defmodule Hologram.DB.Oplog do
       SELECT "given".*, "model"."id" AS "data_model_id"
       FROM "#{system_schema}"."data_model" AS "model"
       CROSS JOIN unnest(
-        $6::bigint[], $7::timestamptz[], $8::timestamptz[], $9::text[], $10::text[], $11::uuid[],
-        $12::jsonb[], $13::jsonb[]
+        $9::bigint[], $10::timestamptz[], $11::timestamptz[], $12::text[], $13::text[], $14::uuid[],
+        $15::jsonb[], $16::jsonb[]
       ) WITH ORDINALITY AS "given" (
         "seq", "written_at", "server_written_at", "op", "entity_type", "entity_id", "new_data",
         "old_data", "position"
@@ -816,6 +833,9 @@ defmodule Hologram.DB.Oplog do
       written.actor_id,
       written.replica_id,
       written.write_batch_seq,
+      written.job_type,
+      written.job_id,
+      written.job_attempt,
       Atom.to_string(written.authority),
       Enum.map(effects, &Map.get(&1, :seq)),
       Enum.map(effects, &Codec.encode(&1.written_at, :datetime)),

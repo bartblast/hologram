@@ -888,6 +888,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "cancelled_error",
                  "cancelled_ok",
                  "create_allowed_row",
+                 "create_granting_row",
                  "create_next",
                  "create_row",
                  "delete_self",

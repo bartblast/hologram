@@ -9,11 +9,13 @@ defmodule Hologram.DB.OplogTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
-  alias Hologram.Mutation.Ref
+  alias Hologram.Job.Ref, as: JobRef
+  alias Hologram.Mutation.Ref, as: MutationRef
   alias Hologram.Sync.Cursor
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Job.Module3, as: JobModule3
 
   @replica_id_1 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
   @replica_id_2 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e12"
@@ -78,7 +80,7 @@ defmodule Hologram.DB.OplogTest do
   defp rows do
     statement = """
     SELECT "op", "entity_type", "entity_id", "new_data", "old_data", "data_model_id", "replica_id",
-           "write_batch_seq", "actor_id", "authority"
+           "write_batch_seq", "actor_id", "authority", "job_type", "job_id", "job_attempt"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
     """
@@ -95,7 +97,10 @@ defmodule Hologram.DB.OplogTest do
                         replica_id,
                         write_batch_seq,
                         actor_id,
-                        authority
+                        authority,
+                        job_type,
+                        job_id,
+                        job_attempt
                       ] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
@@ -103,6 +108,9 @@ defmodule Hologram.DB.OplogTest do
         data_model_id: data_model_id,
         entity_id: Codec.decode(entity_id, :id),
         entity_type: entity_type,
+        job_attempt: job_attempt,
+        job_id: Codec.decode(job_id, :id),
+        job_type: job_type,
         new_data: new_data,
         old_data: old_data,
         op: op,
@@ -1180,6 +1188,9 @@ defmodule Hologram.DB.OplogTest do
                  data_model_id: ModelHistory.model_id(data_model_digest),
                  entity_id: @entity_id,
                  entity_type: "Hologram.Test.Fixtures.Entity.Module2",
+                 job_attempt: nil,
+                 job_id: nil,
+                 job_type: nil,
                  new_data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
                  old_data: %{"owner_id" => nil},
                  op: "update",
@@ -1466,7 +1477,9 @@ defmodule Hologram.DB.OplogTest do
     test "records the batch an effect was written under" do
       effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, old_data: %{c: "gone"}}
 
-      assert Ref.with_ref(%{replica_id: @replica_id_1, seq: 7}, fn -> append(timed([effect])) end) ==
+      assert MutationRef.with_ref(%{replica_id: @replica_id_1, seq: 7}, fn ->
+               append(timed([effect]))
+             end) ==
                :ok
 
       assert [%{replica_id: @replica_id_1, write_batch_seq: 7}] = rows()
@@ -1478,6 +1491,29 @@ defmodule Hologram.DB.OplogTest do
       assert append(timed([effect])) == :ok
 
       assert [%{replica_id: nil, write_batch_seq: nil}] = rows()
+    end
+
+    test "records the job on every effect of one append" do
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, old_data: %{c: "gone"}}
+      job = %{attempt: 2, id: @target_id, type: JobModule3}
+
+      assert JobRef.with_ref(job, fn -> append(timed([effect, effect])) end) == :ok
+
+      assert [first, second] = rows()
+
+      for row <- [first, second] do
+        assert row.job_type == "Hologram.Test.Fixtures.Job.Module3"
+        assert row.job_id == @target_id
+        assert row.job_attempt == 2
+      end
+    end
+
+    test "records no job for an effect written outside one" do
+      effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, old_data: %{c: "gone"}}
+
+      assert append(timed([effect])) == :ok
+
+      assert [%{job_attempt: nil, job_id: nil, job_type: nil}] = rows()
     end
 
     test "stores the old references an update carries, an unset one included" do

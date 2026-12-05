@@ -1095,13 +1095,17 @@ defmodule Hologram.DB.SchemaReconciler do
   # batch. The batch's own id must never get into the oplog: for a batch with no actor it's the only
   # proof that a resend is its sender's.
   #
+  # The oplog's job_type, job_id and job_attempt columns name the job whose code wrote the row, and
+  # which attempt of it (see `Hologram.Job.Ref`). All three are NULL for any other change, like
+  # Hologram's own update claiming a job or recording how its run ended.
+  #
   # The oplog's authority column says how the write got through access control (see
   # `Hologram.DB.Authority`). It has no default, so a write that names none fails. Its type and the
   # op column's are enums for the same reason as the type of the marker's managed_by column, below.
   #
-  # The oplog's entity_type column has an enum of the entity types the app has had, the role grants'
-  # included. It only grows (see add_oplog_entity_types/1), since the rows of a type that was renamed
-  # or deleted keep its old name.
+  # The oplog's entity_type column has an enum of the entity types the app has had, jobs and the role
+  # grants' included, and job_type has the same one. It only grows (see add_oplog_entity_types/1),
+  # since the rows of a type that was renamed or deleted keep its old name.
   #
   # The oplog's data_model_id is the id of a data_model row. No foreign key ties it, or another table's
   # data_model_digest, to the data_model table: checking one locks the model's row, the same row for
@@ -1239,6 +1243,9 @@ defmodule Hologram.DB.SchemaReconciler do
         "actor_id" uuid,
         "replica_id" uuid,
         "write_batch_seq" bigint,
+        "job_type" "#{system_schema}"."oplog_entity_type_$enum",
+        "job_id" uuid,
+        "job_attempt" integer,
         "authority" "#{system_schema}"."oplog_authority_$enum" NOT NULL,
         "data_model_id" integer NOT NULL,
         "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
@@ -1248,7 +1255,9 @@ defmodule Hologram.DB.SchemaReconciler do
         "old_data" jsonb,
         CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq"),
         CONSTRAINT "oplog_write_batch_$check"
-          CHECK (num_nulls("replica_id", "write_batch_seq") IN (0, 2))
+          CHECK (num_nulls("replica_id", "write_batch_seq") IN (0, 2)),
+        CONSTRAINT "oplog_job_$check"
+          CHECK (num_nulls("job_type", "job_id", "job_attempt") IN (0, 3))
       )
       """,
       """
@@ -1273,6 +1282,18 @@ defmodule Hologram.DB.SchemaReconciler do
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."write_batch_seq" IS
       'The batch''s number among its replica''s batches, which is seq in write_batch. Empty for a change made outside a batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_type" IS
+      'The type of the job whose code made the change. Empty for a change made outside a job''s code, like Hologram''s own update when a job starts or ends.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_id" IS
+      'The ID of the job whose code made the change. Empty when job_type is.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_attempt" IS
+      'Which attempt of the job made the change, 1 for the first. Two attempts can overlap. Empty when job_type is.'
       """,
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."new_data" IS

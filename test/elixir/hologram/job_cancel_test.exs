@@ -12,6 +12,7 @@ defmodule Hologram.JobCancelTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Job
+  alias Hologram.Job.Ref
   alias Hologram.MisuseError
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Job.Module1
@@ -53,6 +54,17 @@ defmodule Hologram.JobCancelTest do
     entity_id
     |> entity_oplog_authorities()
     |> List.last()
+  end
+
+  defp last_oplog_job(entity_id) do
+    {:ok, %{rows: [job]}} =
+      Connection.query(
+        ~s|SELECT "job_type", "job_id", "job_attempt" FROM "hologram_system"."oplog" | <>
+          ~s|WHERE "entity_id" = $1 ORDER BY "seq" DESC LIMIT 1|,
+        [Codec.encode(entity_id, :id)]
+      )
+
+    job
   end
 
   defp put_changes(_job, changes) when changes == %{}, do: :ok
@@ -118,6 +130,25 @@ defmodule Hologram.JobCancelTest do
       now = reload(job).server_updated_at
 
       assert times == [now, now]
+    end
+
+    test "records the job whose code cancels, and none for a cancel outside a job" do
+      cancelling_job = job_with(%{})
+      cancelled_in_job = job_with(%{})
+      cancelled_outside = job_with(%{})
+
+      ref = %{attempt: 1, id: cancelling_job.id, type: cancelling_job.__struct__}
+
+      assert Ref.with_ref(ref, fn -> cancel(cancelled_in_job) end) == :ok
+      assert cancel(cancelled_outside) == :ok
+
+      assert last_oplog_job(cancelled_in_job.id) == [
+               inspect(cancelling_job.__struct__),
+               Codec.encode(cancelling_job.id, :id),
+               1
+             ]
+
+      assert last_oplog_job(cancelled_outside.id) == [nil, nil, nil]
     end
 
     test "keeps who the job runs as" do

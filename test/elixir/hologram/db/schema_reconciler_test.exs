@@ -1084,6 +1084,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["actor_id", "uuid", false],
                ["replica_id", "uuid", false],
                ["write_batch_seq", "bigint", false],
+               ["job_type", ~s(hologram_system."oplog_entity_type_$enum"), false],
+               ["job_id", "uuid", false],
+               ["job_attempt", "integer", false],
                ["authority", ~s(hologram_system."oplog_authority_$enum"), true],
                ["data_model_id", "integer", true],
                ["op", ~s(hologram_system."oplog_op_$enum"), true],
@@ -1464,6 +1467,37 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
         assert postgres.code == :check_violation
         assert postgres.constraint == "oplog_write_batch_$check"
+      end
+    end
+
+    test "refuses an oplog row with only some of the job's type, ID and attempt" do
+      job_type = {"job_type", "'Hologram.Test.Fixtures.Job.Module3'"}
+      job_id = {"job_id", "gen_random_uuid()"}
+      job_attempt = {"job_attempt", "1"}
+
+      for columns <- [
+            [job_type],
+            [job_id],
+            [job_attempt],
+            [job_type, job_id],
+            [job_type, job_attempt],
+            [job_id, job_attempt]
+          ] do
+        {names, values} = Enum.unzip(columns)
+
+        statement = """
+        INSERT INTO "hologram_system"."oplog"
+          ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+           "entity_id", #{Enum.map_join(names, ", ", &~s("#{&1}"))})
+        VALUES (
+          now(), now(), 'framework', 0, 'delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(),
+          #{Enum.join(values, ", ")}
+        )
+        """
+
+        assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "oplog_job_$check"
       end
     end
 

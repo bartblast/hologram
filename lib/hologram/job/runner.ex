@@ -17,6 +17,7 @@ defmodule Hologram.Job.Runner do
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.Job
+  alias Hologram.Job.Ref
   alias Hologram.Job.RunLock
   alias Hologram.Reflection
   alias Hologram.Sync.FinalSeq
@@ -332,10 +333,15 @@ defmodule Hologram.Job.Runner do
 
   # Whatever run/1 does, the run goes on to record it: a job that raises is a failed job rather than
   # a crashed run, and the exception is what the row records.
-  defp attempt(job) do
-    job_type = job.__struct__
+  #
+  # The job is set for run/1 alone, so what its code writes names it in the oplog, and the claim and
+  # the outcome don't.
+  defp attempt(%job_type{attempt: attempt, id: id} = job) do
+    ref = %{attempt: attempt, id: id, type: job_type}
 
-    classify(job_type.run(job))
+    ref
+    |> Ref.with_ref(fn -> job_type.run(job) end)
+    |> classify()
   rescue
     error -> {:failed, Exception.format(:error, error, __STACKTRACE__)}
   catch
