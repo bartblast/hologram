@@ -21,5 +21,7 @@ defmodule HologramFeatureTests.Jobs.RestockItem do
     |> DB.read(item_id)
     |> increment(:stock, amount)
     |> DB.update!()
+
+    :ok
   end
 end

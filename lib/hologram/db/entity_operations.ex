@@ -164,7 +164,7 @@ defmodule Hologram.DB.EntityOperations do
   # Takes the options of add_relationship/5. The edges that go with the row have its times in the log.
   @doc false
   @spec delete(module, String.t(), keyword) ::
-          :ok | {:error, %{referenced_by: module, relationship: atom}}
+          :ok | {:error, {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity_type, id, opts \\ []) do
     validate_id!(id)
 
@@ -321,7 +321,7 @@ defmodule Hologram.DB.EntityOperations do
 
   @doc false
   @spec update(module, String.t(), map | keyword, keyword) ::
-          :ok | {:error, %{atom => list(atom | {atom, any})}}
+          :ok | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes, opts \\ [])
 
   # A grant's id is derived from who holds which role where, so a grant with any of those changed in
@@ -456,6 +456,10 @@ defmodule Hologram.DB.EntityOperations do
     case result do
       {:ok, _appended} ->
         :ok
+
+      # A missing row is an answer of its own, and nothing the violations below could explain.
+      {:error, :entity_not_found} ->
+        {:error, :entity_not_found}
 
       {:error, refusal} ->
         violations =
@@ -730,7 +734,9 @@ defmodule Hologram.DB.EntityOperations do
       when code in [:foreign_key_violation, :restrict_violation] ->
         case Mapper.referencing_relationship(DB.mapping(), constraint) do
           {entity_type, relationship} ->
-            Connection.rollback(%{referenced_by: entity_type, relationship: relationship})
+            Connection.rollback(
+              {:referenced_by, %{entity_type: entity_type, relationship: relationship}}
+            )
 
           nil ->
             raise error
@@ -834,13 +840,13 @@ defmodule Hologram.DB.EntityOperations do
   # UPDATE, and upgrading to it from the weaker lock can deadlock against an insert referencing
   # the row.
   #
-  # A row that is not there is refused here, as the statement refuses it. Its absence locks
+  # A row that is not there rolls the update back here, as the statement does. Its absence locks
   # nothing, so a row inserted with that id and committed before the statement runs would be the
   # row the statement changes - with nothing read of what it held.
   defp current_row(_entity_type, _id, false = _enters_sets?, []), do: nil
 
   defp current_row(entity_type, id, _enters_sets?, _reference_fields) do
-    get(entity_type, id, lock: :update) || raise_missing_row!(entity_type, id)
+    get(entity_type, id, lock: :update) || Connection.rollback(:entity_not_found)
   end
 
   # An update enters the locked sets its changed references name - see Hologram.DB.SetLock. A
@@ -1203,7 +1209,7 @@ defmodule Hologram.DB.EntityOperations do
         end
 
       {:ok, %Postgrex.Result{num_rows: 0}} ->
-        raise_missing_row!(effect.entity_type, effect.entity_id)
+        Connection.rollback(:entity_not_found)
 
       # The writer explains nothing, the way insert/2 does not - update/3's merge point turns
       # what refused the write into an answer or re-raises it.
@@ -1246,10 +1252,6 @@ defmodule Hologram.DB.EntityOperations do
 
   defp qualified_table(table) do
     "#{Mapper.quote_identifier(Mapper.data_schema())}.#{Mapper.quote_identifier(table)}"
-  end
-
-  defp raise_missing_row!(entity_type, id) do
-    raise MisuseError, "cannot update #{inspect(entity_type)} - no entity with id #{inspect(id)}"
   end
 
   # The references the changes set, whose values before the update the effect records - what points

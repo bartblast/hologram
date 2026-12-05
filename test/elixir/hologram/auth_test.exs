@@ -288,7 +288,7 @@ defmodule Hologram.AuthTest do
           end)
         end)
 
-      assert in_sandboxed_task(fun) == :ok
+      assert {:ok, %Module1{}} = in_sandboxed_task(fun)
       assert DB.read(Module1, row.id).author_id == other_user.id
     end
   end
@@ -433,7 +433,9 @@ defmodule Hologram.AuthTest do
         |> Hologram.Query.put_attribute(:priority, 7)
         |> Hologram.Query.trust()
 
-      assert {:ran, :ok} = in_session_task(user.id, fn -> DB.update(changed) end)
+      assert {:ran, {:ok, %Module1{priority: 7}}} =
+               in_session_task(user.id, fn -> DB.update(changed) end)
+
       assert DB.read(Module1, row.id).priority == 7
     end
 

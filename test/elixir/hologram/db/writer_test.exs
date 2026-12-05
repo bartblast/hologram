@@ -905,7 +905,9 @@ defmodule Hologram.DB.WriterTest do
       |> add_relationship(:secrets, target.id)
       |> update()
 
-      assert delete(target) == {:error, %{referenced_by: Module16, relationship: :secrets}}
+      assert delete(target) ==
+               {:error, {:referenced_by, %{entity_type: Module16, relationship: :secrets}}}
+
       assert count_edges(source, target) == 1
     end
 
@@ -1535,17 +1537,26 @@ defmodule Hologram.DB.WriterTest do
       assert_error MisuseError, expected_msg, fn -> update(%{entity | public: true}) end
     end
 
-    test "raises when the row does not exist" do
-      entity = Module1.new()
-
-      expected_msg =
-        ~s(cannot update Hologram.Test.Fixtures.Policy.Module1 - no entity with id "#{entity.id}")
-
-      assert_error MisuseError, expected_msg, fn ->
-        entity
+    test "returns {:error, :entity_not_found} when the row does not exist" do
+      result =
+        Module1.new()
         |> put_attribute(:public, true)
         |> update()
-      end
+
+      assert result == {:error, :entity_not_found}
+    end
+
+    test "returns {:error, :entity_not_found} in a session when the row does not exist" do
+      user = create_user("struct-missing-row@example.com")
+
+      result =
+        as_user(user, fn ->
+          Module1.new()
+          |> put_attribute(:public, true)
+          |> update()
+        end)
+
+      assert result == {:error, :entity_not_found}
     end
 
     test "returns the violation the update validator refuses" do
@@ -2477,16 +2488,16 @@ defmodule Hologram.DB.WriterTest do
       end
     end
 
-    test "raises when the row does not exist" do
+    test "returns {:error, :entity_not_found} in a session when the row does not exist" do
       user = create_user("id_missing@example.com")
       id = Entity.generate_id()
 
-      expected_msg =
-        ~s(cannot update Hologram.Test.Fixtures.Policy.Module1 - no entity with id "#{id}")
+      assert as_user(user, fn -> update(Module1, id, public: true) end) ==
+               {:error, :entity_not_found}
+    end
 
-      assert_error MisuseError, expected_msg, fn ->
-        as_user(user, fn -> update(Module1, id, public: true) end)
-      end
+    test "returns {:error, :entity_not_found} outside a session when the row does not exist" do
+      assert update(Module1, Entity.generate_id(), public: true) == {:error, :entity_not_found}
     end
 
     test "records the rules and the user" do

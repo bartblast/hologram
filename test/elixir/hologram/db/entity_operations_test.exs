@@ -1730,7 +1730,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       effects_before = oplog_effects()
 
-      assert {:error, %{referenced_by: _entity_type}} = delete(Module1, target_entity.id)
+      assert {:error, {:referenced_by, %{entity_type: _entity_type}}} =
+               delete(Module1, target_entity.id)
 
       assert oplog_effects() == effects_before
     end
@@ -1759,7 +1760,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       effects_before = oplog_effects()
 
-      assert {:error, %{referenced_by: Module5}} = delete(Module3, source_entity.id)
+      assert {:error, {:referenced_by, %{entity_type: Module5}}} =
+               delete(Module3, source_entity.id)
 
       assert oplog_effects() == effects_before
       assert count_edges(source_entity, target_entity) == 1
@@ -1774,7 +1776,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> create()
 
       assert delete(Module1, target_entity.id) ==
-               {:error, %{referenced_by: Module3, relationship: :c}}
+               {:error, {:referenced_by, %{entity_type: Module3, relationship: :c}}}
 
       assert unnumbered(get(Module1, target_entity.id)) == target_entity
       assert unnumbered(get(Module3, referencing_entity.id)) == referencing_entity
@@ -1796,7 +1798,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
 
       assert delete(Module2, target_entity.id) ==
-               {:error, %{referenced_by: Module3, relationship: :a}}
+               {:error, {:referenced_by, %{entity_type: Module3, relationship: :a}}}
 
       assert count_edges(source_entity, target_entity) == 1
     end
@@ -1813,7 +1815,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = insert_global_grant(user.id, Role.Module1)
 
       assert delete(Module14, user.id) ==
-               {:error, %{referenced_by: RoleGrant, relationship: :user}}
+               {:error, {:referenced_by, %{entity_type: RoleGrant, relationship: :user}}}
     end
 
     test "deleting a nonexistent id is a no-op" do
@@ -2517,12 +2519,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       effects_before = oplog_effects()
       missing_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Entity.Module2 - no entity with id #{inspect(missing_id)}"
-
-      assert_error MisuseError, expected_msg, fn ->
-        update(Module2, missing_id, %{c: "after"})
-      end
+      assert update(Module2, missing_id, %{c: "after"}) == {:error, :entity_not_found}
 
       assert oplog_effects() == effects_before
     end
@@ -3347,15 +3344,17 @@ defmodule Hologram.DB.EntityOperationsTest do
       end
     end
 
-    test "raises when the id names no entity" do
+    test "returns {:error, :entity_not_found} when the id names no entity" do
       nonexistent_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Entity.Module2 - no entity with id #{inspect(nonexistent_id)}"
+      assert update(Module2, nonexistent_id, %{c: "some text"}) == {:error, :entity_not_found}
+    end
 
-      assert_error MisuseError, expected_msg, fn ->
-        update(Module2, nonexistent_id, %{c: "some text"})
-      end
+    test "returns {:error, :entity_not_found} when the id names no entity and the changes move a counter" do
+      nonexistent_id = Entity.generate_id()
+
+      assert update(Module10, nonexistent_id, %{}, deltas: %{count: 1}) ==
+               {:error, :entity_not_found}
     end
 
     # Module26's :delete holds while none of its comments is flagged.
@@ -3421,30 +3420,21 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert old_data == %{"b_id" => nil}
     end
 
-    test "raises when the id names no entity and the changes move a reference" do
+    test "returns {:error, :entity_not_found} when the id names no entity and the changes move a reference" do
       {:ok, target} = create(Module1.new())
 
       nonexistent_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Entity.Module3 - no entity with id #{inspect(nonexistent_id)}"
-
-      assert_error MisuseError, expected_msg, fn ->
-        update(Module3, nonexistent_id, %{c_id: target.id})
-      end
+      assert update(Module3, nonexistent_id, %{c_id: target.id}) == {:error, :entity_not_found}
     end
 
-    test "raises when the id names no entity and the changes move a reference into a locked set" do
+    test "returns {:error, :entity_not_found} when the id names no entity and the changes move a reference into a locked set" do
       {:ok, space} = create(PolicyModule26.new())
 
       nonexistent_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Policy.Module27 - no entity with id #{inspect(nonexistent_id)}"
-
-      assert_error MisuseError, expected_msg, fn ->
-        update(PolicyModule27, nonexistent_id, %{space_id: space.id})
-      end
+      assert update(PolicyModule27, nonexistent_id, %{space_id: space.id}) ==
+               {:error, :entity_not_found}
     end
 
     test "records no old value for a reference set to the value it holds" do

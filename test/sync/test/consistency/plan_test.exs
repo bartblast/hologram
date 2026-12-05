@@ -124,8 +124,10 @@ defmodule HologramSyncTests.Consistency.PlanTest do
   end
 
   test "takes a card gone and a deadlock as conflicts, and nothing else" do
-    assert Plan.conflict?(%Hologram.MisuseError{
-             message: "cannot update HologramSyncTests.Entities.Card - no entity with id \"c\""
+    assert Plan.conflict?(%Hologram.WriteError{
+             message:
+               "cannot update HologramSyncTests.Entities.Card \"c\" - no entity with that id",
+             reason: :entity_not_found
            })
 
     assert Plan.conflict?(%Hologram.MisuseError{
@@ -136,8 +138,10 @@ defmodule HologramSyncTests.Consistency.PlanTest do
 
     refute Plan.conflict?(%Hologram.DatabaseError{code: :foreign_key_violation})
 
-    refute Plan.conflict?(%Hologram.MisuseError{
-             message: "cannot update HologramSyncTests.Entities.Board - no entity with id \"b\""
+    refute Plan.conflict?(%Hologram.WriteError{
+             message:
+               "cannot update HologramSyncTests.Entities.Board \"b\" - no entity with that id",
+             reason: :entity_not_found
            })
 
     refute Plan.conflict?(%Hologram.WriteError{message: "cannot create Card"})

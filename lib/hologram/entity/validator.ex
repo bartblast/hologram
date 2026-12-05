@@ -303,7 +303,8 @@ defmodule Hologram.Entity.Validator do
   # A value a write built against an older model carried for an attribute retyped since.
   def requirement_description({:cast, type}), do: "can't be cast to #{inspect(type)}"
 
-  def requirement_description({:counter, _type}), do: "can't be moved by a counter"
+  def requirement_description({:not_incrementable, _type}),
+    do: "can't be incremented or decremented"
 
   @doc """
   Returns the violations of the given attribute's type and constraints by the given value, each a
