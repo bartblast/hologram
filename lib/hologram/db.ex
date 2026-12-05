@@ -579,11 +579,11 @@ defmodule Hologram.DB do
   function's result decides whether the transaction commits, so a refused write the function
   goes past doesn't undo the writes around it. In the browser only the server judges the value a
   counter move lands on, so a move past a bound still answers :ok, as update/1 says. An exception
-  rolls the transaction back and re-raises. On the server the transaction runs under PostgreSQL's
-  read committed level, whatever the server, the database or the role sets as its default. A write
-  verb called inside it is not run again when
-  PostgreSQL aborts the transaction as a deadlock victim - it raises Hologram.DatabaseError with the
-  code :deadlock_detected, and this transaction is the one to retry.
+  rolls the transaction back and re-raises. On the server the pool's connections set PostgreSQL's
+  read committed level as their default, so the transaction runs under it whatever the server, the
+  database or the role sets. A write verb called inside it is not run again when PostgreSQL aborts
+  the transaction as a deadlock victim - it raises Hologram.DatabaseError with the code
+  :deadlock_detected, and this transaction is the one to retry.
 
   The `timeout:` option is the milliseconds from this call until the transaction has to be done,
   the wait for a free connection included, or `:infinity`, and is fifteen seconds by default. Past
@@ -1075,9 +1075,9 @@ defmodule Hologram.DB do
   and outside dev and test the migration applier runs there instead.
   The given opts override the resolved connection options - the test helper's ownership pool
   among them, and :after_connect, which replaces the session settings, the keepalives, the
-  conversion settings and the isolation level alike, rather than adding to them (see apply_session_settings/1). The
-  database is a VM-wide singleton - starting while an instance is already running yields
-  :ignore instead of failing the caller's supervision tree.
+  conversion settings and the isolation level alike, rather than adding to them (see
+  apply_session_settings/1). The database is a VM-wide singleton - starting while an instance is
+  already running yields :ignore instead of failing the caller's supervision tree.
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts \\ []) do
