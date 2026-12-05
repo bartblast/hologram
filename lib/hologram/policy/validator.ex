@@ -100,14 +100,43 @@ defmodule Hologram.Policy.Validator do
   end
 
   # Where the first line of the given entity type whose condition names the acting user lives,
-  # described as it was written, or nil when none names it.
+  # described as it was written, and the word it names them with - signed_in() when that is the only
+  # one - or nil when none names them.
   defp actor_line_where(entity_type) do
     entity_type.__policies__()
     |> Enum.zip(entity_type.__policy_sources__())
-    |> Enum.find_value(fn {{operation, _to, _via, predicates, _name, _fields} = policy, source} ->
-      clauses = Policy.condition_clauses(entity_type, operation, predicates)
+    |> Enum.find_value(fn {policy, source} -> actor_line(entity_type, policy, source) end)
+  end
 
-      if Stage.names_actor?(clauses), do: line_where(entity_type, policy, source)
+  defp actor_line(
+         entity_type,
+         {operation, _to, _via, predicates, _name, _fields} = policy,
+         source
+       ) do
+    clauses = Policy.condition_clauses(entity_type, operation, predicates)
+
+    cond do
+      not Stage.names_actor?(clauses) -> nil
+      names_user_id?(clauses) -> {line_where(entity_type, policy, source), "user_id()"}
+      true -> {line_where(entity_type, policy, source), "signed_in()"}
+    end
+  end
+
+  # Whether the given clauses compare with the acting user's id anywhere, rather than only ask
+  # whether a user is signed in.
+  defp names_user_id?(clauses) do
+    Enum.any?(clauses, fn
+      {:or, alternatives} ->
+        Enum.any?(alternatives, &names_user_id?/1)
+
+      {quantifier, {_source, inner}} when quantifier in [:all, :any, :none] ->
+        names_user_id?(inner)
+
+      {_name, _operator, {:actor}} ->
+        true
+
+      _clause ->
+        false
     end)
   end
 
@@ -303,11 +332,13 @@ defmodule Hologram.Policy.Validator do
     end
   end
 
-  # The name a gate line's condition names first, read off the data form - an attribute or a path -
-  # and a disjunction names what its first alternative does, since or names no attribute. The
-  # condition was validated before the gate is judged, so an or: entry holding a list is a
-  # disjunction here.
+  # The name a gate line's condition names first, read off the data form - an attribute or a path,
+  # or {:signed_in} - and a disjunction names what its first alternative does, since or names no
+  # attribute. The condition was validated before the gate is judged, so an or: entry holding a list
+  # is a disjunction here.
   defp first_predicate_name([]), do: nil
+
+  defp first_predicate_name([{:signed_in} | _later_predicates]), do: {:signed_in}
 
   defp first_predicate_name([
          {:or, [first_alternative | _later_alternatives]} | _later_predicates
@@ -348,6 +379,10 @@ defmodule Hologram.Policy.Validator do
       find_via_cycles(target_node, new_path, edges, {cycles, visited})
     end
   end
+
+  defp predicate_spelling({:signed_in}), do: "signed_in()"
+
+  defp predicate_spelling(name), do: Stage.inspect_name(name)
 
   defp gate_operation_reason(operation) do
     "#{inspect(operation)} is checked without loading the row, so it takes own role names and global role modules only"
@@ -441,6 +476,7 @@ defmodule Hologram.Policy.Validator do
       {:or, alternatives} -> Enum.flat_map(alternatives, &new_row_names/1)
       {check, {_asked, _chain}} when check in [:can, :has_role] -> []
       {quantifier, {_source, _inner}} when quantifier in [:all, :any, :none] -> []
+      {:signed_in} -> []
       {{:outer, 1, name}, _operator, {:attribute, other}} -> [name | compared_name(other)]
       {name, _operator, {:attribute, other}} -> new_row_name(name) ++ new_row_name(other)
       {name, _operator, _value} -> new_row_name(name)
@@ -699,7 +735,7 @@ defmodule Hologram.Policy.Validator do
       name ->
         raise Hologram.CompileError,
           message:
-            "invalid predicate #{Stage.inspect_name(name)} for #{where} - #{gate_operation_reason(operation)}"
+            "invalid predicate #{predicate_spelling(name)} for #{where} - #{gate_operation_reason(operation)}"
     end
 
     # A line naming no own role reads as an unconditional grant and qualifies nobody - the same
@@ -1175,15 +1211,16 @@ defmodule Hologram.Policy.Validator do
   # validate_user_entity_requirement!/2 checks, since it reads the clauses validated lines build.
   defp validate_actor_requirement!(entity_types) do
     if not Enum.any?(entity_types, &Reflection.user_entity?/1) do
-      where =
+      found =
         entity_types
         |> Enum.sort_by(&inspect/1)
         |> Enum.find_value(&actor_line_where/1)
 
-      if where do
+      if found do
+        {where, word} = found
+
         raise Hologram.CompileError,
-          message:
-            "invalid predicate for #{where} - it names user_id(), #{@no_user_entity_message}"
+          message: "invalid predicate for #{where} - it names #{word}, #{@no_user_entity_message}"
       end
     end
 

@@ -6320,6 +6320,9 @@ defmodule Hologram.Compiler do
     render_json_object([{"hasRole", "[#{Enum.join(members, ",")}]"}])
   end
 
+  # Whether the rule is checked for a user - an object like a disjunction, which reads no row.
+  defp render_policy_clause(_types, {:signed_in}), do: render_json_object([{"signedIn", "true"}])
+
   # An operation asked of the row the row after the change leads to, spelled as a delegation is.
   defp render_policy_clause(_types, {:can, {operation, chain}}) do
     operation_js =

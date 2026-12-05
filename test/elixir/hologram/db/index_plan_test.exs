@@ -1180,6 +1180,19 @@ defmodule Hologram.DB.IndexPlanTest do
       assert rule_needs(Module2, rules) == [need(@module2, ["a"]), need(@module2, ["b"])]
     end
 
+    # For a user signed_in() holds, so an alternative of it lets every row through and a conjunction
+    # needs the rest. An anonymous session folds signed_in() away as false.
+    test "needs nothing for signed_in() and what's left of its rule beside it" do
+      alternative = [rule(Module2, or: [[a: true], [{:signed_in}]])]
+      conjunction = [rule(Module2, [{:signed_in}, {:b, 1}])]
+
+      assert rule_needs(Module2, alternative) == []
+      assert rule_needs(Module2, alternative, true) == [need(@module2, ["a"])]
+      assert rule_needs(Module2, [rule(Module2, [{:signed_in}])]) == []
+      assert rule_needs(Module2, conjunction) == [need(@module2, ["b"])]
+      assert rule_needs(Module2, conjunction, true) == []
+    end
+
     test "needs the related rows a rule's quantifier reads, a lone rule's at the top" do
       quantifier = Stage.predicate_triples!(Module26, any: {[:messages], [position: 1]})
       quantified = %{predicates: quantifier, to: nil, via: nil}

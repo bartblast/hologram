@@ -16,6 +16,7 @@ defmodule Hologram.JobActorTest do
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module5
   alias Hologram.Test.Fixtures.Job.Module6
+  alias Hologram.Test.Fixtures.Job.Module8
 
   defp create_job(job_type, user, label \\ nil) do
     as_user(user, fn -> Job.create!(job_type, [label: label], trust: true) end)
@@ -275,6 +276,24 @@ defmodule Hologram.JobActorTest do
 
       assert Auth.can?(alice, :read, job)
       refute Auth.can?(bob, :read, job)
+      refute Auth.can?(nil, :read, job)
+    end
+
+    test "on signed_in() grants a user's create and refuses a visitor's", %{alice: alice} do
+      assert {:ok, %{actor_id: actor_id}} = as_user(alice, fn -> Job.create(Module8) end)
+      assert actor_id == alice.id
+
+      assert_error AccessDeniedError,
+                   ~r/^not allowed to create Hologram\.Test\.Fixtures\.Job\.Module8 "/,
+                   fn -> as_user(nil, fn -> Job.create(Module8) end) end
+    end
+
+    test "on signed_in() gives every user the jobs and a visitor none", %{alice: alice, bob: bob} do
+      job = as_user(alice, fn -> Job.create!(Module8) end)
+
+      assert as_user(bob, fn -> sorted_ids(Module8) end) == [job.id]
+      assert as_user(nil, fn -> sorted_ids(Module8) end) == []
+      assert Auth.can?(bob, :read, job)
       refute Auth.can?(nil, :read, job)
     end
 

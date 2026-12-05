@@ -108,6 +108,9 @@ defmodule Hologram.Entity.Derived.Validator do
 
         [{set_owner_type, set_name} | clause_names(inner, [related_type | scope])]
 
+      {:signed_in} ->
+        []
+
       {name, _operator, operand} ->
         Enum.map([name | operand_names(operand)], &scoped_name(&1, scope))
     end)

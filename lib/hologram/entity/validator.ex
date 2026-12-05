@@ -2548,8 +2548,12 @@ defmodule Hologram.Entity.Validator do
 
   # A predicate names an attribute with an atom, or a related row's attribute with a path of two or
   # more atoms. On an update line either can be wrapped to read the row after the change.
+  # signed_in() stands as an entry of its own on any line.
   defp when_value_valid?(condition, operation) when is_list(condition) do
     Enum.all?(condition, fn
+      {:signed_in} ->
+        true
+
       {{:outer, 1, name}, _value} when operation == :update ->
         when_name_valid?(name)
 

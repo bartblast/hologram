@@ -1507,6 +1507,14 @@ defmodule Hologram.Query.StageTest do
         |> filter(position: {:actor})
       end
     end
+
+    # signed_in() never lowers in a filter, and filterable_predicates? refuses its entry first.
+    test "raises on signed_in() as predicates that are not name and value pairs" do
+      expected_msg =
+        "filter predicates must be a list of name and value pairs - a name being an attribute or a path - got: [{:signed_in}]"
+
+      assert_error MisuseError, expected_msg, fn -> filter(Module3, [{:signed_in}]) end
+    end
   end
 
   describe "filter/2 - derived fields" do
@@ -3988,6 +3996,11 @@ defmodule Hologram.Query.StageTest do
       assert names_actor?([{:any, {[:messages], [{:author_id, :==, {:actor}}]}}])
     end
 
+    test "holds for signed_in() alone and in an alternative" do
+      assert names_actor?([{:signed_in}])
+      assert names_actor?([{:or, [[{:a, :==, 1}], [{:signed_in}]]}])
+    end
+
     test "fails for clauses naming no actor" do
       refute names_actor?([{:a, :==, 1}, {:any, {[:messages], [{:b, :==, 2}]}}])
     end
@@ -4713,6 +4726,13 @@ defmodule Hologram.Query.StageTest do
 
     test "builds an actor triple for a path to a uuid attribute" do
       assert predicate_triples!(Module3, [{[:b, :id], {:actor}}]) == [{[:b, :id], :==, {:actor}}]
+    end
+
+    test "builds a signed_in() triple" do
+      assert predicate_triples!(Module3, [{:signed_in}, {:c_id, {:!=, nil}}]) == [
+               {:signed_in},
+               {:c_id, :!=, nil}
+             ]
     end
 
     test "raises on the actor compared with an attribute that isn't a uuid" do

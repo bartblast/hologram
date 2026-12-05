@@ -234,7 +234,8 @@ defmodule Hologram.Policy do
   for a condition written with `or` - its grant references, and its delegation as {operation,
   chain}, the operation it asks of the related row and the to-one relationships followed to that
   row, in order - one for a relationship, several for a path - nil when the line has none.
-  Predicates carry the actor sentinel in value position where the declaration called user_id().
+  Predicates carry the actor sentinel in value position where the declaration called user_id(),
+  and a `{:signed_in}` clause where it called signed_in(), at any depth.
   Grant references are extends-expanded, so a reference to a role also names every role carrying it:
   own roles as {:own, role names}, another entity type's roles as {:type, entity type, role names},
   a related instance's roles as {:rel, chain, role names} - the chain of to-one relationships to
@@ -1164,7 +1165,8 @@ defmodule Hologram.Policy do
   as current only while none of its own unanswered writes names a type one of the operation's
   items reads (see `operation_reads/2`).
 
-  A predicate leaves the rule's own type out unless a path leads back to it. It reads the row itself
+  Whether a user is signed in reads no type. A predicate leaves the rule's own type out unless a
+  path leads back to it. It reads the row itself
   and the rows its to-one paths lead to, and a struct a pending write changed is not the stored row,
   which a client checks before it reads a verdict at all - so no unanswered write to the row, or to
   another row of its type, can move the answer. A pending delete leaves the stored row's verdict
@@ -1173,6 +1175,8 @@ defmodule Hologram.Policy do
   delegated rules read from there, and the grant store.
   """
   @spec verdict_reads(module, tuple) :: list(module)
+  def verdict_reads(_entity_type, {:signed_in}), do: []
+
   def verdict_reads(entity_type, {_name, _operator, _value} = clause) do
     verdict_related_reads(entity_type, clause)
   end
@@ -1813,6 +1817,9 @@ defmodule Hologram.Policy do
       {quantifier, {source, inner}} when quantifier in @quantifiers ->
         new_row_name?(source, depth) or reads_new_row?(inner, depth + 1)
 
+      {:signed_in} ->
+        false
+
       {name, _operator, {:attribute, other}} ->
         new_row_name?(name, depth) or new_row_name?(other, depth)
 
@@ -1837,6 +1844,9 @@ defmodule Hologram.Policy do
 
       {quantifier, {source, inner}} when quantifier in @quantifiers ->
         [{quantifier, {stored_name(source, depth), stored_spelling(inner, depth + 1)}}]
+
+      {:signed_in} ->
+        [{:signed_in}]
 
       {name, operator, {:attribute, other}} ->
         [{stored_name(name, depth), operator, {:attribute, stored_name(other, depth)}}]
@@ -2312,6 +2322,8 @@ defmodule Hologram.Policy do
   end
 
   defp masked_clause(_types, {kind, _check} = clause) when kind in @new_row_checks, do: clause
+
+  defp masked_clause(_types, {:signed_in} = clause), do: clause
 
   defp masked_clause(types, {_name, _operator, _value} = clause) do
     if masked_reads_server_only?(types, clause), do: :server_only, else: clause

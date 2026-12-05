@@ -58,6 +58,8 @@ defmodule Hologram.AuthTest do
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
   alias Hologram.Test.Fixtures.Policy.Module64
+  alias Hologram.Test.Fixtures.Policy.Module68, as: SignedInNote
+  alias Hologram.Test.Fixtures.Policy.Module69, as: SignedInOrPublicNote
   alias Hologram.Test.Fixtures.Policy.Module8
   alias Hologram.Test.Fixtures.Policy.Module9, as: SelfParent
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
@@ -1262,6 +1264,36 @@ defmodule Hologram.AuthTest do
       |> DB.create!()
 
       refute can?(user, :create, %Module64{id: id, project_id: id})
+    end
+  end
+
+  describe "can?/3 for a signed_in() rule" do
+    test "grants a user and denies a visitor" do
+      user = create_user("user_signed_in_1@example.com")
+
+      assert can?(user, :read, %SignedInNote{})
+      refute can?(nil, :read, %SignedInNote{})
+    end
+
+    test "grants a visitor a row an alternative of signed_in() holds for" do
+      user = create_user("user_signed_in_2@example.com")
+
+      assert can?(user, :read, %SignedInOrPublicNote{public: false})
+      refute can?(nil, :read, %SignedInOrPublicNote{public: false})
+      assert can?(nil, :read, %SignedInOrPublicNote{public: true})
+    end
+
+    # signed_in() asks about the user the check is about, not the one acting.
+    test "answers a check about another user by that user" do
+      other = create_user("user_signed_in_3@example.com")
+
+      assert Context.with_actor(nil, fn -> can?(other, :read, %SignedInNote{}) end)
+    end
+
+    test "denies a check about a visitor made as a user" do
+      user = create_user("user_signed_in_4@example.com")
+
+      refute Context.with_actor(user.id, fn -> can?(nil, :read, %SignedInNote{}) end)
     end
   end
 
