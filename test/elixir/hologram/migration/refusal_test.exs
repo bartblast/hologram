@@ -575,6 +575,69 @@ defmodule Hologram.Migration.RefusalTest do
       assert_refused(scratch, create, first_model, refused, expected_msg)
     end
 
+    # Both rows hold nil in amount and the same status, so they repeat the key through nil.
+    test "refuses a key over rows that repeat it through nil", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        insert_task("three", nil, "done")
+        insert_task("four", nil, "done")
+      end)
+
+      refused =
+        migration("20260813142237000", [
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:amount, :status],
+            opts: [],
+            line: 3
+          }
+        ])
+
+      expected_msg =
+        ~s{found 1 duplicate key in "my_app_task" over ("amount", "status") - } <>
+          "a unique index cannot be built while rows repeat a key - " <>
+          "update the rows or drop the unique declaration"
+
+      assert_refused(scratch, create, first_model, refused, expected_msg)
+    end
+
+    # The added column holds nil in every row, so the two done rows repeat the key over it.
+    test "refuses an optional attribute and a key over it in one file over rows that then " <>
+           "repeat it",
+         %{create: create, first_model: first_model, scratch: scratch} do
+      route(scratch, fn -> insert_task("three", "11", "done") end)
+
+      refused =
+        migration("20260813142237000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          },
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:code, :status],
+            opts: [],
+            line: 4
+          }
+        ])
+
+      expected_msg =
+        ~s{found 1 duplicate key in "my_app_task" over ("code", "status") - } <>
+          "a unique index cannot be built while rows repeat a key - " <>
+          "update the rows or drop the unique declaration"
+
+      assert_refused(scratch, create, first_model, refused, expected_msg)
+    end
+
     # Asked right before the type change applies, against the indexes standing then: the
     # rename later in the file leaves the mapping the file ends with nothing to find the
     # index by.

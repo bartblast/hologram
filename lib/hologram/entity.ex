@@ -439,8 +439,10 @@ defmodule Hologram.Entity do
          workspace_id: [unique: [:workspace_id, :slug]]
        }}
 
-  A row holding nil in a field of the key repeats nothing. The strings of a key share one index
-  entry, so each takes a `{:max_bytes, max_bytes}` bound smaller than a unique string's own.
+  Nil counts as a value here: two rows holding nil in the same field of a key, and equal values
+  in its other fields, share the key. A single field unique through its own option is different,
+  any number of rows can hold nil in it. The strings of a key share one index entry, so each
+  takes a `{:max_bytes, max_bytes}` bound smaller than a unique string's own.
 
   The refusal comes from the server, where the other rows are. A client writes the row to its
   own store first, online or not, and the server refuses the whole batch the write arrived in

@@ -2680,7 +2680,7 @@ defmodule Hologram.Migration.BackfillTest do
       route(scratch, fn ->
         assert run([create, keyed], keyed_model, @context) == :ok
 
-        insert_row("my_app_task", code: "X", rank: 7)
+        insert_row("my_app_task", title: "X", code: "kept", rank: 7)
         insert_row("my_app_task", code: "X", rank: 7)
         insert_row("my_app_task", code: "X, 7", rank: 1)
 
@@ -2720,7 +2720,7 @@ defmodule Hologram.Migration.BackfillTest do
       route(scratch, fn ->
         assert run([create, keyed], keyed_model, @context) == :ok
 
-        insert_row("my_app_task", code: "a1", rank: 7)
+        insert_row("my_app_task", title: "A", code: "kept", rank: 7)
         insert_row("my_app_task", code: "a2", rank: 7)
 
         assert_error RuntimeError,

@@ -2804,7 +2804,7 @@ defmodule Hologram.Migration.RendererTest do
 
       assert result.tail == []
 
-      assert %{columns: ["owner_id", "slug"], nulls_distinct: true} =
+      assert %{columns: ["owner_id", "slug"], nulls_distinct: false} =
                Enum.find(
                  result.transactional,
                  &(&1.op == :create_index and &1.index == "my_app_task_owner_id_slug_$uidx")

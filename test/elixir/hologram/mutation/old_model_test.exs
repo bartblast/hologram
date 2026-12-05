@@ -27,7 +27,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module26, as: Channel
   alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
-  alias Hologram.Test.Fixtures.Entity.Module53, as: Note
+  alias Hologram.Test.Fixtures.Entity.Module64, as: Note
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Mutation.Module10, as: Trip

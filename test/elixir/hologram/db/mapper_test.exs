@@ -850,7 +850,7 @@ defmodule Hologram.DB.MapperTest do
              }
     end
 
-    test "derives a unique index per key, over its fields' columns in declared order" do
+    test "derives a unique index per key comparing nulls as values, over its fields' columns in declared order" do
       model = %{
         Model.empty()
         | entity_types: %{
@@ -870,12 +870,12 @@ defmodule Hologram.DB.MapperTest do
       assert mapping[Nonexistent.Ghost].indexes == %{
                "nonexistent_ghost_owner_id_name_$uidx" => %{
                  columns: ["owner_id", "name"],
-                 nulls_distinct: true,
+                 nulls_distinct: false,
                  unique: true
                },
                "nonexistent_ghost_rank_owner_id_$uidx" => %{
                  columns: ["rank", "owner_id"],
-                 nulls_distinct: true,
+                 nulls_distinct: false,
                  unique: true
                }
              }

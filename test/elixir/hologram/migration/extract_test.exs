@@ -2205,6 +2205,24 @@ defmodule Hologram.Migration.ExtractTest do
       )
     end
 
+    # The rows leave city out, so they hold nil in it and repeat the key through it.
+    test "refuses keys repeating through a field the new rows leave out", context do
+      assert_refused(
+        context,
+        fn ->
+          insert_trip("a", street: "Main", city: "Oslo")
+          insert_trip("b", street: "Main", city: "Rome")
+        end,
+        create_address([street: [], city: [optional: true]], [
+          add_unique(MyApp.Address, [:street, :city]),
+          extract(street: field(:street))
+        ]),
+        ~s(the backfill of column "address_id" on table "my_app_trip" creates rows in ) <>
+          ~s{"my_app_address" that would make 1 key repeat over ("street", "city") - fix the } <>
+          "data or the backfill, or drop the unique declaration before the op"
+      )
+    end
+
     test "refuses keys repeating among values read through a to-one and an aggregate", context do
       ops =
         create_address([street: [], stop: [optional: true], kind: [default: "home"]], [

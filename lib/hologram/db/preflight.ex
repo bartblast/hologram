@@ -84,9 +84,9 @@ defmodule Hologram.DB.Preflight do
   makes no rows repeat a key of a unique index the mapping gives the table.
 
   Returns :ok, or raises naming the column, the key and how many keys would repeat. A column
-  made required takes its default in the rows that hold NULL, and NULL never repeats a key
-  while the default can - under an index that already stands the fill itself would fail, so
-  this asks before it. Only the keys the fill would make repeat are counted: rows that repeat
+  made required takes its default in the rows that hold NULL, and the default can repeat a key
+  the NULL didn't - under an index that already stands the fill itself would fail, so this asks
+  before it. Only the keys the fill would make repeat are counted: rows that repeat
   a key without it are the index build's to refuse.
   """
   @spec check_fill!(%{module => %{atom => any}}, String.t(), String.t(), any) :: :ok
@@ -406,12 +406,11 @@ defmodule Hologram.DB.Preflight do
 
   # An index over a column the run adds is not asked about here: the column is not there to
   # query. A unique attribute declares no default, so its column arrives NULL in every row, and
-  # NULL is never a duplicate key on a declared unique index, which keeps nulls distinct - the
-  # one index comparing nulls as values, the role grant store's, is born with its table. A key
-  # declared with unique may name a column that arrives filled with its default, though - so
-  # a run asks again right before it builds the index, with the added columns filled (see
-  # check_unique_index!/1). A run filling the NULLs of a column that stands asks before that
-  # fill (see check_fill!/4).
+  # NULL is never a duplicate key on its index, which keeps nulls distinct. A key declared with
+  # unique compares nulls as values, though, and may name a column that arrives NULL or filled
+  # with its default, so its rows can repeat it - a run asks again right before it builds the
+  # index, with the added columns there and filled (see check_unique_index!/1). A run filling
+  # the NULLs of a column that stands asks before that fill (see check_fill!/4).
   defp check_op!(%{op: :create_index, unique: true} = op, actual, _mapping) do
     statement = DDL.duplicate_check_statement(op.table, op.columns, op.nulls_distinct)
 
@@ -650,7 +649,7 @@ defmodule Hologram.DB.Preflight do
 
   # A column the framework fills has a value only the insert knows, so a key over one can't be asked
   # about. A member the backfill doesn't give is NULL, so its key repeats none under an index keeping
-  # nulls distinct.
+  # nulls distinct, but can under one comparing nulls as values, as a key's does.
   defp created_key?(op, index) do
     filled_by_framework =
       for %{name: name, source: source} <- op.entry.columns,
