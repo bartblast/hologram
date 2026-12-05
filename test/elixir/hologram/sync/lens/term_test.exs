@@ -878,7 +878,10 @@ defmodule Hologram.Sync.Lens.TermTest do
         assert to_old(kept_lens, term) == {:ok, term}
       end
 
-      unordered_term = Stage.normalize(filter(Project, any(done_tasks)))
+      unordered_term =
+        Project
+        |> filter(any(done_tasks))
+        |> Stage.normalize()
 
       assert to_old(moved_lens, unordered_term) == {:ok, unordered_term}
     end
