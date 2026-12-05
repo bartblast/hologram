@@ -84,7 +84,7 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     relationship :parts, [__MODULE__]
 
-    derived :coded?, :boolean, fn parts_id -> parts_id != nil end
+    derived :coded?, :boolean, fn parts_id -> query(parts_id != nil) end
 
     allow :read
   end

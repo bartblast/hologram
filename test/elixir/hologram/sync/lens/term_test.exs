@@ -105,20 +105,20 @@ defmodule Hologram.Sync.Lens.TermTest do
     relationship :project, Project
     relationship :subtask, Subtask, inverse: task
 
-    derived :heading, :string, fn title -> title <> "!" end
+    derived :heading, :string, fn title -> query(title <> "!") end
     derived :label_count, :integer, fn labels -> count(labels) end
-    derived :late?, :boolean, fn status -> status > :done end
+    derived :late?, :boolean, fn status -> query(status > :done) end
 
     derived :late_sibling_count, :integer, fn project ->
       count(filter(project.tasks, status > :done))
     end
 
     derived :late_siblings, [Task], fn project -> filter(project.tasks, status > :done) end
-    derived :noted?, :boolean, fn notes -> notes != nil end
-    derived :open?, :boolean, fn status -> status == :open end
+    derived :noted?, :boolean, fn notes -> query(notes != nil) end
+    derived :open?, :boolean, fn status -> query(status == :open) end
 
     derived :pace, :enum, [values: [:slow, :fast]], fn status ->
-      if status == :open, do: :slow, else: :fast
+      query(if status == :open, do: :slow, else: :fast)
     end
 
     derived :project_title, :string, fn project -> project.title end

@@ -250,7 +250,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
         Enum.map_join(1..30, "\n", fn level ->
           previous = "f#{level - 1}"
 
-          "derived :f#{level}, :boolean, fn #{previous} -> #{previous} == true or #{previous} == false end"
+          "derived :f#{level}, :boolean, fn #{previous} -> query(#{previous} == true or #{previous} == false) end"
         end)
 
       [{module, _bytecode}] =
@@ -441,7 +441,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
 
         attribute :name, :string
 
-        derived :label, :integer, fn name -> name <> "!" end
+        derived :label, :integer, fn name -> query(name <> "!") end
       end
 
       expected_msg =
@@ -483,7 +483,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
 
         attribute :position, :integer
 
-        derived :rank, :integer, fn position -> if position > 1, do: 1, else: "many" end
+        derived :rank, :integer, fn position -> query(if position > 1, do: 1, else: "many") end
       end
 
       expected_msg =
@@ -582,7 +582,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
 
         attribute :position, :integer
 
-        derived :cap, :float, fn position -> if position > 1, do: 1.5, else: @huge end
+        derived :cap, :float, fn position -> query(if position > 1, do: 1.5, else: ^@huge) end
       end
 
       expected_msg =
@@ -639,7 +639,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
         attribute :position, :integer
 
         derived :cap, :integer, fn position ->
-          if position > 1, do: 1, else: 9_223_372_036_854_775_808
+          query(if position > 1, do: 1, else: 9_223_372_036_854_775_808)
         end
       end
 
@@ -661,7 +661,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
         attribute :name, :string
         attribute :position, :integer
 
-        derived :label, :string, fn name, position -> name <> position end
+        derived :label, :string, fn name, position -> query(name <> position) end
       end
 
       expected_msg =
@@ -699,7 +699,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
 
         attribute :secret, :string, server_only: true
 
-        derived :shout, :string, fn secret -> secret <> "!" end
+        derived :shout, :string, fn secret -> query(secret <> "!") end
       end
 
       expected_msg =
@@ -753,7 +753,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
 
         relationship :parent, Hologram.Entity.Derived.ValidatorTest.Fixture10
 
-        derived :busy, :boolean, fn parent -> parent.busy_count > 0 end
+        derived :busy, :boolean, fn parent -> query(parent.busy_count > 0) end
       end
 
       expected_msg =
@@ -793,7 +793,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
 
         attribute :position, :integer
 
-        derived :a, :integer, fn b, c -> if b > 1, do: c, else: 0 end
+        derived :a, :integer, fn b, c -> query(if b > 1, do: c, else: 0) end
 
         derived :b, :integer, fn a -> a end
 
@@ -937,7 +937,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
 
         derived :b, :integer, fn name -> name end
 
-        derived :a, :integer, fn name -> name <> "!" end
+        derived :a, :integer, fn name -> query(name <> "!") end
       end
 
       expected_msg =
@@ -1031,11 +1031,11 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
         relationship :messages, [Module33]
 
         derived :picked, [Module33], fn messages, name ->
-          if name == "x", do: take(messages, 1), else: messages
+          query(if name == "x", do: take(messages, 1), else: messages)
         end
 
         derived :pinned, [Module33], fn messages, name ->
-          if name == "x", do: take(messages, 2)
+          query(if name == "x", do: take(messages, 2))
         end
       end
 
@@ -1055,7 +1055,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
         relationship :messages, [Module33]
 
         derived :picked, [Module33], fn messages, name ->
-          if name == "x", do: take(messages, 1), else: count(messages)
+          query(if name == "x", do: take(messages, 1), else: count(messages))
         end
       end
 
@@ -1078,7 +1078,7 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
         attribute :position, :integer
 
         derived :label, :string, fn name, position ->
-          name <> if(position > 1, do: "a", else: 5)
+          query(name <> if(position > 1, do: "a", else: 5))
         end
       end
 

@@ -2796,7 +2796,7 @@ defmodule Hologram.CompilerTest do
         take(cards, 9_007_199_254_740_993)
       end
 
-      derived :over, :boolean, fn n -> n > 9_007_199_254_740_993 end
+      derived :over, :boolean, fn n -> query(n > 9_007_199_254_740_993) end
 
       allow :read, when: n == 9_007_199_254_740_993
     end
