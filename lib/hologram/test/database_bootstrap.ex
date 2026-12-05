@@ -610,8 +610,9 @@ defmodule Hologram.Test.DatabaseBootstrap do
           Docker: docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres
       * the credentials are refused - check the user and password
       * TLS failed - TLS is on by default for any host but localhost, 127.0.0.1 and ::1, \
-    so the server may not offer it (set ssl: false), or may present a certificate the \
-    configured CA or host name doesn't match (set ssl entry :ca_cert_path)
+    so the server may not offer it (set ssl: false, or add ?sslmode=disable to the url), \
+    or may present a certificate the configured CA or host name doesn't match \
+    (set ssl entry :ca_cert_path)
       * the "postgres" maintenance database is missing - this bootstrap connects to it \
     to create the test databases
 

@@ -667,6 +667,31 @@ defmodule Hologram.DBTest do
       end)
     end
 
+    test "raises, naming ca_cert_path, when the server's certificate is issued for another host" do
+      proxy = start_supervised!({TLSProxy, cert: :other_host})
+
+      connection_opts =
+        Config.connection_opts(
+          port: TLSProxy.port(proxy),
+          ssl: [cacertfile: TLSProxy.ca_cert_path(proxy), verify: :verify_peer]
+        )
+
+      capture_log(fn ->
+        pool = start_unreachable_pool()
+
+        error =
+          assert_raise DBConnection.ConnectionError, ~r/hostname_check_failed/, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        assert Exception.message(error) =~ "set ssl entry :ca_cert_path"
+
+        stop_unreachable_pool()
+      end)
+    end
+
     # Under TLS 1.3 the server refuses the client's certificate only after the connect returned.
     test "raises when the server refuses the client's certificate" do
       proxy = start_supervised!(Supervisor.child_spec({TLSProxy, client_cert: true}, id: :proxy))
