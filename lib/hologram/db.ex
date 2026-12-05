@@ -817,12 +817,14 @@ defmodule Hologram.DB do
   reads from an older snapshot - a write resting on a set of rows would miss a row that entered it
   meanwhile.
 
-  Best effort: a server refusing any of them - one compatible with PostgreSQL that lacks a setting,
-  or a statement cancelled twice - is warned about (see
-  Hologram.DB.Config.warn_keepalives_refused/1, Hologram.DB.Config.warn_conversions_refused/1 and
-  Hologram.DB.Config.warn_isolation_refused/1) and the connection used as it is. Raising would
-  leave the pool without a connection it could use, for good. They are sent as three statements, so
-  that refusing one leaves the others in place.
+  The keepalives and the conversions are best effort: a server refusing either - one compatible with
+  PostgreSQL that lacks a setting, or a statement cancelled twice - is warned about (see
+  Hologram.DB.Config.warn_keepalives_refused/1 and Hologram.DB.Config.warn_conversions_refused/1)
+  and the connection used as it is. Raising would leave the pool without a connection it could use,
+  for good. The isolation level isn't: a refusal raises (see
+  Hologram.DB.Config.raise_isolation_refused!/1), and the pool opens another connection, since every
+  PostgreSQL takes it and a refusal passes. They are sent as three statements, so that refusing one
+  leaves the others in place.
   """
   @spec apply_session_settings(DBConnection.conn()) :: :ok
   def apply_session_settings(connection) do
@@ -844,7 +846,7 @@ defmodule Hologram.DB do
       connection,
       Config.isolation_statement(),
       [],
-      &Config.warn_isolation_refused/1
+      &Config.raise_isolation_refused!/1
     )
   end
 

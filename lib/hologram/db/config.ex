@@ -358,16 +358,18 @@ defmodule Hologram.DB.Config do
   end
 
   @doc """
-  Logs that the database refused the isolation setting (see isolation_statement/0) with the given
-  error, and returns :ok.
+  Raises DBConnection.ConnectionError, saying the database refused the isolation setting (see
+  isolation_statement/0) with the given error.
 
-  What a pool connection does: raising would leave the pool without a connection it could use.
+  What a pool connection does, so that the pool closes it and opens another: a transaction under a
+  stricter level than read committed can let a write past an access rule resting on a set of rows.
+  Every PostgreSQL takes the setting, so a refusal is one that passes, like a statement cancelled
+  twice.
   """
-  @spec warn_isolation_refused(Exception.t()) :: :ok
-  def warn_isolation_refused(error) do
-    Logger.warning(
-      "the database refused the session's isolation setting, transactions run under its default isolation level, which can let a write past an access rule resting on a set of rows: #{Exception.message(error)}"
-    )
+  @spec raise_isolation_refused!(Exception.t()) :: no_return
+  def raise_isolation_refused!(error) do
+    raise DBConnection.ConnectionError,
+          "the database refused the session's isolation setting, so the connection is closed and another one opened - a transaction under a stricter level than read committed can let a write past an access rule resting on a set of rows: #{Exception.message(error)}"
   end
 
   @doc """

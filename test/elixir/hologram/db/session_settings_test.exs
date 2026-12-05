@@ -227,12 +227,16 @@ defmodule Hologram.DB.SessionSettingsTest do
       refute log =~ "isolation setting"
     end
 
-    test "warns when the isolation statement is cancelled twice", %{scratch_opts: scratch_opts} do
+    test "raises when the isolation statement is cancelled twice", %{scratch_opts: scratch_opts} do
       connection = start_cancelling_connection!(scratch_opts, 2, "default_transaction_isolation")
 
-      log = capture_log(fn -> assert DB.apply_session_settings(connection) == :ok end)
+      log =
+        capture_log(fn ->
+          assert_raise DBConnection.ConnectionError,
+                       ~r/^the database refused the session's isolation setting/,
+                       fn -> DB.apply_session_settings(connection) end
+        end)
 
-      assert log =~ "the database refused the session's isolation setting"
       refute log =~ "keepalive settings"
       refute log =~ "conversion settings"
     end
