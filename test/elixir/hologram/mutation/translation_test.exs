@@ -4076,7 +4076,9 @@ defmodule Hologram.Mutation.TranslationTest do
       %{write | "entity_id" => derived_id(write)}
     end
 
-    revoked = grant_on.("5")
+    granted = grant_on.("5")
+    {grant_data, rest} = Map.pop!(granted, "new_data")
+    revocation = Map.merge(rest, %{"op" => "delete", "old_data" => grant_data})
 
     writes = [
       create(%{}),
@@ -4085,8 +4087,8 @@ defmodule Hologram.Mutation.TranslationTest do
       create(%{}, id: "3"),
       grant_on.("3"),
       grant_on.("1"),
-      revoked,
-      %{revoked | "op" => "delete"},
+      granted,
+      revocation,
       create_label(%{"task_id" => "3"}, "7"),
       update(%{"board_id" => "7"})
     ]
