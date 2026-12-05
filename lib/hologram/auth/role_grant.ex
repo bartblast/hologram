@@ -12,7 +12,7 @@ defmodule Hologram.Auth.RoleGrant do
     * `entity_type` - the entity type module the role is held on, or nil for a global role.
     * `entity_id` - the id of the row it is held on, or nil for a type-wide or global grant.
     * `role` - an entity role name (`:organizer`) or a global role module (`MyApp.Roles.Admin`).
-    * `granted_by_id` - the signed-in user who passed the grant's gate or created the row it is on,
+    * `granted_by_id` - the logged-in user who passed the grant's gate or created the row it is on,
       or nil for a grant made outside a session or through a `grant_role` trust claim.
 
   The two scope columns tell the three kinds of grant apart by which of them are set:

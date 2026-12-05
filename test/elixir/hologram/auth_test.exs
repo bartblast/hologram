@@ -3056,7 +3056,7 @@ defmodule Hologram.AuthTest do
       user = create_user("trust_grant_5@example.com")
       resource = create_resource()
 
-      expected_msg = "a role is granted only by a signed-in user - nobody is signed in"
+      expected_msg = "a role is granted only by a logged-in user - nobody is logged in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         Context.with_actor(nil, fn -> grant_role(user, :owner, resource, []) end)
@@ -3241,7 +3241,7 @@ defmodule Hologram.AuthTest do
       user = create_user("signed_out_grant_2@example.com")
       resource = create_resource()
 
-      expected_msg = "a role is granted only by a signed-in user - nobody is signed in"
+      expected_msg = "a role is granted only by a logged-in user - nobody is logged in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         Context.with_actor(nil, fn -> grant_role(user, :owner, resource) end)
@@ -3672,7 +3672,7 @@ defmodule Hologram.AuthTest do
           user_id: user.id
         )
 
-      expected_msg = "a role is granted only by a signed-in user - nobody is signed in"
+      expected_msg = "a role is granted only by a logged-in user - nobody is logged in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         apply_grant_write(grant, nil, MapSet.new())
@@ -4271,7 +4271,7 @@ defmodule Hologram.AuthTest do
 
       grant_role(user, :owner, resource)
 
-      expected_msg = "a role is revoked only by a signed-in user - nobody is signed in"
+      expected_msg = "a role is revoked only by a logged-in user - nobody is logged in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         Context.with_actor(nil, fn -> revoke_role(user, :owner, resource, []) end)
@@ -4486,7 +4486,7 @@ defmodule Hologram.AuthTest do
 
       grant_role(user, :owner, resource)
 
-      expected_msg = "a role is revoked only by a signed-in user - nobody is signed in"
+      expected_msg = "a role is revoked only by a logged-in user - nobody is logged in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         Context.with_actor(nil, fn -> revoke_role(user, :owner, resource) end)
@@ -4845,7 +4845,7 @@ defmodule Hologram.AuthTest do
 
       grant = held_grant(user.id)
 
-      expected_msg = "a role is revoked only by a signed-in user - nobody is signed in"
+      expected_msg = "a role is revoked only by a logged-in user - nobody is logged in"
 
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         apply_revocation_write(grant, nil)

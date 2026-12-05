@@ -13,7 +13,7 @@ import Elixir_Hologram_Auth, {
   grantEntry,
   grantId,
   refuseDeniedChange,
-  signedInWriteMessage,
+  loggedInWriteMessage,
   trustedWriteMessage,
   unqualifiedRoleMessage,
 } from "../../../../assets/js/elixir/hologram/auth.mjs";
@@ -7117,11 +7117,11 @@ describe("unqualifiedRoleMessage()", () => {
   });
 });
 
-describe("signedInWriteMessage()", () => {
+describe("loggedInWriteMessage()", () => {
   it("spells the verb into the sentence", () => {
     assert.equal(
-      signedInWriteMessage("granted"),
-      "a role is granted only by a signed-in user - nobody is signed in",
+      loggedInWriteMessage("granted"),
+      "a role is granted only by a logged-in user - nobody is logged in",
     );
   });
 });
@@ -7331,14 +7331,14 @@ describe("grant_role/3", () => {
     );
   });
 
-  it("raises when nobody is signed in", () => {
+  it("raises when nobody is logged in", () => {
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
       () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is granted only by a signed-in user - nobody is signed in",
+      "a role is granted only by a logged-in user - nobody is logged in",
     );
   });
 
@@ -7350,7 +7350,7 @@ describe("grant_role/3", () => {
     assertBoxedError(
       () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is granted only by a signed-in user - nobody is signed in",
+      "a role is granted only by a logged-in user - nobody is logged in",
     );
 
     assert.deepStrictEqual(Batches.current().writes, []);
@@ -7402,7 +7402,7 @@ describe("grant_role/3", () => {
     assertBoxedError(
       () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.MisuseError",
-      "grant_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
+      "grant_role was called after the logged-in user changed while this action was suspended - writes made for the new user belong in a new action",
     );
   });
 
@@ -7780,14 +7780,14 @@ describe("revoke_role/3", () => {
     );
   });
 
-  it("raises when nobody is signed in", () => {
+  it("raises when nobody is logged in", () => {
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is revoked only by a signed-in user - nobody is signed in",
+      "a role is revoked only by a logged-in user - nobody is logged in",
     );
   });
 
@@ -7798,7 +7798,7 @@ describe("revoke_role/3", () => {
     assertBoxedError(
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is revoked only by a signed-in user - nobody is signed in",
+      "a role is revoked only by a logged-in user - nobody is logged in",
     );
   });
 
@@ -7818,7 +7818,7 @@ describe("revoke_role/3", () => {
     assertBoxedError(
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.MisuseError",
-      "revoke_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
+      "revoke_role was called after the logged-in user changed while this action was suspended - writes made for the new user belong in a new action",
     );
   });
 

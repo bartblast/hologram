@@ -4111,7 +4111,7 @@ These calls act on instances that are connected right now. `subscribe` signals c
 
 ##### Example: Notifying a User Across Their Tabs
 
-With the layout subscribed to the user's identity channel, a finished background job can notify every signed-in tab on every device:
+With the layout subscribed to the user's identity channel, a finished background job can notify every logged-in tab on every device:
 
 ```elixir
 Hologram.Realtime.broadcast_action(
@@ -4197,7 +4197,7 @@ If a process is killed or times out in the middle of a query, the test loses its
 
 ##### Acting as a User
 
-Test code has no user, so it reads and writes past the access rules. Call `as_user/1` to run the rest of the test as a user, or `as_user/2` to run one function as a user. `nil` stands for a signed-out visitor.
+Test code has no user, so it reads and writes past the access rules. Call `as_user/1` to run the rest of the test as a user, or `as_user/2` to run one function as a user. `nil` stands for a logged-out visitor.
 
 ```elixir
 test "hides another user's todos", %{other_user: other_user} do

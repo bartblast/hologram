@@ -302,7 +302,7 @@ defmodule Hologram.Policy.ValidatorTest do
       end
 
       expected_msg =
-        "unsupported allow :delete in Hologram.Policy.ValidatorTest.UserDeleteFixture - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+        "unsupported allow :delete in Hologram.Policy.ValidatorTest.UserDeleteFixture - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and log out each of their sessions with delete_user_id"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_model!([UserDeleteFixture], [])

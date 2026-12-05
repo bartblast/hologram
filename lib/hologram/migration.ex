@@ -217,7 +217,7 @@ defmodule Hologram.Migration do
   value is nil, and the reference stays nil there. Declared defaults don't count as given.
   Giving a value that's never nil makes a row every time, like the `id` in `trip_id: id` below.
 
-  The rows made are new ones, as if server code with no signed-in user ran `DB.create!` for each.
+  The rows made are new ones, as if server code with no logged-in user ran `DB.create!` for each.
   Each has its own id and serial, and its times are when the migration ran. None of it is copied from
   the row moved, other than when each value last changed, see below. They get no role grants, and no
   access rule is asked. The row that points at each keeps its `updated_at`, while its

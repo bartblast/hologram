@@ -2709,7 +2709,7 @@ defmodule Hologram.MutationTest do
 
       write = grant_write(user.id, resource, :member)
 
-      message = "a role is granted only by a signed-in user - nobody is signed in"
+      message = "a role is granted only by a logged-in user - nobody is logged in"
 
       assert run(envelope([write]), server()) ==
                rejected(0, %Hologram.AccessDeniedError{message: message})
@@ -2898,7 +2898,7 @@ defmodule Hologram.MutationTest do
 
       write = revocation_write(member.id, resource, :member, stamp: 1)
 
-      message = "a role is revoked only by a signed-in user - nobody is signed in"
+      message = "a role is revoked only by a logged-in user - nobody is logged in"
 
       assert run(envelope([write]), server()) ==
                rejected(0, %Hologram.AccessDeniedError{message: message})
@@ -2926,7 +2926,7 @@ defmodule Hologram.MutationTest do
 
       write = revocation_write(user.id, resource, :member)
 
-      message = "a role is revoked only by a signed-in user - nobody is signed in"
+      message = "a role is revoked only by a logged-in user - nobody is logged in"
 
       assert run(envelope([write]), server()) ==
                rejected(0, %Hologram.AccessDeniedError{message: message})
@@ -3935,7 +3935,7 @@ defmodule Hologram.MutationTest do
         grant_write(Entity.generate_id(), %MutationModule5{id: entity_id}, :maintainer)
       ]
 
-      message = "a role is granted only by a signed-in user - nobody is signed in"
+      message = "a role is granted only by a logged-in user - nobody is logged in"
 
       assert run(envelope(writes), server("abc")) ==
                rejected(1, %Hologram.AccessDeniedError{message: message})
@@ -3948,7 +3948,7 @@ defmodule Hologram.MutationTest do
 
       write = revocation_write(Entity.generate_id(), resource, :member)
 
-      message = "a role is revoked only by a signed-in user - nobody is signed in"
+      message = "a role is revoked only by a logged-in user - nobody is logged in"
 
       assert run(envelope([write]), server("abc")) ==
                rejected(0, %Hologram.AccessDeniedError{message: message})

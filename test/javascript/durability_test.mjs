@@ -5509,7 +5509,7 @@ describe("Durability", () => {
 
       sinon.assert.calledOnceWithExactly(posting, {
         event: "sync_resync",
-        frame: {reason: "somebody else is signed in"},
+        frame: {reason: "somebody else is logged in"},
         kind: "frame",
       });
     });
@@ -5705,7 +5705,7 @@ describe("Durability", () => {
 
     // Their rows are what SOMEBODY ELSE was allowed to see, and a resuming stream is told what
     // moved rather than what this client should no longer be holding - so they would stay.
-    it("drops the rows and the identity when somebody else is signed in", async () => {
+    it("drops the rows and the identity when somebody else is logged in", async () => {
       sinon.stub(Durability, "clear");
 
       await seedPreviousLoad();

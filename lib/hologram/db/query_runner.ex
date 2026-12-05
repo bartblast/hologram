@@ -104,9 +104,9 @@ defmodule Hologram.DB.QueryRunner do
 
   The verdicts hold, each keyed by verdict key, the read verdict true in each:
 
-    * `:users` - the answers of each signed-in reader the rules of some operation depending on the
+    * `:users` - the answers of each logged-in reader the rules of some operation depending on the
       user admit, by canonical id.
-    * `:others` - the answers of every other signed-in reader: what the rules answering an
+    * `:others` - the answers of every other logged-in reader: what the rules answering an
       operation the same for every user answer, since the others admit none of them.
     * `:anonymous` - the answers of an anonymous reader, nil when no anonymous user was given.
 

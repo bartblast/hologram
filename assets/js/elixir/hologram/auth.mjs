@@ -2034,7 +2034,7 @@ const Elixir_Hologram_Auth = {
     const actorUserId = LocalDatabase.actorEntityId;
 
     if (actorUserId === null) {
-      raiseAccessDenied(signedInWriteMessage("granted"));
+      raiseAccessDenied(loggedInWriteMessage("granted"));
     }
 
     const gateResource = Type.struct(entityType, [
@@ -2148,7 +2148,7 @@ const Elixir_Hologram_Auth = {
     const actorUserId = LocalDatabase.actorEntityId;
 
     if (actorUserId === null) {
-      raiseAccessDenied(signedInWriteMessage("revoked"));
+      raiseAccessDenied(loggedInWriteMessage("revoked"));
     }
 
     if (actorUserId !== userId) {
@@ -2383,7 +2383,7 @@ export function grantId(userId, entityType, entityId, roleName) {
 
 // IMPORTANT!
 // The three builders below are hand ports of Hologram.Auth's refusal sentences -
-// unqualified_role_message/5, signed_in_write_message/1 and trusted_write_message/2 - and the
+// unqualified_role_message/5, logged_in_write_message/1 and trusted_write_message/2 - and the
 // tests in test/javascript/elixir/hologram/auth_test.mjs mirror test/elixir/hologram/auth_test.exs
 // string for string. Always update both together: a grant refused in the browser reads the same
 // as one refused by the server, so a developer sees one sentence wherever the gate fires.
@@ -2426,8 +2426,8 @@ export function unqualifiedRoleMessage(
 
 // A role is granted (or revoked) only by a signed-in user: what the server's verb reads as trusted
 // code, a batch reads as an anonymous session, and so does the browser.
-export function signedInWriteMessage(verb) {
-  return `a role is ${verb} only by a signed-in user - nobody is signed in`;
+export function loggedInWriteMessage(verb) {
+  return `a role is ${verb} only by a logged-in user - nobody is logged in`;
 }
 
 // The two grant shapes trusted code writes - type-wide and global - which a browser never may.

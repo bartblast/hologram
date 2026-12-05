@@ -33,7 +33,7 @@ defmodule Hologram.DB.QueryCompiler do
 
   @doc """
   Returns the read rules a statement compiled with the given policy applies: all of them for a
-  signed-in session, and for an anonymous one (`anonymous?: true`) what remains once everything
+  logged-in session, and for an anonymous one (`anonymous?: true`) what remains once everything
   naming the acting user or a role is folded away - a rule asking only that is dropped, and one
   holding it in a disjunction keeps the alternatives that ask nothing of the user. An anonymous
   statement keeps what nobody can satisfy out of the statement rather than binding a nil
@@ -264,7 +264,7 @@ defmodule Hologram.DB.QueryCompiler do
 
   Returns a map with :sql and :params as `compile/3` does. Params begin with two markers for the
   caller to bind: `:ids` (`$1`), the row ids as a uuid array, and `:users` (`$2`), the ids of the
-  signed-in users as a uuid array holding no NULL - a rule naming the acting user only to deny,
+  logged-in users as a uuid array holding no NULL - a rule naming the acting user only to deny,
   like `owner_id != user_id()`, would admit a NULL one. `:users` is left out when no read rule
   and no verdict's rule depends on the user, since the statement then reads no users. The rules' own
   slots follow, as `{:value, _}`.

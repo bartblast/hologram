@@ -84,7 +84,7 @@ defmodule Hologram.Mutation.Write do
   Every write but a grant's carries the client claim, which the writer evaluates like a
   server-side verb's own operation, except that it always does: a client is never the trusted
   tier, so what a server-side verb leaves to the actor's presence - evaluate, or write raw - a
-  batch always evaluates, with the anonymous semantics when nobody is signed in.
+  batch always evaluates, with the anonymous semantics when nobody is logged in.
 
   A grant of the role store is built without `Entity.new/2`, which refuses that type by name, and
   takes its granter from the acting user rather than from what the client sent - a browser says

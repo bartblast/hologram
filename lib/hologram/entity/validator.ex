@@ -692,7 +692,7 @@ defmodule Hologram.Entity.Validator do
   """
   @spec user_delete_explanation() :: String.t()
   def user_delete_explanation do
-    "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+    "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and log out each of their sessions with delete_user_id"
   end
 
   @doc """
