@@ -4157,7 +4157,7 @@ ExUnit.start()
 Hologram.Test.setup()
 ```
 
-It compiles the app's pages, starts Hologram, and builds the schema from your model. Each test run makes databases of its own and never touches the configured one, so two runs against one server don't meet. A run also drops the databases that earlier runs left behind. The configured database user must be allowed to create databases. A superuser is, and so is a role with `CREATEDB`:
+It compiles the app's pages, starts Hologram, and builds the schema from your data model. Each test run makes databases of its own and never touches the configured one, so two runs against one server don't meet. A run also drops the databases that earlier runs left behind. The configured database user must be allowed to create databases. A superuser is, and so is a role with `CREATEDB`:
 
 ```sql
 ALTER ROLE my_app CREATEDB;
@@ -4290,7 +4290,7 @@ end
 
 #### Apps That Use Ecto
 
-Hologram's cases and Ecto's sandbox work side by side. In an app with entities, check out the repo in `setup`:
+Hologram's cases and Ecto's sandbox work side by side. In an app with entity types, check out the repo in `setup`:
 
 ```elixir
 defmodule MyApp.ReportTest do
