@@ -1362,7 +1362,7 @@ defmodule Hologram.Entity.DerivedExpression do
   # is read before that, since what is refused in it says nothing about this call, and a placeholder
   # stands for it in the call, so nested calls are read once.
   defp taken_stage_call({name, meta, [source | rest]}, taken_by, where, state) do
-    lowered_source = elixir_position(source, :query, state)
+    lowered_source = builder_argument(source, state)
 
     {function, call_meta, [nil | lowered_rest]} =
       taken_stage_call_without_source({name, meta, [nil | rest]}, taken_by, where, state)
