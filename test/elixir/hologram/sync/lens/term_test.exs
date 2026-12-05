@@ -991,6 +991,18 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert old_phase_clause({:phase, :not_in, values}) == {:phase, :!=, :in_progress}
     end
 
+    test "names every value of a list repeating one" do
+      for {values, old_values} <- [
+            {[:in_progress, :in_progress], [:in_progress, :in_progress]},
+            {[:in_review, :todo, :in_review], [:in_progress, :todo, :in_progress]},
+            {[:todo, :todo], [:todo, :todo]},
+            {[nil, nil], [nil, nil]}
+          ],
+          operator <- [:in, :not_in] do
+        assert old_phase_clause({:phase, operator, values}) == {:phase, operator, old_values}
+      end
+    end
+
     test "keeps the lists other fields are compared with as they're written" do
       for clause <- [
             {:position, :in, [1, 1]},

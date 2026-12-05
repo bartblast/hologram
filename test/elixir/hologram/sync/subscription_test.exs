@@ -97,6 +97,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     prop :offset, :integer
     prop :order, Order
     prop :status, :atom
+    prop :statuses, :list
     prop :title, :string
 
     derived :coded, [Order], fn title -> filter(Order, coded? == true and title == ^title) end
@@ -135,6 +136,8 @@ defmodule Hologram.Sync.SubscriptionTest do
     derived :settled, [Order], fn -> filter(Order, status in [:sent, :paid]) end
 
     derived :titled, [Order], fn title -> filter(Order, title == ^title) end
+
+    derived :with_any_status, [Order], fn statuses -> filter(Order, status in ^statuses) end
 
     derived :with_status, [Order], fn status ->
       send(self(), {:ran, status})
@@ -681,6 +684,13 @@ defmodule Hologram.Sync.SubscriptionTest do
 
       assert {:ok, %Query{filter: [{:status, :in, [:paid, :sent]}]}} =
                rebuild_old(key, "with_status", [:settled], ops)
+    end
+
+    test "answers a list the tab repeats a value in that another one goes out as" do
+      key = old_key(filter: [{:status, :in, [:paid, :paid]}])
+
+      assert {:ok, %Query{filter: [{:status, :in, [:paid, :sent]}]}} =
+               rebuild_old(key, "with_any_status", [[:paid, :paid]], [@share_paid])
     end
 
     test "answers a comparison with a value split since, whose parts the function lists" do

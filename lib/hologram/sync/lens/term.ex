@@ -44,9 +44,10 @@ defmodule Hologram.Sync.Lens.Term do
   an attribute with a value, or sorted by it, gets the tab's names all the same, so the tab can mean
   other rows by it, or another order of them, than the given term: run the one `widen/2` returns. With
   several values of one name, terms naming different ones of them can become the same. A list of such
-  an attribute's values keeps a repeated name once, in its first place, also when a value itself is
-  repeated. Left with one name of several, it becomes a comparison with it, `==` for `in` and `!=` for
-  `not_in`: that's how code from before a value was split most often says it.
+  an attribute's values keeps a repeated name once, in its first place. Left with one name of several,
+  it becomes a comparison with it, `==` for `in` and `!=` for `not_in`: that's how code from before a
+  value was split most often says it. A list repeating a value itself keeps every name, since the tab
+  has the same repeats in a list it passes as an argument.
 
   Comparing such an attribute with another field is refused: with `<`, `<=`, `>` or `>=` in both cases,
   and with any operator when several of its values have one name. Reordered values that stand in the
@@ -348,7 +349,7 @@ defmodule Hologram.Sync.Lens.Term do
 
     {old_operator, spelled_operand} =
       if is_list(operand) and Lens.shared_enum_names?(lens, entity_type, last_name),
-        do: old_membership(operator, old_operand),
+        do: old_membership(operator, operand, old_operand),
         else: {operator, old_operand}
 
     {old_name(lens, name, scope), old_operator, spelled_operand}
@@ -440,14 +441,20 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   # The operator and the operand of a list of an enum's values, in the tab's names, where several can
-  # have one name.
-  defp old_membership(operator, old_values) do
-    case Enum.uniq(old_values) do
-      [old_value] when old_value != nil and length(old_values) > 1 ->
-        {equality_operator(operator), old_value}
+  # have one name. A list repeating a value is most often an argument, which the tab has with the same
+  # repeats.
+  defp old_membership(operator, values, old_values) do
+    unique_old_values = Enum.uniq(old_values)
 
-      unique_values ->
-        {operator, unique_values}
+    cond do
+      Enum.uniq(values) != values ->
+        {operator, old_values}
+
+      match?([_old_value], unique_old_values) and length(values) > 1 ->
+        {equality_operator(operator), hd(unique_old_values)}
+
+      true ->
+        {operator, unique_old_values}
     end
   end
 
