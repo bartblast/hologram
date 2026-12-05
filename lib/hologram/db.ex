@@ -891,11 +891,13 @@ defmodule Hologram.DB do
   that are wrong look the same through. So a failed try opens one connection of its own to learn
   which: a server that refuses or cannot be reached - a host name that does not resolve included -
   or one still starting up or shutting down, is waited for. Any other error - a wrong password, a
-  database that does not exist, a connection limit, a TLS handshake refused over a certificate -
-  the client's included - or over the TLS options - raises, failing the boot as it did before the
-  wait. A TLS handshake that times out or is closed is waited for. In dev, a database that does not
-  exist raises naming mix holo.db.reset, which creates it. An error the query itself answers with
-  raises the same way, unless it is one of those.
+  database that does not exist, a connection limit, a server that offers no encryption, a TLS
+  handshake refused over a certificate - the client's included - or over the TLS options - raises,
+  failing the boot as it did before the wait. A TLS handshake that times out or is closed is waited
+  for. A server that offers no encryption raises naming ssl: false and ?sslmode=disable, and a
+  server certificate the client refused raises naming ssl entry :ca_cert_path. In dev, a database
+  that does not exist raises naming mix holo.db.reset, which creates it. An error the query itself
+  answers with raises the same way, unless it is one of those.
 
   It runs inside the start of the database's supervisor, so a restart of that supervisor while the
   database is away - rare, since the pool waits rather than failing - holds the unit above it, and
@@ -1310,7 +1312,11 @@ defmodule Hologram.DB do
         nil
 
       {:error, %DBConnection.ConnectionError{message: message} = error} ->
-        if tls_misconfiguration?(message), do: raise(error), else: error
+        if tls_misconfiguration?(message) do
+          raise Config.explain_connect_error(error)
+        end
+
+        error
 
       {:error, %Postgrex.Error{postgres: %{code: code}} = error}
       when code in @unavailable_error_codes ->
@@ -1320,7 +1326,7 @@ defmodule Hologram.DB do
         raise_missing_database!(error, connection_opts[:database])
 
       {:error, error} ->
-        raise error
+        raise Config.explain_connect_error(error)
     end
   end
 

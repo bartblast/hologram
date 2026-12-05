@@ -110,7 +110,10 @@ defmodule Hologram.Migration.ShadowVerifier do
             ~s("#{connection_opts[:username]}") <>
             " - it opens its own connection there to build the scratch database. The " <>
             "connection error logged above says which of these it is: no server running, " <>
-            ~s(refused credentials, or a missing "postgres" maintenance database.)
+            ~s(refused credentials, a missing "postgres" maintenance database, or a TLS ) <>
+            "failure - a server that offers no encryption (set ssl: false or add " <>
+            "?sslmode=disable to the url) or a certificate that fails the check (set ssl " <>
+            "entry :ca_cert_path)."
   end
 
   # A crashed earlier run may have left the scratch database behind - it holds nothing

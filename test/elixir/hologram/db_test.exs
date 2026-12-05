@@ -654,11 +654,14 @@ defmodule Hologram.DBTest do
       capture_log(fn ->
         pool = start_unreachable_pool()
 
-        assert_raise DBConnection.ConnectionError, ~r/^ssl connect: .*:unknown_ca/s, fn ->
-          Connection.with_connection(pool, fn ->
-            await_database(connection_opts: connection_opts, retry_interval_ms: 10)
-          end)
-        end
+        error =
+          assert_raise DBConnection.ConnectionError, ~r/^ssl connect: .*:unknown_ca/s, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        assert Exception.message(error) =~ "set ssl entry :ca_cert_path"
 
         stop_unreachable_pool()
       end)
@@ -684,14 +687,45 @@ defmodule Hologram.DBTest do
       capture_log(fn ->
         pool = start_unreachable_pool()
 
-        assert_raise DBConnection.ConnectionError, ~r/^ssl recv .*:unknown_ca/s, fn ->
-          Connection.with_connection(pool, fn ->
-            await_database(connection_opts: connection_opts, retry_interval_ms: 10)
-          end)
-        end
+        error =
+          assert_raise DBConnection.ConnectionError, ~r/^ssl recv .*:unknown_ca/s, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        refute Exception.message(error) =~ "ca_cert_path"
 
         stop_unreachable_pool()
       end)
+    end
+
+    test "raises, naming ssl: false and ?sslmode=disable, when the server offers no encryption" do
+      proxy = start_supervised!({TLSProxy, tls: false})
+
+      connection_opts =
+        Config.connection_opts(port: TLSProxy.port(proxy), ssl: [verify: :verify_none])
+
+      capture_log(fn ->
+        pool = start_unreachable_pool()
+
+        error =
+          assert_raise Postgrex.Error, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        message = Exception.message(error)
+
+        assert message =~ "ssl not available"
+        assert message =~ "set ssl: false"
+        assert message =~ "?sslmode=disable"
+
+        stop_unreachable_pool()
+      end)
+
+      assert TLSProxy.refused_sessions(proxy) == 1
     end
 
     test "raises when the TLS options are refused" do

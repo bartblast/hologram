@@ -100,6 +100,40 @@ defmodule Hologram.DB.Config do
   end
 
   @doc """
+  Returns the given error of a failed connect with the way out appended to its message, when the
+  error is one a setting fixes: a server that offers no encryption, or a server certificate the
+  client refused. Any other error comes back unchanged.
+
+  The error keeps its type, so a caller raises it as it would have the original.
+  """
+  @spec explain_connect_error(Exception.t()) :: Exception.t()
+  def explain_connect_error(%Postgrex.Error{postgres: nil, message: "ssl not available"} = error) do
+    %{
+      error
+      | message:
+          "ssl not available - the server doesn't offer encryption, which the connection uses by default for any host but localhost, 127.0.0.1 and ::1 - if the network to the server is private, set ssl: false in config :hologram, :database, or add ?sslmode=disable to its url"
+    }
+  end
+
+  # Postgrex gives the TLS reason only inside the message, as
+  # "ssl <action>: <formatted reason> - <inspected reason>". A client-generated alert is the
+  # client refusing the server's certificate, whichever alert the OTP version names it with.
+  def explain_connect_error(%DBConnection.ConnectionError{message: message} = error) do
+    if String.starts_with?(message, "ssl ") and String.contains?(message, " - {:tls_alert, ") and
+         String.contains?(message, "generated CLIENT ALERT") do
+      %{
+        error
+        | message:
+            "#{message} - the server's certificate failed the check: if a CA the system doesn't trust signed it, as some hosted databases' CAs (AWS RDS, Supabase), set ssl entry :ca_cert_path in config :hologram, :database, or sslrootcert in its url, to that CA's file, and if it was issued for another host name, connect by that host name"
+      }
+    else
+      error
+    end
+  end
+
+  def explain_connect_error(error), do: error
+
+  @doc """
   Returns how long a held connection (see held_connection_opts/1) waits for the answer to its
   session's first statement before it is killed: 150 seconds.
 

@@ -27,6 +27,74 @@ defmodule Hologram.DB.ConfigTest do
     end
   end
 
+  describe "explain_connect_error/1" do
+    test "names ssl: false and ?sslmode=disable when the server offers no encryption" do
+      error = %Postgrex.Error{message: "ssl not available", postgres: nil}
+
+      assert %Postgrex.Error{postgres: nil} = result = explain_connect_error(error)
+
+      message = Exception.message(result)
+
+      assert message =~ ~r/^ssl not available - the server doesn't offer encryption/
+      assert message =~ "set ssl: false"
+      assert message =~ "add ?sslmode=disable"
+    end
+
+    test "names ca_cert_path when the client refused the server's certificate" do
+      error =
+        tls_alert_error(
+          "ssl connect: ",
+          "TLS client: In state wait_cert_cr at ssl_handshake.erl:2252 generated CLIENT ALERT: Fatal - Unknown CA\n",
+          :unknown_ca
+        )
+
+      assert %DBConnection.ConnectionError{} = result = explain_connect_error(error)
+
+      message = Exception.message(result)
+
+      assert String.starts_with?(message, error.message <> " - ")
+      assert message =~ "set ssl entry :ca_cert_path"
+      assert message =~ "sslrootcert"
+    end
+
+    test "returns a server-generated alert unchanged" do
+      error =
+        tls_alert_error(
+          "ssl recv (idle): ",
+          "TLS client: In state connection received SERVER ALERT: Fatal - Unknown CA\n",
+          :unknown_ca
+        )
+
+      assert explain_connect_error(error) == error
+    end
+
+    test "returns refused TLS options unchanged" do
+      error = %DBConnection.ConnectionError{
+        message:
+          "ssl connect: Invalid TLS option: {cacertfile,\"/tmp/none.pem\"} - {:options, {:cacertfile, ~c\"/tmp/none.pem\", {:error, :enoent}}}"
+      }
+
+      assert explain_connect_error(error) == error
+    end
+
+    test "returns a tcp error unchanged" do
+      error = %DBConnection.ConnectionError{
+        message: "tcp connect (localhost:59999): connection refused - :econnrefused"
+      }
+
+      assert explain_connect_error(error) == error
+    end
+
+    test "returns an error the server answered with unchanged" do
+      error = %Postgrex.Error{
+        message: nil,
+        postgres: %{code: :invalid_password, message: "password authentication failed"}
+      }
+
+      assert explain_connect_error(error) == error
+    end
+  end
+
   describe "first_statement_timeout_ms/0" do
     # A session-mode PgBouncer queues a session's first statement until a server connection frees,
     # and ends the wait itself after query_wait_timeout by closing the session - the connection logs
@@ -874,6 +942,13 @@ defmodule Hologram.DB.ConfigTest do
   end
 
   # Every identity key, so that the config resolves under :prod, which has no defaults.
+  # Shaped like Postgrex's: "ssl <action>: <formatted reason> - <inspected reason>".
+  defp tls_alert_error(prefix, text, alert) do
+    reason = {:tls_alert, {alert, String.to_charlist(text)}}
+
+    %DBConnection.ConnectionError{message: "#{prefix}#{text} - #{inspect(reason)}"}
+  end
+
   defp identity_config(overrides) do
     Keyword.merge([database: "my_db", password: "p", user: "u"], overrides)
   end
