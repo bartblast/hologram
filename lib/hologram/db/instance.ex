@@ -23,7 +23,9 @@ defmodule Hologram.DB.Instance do
   #
   # A process with none of them belongs to no test. It uses the instance shared by a running test
   # that isn't async, else the default one, unless current!/0 refuses it that. Those of the default
-  # unit's processes that read data have the default one put in them, so they are never refused.
+  # unit's processes that read data have the default one put in them, so they are never refused. One that
+  # answers a request bound to none, or was started by one that does, uses no shared instance, and is
+  # refused with a text of its own.
   #
   # An instance leased to the process, or to a test and found by 3 or 4, is put in the process, as how
   # it was started can't change. One that has claimed it, or its starter, is looked up each
@@ -46,6 +48,10 @@ defmodule Hologram.DB.Instance do
   @current_key {__MODULE__, :current}
 
   @id_bytes 16
+
+  @unbound_msg "this request belongs to no test, so it has no database to use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other browser or client needs async: false. A test that calls the app's endpoint itself, like a controller test, needs Hologram.Test.DatabaseCase."
+
+  @unowned_msg "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.claim_process/1, and in a test with async: false it uses it without that."
 
   @enforce_keys [
     :dispatcher,
@@ -98,7 +104,10 @@ defmodule Hologram.DB.Instance do
   @spec current() :: t
   def current do
     if Store.running?() do
-      usable() || default()
+      case usable() do
+        %__MODULE__{} = instance -> instance
+        _none -> default()
+      end
     else
       default()
     end
@@ -107,12 +116,18 @@ defmodule Hologram.DB.Instance do
   @doc """
   Like `current/0`, for work that reads or writes data: it also raises Hologram.MisuseError for a
   process that belongs to no test while such processes are refused (see
-  `Hologram.DB.Instance.Store.refuse_unowned/0`) and no test shares its instance.
+  `Hologram.DB.Instance.Store.refuse_unowned/0`) and no test shares its instance. The message is another
+  one for a process that answers a request bound to none, or was started by one that does, which uses no
+  shared instance.
   """
   @spec current!() :: t
   def current! do
     if Store.running?() do
-      usable() || unowned!()
+      case usable() do
+        %__MODULE__{} = instance -> instance
+        :none -> default_unless_refused!(@unbound_msg)
+        nil -> default_unless_refused!(@unowned_msg)
+      end
     else
       default()
     end
@@ -243,6 +258,12 @@ defmodule Hologram.DB.Instance do
   @spec sandbox?() :: boolean
   def sandbox?, do: Store.running?() and match?(%__MODULE__{mode: :sandbox}, peek())
 
+  defp default_unless_refused!(message) do
+    if Store.refusing?(), do: raise(MisuseError, message: message)
+
+    default()
+  end
+
   # Returns the process's instance, :none when it belongs to no test and uses no shared instance either,
   # or nil when it belongs to no test.
   defp find, do: Process.get(@current_key) || search()
@@ -313,21 +334,12 @@ defmodule Hologram.DB.Instance do
     end
   end
 
-  defp unowned! do
-    if Store.refusing?() do
-      raise MisuseError,
-        message:
-          "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.claim_process/1, and in a test with async: false it uses it without that."
-    end
-
-    default()
-  end
-
-  # Returns the instance the process uses, or nil when it uses none.
+  # Returns the instance the process uses. When it uses none, that's :none for a process find/0 returns it
+  # for, or else nil.
   defp usable do
     case find() do
       :none ->
-        nil
+        :none
 
       nil ->
         Store.shared()

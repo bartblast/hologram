@@ -864,7 +864,7 @@ defmodule Hologram.Migration.Value.Check do
       is_nil(entry) ->
         refuse!(
           op,
-          "creates rows of #{inspect(target)}, which the model doesn't hold at this op - " <>
+          "creates rows of #{inspect(target)}, which the data model doesn't hold at this op - " <>
             "move the backfill to where the entity type stands"
         )
 

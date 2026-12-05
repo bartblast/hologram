@@ -10,7 +10,6 @@ defmodule Hologram.Test do
   alias Hologram.Sync.Dispatcher
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.Databases
-  alias Hologram.Test.RequestToken
 
   # How many jobs of a type one look reads.
   @job_batch_size 1_000
@@ -192,26 +191,6 @@ defmodule Hologram.Test do
     converge_schema()
 
     Databases.start_under!(Hologram.Supervisor)
-  end
-
-  @doc """
-  Returns the given user agent with a marker of the test at its end. Requests with that user agent use
-  the test's database:
-
-      user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
-
-  For a browser the test starts itself, or any other client of the app. A browser needs the whole user
-  agent it would send otherwise, as the one given replaces it. Once the test has ended, requests with
-  the marker get a 503 response.
-
-  Raises Hologram.MisuseError anywhere but in a test of `Hologram.Test.DatabaseCase` or
-  `Hologram.Test.E2ECase` and its processes.
-  """
-  @spec user_agent(String.t()) :: String.t()
-  def user_agent(base) do
-    instance = test_instance!("user_agent/1")
-
-    RequestToken.put(base, instance.id)
   end
 
   # A bare nil asks for a signed-out visitor deliberately, but a user struct carrying a nil id asks

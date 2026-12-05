@@ -1430,7 +1430,7 @@ defmodule Hologram.Query.StageTest do
 
     test "raises on an unknown operator" do
       expected_msg =
-        "unknown operator :like in the filter predicate for attribute :b - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :contains_exact, :in, :not_in, :starts_with, :starts_with_exact"
+        "unknown operator :like in the filter predicate for attribute :b - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with"
 
       assert_error MisuseError, expected_msg, fn ->
         filter(Module2, b: {:like, "x"})
@@ -1439,7 +1439,7 @@ defmodule Hologram.Query.StageTest do
 
     test "raises on an unknown operator with a placeholder operand" do
       expected_msg =
-        "unknown operator :like in the filter predicate for attribute :b - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :contains_exact, :in, :not_in, :starts_with, :starts_with_exact"
+        "unknown operator :like in the filter predicate for attribute :b - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with"
 
       assert_error MisuseError, expected_msg, fn ->
         filter(Module2, b: {:like, %Placeholder{name: :x}})
@@ -2088,6 +2088,15 @@ defmodule Hologram.Query.StageTest do
       assert query.filter == [{:body, :starts_with, {:attribute, {:outer, 1, :name}}}]
     end
 
+    test "searches exactly for a field of the owning row" do
+      query =
+        Module26
+        |> sourced([:messages])
+        |> filter(body: {:starts_with, %RowField{owner: Module26, name: :name}, mode: :exact})
+
+      assert query.filter == [{:body, :starts_with_exact, {:attribute, {:outer, 1, :name}}}]
+    end
+
     test "reads the owning row at the same level inside a disjunction" do
       row_field = %RowField{owner: Module26, name: :name}
 
@@ -2113,6 +2122,19 @@ defmodule Hologram.Query.StageTest do
 
       assert query.filter == [
                {{:placeholder, :key}, :>, {:attribute, {:outer, 1, :name}}}
+             ]
+    end
+
+    test "converts a row field searched for exactly under a placeholder key" do
+      row_field = %RowField{owner: Module26, name: :name}
+
+      query =
+        Module26
+        |> sourced([:messages])
+        |> filter([{%Placeholder{name: :key}, {:contains, row_field, mode: :exact}}])
+
+      assert query.filter == [
+               {{:placeholder, :key}, :contains_exact, {:attribute, {:outer, 1, :name}}}
              ]
     end
 
@@ -2514,11 +2536,184 @@ defmodule Hologram.Query.StageTest do
       assert query.filter == [{:body, :contains, {:attribute, [:channel, :name]}}]
     end
 
-    test "builds a search triple under each search operator" do
-      for operator <- [:contains, :contains_exact, :starts_with, :starts_with_exact] do
-        query = filter(Module2, c: {operator, "ab"})
+    test "builds a search triple under each search operator and mode" do
+      for {operator, exact_operator} <- [
+            contains: :contains_exact,
+            starts_with: :starts_with_exact
+          ] do
+        assert filter(Module2, c: {operator, "ab"}).filter == [{:c, operator, "ab"}]
+        assert filter(Module2, c: {operator, "ab", mode: :loose}).filter == [{:c, operator, "ab"}]
 
-        assert query.filter == [{:c, operator, "ab"}]
+        assert filter(Module2, c: {operator, "ab", mode: :exact}).filter == [
+                 {:c, exact_operator, "ab"}
+               ]
+      end
+    end
+
+    test "builds an exact search triple for a path" do
+      query = filter(Module3, [{[:b, :c], {:contains, "ab", mode: :exact}}])
+
+      assert query.filter == [{[:b, :c], :contains_exact, "ab"}]
+    end
+
+    test "builds an exact search triple inside a quantifier, searching for a row above's attribute" do
+      query =
+        filter(Module26,
+          any: {[:messages], [body: {:contains, {:attribute, {:outer, 1, :name}}, mode: :exact}]}
+        )
+
+      assert query.filter == [
+               {:any, {[:messages], [{:body, :contains_exact, {:attribute, {:outer, 1, :name}}}]}}
+             ]
+    end
+
+    test "builds an exact search triple searching for another string attribute" do
+      query = filter(Module28, body: {:contains, {:attribute, [:channel, :name]}, mode: :exact})
+
+      assert query.filter == [{:body, :contains_exact, {:attribute, [:channel, :name]}}]
+    end
+
+    test "builds an exact search triple with a placeholder term" do
+      query = filter(Module2, c: {:starts_with, %Placeholder{name: :query}, mode: :exact})
+
+      assert query.filter == [{:c, :starts_with_exact, {:placeholder, :query}}]
+    end
+
+    test "builds search triples from a list of operator tuples, each in its mode" do
+      query =
+        filter(Module2,
+          c: [{:starts_with, "ab", mode: :exact}, {:contains, "cd", mode: :loose}, {:!=, "abcd"}]
+        )
+
+      assert query.filter == [
+               {:c, :starts_with_exact, "ab"},
+               {:c, :contains, "cd"},
+               {:c, :!=, "abcd"}
+             ]
+    end
+
+    test "builds an exact search triple under a placeholder key" do
+      query =
+        filter(Module2, [
+          {%Placeholder{name: :field}, {:contains, "ab", mode: :exact}},
+          {%Placeholder{name: :field}, {:contains, "ab", mode: :loose}},
+          {%Placeholder{name: :field}, {:starts_with, %Placeholder{name: :query}, mode: :exact}},
+          {%Placeholder{name: :field}, {:starts_with, {:attribute, :c}, mode: :exact}}
+        ])
+
+      assert query.filter == [
+               {{:placeholder, :field}, :contains_exact, "ab"},
+               {{:placeholder, :field}, :contains, "ab"},
+               {{:placeholder, :field}, :starts_with_exact, {:placeholder, :query}},
+               {{:placeholder, :field}, :starts_with_exact, {:attribute, :c}}
+             ]
+    end
+
+    test "raises on options a search doesn't take" do
+      for opts <- [
+            [],
+            [mode: :fuzzy],
+            [case: :exact],
+            [mode: :exact, case: :exact],
+            [mode: :exact, mode: :exact],
+            :exact,
+            %{mode: :exact}
+          ] do
+        expected_msg =
+          "operator :starts_with on attribute :c takes one option, mode: :loose (the default) or mode: :exact, got: #{inspect(opts)}"
+
+        assert_error MisuseError, expected_msg, fn ->
+          filter(Module2, c: {:starts_with, "ab", opts})
+        end
+
+        assert_error MisuseError, expected_msg, fn ->
+          filter(Module2, c: [{:starts_with, "ab", opts}, {:contains, "cd"}])
+        end
+      end
+    end
+
+    test "raises on options a search doesn't take under a placeholder key" do
+      expected_msg =
+        "operator :contains on attribute {:placeholder, :field} takes one option, mode: :loose (the default) or mode: :exact, got: [mode: :fuzzy]"
+
+      assert_error MisuseError, expected_msg, fn ->
+        filter(Module2, [{%Placeholder{name: :field}, {:contains, "ab", mode: :fuzzy}}])
+      end
+    end
+
+    test "raises on options a search doesn't take before the attribute's type and the term" do
+      expected_msg =
+        "operator :contains on attribute :b takes one option, mode: :loose (the default) or mode: :exact, got: []"
+
+      assert_error MisuseError, expected_msg, fn ->
+        filter(Module2, b: {:contains, nil, []})
+      end
+
+      assert_error MisuseError, expected_msg, fn ->
+        filter(Module2, b: {:contains, {:attribute, :x}, []})
+      end
+    end
+
+    test "raises on an unknown attribute before options a search doesn't take" do
+      expected_msg =
+        "unknown attribute :x in Hologram.Test.Fixtures.Entity.Module2 - known attributes: :a, :b, :c, :created_at, :id, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at"
+
+      assert_error MisuseError, expected_msg, fn ->
+        filter(Module2, x: {:contains, "ab", []})
+      end
+    end
+
+    test "raises on options of an operator that takes none" do
+      expected_msg = ~s(invalid filter value {:==, "ab", [mode: :exact]} for attribute :c)
+
+      assert_error MisuseError, expected_msg, fn ->
+        filter(Module2, c: {:==, "ab", mode: :exact})
+      end
+    end
+
+    test "stores a tuple with options of an operator that takes none as an equality operand under a placeholder key" do
+      query = filter(Module2, [{%Placeholder{name: :field}, {:==, "ab", mode: :exact}}])
+
+      assert query.filter == [{{:placeholder, :field}, :==, {:==, "ab", [mode: :exact]}}]
+    end
+
+    test "raises on an operator a triple holds for an exact search" do
+      for operator <- [:contains_exact, :starts_with_exact] do
+        expected_msg =
+          "unknown operator #{inspect(operator)} in the filter predicate for attribute :c - supported operators: :!=, :<, :<=, :==, :>, :>=, :contains, :in, :not_in, :starts_with"
+
+        assert_error MisuseError, expected_msg, fn ->
+          filter(Module2, c: {operator, "ab"})
+        end
+      end
+    end
+
+    test "names the operator as written when it refuses an exact search's term" do
+      expected_msg =
+        "invalid operand nil for operator :starts_with on attribute :c - a search term is a string"
+
+      assert_error MisuseError, expected_msg, fn ->
+        filter(Module2, c: {:starts_with, nil, mode: :exact})
+      end
+    end
+
+    test "names the operator as written when it refuses an exact search on an attribute that is not a string" do
+      expected_msg =
+        "operator :contains requires a string attribute - attribute :b in Hologram.Test.Fixtures.Entity.Module2 has type :integer"
+
+      for operand <- ["1", %Placeholder{name: :query}, {:attribute, :c}] do
+        assert_error MisuseError, expected_msg, fn ->
+          filter(Module2, b: {:contains, operand, mode: :exact})
+        end
+      end
+    end
+
+    test "names the operator as written when it refuses an exact search for the attribute itself" do
+      expected_msg =
+        "operator :starts_with compares attribute :c in Hologram.Test.Fixtures.Entity.Module2 with itself"
+
+      assert_error MisuseError, expected_msg, fn ->
+        filter(Module2, c: {:starts_with, {:attribute, :c}, mode: :exact})
       end
     end
 
@@ -2935,6 +3130,22 @@ defmodule Hologram.Query.StageTest do
         filter(Module32, [any: {[:messages], [name: {:==, "x"}]}], [
           {:key, 1, :name, nil, ["name.name"]}
         ])
+      end
+    end
+
+    # The name is refused ahead of the options, which a search doesn't take here.
+    test "names the spelling that reads a search's operand only the bound row declares" do
+      expected_msg =
+        "unknown attribute :body in Hologram.Test.Fixtures.Entity.Module32 - known attributes: :created_at, :id, :message_count, :name, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - Hologram.Test.Fixtures.Entity.Module33 declares body, read as message.body"
+
+      for opts <- [[mode: :exact], []] do
+        assert_error MisuseError, expected_msg, fn ->
+          filter(
+            Module32,
+            [any: {[:messages], [body: {:contains, {:attribute, {:outer, 1, :body}}, opts}]}],
+            [{:operand, 1, {:outer, 1, :body}, nil, ["message.body", "body"]}]
+          )
+        end
       end
     end
 
@@ -5405,6 +5616,10 @@ defmodule Hologram.Query.StageTest do
 
     test "adds the name an operand carries, bare or under an operator" do
       assert written_names(a: {:attribute, :b}, c: {:<, {:attribute, :d}}) == [:a, :b, :c, :d]
+    end
+
+    test "adds the name the operand of a search with options carries" do
+      assert written_names(a: {:contains, {:attribute, :b}, mode: :exact}) == [:a, :b]
     end
 
     test "adds the names the operands of an operator list carry" do

@@ -35,7 +35,7 @@ defmodule Hologram.Migration.ShadowVerifierTest do
 
   defp mismatch_message do
     normalize_newlines("""
-    shadow verification failed - replaying the migration history does not produce the model's schema:
+    shadow verification failed - replaying the migration history does not produce the data model's schema:
       * column "done" on table "my_app_task" declared by the model is missing\
     """)
   end

@@ -566,7 +566,7 @@ defmodule Hologram.Migration.Value.CheckTest do
       error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, @model) end
 
       assert error.message =~
-               @prefix <> "creates rows of MyApp.Place, which the model doesn't hold"
+               @prefix <> "creates rows of MyApp.Place, which the data model doesn't hold"
     end
 
     test "refuses an unknown key, naming the target's members" do

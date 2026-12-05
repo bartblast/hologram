@@ -8,6 +8,8 @@ defmodule Hologram.Test.Fixtures.Query.Shape.Module4 do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module26
 
+  def exact_search(query), do: filter(Module2, starts_with(c, ^query, mode: :exact))
+
   def outer_name, do: filter(Module26, any(m <- messages, m.body == name))
 
   def paged(params) do

@@ -1,19 +1,19 @@
-defmodule Mix.Tasks.Holo.Check.Migration do
-  @shortdoc "Checks the migration history against the model"
+defmodule Mix.Tasks.Holo.Check.Migrations do
+  @shortdoc "Checks the migration history against the data model"
 
   @moduledoc """
-  Validates the project's migration history against its model - the gate a CI
-  pipeline runs so that a model change whose migration was never generated cannot
+  Validates the project's migration history against its data model - the gate a CI
+  pipeline runs so that a data model change whose migration was never generated cannot
   merge.
 
-      $ mix holo.check.migration
+      $ mix holo.check.migrations
 
   The history is the project's migration modules, compiled from `app/migrations/` - the
   task refuses to run when the project does not compile `app/migrations/`.
 
   Three checks, and any failure exits non-zero: no draft still holds resolve! ops,
-  the history folds to the model, and the replayed history produces the model's
-  schema on a scratch database.
+  the history folds to the data model, and the replayed history produces the data
+  model's schema on a scratch database.
   """
 
   use Mix.Task
