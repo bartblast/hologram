@@ -31,7 +31,7 @@ defmodule Hologram.Migration.FieldAccessTest do
     test "refuses an unquoted body that isn't a keyword list where the definition runs" do
       for kind <- [:def, :defmacro] do
         assert_raise Hologram.CompileError, ~r/take their body as do: or a do block/, fn ->
-          compile_migration("20260813091522", "#{kind} m, unquote(:body)")
+          compile_migration("20260813091522000", "#{kind} m, unquote(:body)")
         end
       end
     end
