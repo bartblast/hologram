@@ -606,7 +606,7 @@ describe("DataLayer", () => {
         const pushed = (write, seq = null) => {
           const batch = new Batch("tasks");
 
-          batch.append({stamp: STAMP, type: TASK, ...write});
+          batch.append({entity_type: TASK, stamp: STAMP, ...write});
           batch.seq = seq;
           Overlay.push(batch);
 
@@ -616,8 +616,8 @@ describe("DataLayer", () => {
         const create = (title, seq = null) =>
           pushed(
             {
-              data: {done: false, title, title$sort: title.toLowerCase()},
-              id: "t3",
+              entity_id: "t3",
+              new_data: {done: false, title, title$sort: title.toLowerCase()},
               op: "create",
             },
             seq,
@@ -676,7 +676,7 @@ describe("DataLayer", () => {
           };
 
           ready(term, ["t1"]);
-          pushed({data: {title: "Call Al"}, id: "t2", op: "update"});
+          pushed({entity_id: "t2", new_data: {title: "Call Al"}, op: "update"});
 
           assert.deepStrictEqual(shown(term), ["Buy milk"]);
         });
@@ -705,7 +705,7 @@ describe("DataLayer", () => {
 
         it("drops a row its own write made match no more", () => {
           ready(doneTasks(false), ["t1"]);
-          pushed({data: {done: true}, id: "t1", op: "update"});
+          pushed({entity_id: "t1", new_data: {done: true}, op: "update"});
 
           assert.deepStrictEqual(shown(doneTasks(false)), []);
         });
@@ -810,18 +810,21 @@ describe("DataLayer", () => {
                 "a write is added to a batch",
                 () =>
                   batch.append({
-                    data: {done: true},
-                    id: "t1",
+                    entity_id: "t1",
+                    entity_type: TASK,
+                    new_data: {done: true},
                     op: "update",
                     stamp: STAMP,
-                    type: TASK,
                   }),
               ],
               [
                 "a write takes the place of another",
                 () => {
                   const write = batch.writes.pop();
-                  batch.append({...write, data: {...write.data, done: true}});
+                  batch.append({
+                    ...write,
+                    new_data: {...write.new_data, done: true},
+                  });
                 },
               ],
               ["a write lands", () => batch.land(new Set([`${TASK} t3`]))],
@@ -932,7 +935,10 @@ describe("DataLayer", () => {
         it("leaves a row to the ids read with the batch changing it, though another batch waits", () => {
           ready(sortedByTitle(), ["t1", "t2"]);
           create("Buy tea", 4);
-          pushed({data: {title: "Call Al"}, id: "t2", op: "update"}, 5);
+          pushed(
+            {entity_id: "t2", new_data: {title: "Call Al"}, op: "update"},
+            5,
+          );
           answer(CID, sortedByTitle());
 
           ready(sortedByTitle(), ["t1", "t2"], 4);
@@ -945,7 +951,7 @@ describe("DataLayer", () => {
 
         it("takes back what a refused batch changed", () => {
           ready(sortedByTitle(), ["t1", "t2"]);
-          const batch = pushed({id: "t1", op: "delete"}, 4);
+          const batch = pushed({entity_id: "t1", op: "delete"}, 4);
           assert.deepStrictEqual(shown(sortedByTitle()), ["Call Ann"]);
 
           Overlay.remove(batch);
@@ -3235,7 +3241,12 @@ describe("DataLayer", () => {
 
     const sealed = (id) => {
       Batches.open("tasks");
-      Batches.current().append({id, op: "delete", stamp: 1, type: TASK});
+      Batches.current().append({
+        entity_id: id,
+        entity_type: TASK,
+        op: "delete",
+        stamp: 1,
+      });
 
       return Batches.close();
     };
@@ -6010,11 +6021,11 @@ describe("DataLayer", () => {
       const batch = new Batch("users");
 
       batch.append({
-        data: {email: "ann@example.org"},
-        id: "u1",
+        entity_id: "u1",
+        entity_type: USER,
+        new_data: {email: "ann@example.org"},
         op: "update",
         stamp: 1,
-        type: USER,
       });
 
       Overlay.push(batch);
@@ -6440,10 +6451,10 @@ describe("DataLayer", () => {
 
       Batches.current().append({
         deltas: {points: 1},
-        id: "u2",
+        entity_id: "u2",
+        entity_type: USER,
         op: "update",
         stamp: 1_756_100_000_123_000,
-        type: USER,
       });
 
       Batches.close();

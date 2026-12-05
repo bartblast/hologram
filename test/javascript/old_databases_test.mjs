@@ -221,7 +221,9 @@ describe("OldDatabases", () => {
     id,
     landed: [],
     seq,
-    writes: [{id: "t1", op: "delete", stamp, type: "MyApp.OldTask"}],
+    writes: [
+      {entity_id: "t1", entity_type: "MyApp.OldTask", op: "delete", stamp},
+    ],
   });
 
   const seed = (name, records, meta = {"replica:u1": OLD_PAIR}) =>

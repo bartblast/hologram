@@ -687,10 +687,10 @@ describe("Tabs", () => {
       const closeBatch = () => {
         Batches.open("todos");
         Batches.current().append({
-          id: "t1",
+          entity_id: "t1",
+          entity_type: "MyApp.Todo",
           op: "delete",
           stamp: 1,
-          type: "MyApp.Todo",
         });
 
         return Batches.close();
@@ -3344,7 +3344,12 @@ describe("Tabs", () => {
             landed: [],
             seq: 7,
             writes: [
-              {id: "t-stored", op: "delete", stamp: 1, type: "MyApp.Task"},
+              {
+                entity_id: "t-stored",
+                entity_type: "MyApp.Task",
+                op: "delete",
+                stamp: 1,
+              },
             ],
           },
         ]);
@@ -3397,10 +3402,10 @@ describe("Tabs", () => {
             writes: [
               {
                 deltas: {count: 1},
-                id: "t1",
+                entity_id: "t1",
+                entity_type: "MyApp.Task",
                 op: "update",
                 stamp: 1_756_100_000_123_000,
-                type: "MyApp.Task",
               },
             ],
           },
@@ -6441,10 +6446,10 @@ describe("Tabs", () => {
           writes: [
             {
               deltas: {count: 1},
-              id: "t1",
+              entity_id: "t1",
+              entity_type: "MyApp.Task",
               op: "update",
               stamp: 1_756_100_000_123_000,
-              type: "MyApp.Task",
             },
           ],
         },

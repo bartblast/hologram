@@ -738,10 +738,10 @@ describe("Hologram", () => {
     const writing = (id) =>
       callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
         Batches.current().append({
-          id,
+          entity_id: id,
+          entity_type: "MyApp.Task",
           op: "delete",
           stamp: 1,
-          type: "MyApp.Task",
         });
 
         return Type.componentStruct({state: Type.map()});
@@ -1163,10 +1163,10 @@ describe("Hologram", () => {
       it("takes back what an action wrote before it raised", () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           throw new Error("boom");
@@ -1185,10 +1185,10 @@ describe("Hologram", () => {
       it("seals an async action's batch when its promise resolves", async () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return Promise.resolve(Type.componentStruct({state: Type.map()}));
@@ -1209,10 +1209,10 @@ describe("Hologram", () => {
 
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return new Promise((resolve) => (settle = resolve));
@@ -1241,10 +1241,10 @@ describe("Hologram", () => {
       it("takes back what an async action wrote before it rejected", async () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
-            id: "t1",
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return Promise.reject(new Error("boom"));
@@ -1274,10 +1274,10 @@ describe("Hologram", () => {
           await Elixir_Task["await/1"](ERTS.registerPromise(awaited));
 
           Batches.current().append({
-            id,
+            entity_id: id,
+            entity_type: "MyApp.Task",
             op: "delete",
             stamp: 1,
-            type: "MyApp.Task",
           });
 
           return Type.componentStruct({state: Type.map()});
@@ -1303,7 +1303,10 @@ describe("Hologram", () => {
         await waitForEventLoop();
 
         assert.deepStrictEqual(
-          Batches.pending.map((batch) => [batch.target, batch.writes[0].id]),
+          Batches.pending.map((batch) => [
+            batch.target,
+            batch.writes[0].entity_id,
+          ]),
           [
             [cid1, "t1"],
             [cid2, "t2"],

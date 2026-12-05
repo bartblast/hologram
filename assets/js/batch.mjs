@@ -189,7 +189,7 @@ export default class Batch {
     const marked = this.landed.size;
 
     this.writes.forEach((write, index) => {
-      if (rowKeys.has(`${write.type} ${write.id}`)) {
+      if (rowKeys.has(`${write.entity_type} ${write.entity_id}`)) {
         this.landed.add(index);
       }
     });
@@ -234,7 +234,9 @@ export default class Batch {
   // entity type's name nor an id can contain one. An edge names its SOURCE row, which is the row
   // whose relationships changed.
   rowKeys() {
-    return new Set(this.writes.map((write) => `${write.type} ${write.id}`));
+    return new Set(
+      this.writes.map((write) => `${write.entity_type} ${write.entity_id}`),
+    );
   }
 
   seal(seq) {

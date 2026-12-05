@@ -231,7 +231,7 @@ describe("Durability", () => {
     const batch = new Batch(null);
 
     batch.actorUserId = actorUserId;
-    batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
+    batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
     batch.seal(seq);
 
     return batch;
@@ -253,7 +253,7 @@ describe("Durability", () => {
     const batch = new Batch(null);
 
     batch.actorUserId = actorUserId;
-    batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
+    batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
 
     return batch;
   };
@@ -610,10 +610,10 @@ describe("Durability", () => {
       const batch = unfiledBatch();
 
       batch.append({
+        entity_id: "t2",
+        entity_type: "MyApp.Task",
         held: () => {},
-        id: "t2",
         op: "delete",
-        type: "MyApp.Task",
       });
 
       Tabs.leader = false;
@@ -639,10 +639,10 @@ describe("Durability", () => {
       const batch = unfiledBatch();
 
       batch.append({
+        entity_id: "t2",
+        entity_type: "MyApp.Task",
         held: () => {},
-        id: "t2",
         op: "delete",
-        type: "MyApp.Task",
       });
 
       Tabs.leader = false;
@@ -1117,7 +1117,7 @@ describe("Durability", () => {
 
     // Keyed by its number rather than out of line, which is what makes reading the queue back a
     // read in the order the batches ship - a later batch may name a row an earlier one created,
-    // and its based_on for a column an earlier one wrote is that batch's own stamp.
+    // and its base_revisions for a column an earlier one wrote is that batch's own stamp.
     it("keys a batch record by its number, so they read back in the order they ship", async () => {
       await Durability.open();
 
@@ -1434,7 +1434,9 @@ describe("Durability", () => {
 
     const stampedRecord = (seq, stamp, actorUserId = "u1") => ({
       ...batchRecord(seq, actorUserId),
-      writes: [{id: "t1", op: "delete", stamp, type: "MyApp.Task"}],
+      writes: [
+        {entity_id: "t1", entity_type: "MyApp.Task", op: "delete", stamp},
+      ],
     });
 
     const queuedSeqs = async (name) =>
@@ -1575,8 +1577,13 @@ describe("Durability", () => {
             {
               ...batchRecord(1),
               writes: [
-                {id: "j1", op: "cancel", type: "MyApp.Job"},
-                {id: "t1", op: "delete", stamp: 20, type: "MyApp.Task"},
+                {entity_id: "j1", entity_type: "MyApp.Job", op: "cancel"},
+                {
+                  entity_id: "t1",
+                  entity_type: "MyApp.Task",
+                  op: "delete",
+                  stamp: 20,
+                },
               ],
             },
           ],
@@ -3276,9 +3283,9 @@ describe("Durability", () => {
       const batch = unfiledBatch();
 
       batch.append({
-        id: "t2",
+        entity_id: "t2",
+        entity_type: "MyApp.Task",
         op: "delete",
-        type: "MyApp.Task",
         held: () => {},
       });
 
@@ -3742,8 +3749,16 @@ describe("Durability", () => {
         const batch = new Batch(null);
 
         batch.actorUserId = null;
-        batch.append({id: "t2", op: "delete", type: "MyApp.Task"});
-        batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
+        batch.append({
+          entity_id: "t2",
+          entity_type: "MyApp.Task",
+          op: "delete",
+        });
+        batch.append({
+          entity_id: "t1",
+          entity_type: "MyApp.Task",
+          op: "delete",
+        });
         batch.seal(7);
 
         await writeBatches([{...batch.record(), landed: [0]}]);
@@ -3955,8 +3970,8 @@ describe("Durability", () => {
       const batch = new Batch(null);
 
       batch.actorUserId = "u1";
-      batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
-      batch.append({id: "t2", op: "delete", type: "MyApp.Task"});
+      batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
+      batch.append({entity_id: "t2", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
 
       await writeBatches([{...batch.record(), landed: [1]}]);
@@ -3979,7 +3994,7 @@ describe("Durability", () => {
       const batch = new Batch(null);
 
       batch.actorUserId = "u1";
-      batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
+      batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
 
       const {landed: _landed, ...older} = batch.record();
@@ -4007,8 +4022,8 @@ describe("Durability", () => {
       const batch = new Batch(null);
 
       batch.actorUserId = "u1";
-      batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
-      batch.append({id: "t2", op: "delete", type: "MyApp.Task"});
+      batch.append({entity_id: "t1", entity_type: "MyApp.Task", op: "delete"});
+      batch.append({entity_id: "t2", entity_type: "MyApp.Task", op: "delete"});
       batch.seal(7);
 
       await writeBatches([batch.record()]);

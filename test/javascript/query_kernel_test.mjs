@@ -1072,13 +1072,18 @@ describe("QueryKernel", () => {
     const pushed = (write) => {
       const batch = new Batch("tasks");
 
-      batch.append({stamp: 1_756_100_000_123 * 1000, type: TASK, ...write});
+      batch.append({
+        entity_type: TASK,
+        stamp: 1_756_100_000_123 * 1000,
+        ...write,
+      });
       Overlay.push(batch);
 
       return batch;
     };
 
-    const update = (id, data) => pushed({data, id, op: "update"});
+    const update = (id, data) =>
+      pushed({entity_id: id, new_data: data, op: "update"});
 
     // Batches are told apart by identity, which a deep comparison doesn't check.
     const assertSameBatches = (actual, expected) => {
@@ -1148,8 +1153,8 @@ describe("QueryKernel", () => {
 
     it("answers a row the writes create", () => {
       const batch = pushed({
-        data: {done: false, title: "dan"},
-        id: "t4",
+        entity_id: "t4",
+        new_data: {done: false, title: "dan"},
         op: "create",
       });
 
@@ -1163,7 +1168,7 @@ describe("QueryKernel", () => {
     });
 
     it("answers a row of the answer the writes delete", () => {
-      const batch = pushed({id: "t1", op: "delete"});
+      const batch = pushed({entity_id: "t1", op: "delete"});
 
       assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t1"]);
     });
@@ -1241,8 +1246,8 @@ describe("QueryKernel", () => {
       const batches = [
         update("t1", {title: "yan"}),
         pushed({
-          data: {title: "zoe"},
-          id: "t1",
+          entity_id: "t1",
+          new_data: {title: "zoe"},
           op: "update",
           stamp: 1_756_100_000_124 * 1000,
         }),
@@ -1258,10 +1263,10 @@ describe("QueryKernel", () => {
       LocalDatabase.putRow(COMMENT, {hidden: false, id: "c1", task_id: "t1"});
 
       const batch = pushed({
-        data: {hidden: true},
-        id: "c1",
+        entity_id: "c1",
+        entity_type: COMMENT,
+        new_data: {hidden: true},
         op: "update",
-        type: COMMENT,
       });
 
       const queried = term({
@@ -1290,10 +1295,20 @@ describe("QueryKernel", () => {
         term({filter: [quantified(quantifier)], ...overrides});
 
       const create = (id, data, type = TASK) =>
-        pushed({data, id, op: "create", type});
+        pushed({
+          entity_id: id,
+          entity_type: type,
+          new_data: data,
+          op: "create",
+        });
 
       const updateLater = (id, data) =>
-        pushed({data, id, op: "update", stamp: 1_756_100_000_124 * 1000});
+        pushed({
+          entity_id: id,
+          new_data: data,
+          op: "update",
+          stamp: 1_756_100_000_124 * 1000,
+        });
 
       const comment = (id, taskId, hidden) =>
         LocalDatabase.putRow(COMMENT, {hidden, id, task_id: taskId});
@@ -1311,7 +1326,11 @@ describe("QueryKernel", () => {
 
       it("passes over a row whose none can fail by one not held", () => {
         comment("c1", "t3", true);
-        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+        const batch = pushed({
+          entity_id: "c1",
+          entity_type: COMMENT,
+          op: "delete",
+        });
 
         assert.deepEqual(changes(commented("none"), ["t1", "t2"], batch), []);
       });
@@ -1320,7 +1339,11 @@ describe("QueryKernel", () => {
         globalThis.Hologram.sync.lazyTypes = [];
 
         comment("c1", "t3", true);
-        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+        const batch = pushed({
+          entity_id: "c1",
+          entity_type: COMMENT,
+          op: "delete",
+        });
 
         assert.deepEqual(changes(commented("none"), ["t1", "t2"], batch), [
           "t3",
@@ -1334,7 +1357,11 @@ describe("QueryKernel", () => {
         LocalDatabase.putRow(TASK, {done: false, id: "t3", title: "cleo"});
 
         comment("c1", "t3", true);
-        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+        const batch = pushed({
+          entity_id: "c1",
+          entity_type: COMMENT,
+          op: "delete",
+        });
 
         assert.deepEqual(changes(commented("none"), [], batch), []);
       });
@@ -1349,10 +1376,10 @@ describe("QueryKernel", () => {
         comment("c1", "t3", false);
 
         const batch = pushed({
-          data: {hidden: true},
-          id: "c1",
+          entity_id: "c1",
+          entity_type: COMMENT,
+          new_data: {hidden: true},
           op: "update",
-          type: COMMENT,
         });
 
         assert.deepEqual(changes(commented("all"), ["t1", "t2"], batch), []);
@@ -1362,10 +1389,10 @@ describe("QueryKernel", () => {
         comment("c1", "t1", true);
 
         const batch = pushed({
-          data: {hidden: false},
-          id: "c1",
+          entity_id: "c1",
+          entity_type: COMMENT,
+          new_data: {hidden: false},
           op: "update",
-          type: COMMENT,
         });
 
         assert.deepEqual(changes(commented("all"), ["t1"], batch), ["t1"]);
@@ -1373,7 +1400,11 @@ describe("QueryKernel", () => {
 
       it("passes over a row of the answer whose any can hold by one not held", () => {
         comment("c1", "t1", true);
-        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+        const batch = pushed({
+          entity_id: "c1",
+          entity_type: COMMENT,
+          op: "delete",
+        });
 
         assert.deepEqual(changes(commented("any"), ["t1"], batch), []);
       });
@@ -1400,19 +1431,19 @@ describe("QueryKernel", () => {
         const stamp = 1_756_100_000_123 * 1000;
 
         batch.append({
-          data: {hidden: true, task_id: "t3"},
-          id: "c1",
+          entity_id: "c1",
+          entity_type: COMMENT,
+          new_data: {hidden: true, task_id: "t3"},
           op: "create",
           stamp,
-          type: COMMENT,
         });
 
         batch.append({
-          data: {title: "aa"},
-          id: "t3",
+          entity_id: "t3",
+          entity_type: TASK,
+          new_data: {title: "aa"},
           op: "update",
           stamp,
-          type: TASK,
         });
 
         Overlay.push(batch);
@@ -1510,7 +1541,11 @@ describe("QueryKernel", () => {
 
         const replies = {...quantified("none"), source: ["replies"]};
         const queried = term({filter: [quantified("any", [replies])]});
-        const batch = pushed({id: "c2", op: "delete", type: COMMENT});
+        const batch = pushed({
+          entity_id: "c2",
+          entity_type: COMMENT,
+          op: "delete",
+        });
 
         assert.deepEqual(changes(queried, ["t1", "t2"], batch), []);
       });
@@ -1552,7 +1587,11 @@ describe("QueryKernel", () => {
         });
 
         it("answers a row it leads from to one the writes delete", () => {
-          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+          const batch = pushed({
+            entity_id: "c1",
+            entity_type: COMMENT,
+            op: "delete",
+          });
 
           assert.deepEqual(changes(queried, ["t1", "t2"], batch), ["t3"]);
         });
@@ -1580,7 +1619,11 @@ describe("QueryKernel", () => {
         comment("c1", "t3", true);
 
         const queried = term({filter: [["hiddenCount", "==", 0]]});
-        const deleted = pushed({id: "c1", op: "delete", type: COMMENT});
+        const deleted = pushed({
+          entity_id: "c1",
+          entity_type: COMMENT,
+          op: "delete",
+        });
         const created = create("t4", {done: false, title: "dan"});
 
         assert.deepEqual(changes(queried, ["t1", "t2"], deleted, created), [
@@ -1608,12 +1651,12 @@ describe("QueryKernel", () => {
           const batch = create("t4", {done: false, title: "dan"});
 
           batch.append({
-            id: "t4",
+            entity_id: "t4",
+            entity_type: TASK,
             op: "add_relationship",
             relationship: "pins",
             stamp: 1_756_100_000_123 * 1000,
             target_id: targetId,
-            type: TASK,
           });
 
           return batch;
@@ -1622,7 +1665,11 @@ describe("QueryKernel", () => {
         it("passes over a row whose filed set can lack one not held", () => {
           LocalDatabase.replaceFacts(TASK, "pins", "t3", ["c1"]);
 
-          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+          const batch = pushed({
+            entity_id: "c1",
+            entity_type: COMMENT,
+            op: "delete",
+          });
 
           assert.deepEqual(changes(queried, ["t1", "t2"], batch), []);
         });
@@ -1673,7 +1720,11 @@ describe("QueryKernel", () => {
 
         it("passes over a row one not held can change it for", () => {
           comment("c1", "t3", true);
-          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+          const batch = pushed({
+            entity_id: "c1",
+            entity_type: COMMENT,
+            op: "delete",
+          });
 
           assert.deepEqual(changes(clear(true), ["t1", "t2"], batch), []);
         });
@@ -1728,7 +1779,11 @@ describe("QueryKernel", () => {
 
         it("passes over a row whose none can fail by one not held", () => {
           comment("c1", "t3", true);
-          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+          const batch = pushed({
+            entity_id: "c1",
+            entity_type: COMMENT,
+            op: "delete",
+          });
 
           assert.deepEqual(changes(over("none"), ["t1", "t2"], batch), []);
         });
@@ -1774,7 +1829,11 @@ describe("QueryKernel", () => {
             task_id: null,
           });
 
-          const batch = pushed({id: "c2", op: "delete", type: COMMENT});
+          const batch = pushed({
+            entity_id: "c2",
+            entity_type: COMMENT,
+            op: "delete",
+          });
 
           assert.deepEqual(changes(over("any"), ["t1", "t2"], batch), []);
         });
@@ -1851,7 +1910,11 @@ describe("QueryKernel", () => {
             title: "cleo",
           });
 
-          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+          const batch = pushed({
+            entity_id: "c1",
+            entity_type: COMMENT,
+            op: "delete",
+          });
           const answer = () => shown(queried, ["t3"], ["t3"], [batch]);
 
           assert.deepEqual(answer(), []);
@@ -2214,11 +2277,11 @@ describe("QueryKernel", () => {
       message("m1", "c1", "moving", 1);
 
       pushed({
-        data: {channel_id: "c2"},
-        id: "m1",
+        entity_id: "m1",
+        entity_type: MESSAGE,
+        new_data: {channel_id: "c2"},
         op: "update",
         stamp: 1_756_100_000_123 * 1000,
-        type: MESSAGE,
       });
 
       const nodes = QueryKernel.run(node(CHANNEL, {messages: messagesTerm()}));
@@ -2237,20 +2300,20 @@ describe("QueryKernel", () => {
 
       pushed(
         {
-          id: "m1",
+          entity_id: "m1",
+          entity_type: MESSAGE,
           op: "add_relationship",
           relationship: "labels",
           stamp: 1_756_100_000_123_000,
           target_id: "l1",
-          type: MESSAGE,
         },
         {
-          id: "m2",
+          entity_id: "m2",
+          entity_type: MESSAGE,
           op: "delete_relationship",
           relationship: "labels",
           stamp: 1_756_100_000_123_000,
           target_id: "l1",
-          type: MESSAGE,
         },
       );
 
@@ -2265,7 +2328,7 @@ describe("QueryKernel", () => {
       message("m2", null, "kept", 2);
       LocalDatabase.replaceFacts(LABEL, "messages", "l1", ["m1", "m2"]);
 
-      pushed({id: "m1", op: "delete", type: MESSAGE});
+      pushed({entity_id: "m1", entity_type: MESSAGE, op: "delete"});
 
       const [urgent] = QueryKernel.run(node(LABEL, {messages: node(MESSAGE)}));
 
@@ -2275,7 +2338,7 @@ describe("QueryKernel", () => {
     it("drops a related row a pending delete takes away", () => {
       message("m1", "c1", "deleted", 1);
 
-      pushed({id: "m1", op: "delete", type: MESSAGE});
+      pushed({entity_id: "m1", entity_type: MESSAGE, op: "delete"});
 
       const [general] = QueryKernel.run(
         node(CHANNEL, {messages: messagesTerm()}),
@@ -2399,12 +2462,12 @@ describe("QueryKernel", () => {
       const batch = new Batch("posts");
 
       batch.append({
-        id: "p2",
+        entity_id: "p2",
+        entity_type: POST,
         op: "add_relationship",
         relationship: "follows",
         stamp: 1_756_100_000_123_000,
         target_id: "p1",
-        type: POST,
       });
 
       Overlay.push(batch);
@@ -4458,11 +4521,11 @@ describe("QueryKernel", () => {
       const batch = new Batch("messages");
 
       batch.append({
-        data: {channel_id: "quiet"},
-        id: "bye",
+        entity_id: "bye",
+        entity_type: MESSAGE,
+        new_data: {channel_id: "quiet"},
         op: "update",
         stamp: 1_756_100_000_123 * 1000,
-        type: MESSAGE,
       });
 
       Overlay.push(batch);

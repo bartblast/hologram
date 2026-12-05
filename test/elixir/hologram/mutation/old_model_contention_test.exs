@@ -99,19 +99,19 @@ defmodule Hologram.Mutation.OldModelContentionTest do
   end
 
   # A batch of one old tab, updating the visit with the given data.
-  defp start_batch(scratch_opts, visit, data, stamp),
-    do: start_batch(scratch_opts, visit, [{data, stamp}])
+  defp start_batch(scratch_opts, visit, new_data, stamp),
+    do: start_batch(scratch_opts, visit, [{new_data, stamp}])
 
   defp start_batch(scratch_opts, visit, updates) do
     writes =
-      for {data, stamp} <- updates do
+      for {new_data, stamp} <- updates do
         %{
-          "based_on" => %{},
-          "data" => data,
-          "id" => visit.id,
+          "base_revisions" => %{},
+          "entity_id" => visit.id,
+          "entity_type" => inspect(Visit),
+          "new_data" => new_data,
           "op" => "update",
-          "stamp" => stamp,
-          "type" => inspect(Visit)
+          "stamp" => stamp
         }
       end
 
@@ -289,8 +289,8 @@ defmodule Hologram.Mutation.OldModelContentionTest do
         :ok = EntityOperations.update(Visit, visit.id, [stop_id: stop.id], stamp: stamp)
       end)
 
-    data = %{"city" => nil, "keeper_id" => user.id}
-    batch = start_batch(scratch_opts, visit, data, stamp + @minute)
+    new_data = %{"city" => nil, "keeper_id" => user.id}
+    batch = start_batch(scratch_opts, visit, new_data, stamp + @minute)
     wait_for_blocked_sessions(scratch_opts, 1)
     release(holder)
 

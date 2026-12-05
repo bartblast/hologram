@@ -75,16 +75,16 @@ describe("Overlay", () => {
     );
 
   const cancelWrite = (overrides = {}) =>
-    Object.assign({id: "j1", op: "cancel", type: JOB}, overrides);
+    Object.assign({entity_id: "j1", entity_type: JOB, op: "cancel"}, overrides);
 
   const createWrite = (overrides = {}) =>
     Object.assign(
       {
-        data: {done: false, project_id: "p1", title: "Łódź", votes: 0},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {done: false, project_id: "p1", title: "Łódź", votes: 0},
         op: "create",
         stamp,
-        type: TODO,
       },
       overrides,
     );
@@ -154,7 +154,10 @@ describe("Overlay", () => {
     );
 
   const updateWrite = (overrides = {}) =>
-    Object.assign({id: "t1", op: "update", stamp, type: TODO}, overrides);
+    Object.assign(
+      {entity_id: "t1", entity_type: TODO, op: "update", stamp},
+      overrides,
+    );
 
   const pushed = (...writes) => {
     const batch = new Batch("todos");
@@ -171,8 +174,11 @@ describe("Overlay", () => {
   describe("batchesOf()", () => {
     it("answers the batches writing any of the types, in the order they were made", () => {
       const first = pushed(createWrite());
-      pushed({...createWrite(), type: "MyApp.Note"});
-      const third = pushed({...createWrite({id: "p1"}), type: "MyApp.Project"});
+      pushed({...createWrite(), entity_type: "MyApp.Note"});
+      const third = pushed({
+        ...createWrite({entity_id: "p1"}),
+        entity_type: "MyApp.Project",
+      });
 
       const batches = Overlay.batchesOf([TODO, "MyApp.Project"]);
 
@@ -202,7 +208,7 @@ describe("Overlay", () => {
       pushed(createWrite());
       const before = Overlay.foldedOf([TODO]);
 
-      pushed({...createWrite(), type: "MyApp.Note"});
+      pushed({...createWrite(), entity_type: "MyApp.Note"});
 
       const after = Overlay.foldedOf([TODO]);
 
@@ -210,15 +216,18 @@ describe("Overlay", () => {
     });
 
     for (const [what, change] of [
-      ["a batch is pushed", () => pushed(createWrite({id: "t3"}))],
+      ["a batch is pushed", () => pushed(createWrite({entity_id: "t3"}))],
       ["a batch is removed", (batch) => Overlay.remove(batch)],
       ["a batch is numbered", (batch) => batch.seal(4)],
-      ["a write is added", (batch) => batch.append(updateWrite({data: {}}))],
+      [
+        "a write is added",
+        (batch) => batch.append(updateWrite({new_data: {}})),
+      ],
       [
         "a write takes the place of another",
         (batch) => {
           batch.writes.pop();
-          batch.append(createWrite({id: "t3"}));
+          batch.append(createWrite({entity_id: "t3"}));
         },
       ],
       ["a write lands", (batch) => batch.landed.add(0)],
@@ -248,8 +257,8 @@ describe("Overlay", () => {
 
   describe("without()", () => {
     it("runs the function over the rows as they stand without the given batches", () => {
-      const left = pushed(updateWrite({data: {title: "Left"}}));
-      const votes = pushed(updateWrite({data: {votes: 9}}));
+      const left = pushed(updateWrite({new_data: {title: "Left"}}));
+      const votes = pushed(updateWrite({new_data: {votes: 9}}));
 
       const row = Overlay.without([left], () =>
         Overlay.foldRow(TODO, "t1", base()),
@@ -339,7 +348,7 @@ describe("Overlay", () => {
     describe("of a created job", () => {
       beforeEach(() => {
         declareJob();
-        pushed(createWrite({data: {}, id: "j1", type: JOB}));
+        pushed(createWrite({entity_id: "j1", entity_type: JOB, new_data: {}}));
       });
 
       afterEach(() => {
@@ -419,7 +428,7 @@ describe("Overlay", () => {
     it("timestamps a write to the last digit of its stamp", () => {
       pushed(createWrite());
 
-      pushed(updateWrite({data: {title: "Ship it"}, stamp: stamp + 1}));
+      pushed(updateWrite({new_data: {title: "Ship it"}, stamp: stamp + 1}));
 
       const row = Overlay.foldRow(TODO, "t1", null);
 
@@ -430,7 +439,7 @@ describe("Overlay", () => {
     // The server's pair is when the row reaches the server, which a pending update has not - so
     // the row keeps the times the server last gave it until its own row says otherwise.
     it("leaves the server's pair of the base under a pending update", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = Overlay.foldRow(TODO, "t1", base());
 
@@ -450,7 +459,7 @@ describe("Overlay", () => {
     });
 
     it("writes the values an update names over the base", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = Overlay.foldRow(TODO, "t1", base());
 
@@ -460,7 +469,7 @@ describe("Overlay", () => {
     });
 
     it("takes the revision of every field an update names, and leaves the rest", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       assert.deepStrictEqual(Overlay.foldRow(TODO, "t1", base()).$revisions, {
         done: 10,
@@ -471,7 +480,7 @@ describe("Overlay", () => {
     });
 
     it("leaves a column the base has moved past the write's stamp", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = Overlay.foldRow(
         TODO,
@@ -486,7 +495,7 @@ describe("Overlay", () => {
     });
 
     it("applies the columns that still win and leaves the ones that lost, within one write", () => {
-      pushed(updateWrite({data: {done: true, title: "Ship it"}}));
+      pushed(updateWrite({new_data: {done: true, title: "Ship it"}}));
 
       const row = Overlay.foldRow(
         TODO,
@@ -506,7 +515,7 @@ describe("Overlay", () => {
     // the write's own stamp says the write is already in the base - and applying it again is
     // work with no effect, which is why the base comes back as it stands.
     it("reads its own landed value as the base", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = base({
         title: "Ship it",
@@ -518,7 +527,7 @@ describe("Overlay", () => {
     });
 
     it("leaves updated_at alone when every column of the write has lost", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = Overlay.foldRow(
         TODO,
@@ -590,8 +599,8 @@ describe("Overlay", () => {
     // be in the base while the other is still only this client's.
     it("applies a write on a row no frame has carried, beside one that has", () => {
       const batch = pushed(
-        updateWrite({data: {title: "Landed"}}),
-        updateWrite({data: {title: "Still mine"}, id: "t2"}),
+        updateWrite({new_data: {title: "Landed"}}),
+        updateWrite({entity_id: "t2", new_data: {title: "Still mine"}}),
       );
 
       batch.land(new Set([`${TODO} t1`]));
@@ -604,7 +613,7 @@ describe("Overlay", () => {
     });
 
     it("stamps an update's updated_at from the write", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = base({updated_at: "2025-01-01T00:00:00.000000Z"});
 
@@ -612,7 +621,7 @@ describe("Overlay", () => {
     });
 
     it("stamps updated_at from the write on a row holding none", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = base();
       delete row.updated_at;
@@ -621,7 +630,7 @@ describe("Overlay", () => {
     });
 
     it("keeps a later updated_at under a pending value change", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       const row = Overlay.foldRow(TODO, "t1", base());
 
@@ -641,7 +650,7 @@ describe("Overlay", () => {
     it("leaves the base object untouched", () => {
       const row = base();
 
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
       Overlay.foldRow(TODO, "t1", row);
 
       assert.equal(row.title, "Draft copy");
@@ -649,13 +658,13 @@ describe("Overlay", () => {
     });
 
     it("answers nothing for an update onto a row that is gone", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       assert.isNull(Overlay.foldRow(TODO, "t1", null));
     });
 
     it("answers nothing for a delete of a row nothing moved past the stamp", () => {
-      pushed({id: "t1", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t1", entity_type: TODO, op: "delete", stamp});
 
       assert.isNull(Overlay.foldRow(TODO, "t1", base()));
     });
@@ -663,7 +672,7 @@ describe("Overlay", () => {
     // One column is enough: a delete is a claim about every column at once, so a newer edit to any
     // of them is a newer edit than the delete, and the server will keep the row.
     it("keeps a row a newer edit moved past the delete's stamp", () => {
-      pushed({id: "t1", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t1", entity_type: TODO, op: "delete", stamp});
 
       const row = base({
         $revisions: {done: 10, project_id: 10, title: stamp + 1, votes: 10},
@@ -673,7 +682,7 @@ describe("Overlay", () => {
     });
 
     it("answers nothing for a delete of a row holding no revisions", () => {
-      pushed({id: "t1", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t1", entity_type: TODO, op: "delete", stamp});
 
       assert.isNull(Overlay.foldRow(TODO, "t1", base({$revisions: {}})));
     });
@@ -715,7 +724,10 @@ describe("Overlay", () => {
       });
 
       it("shows a job created in the same batch as cancelled", () => {
-        pushed(createWrite({data: {}, id: "j1", type: JOB}), cancelWrite());
+        pushed(
+          createWrite({entity_id: "j1", entity_type: JOB, new_data: {}}),
+          cancelWrite(),
+        );
 
         const row = Overlay.foldRow(JOB, "j1", null);
 
@@ -726,7 +738,7 @@ describe("Overlay", () => {
       });
 
       it("shows a job created in an earlier batch as cancelled", () => {
-        pushed(createWrite({data: {}, id: "j1", type: JOB}));
+        pushed(createWrite({entity_id: "j1", entity_type: JOB, new_data: {}}));
         pushed(cancelWrite());
 
         assert.strictEqual(
@@ -766,7 +778,7 @@ describe("Overlay", () => {
 
       beforeEach(() => {
         declareJob();
-        pushed({id: "j1", op: "delete", stamp, type: JOB});
+        pushed({entity_id: "j1", entity_type: JOB, op: "delete", stamp});
       });
 
       it("answers nothing when the framework's fields moved past the stamp", () => {
@@ -791,7 +803,7 @@ describe("Overlay", () => {
     });
 
     it("keeps a row whose own field, named like a job's framework field, moved past the delete's stamp", () => {
-      pushed({id: "t1", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t1", entity_type: TODO, op: "delete", stamp});
 
       const row = base({$revisions: {status: stamp + 1, title: 10}});
 
@@ -800,20 +812,20 @@ describe("Overlay", () => {
 
     it("leaves the row as it was for an edge, which changes no column", () => {
       pushed({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op: "add_relationship",
         relationship: "tags",
         stamp,
         target_id: "g1",
-        type: TODO,
       });
 
       assert.deepStrictEqual(Overlay.foldRow(TODO, "t1", base()), base());
     });
 
     it("stacks the batches in the order they were made", () => {
-      pushed(updateWrite({data: {title: "Second"}}));
-      pushed(updateWrite({data: {title: "Third"}, stamp: stamp + 1}));
+      pushed(updateWrite({new_data: {title: "Second"}}));
+      pushed(updateWrite({new_data: {title: "Third"}, stamp: stamp + 1}));
 
       const row = Overlay.foldRow(TODO, "t1", base());
 
@@ -823,8 +835,8 @@ describe("Overlay", () => {
 
     it("stacks the writes of one batch in the order they were made", () => {
       pushed(
-        updateWrite({data: {title: "Second"}}),
-        updateWrite({data: {title: "Third"}, stamp: stamp + 1}),
+        updateWrite({new_data: {title: "Second"}}),
+        updateWrite({new_data: {title: "Third"}, stamp: stamp + 1}),
       );
 
       assert.equal(Overlay.foldRow(TODO, "t1", base()).title, "Third");
@@ -834,8 +846,8 @@ describe("Overlay", () => {
     // one that pins that the walk itself filters by id.
     it("applies only the writes naming the row, when its batch names others too", () => {
       pushed(
-        updateWrite({data: {title: "Mine"}}),
-        createWrite({id: "t2", data: {title: "Not mine", votes: 0}}),
+        updateWrite({new_data: {title: "Mine"}}),
+        createWrite({entity_id: "t2", new_data: {title: "Not mine", votes: 0}}),
       );
 
       const row = Overlay.foldRow(TODO, "t1", base());
@@ -845,7 +857,7 @@ describe("Overlay", () => {
     });
 
     it("passes over a pending write naming another row of the same type", () => {
-      pushed(updateWrite({data: {title: "Ship it"}, id: "t2"}));
+      pushed(updateWrite({entity_id: "t2", new_data: {title: "Ship it"}}));
 
       const row = base();
 
@@ -864,7 +876,7 @@ describe("Overlay", () => {
     });
 
     it("answers the base itself when the pending writes name another type", () => {
-      pushed(createWrite({type: "MyApp.Other"}));
+      pushed(createWrite({entity_type: "MyApp.Other"}));
 
       const held = table(base());
 
@@ -872,7 +884,7 @@ describe("Overlay", () => {
     });
 
     it("puts a created row in the table", () => {
-      pushed(createWrite({id: "t2"}));
+      pushed(createWrite({entity_id: "t2"}));
 
       const folded = Overlay.foldTable(TODO, table(base()));
 
@@ -881,13 +893,13 @@ describe("Overlay", () => {
     });
 
     it("takes a deleted row out of the table", () => {
-      pushed({id: "t1", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t1", entity_type: TODO, op: "delete", stamp});
 
       assert.deepStrictEqual(Overlay.foldTable(TODO, table(base())), {});
     });
 
     it("keeps a deleted row a newer edit moved past", () => {
-      pushed({id: "t1", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t1", entity_type: TODO, op: "delete", stamp});
 
       const row = base({
         $revisions: {done: 10, project_id: 10, title: stamp + 1, votes: 10},
@@ -899,7 +911,7 @@ describe("Overlay", () => {
     });
 
     it("passes over a delete of a row the table does not hold", () => {
-      pushed({id: "t9", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t9", entity_type: TODO, op: "delete", stamp});
 
       assert.deepStrictEqual(
         Object.keys(Overlay.foldTable(TODO, table(base()))),
@@ -908,14 +920,14 @@ describe("Overlay", () => {
     });
 
     it("shows an updated row as its writer left it", () => {
-      pushed(updateWrite({data: {title: "Ship it"}}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
 
       assert.equal(Overlay.foldTable(TODO, table(base())).t1.title, "Ship it");
     });
 
     it("shows only the jobs that haven't ended as cancelled", () => {
       declareJob();
-      pushed(cancelWrite(), cancelWrite({id: "j2"}));
+      pushed(cancelWrite(), cancelWrite({entity_id: "j2"}));
 
       const held = table(
         jobRow(),
@@ -932,7 +944,7 @@ describe("Overlay", () => {
     });
 
     it("passes over a write whose frame has already arrived", () => {
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
       batch.land(new Set([`${TODO} t1`]));
 
       const held = base();
@@ -944,8 +956,8 @@ describe("Overlay", () => {
       const row = base();
       const held = table(row);
 
-      pushed(updateWrite({data: {title: "Ship it"}}));
-      pushed(createWrite({id: "t2"}));
+      pushed(updateWrite({new_data: {title: "Ship it"}}));
+      pushed(createWrite({entity_id: "t2"}));
       Overlay.foldTable(TODO, held);
 
       assert.deepStrictEqual(Object.keys(held), ["t1"]);
@@ -954,11 +966,13 @@ describe("Overlay", () => {
 
     it("reads a write appended after an earlier fold, so an action reads its own writes", () => {
       const held = table(base());
-      const batch = pushed(updateWrite({data: {title: "First"}}));
+      const batch = pushed(updateWrite({new_data: {title: "First"}}));
 
       assert.equal(Overlay.foldTable(TODO, held).t1.title, "First");
 
-      batch.append(updateWrite({data: {title: "Second"}, stamp: stamp + 1}));
+      batch.append(
+        updateWrite({new_data: {title: "Second"}, stamp: stamp + 1}),
+      );
 
       assert.equal(Overlay.foldTable(TODO, held).t1.title, "Second");
     });
@@ -968,12 +982,12 @@ describe("Overlay", () => {
     const addEdge = (overrides = {}) =>
       Object.assign(
         {
-          id: "t1",
+          entity_id: "t1",
+          entity_type: TODO,
           op: "add_relationship",
           relationship: "tags",
           stamp,
           target_id: "g2",
-          type: TODO,
         },
         overrides,
       );
@@ -1012,7 +1026,7 @@ describe("Overlay", () => {
     });
 
     it("empties the set when the source row is deleted", () => {
-      pushed({id: "t1", op: "delete", stamp, type: TODO});
+      pushed({entity_id: "t1", entity_type: TODO, op: "delete", stamp});
 
       assert.deepStrictEqual(
         Overlay.foldTargetIds(TODO, "tags", "t1", new Set(["g1"])),
@@ -1021,7 +1035,7 @@ describe("Overlay", () => {
     });
 
     it("applies only the edges naming the row, when its batch names others too", () => {
-      pushed(addEdge(), addEdge({id: "t2", target_id: "g9"}));
+      pushed(addEdge(), addEdge({entity_id: "t2", target_id: "g9"}));
 
       assert.deepStrictEqual(
         Overlay.foldTargetIds(TODO, "tags", "t1", new Set(["g1"])),
@@ -1030,7 +1044,7 @@ describe("Overlay", () => {
     });
 
     it("passes over an edge whose source is another row", () => {
-      pushed(addEdge({id: "t2"}));
+      pushed(addEdge({entity_id: "t2"}));
 
       const held = new Set(["g1"]);
 
@@ -1039,12 +1053,12 @@ describe("Overlay", () => {
 
     it("passes over an edge whose frame has already arrived", () => {
       const batch = pushed({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op: "add_relationship",
         relationship: "tags",
         stamp,
         target_id: "g2",
-        type: TODO,
       });
 
       batch.land(new Set([`${TODO} t1`]));
@@ -1100,12 +1114,12 @@ describe("Overlay", () => {
     const labelEdge = (overrides = {}) =>
       Object.assign(
         {
-          id: "t1",
+          entity_id: "t1",
+          entity_type: TODO,
           op: "add_relationship",
           relationship: "labels",
           stamp,
           target_id: "l1",
-          type: TODO,
         },
         overrides,
       );
@@ -1138,7 +1152,7 @@ describe("Overlay", () => {
     });
 
     it("removes a related row a pending delete takes away", () => {
-      pushed(updateWrite({id: "t2", op: "delete"}));
+      pushed(updateWrite({entity_id: "t2", op: "delete"}));
 
       assert.deepStrictEqual(
         Overlay.foldTargetIds(LABEL, "todos", "l1", new Set(["t1", "t2"])),
@@ -1147,7 +1161,7 @@ describe("Overlay", () => {
     });
 
     it("passes over a pending edge to another row", () => {
-      pushed(labelEdge({id: "t3", target_id: "l2"}), labelEdge());
+      pushed(labelEdge({entity_id: "t3", target_id: "l2"}), labelEdge());
 
       assert.deepStrictEqual(
         Overlay.foldTargetIds(LABEL, "todos", "l1", new Set(["t2"])),
@@ -1272,7 +1286,11 @@ describe("Overlay", () => {
 
       it("files a job created in the same batch as the answer names it", () => {
         const batch = pushed(
-          createWrite({data: {label: "a"}, id: "j1", type: JOB}),
+          createWrite({
+            entity_id: "j1",
+            entity_type: JOB,
+            new_data: {label: "a"},
+          }),
           cancelWrite(),
         );
 
@@ -1293,7 +1311,12 @@ describe("Overlay", () => {
 
         LocalDatabase.putRow(TODO, row);
 
-        const batch = pushed({id: "t1", op: "delete", stamp, type: TODO});
+        const batch = pushed({
+          entity_id: "t1",
+          entity_type: TODO,
+          op: "delete",
+          stamp,
+        });
 
         Overlay.promote(batch, {0: row});
 
@@ -1307,8 +1330,8 @@ describe("Overlay", () => {
       LocalDatabase.putRow(TODO, base());
 
       const batch = pushed(
-        {id: "t1", op: "delete", stamp: 5, type: TODO},
-        {id: "t1", op: "delete", stamp, type: TODO},
+        {entity_id: "t1", entity_type: TODO, op: "delete", stamp: 5},
+        {entity_id: "t1", entity_type: TODO, op: "delete", stamp},
       );
 
       Overlay.promote(
@@ -1329,7 +1352,12 @@ describe("Overlay", () => {
 
         LocalDatabase.putRow(TODO, row);
 
-        const batch = pushed({id: "t1", op: "delete", stamp, type: TODO});
+        const batch = pushed({
+          entity_id: "t1",
+          entity_type: TODO,
+          op: "delete",
+          stamp,
+        });
 
         Overlay.promote(batch, withheld);
 
@@ -1342,7 +1370,7 @@ describe("Overlay", () => {
 
         LocalDatabase.putRow(TODO, held);
 
-        const batch = pushed(createWrite(), createWrite({id: "t2"}));
+        const batch = pushed(createWrite(), createWrite({entity_id: "t2"}));
 
         Overlay.promote(batch, {0: {$withheld: true}, 1: {$withheld: true}});
 
@@ -1362,7 +1390,7 @@ describe("Overlay", () => {
       });
 
       it("still promotes the batch's other writes", () => {
-        const batch = pushed(createWrite(), createWrite({id: "t2"}));
+        const batch = pushed(createWrite(), createWrite({entity_id: "t2"}));
 
         Overlay.promote(batch, withheld);
 
@@ -1449,7 +1477,7 @@ describe("Overlay", () => {
       it("doesn't record a write that isn't a create", () => {
         LocalDatabase.putRow(TODO, base());
 
-        const batch = pushed(updateWrite({data: {title: "changed"}}));
+        const batch = pushed(updateWrite({new_data: {title: "changed"}}));
 
         batch.seal(3);
 
@@ -1489,7 +1517,7 @@ describe("Overlay", () => {
     it("leaves a column that lost with no value sent back as the base holds it", () => {
       LocalDatabase.putRow(TODO, base({title: "stored"}));
 
-      const batch = pushed(updateWrite({data: {title: "refused"}}));
+      const batch = pushed(updateWrite({new_data: {title: "refused"}}));
 
       Overlay.promote(batch, {}, {overriddenValues: {0: {title: "refused"}}});
 
@@ -1499,7 +1527,9 @@ describe("Overlay", () => {
     it("still promotes the columns of the write that weren't dropped", () => {
       LocalDatabase.putRow(TODO, base({title: "stored", votes: 1}));
 
-      const batch = pushed(updateWrite({data: {title: "refused", votes: 2}}));
+      const batch = pushed(
+        updateWrite({new_data: {title: "refused", votes: 2}}),
+      );
 
       Overlay.promote(batch, {}, {overriddenValues: {0: {title: "refused"}}});
 
@@ -1530,7 +1560,7 @@ describe("Overlay", () => {
       LocalDatabase.putRow(TODO, base({title: "stored", votes: 1}));
 
       const batch = pushed(
-        updateWrite({data: {title: "refused"}, deltas: {votes: 2}}),
+        updateWrite({deltas: {votes: 2}, new_data: {title: "refused"}}),
       );
 
       Overlay.promote(batch, {}, {overriddenValues: {0: {title: "refused"}}});
@@ -1547,7 +1577,7 @@ describe("Overlay", () => {
         base({$revisions: {constructor: 1}, constructor: "stored"}),
       );
 
-      const batch = pushed(updateWrite({data: {constructor: "refused"}}));
+      const batch = pushed(updateWrite({new_data: {constructor: "refused"}}));
 
       Overlay.promote(
         batch,
@@ -1561,7 +1591,7 @@ describe("Overlay", () => {
     it("lands a write on a column named like an inherited property", () => {
       LocalDatabase.putRow(TODO, base({constructor: "stored"}));
 
-      const batch = pushed(updateWrite({data: {constructor: "written"}}));
+      const batch = pushed(updateWrite({new_data: {constructor: "written"}}));
 
       Overlay.promote(batch, {});
 
@@ -1571,7 +1601,7 @@ describe("Overlay", () => {
     it("takes a value sent back for a column named like an inherited property", () => {
       LocalDatabase.putRow(TODO, base({constructor: "stored"}));
 
-      const batch = pushed(updateWrite({data: {constructor: "lost"}}));
+      const batch = pushed(updateWrite({new_data: {constructor: "lost"}}));
 
       Overlay.promote(
         batch,
@@ -1592,9 +1622,9 @@ describe("Overlay", () => {
       LocalDatabase.putRow(TODO, base({votes: 3}));
 
       const batch = pushed(
-        updateWrite({data: {votes: 9}, stamp: 5}),
+        updateWrite({new_data: {votes: 9}, stamp: 5}),
         updateWrite({deltas: {votes: 2}, stamp: 5}),
-        updateWrite({data: {votes: 20}}),
+        updateWrite({new_data: {votes: 20}}),
       );
 
       Overlay.promote(
@@ -1609,7 +1639,7 @@ describe("Overlay", () => {
     it("takes the value the server sent back for a dropped column", () => {
       LocalDatabase.putRow(TODO, base({title: "stored"}));
 
-      const batch = pushed(updateWrite({data: {title: "lost"}}));
+      const batch = pushed(updateWrite({new_data: {title: "lost"}}));
 
       Overlay.promote(
         batch,
@@ -1658,12 +1688,12 @@ describe("Overlay", () => {
       const labelEdge = (op, overrides = {}) =>
         Object.assign(
           {
-            id: "t1",
+            entity_id: "t1",
+            entity_type: TODO,
             op,
             relationship: "labels",
             stamp,
             target_id: "l1",
-            type: TODO,
           },
           overrides,
         );
@@ -1700,7 +1730,11 @@ describe("Overlay", () => {
 
       it("files a pair to a row the batch created, but not to one a marker ruled out", () => {
         const create = (id) =>
-          createWrite({data: {name: "New"}, id, type: LABEL});
+          createWrite({
+            entity_id: id,
+            entity_type: LABEL,
+            new_data: {name: "New"},
+          });
 
         const batch = pushed(
           create("l2"),
@@ -1833,7 +1867,7 @@ describe("Overlay", () => {
     it("files the later updated_at the base holds over the write's", () => {
       LocalDatabase.putRow(TODO, base());
 
-      Overlay.promote(pushed(updateWrite({data: {title: "Ship it"}})), {});
+      Overlay.promote(pushed(updateWrite({new_data: {title: "Ship it"}})), {});
 
       const row = LocalDatabase.baseRow(TODO, "t1");
 
@@ -1979,7 +2013,7 @@ describe("Overlay", () => {
     // An update's entry names columns, never a row - with nothing in the base to put them on,
     // there is nothing to do, and no row appears.
     it("leaves an update's entry alone when the base holds no row", () => {
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
 
       Overlay.promote(batch, {
         0: {title: "Theirs", $revisions: {title: stamp + 1}},
@@ -1993,7 +2027,7 @@ describe("Overlay", () => {
     it("files the value a lost column kept, with its revision", () => {
       LocalDatabase.putRow(TODO, base());
 
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
 
       Overlay.promote(batch, {
         0: {title: "Theirs", $revisions: {title: stamp + 1}},
@@ -2009,7 +2043,7 @@ describe("Overlay", () => {
     it("holds a kept big integer as a BigInt", () => {
       LocalDatabase.putRow(TODO, base());
 
-      const batch = pushed(updateWrite({data: {votes: 1}}));
+      const batch = pushed(updateWrite({new_data: {votes: 1}}));
 
       Overlay.promote(batch, {
         0: {votes: "9007199254740993", $revisions: {votes: stamp + 1}},
@@ -2032,7 +2066,7 @@ describe("Overlay", () => {
         }),
       );
 
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
 
       Overlay.promote(batch, {
         0: {title: "Theirs", $revisions: {title: stamp + 1}},
@@ -2044,7 +2078,7 @@ describe("Overlay", () => {
     // The client has been told to let the row go, and filing it again would put back a row the
     // server says is not this client's to have.
     it("passes over what was kept for a row the base no longer holds", () => {
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
 
       Overlay.promote(batch, {
         0: {title: "Theirs", $revisions: {title: stamp + 1}},
@@ -2059,7 +2093,12 @@ describe("Overlay", () => {
     it("keeps a row whose delete lost, as the answer describes it", () => {
       LocalDatabase.putRow(TODO, base());
 
-      const batch = pushed({id: "t1", op: "delete", stamp, type: TODO});
+      const batch = pushed({
+        entity_id: "t1",
+        entity_type: TODO,
+        op: "delete",
+        stamp,
+      });
 
       Overlay.promote(batch, {
         0: {
@@ -2076,7 +2115,7 @@ describe("Overlay", () => {
     it("lifts the clock past the revisions the answer names", () => {
       LocalDatabase.putRow(TODO, base());
 
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
 
       Overlay.promote(batch, {
         0: {title: "Theirs", $revisions: {title: stamp + 1}},
@@ -2088,7 +2127,7 @@ describe("Overlay", () => {
     it("files what a write set when the answer names nothing kept", () => {
       LocalDatabase.putRow(TODO, base());
 
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
 
       Overlay.promote(batch, {});
 
@@ -2098,7 +2137,7 @@ describe("Overlay", () => {
     it("drops the batch's layer either way", () => {
       LocalDatabase.putRow(TODO, base());
 
-      const batch = pushed(updateWrite({data: {title: "Mine"}}));
+      const batch = pushed(updateWrite({new_data: {title: "Mine"}}));
       batch.land(new Set([`${TODO} t1`]));
 
       Overlay.promote(batch, {});
@@ -2117,7 +2156,8 @@ describe("Overlay", () => {
       return batch;
     };
 
-    const update = (title) => updateWrite({data: {title}, stamp: stamp + 1});
+    const update = (title) =>
+      updateWrite({new_data: {title}, stamp: stamp + 1});
 
     // A write folds onto what the writes before it left, so an update folded ahead of the create
     // it edits finds no row.
@@ -2150,13 +2190,16 @@ describe("Overlay", () => {
     it("folds it between batches with a lower and a higher number", () => {
       Overlay.push(sealed(2, createWrite()));
       Overlay.push(
-        sealed(5, updateWrite({data: {title: "Fifth"}, stamp: stamp + 2})),
+        sealed(5, updateWrite({new_data: {title: "Fifth"}, stamp: stamp + 2})),
       );
 
       Overlay.insert(
         sealed(
           3,
-          updateWrite({data: {done: true, title: "Third"}, stamp: stamp + 1}),
+          updateWrite({
+            new_data: {done: true, title: "Third"},
+            stamp: stamp + 1,
+          }),
         ),
       );
 
@@ -2184,8 +2227,8 @@ describe("Overlay", () => {
     });
 
     it("leaves the batches it was not given", () => {
-      const batch = pushed(updateWrite({data: {title: "Second"}}));
-      pushed(updateWrite({data: {title: "Third"}, stamp: stamp + 1}));
+      const batch = pushed(updateWrite({new_data: {title: "Second"}}));
+      pushed(updateWrite({new_data: {title: "Third"}, stamp: stamp + 1}));
 
       Overlay.remove(batch);
 

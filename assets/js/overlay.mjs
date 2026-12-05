@@ -26,7 +26,7 @@ export default class Overlay {
     const read = new Set(types);
 
     return Overlay.#batches.filter((batch) =>
-      batch.writes.some((write) => read.has(write.type)),
+      batch.writes.some((write) => read.has(write.entity_type)),
     );
   }
 
@@ -72,7 +72,7 @@ export default class Overlay {
 
     for (const batch of Overlay.#batches) {
       batch.writes.forEach((write, index) => {
-        if (write.type === type && !batch.isLanded(index)) {
+        if (write.entity_type === type && !batch.isLanded(index)) {
           Overlay.#fold(table, type, write);
         }
       });
@@ -137,7 +137,7 @@ export default class Overlay {
   // included, as for names/2: the server has not answered its batch yet.
   static namesType(type) {
     return Overlay.#batches.some((batch) =>
-      batch.writes.some((write) => write.type === type),
+      batch.writes.some((write) => write.entity_type === type),
     );
   }
 
@@ -199,7 +199,7 @@ export default class Overlay {
       const awaitsMarker =
         fillPending &&
         write.op === "create" &&
-        LocalDatabase.baseRow(write.type, write.id) === null;
+        LocalDatabase.baseRow(write.entity_type, write.entity_id) === null;
 
       Overlay.#absorb(write, replacementEntry, syncTokensDigest);
 
@@ -238,7 +238,11 @@ export default class Overlay {
       );
 
       if (awaitsMarker) {
-        LocalDatabase.markPromoted(write.type, write.id, batch.seq);
+        LocalDatabase.markPromoted(
+          write.entity_type,
+          write.entity_id,
+          batch.seq,
+        );
       }
     });
 
@@ -323,7 +327,7 @@ export default class Overlay {
       Clock.observe(revision);
     }
 
-    const base = LocalDatabase.baseRow(write.type, write.id);
+    const base = LocalDatabase.baseRow(write.entity_type, write.entity_id);
 
     // A create the server answered with a whole row - it carries an id, which the per-column
     // entry of an update never does - is a create the server did not perform because the row was
@@ -336,11 +340,11 @@ export default class Overlay {
     // they were taken under another digest of the sync tokens than the one held.
     if (base === null && write.op === "create" && "id" in replacementEntry) {
       LocalDatabase.putRow(
-        write.type,
+        write.entity_type,
         Model.readIntegers(
-          write.type,
+          write.entity_type,
           LocalDatabase.holdAnsweredNumbers(
-            write.type,
+            write.entity_type,
             replacementEntry,
             syncTokensDigest,
           ),
@@ -371,10 +375,10 @@ export default class Overlay {
     }
 
     LocalDatabase.putRow(
-      write.type,
+      write.entity_type,
       Model.computeSortKeys(
-        write.type,
-        Model.readIntegers(write.type, absorbed),
+        write.entity_type,
+        Model.readIntegers(write.entity_type, absorbed),
       ),
     );
   }
@@ -465,9 +469,9 @@ export default class Overlay {
     );
 
     const row = Object.assign(
-      {id: write.id},
+      {id: write.entity_id},
       Overlay.#frameworkDefaults(type),
-      write.data,
+      write.new_data,
       Model.jobActor(type, LocalDatabase.actorEntityId),
       {
         created_at: timestamp,
@@ -507,12 +511,16 @@ export default class Overlay {
   }
 
   static #fold(table, type, write) {
-    const folded = Overlay.#applyWrite(type, table[write.id] ?? null, write);
+    const folded = Overlay.#applyWrite(
+      type,
+      table[write.entity_id] ?? null,
+      write,
+    );
 
     if (folded === null) {
-      delete table[write.id];
+      delete table[write.entity_id];
     } else {
-      table[write.id] = folded;
+      table[write.entity_id] = folded;
     }
   }
 
@@ -525,20 +533,20 @@ export default class Overlay {
 
     for (const batch of Overlay.#batches) {
       batch.writes.forEach((write, index) => {
-        if (write.type !== inverse.type || batch.isLanded(index)) {
+        if (write.entity_type !== inverse.type || batch.isLanded(index)) {
           return;
         }
 
         if (write.op === "delete") {
-          sourceIds.delete(write.id);
+          sourceIds.delete(write.entity_id);
         } else if (
           write.relationship === inverse.forward &&
           write.target_id === targetId
         ) {
           if (write.op === "add_relationship") {
-            sourceIds.add(write.id);
+            sourceIds.add(write.entity_id);
           } else if (write.op === "delete_relationship") {
-            sourceIds.delete(write.id);
+            sourceIds.delete(write.entity_id);
           }
         }
       });
@@ -566,18 +574,20 @@ export default class Overlay {
   // server sends. An edge of a type or to a type the model doesn't name can't be judged, so it
   // counts as held.
   static #holdsEnds(write) {
-    if (!Model.isEntityType(write.type)) {
+    if (!Model.isEntityType(write.entity_type)) {
       return true;
     }
 
-    const relationship = Model.relationships(write.type)[write.relationship];
+    const relationship = Model.relationships(write.entity_type)[
+      write.relationship
+    ];
 
     if (!relationship || !Model.isEntityType(relationship.type)) {
       return true;
     }
 
     return (
-      LocalDatabase.baseRow(write.type, write.id) !== null &&
+      LocalDatabase.baseRow(write.entity_type, write.entity_id) !== null &&
       LocalDatabase.baseRow(relationship.type, write.target_id) !== null
     );
   }
@@ -605,11 +615,13 @@ export default class Overlay {
   // the frame carrying the same edge shows nothing in between. An unfiled set is not this client's
   // to start: the row it would belong to was never sent with it.
   static #promoteInverseEdge(write, apply) {
-    if (!Model.isEntityType(write.type)) {
+    if (!Model.isEntityType(write.entity_type)) {
       return;
     }
 
-    const relationship = Model.relationships(write.type)[write.relationship];
+    const relationship = Model.relationships(write.entity_type)[
+      write.relationship
+    ];
 
     if (!relationship || !Model.isEntityType(relationship.type)) {
       return;
@@ -621,10 +633,10 @@ export default class Overlay {
       if (
         !inverse.reference &&
         inverse.forward === write.relationship &&
-        inverse.type === write.type &&
+        inverse.type === write.entity_type &&
         LocalDatabase.hasFacts(relationship.type, name, write.target_id)
       ) {
-        apply(relationship.type, name, write.target_id, write.id);
+        apply(relationship.type, name, write.target_id, write.entity_id);
       }
     }
   }
@@ -639,9 +651,9 @@ export default class Overlay {
       }
 
       LocalDatabase.addFact(
-        write.type,
+        write.entity_type,
         write.relationship,
-        write.id,
+        write.entity_id,
         write.target_id,
       );
 
@@ -652,9 +664,9 @@ export default class Overlay {
 
     if (write.op === "delete_relationship") {
       LocalDatabase.deleteFact(
-        write.type,
+        write.entity_type,
         write.relationship,
-        write.id,
+        write.entity_id,
         write.target_id,
       );
 
@@ -663,18 +675,18 @@ export default class Overlay {
       return;
     }
 
-    const base = LocalDatabase.baseRow(write.type, write.id);
-    const promoted = Overlay.#applyWrite(write.type, base, write);
+    const base = LocalDatabase.baseRow(write.entity_type, write.entity_id);
+    const promoted = Overlay.#applyWrite(write.entity_type, base, write);
 
     if (promoted === null) {
-      LocalDatabase.deleteRow(write.type, write.id);
+      LocalDatabase.deleteRow(write.entity_type, write.entity_id);
 
       return;
     }
 
     LocalDatabase.putRow(
-      write.type,
-      Model.computeSortKeys(write.type, promoted),
+      write.entity_type,
+      Model.computeSortKeys(write.entity_type, promoted),
     );
   }
 
@@ -693,10 +705,10 @@ export default class Overlay {
   // Nothing applies, nothing is built - the base row is handed back UNCOPIED, which keeps a write
   // whose columns have all been overtaken from costing a copy of the row on every read.
   static #updated(type, row, write) {
-    const data = write.data ?? {};
+    const newData = write.new_data ?? {};
     const deltas = Object.entries(write.deltas ?? {});
 
-    const applied = Object.keys(data).filter((field) =>
+    const applied = Object.keys(newData).filter((field) =>
       Overlay.#wins(row, write, field),
     );
 
@@ -722,7 +734,7 @@ export default class Overlay {
     updated["$revisions"] = Object.assign({}, row["$revisions"] ?? {});
 
     for (const field of applied) {
-      updated[field] = data[field];
+      updated[field] = newData[field];
       updated["$revisions"][field] = write.stamp;
     }
 
@@ -737,8 +749,9 @@ export default class Overlay {
   // server's merge asks of it: the stamp has to be above the revision the column now holds.
   //
   // The server's other half - "the writer saw the revision that is stored" - is implied here
-  // rather than checked. A client stamps above every revision it has observed, and based_on is
-  // what it observed, so a column that has not moved passes the stamp comparison by construction.
+  // rather than checked. A client stamps above every revision it has observed, and base_revisions
+  // is what it observed, so a column that has not moved passes the stamp comparison by
+  // construction.
   //
   // A row the server stored has a revision for every column a write can set. A column the base
   // holds no revision for is one this client received none of, and reads as revision zero.
@@ -765,8 +778,8 @@ export default class Overlay {
       return write;
     }
 
-    const data = Object.fromEntries(
-      Object.entries(write.data ?? {}).filter(
+    const newData = Object.fromEntries(
+      Object.entries(write.new_data ?? {}).filter(
         ([field]) => !unanswered.includes(field),
       ),
     );
@@ -777,7 +790,7 @@ export default class Overlay {
       ),
     );
 
-    return {...write, data, deltas};
+    return {...write, deltas, new_data: newData};
   }
 
   // Every pending write naming one row, in the order they were made.
@@ -785,7 +798,9 @@ export default class Overlay {
     return Overlay.#batches.flatMap((batch) =>
       batch.writes.filter(
         (write, index) =>
-          write.type === type && write.id === id && !batch.isLanded(index),
+          write.entity_type === type &&
+          write.entity_id === id &&
+          !batch.isLanded(index),
       ),
     );
   }

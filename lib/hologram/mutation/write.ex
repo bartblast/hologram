@@ -5,9 +5,10 @@ defmodule Hologram.Mutation.Write do
   # entity type module, the id of the row it acts on, the stamp its writer authored, and what the op
   # carries - values keyed by field and decoded to the terms the model declares, the amounts to move
   # counters by and the revisions the writer saw - or, for an edge, the relationship and the row at
-  # the other end. A cancel of a job carries nothing more than the row, not even a stamp. An edge
-  # also says whether it came from the same call as the write before it: one update/1 sends its
-  # values and each of its edges as writes of their own.
+  # the other end. The old values are the grant a revocation takes, and empty for every other op. A
+  # cancel of a job carries nothing more than the row, not even a stamp. An edge also says whether it
+  # came from the same call as the write before it: one update/1 sends its values and each of its
+  # edges as writes of their own.
   #
   # The create of a row made for an older build's update says which reference of which row it was made
   # for, and the fields the batch sent, each with its stamp. The applier sets it from the rewriting,
@@ -21,12 +22,13 @@ defmodule Hologram.Mutation.Write do
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
 
-  defstruct based_on: %{},
-            data: %{},
+  defstruct base_revisions: %{},
             deltas: %{},
+            entity_id: nil,
             entity_type: nil,
-            id: nil,
             made_for: nil,
+            new_data: %{},
+            old_data: %{},
             op: nil,
             relationship: nil,
             same_call: false,
@@ -34,14 +36,20 @@ defmodule Hologram.Mutation.Write do
             target_id: nil
 
   @type t :: %__MODULE__{
-          based_on: %{atom => pos_integer},
-          data: %{atom => any},
+          base_revisions: %{atom => pos_integer},
           deltas: %{atom => integer},
+          entity_id: String.t() | nil,
           entity_type: module | nil,
-          id: String.t() | nil,
           made_for:
-            %{entity_type: module, field: atom, id: String.t(), sent: %{atom => pos_integer}}
+            %{
+              entity_id: String.t(),
+              entity_type: module,
+              field: atom,
+              sent: %{atom => pos_integer}
+            }
             | nil,
+          new_data: %{atom => any},
+          old_data: %{atom => any},
           op:
             :create | :update | :delete | :cancel | :add_relationship | :delete_relationship | nil,
           relationship: atom | nil,
@@ -88,23 +96,23 @@ defmodule Hologram.Mutation.Write do
   @spec to_entity(t) :: struct
   def to_entity(%__MODULE__{op: :create, entity_type: RoleGrant} = write) do
     values =
-      Map.merge(write.data, %{
+      Map.merge(write.new_data, %{
         __meta__: %Metadata{stamp: write.stamp},
         granted_by_id: Context.actor_entity_id(),
-        id: write.id
+        id: write.entity_id
       })
 
     struct!(RoleGrant, values)
   end
 
   def to_entity(%__MODULE__{op: :delete, entity_type: RoleGrant} = write) do
-    metadata = %Metadata{revisions: write.based_on, stamp: write.stamp}
+    metadata = %Metadata{revisions: write.base_revisions, stamp: write.stamp}
 
-    struct!(RoleGrant, Map.merge(write.data, %{__meta__: metadata, id: write.id}))
+    struct!(RoleGrant, Map.merge(write.old_data, %{__meta__: metadata, id: write.entity_id}))
   end
 
   def to_entity(%__MODULE__{op: :create} = write) do
-    values = Map.put(write.data, :id, write.id)
+    values = Map.put(write.new_data, :id, write.entity_id)
     entity = Entity.new(write.entity_type, values)
 
     %{entity | __meta__: %Metadata{claim: :client, stamp: write.stamp}}
@@ -114,25 +122,25 @@ defmodule Hologram.Mutation.Write do
     metadata = %Metadata{
       attribute_ops: attribute_ops(write),
       claim: :client,
-      revisions: write.based_on,
+      revisions: write.base_revisions,
       stamp: write.stamp
     }
 
-    entity = struct!(write.entity_type, id: write.id)
+    entity = struct!(write.entity_type, id: write.entity_id)
 
     # The values go on the struct as well as into the changes, which is what put_attribute/2,3
     # does - a caller reads back what it wrote before the write has run.
-    Map.merge(entity, Map.put(write.data, :__meta__, metadata))
+    Map.merge(entity, Map.put(write.new_data, :__meta__, metadata))
   end
 
   def to_entity(%__MODULE__{op: :delete} = write) do
-    metadata = %Metadata{claim: :client, revisions: write.based_on, stamp: write.stamp}
+    metadata = %Metadata{claim: :client, revisions: write.base_revisions, stamp: write.stamp}
 
-    struct!(write.entity_type, id: write.id, __meta__: metadata)
+    struct!(write.entity_type, id: write.entity_id, __meta__: metadata)
   end
 
   def to_entity(%__MODULE__{op: :cancel} = write) do
-    struct!(write.entity_type, id: write.id, __meta__: %Metadata{claim: :client})
+    struct!(write.entity_type, id: write.entity_id, __meta__: %Metadata{claim: :client})
   end
 
   # An edge's stamp stays off the metadata: the executor reads it as the revision of the row's
@@ -140,12 +148,12 @@ defmodule Hologram.Mutation.Write do
   def to_entity(write) do
     metadata = %Metadata{claim: :client, relationship_ops: Map.new([edge_op(write)])}
 
-    struct!(write.entity_type, id: write.id, __meta__: metadata)
+    struct!(write.entity_type, id: write.entity_id, __meta__: metadata)
   end
 
   # The values become puts and the amounts increments - what the stages would have recorded.
   defp attribute_ops(write) do
-    puts = Map.new(write.data, fn {name, value} -> {name, {:put, value}} end)
+    puts = Map.new(write.new_data, fn {name, value} -> {name, {:put, value}} end)
     increments = Map.new(write.deltas, fn {name, amount} -> {name, {:increment, amount}} end)
 
     Map.merge(puts, increments)

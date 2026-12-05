@@ -68,14 +68,14 @@ defmodule Hologram.MutationTest do
     |> DB.create!()
   end
 
-  # What a client holding this row would send as `based_on` - its whole revisions map, keyed the
-  # way the wire keys it. A delete touches every column, so it carries all of them.
-  defp based_on(row) do
+  # What a client holding this row would send as `base_revisions` - its whole revisions map, keyed
+  # the way the wire keys it. A delete touches every column, so it carries all of them.
+  defp base_revisions(row) do
     Map.new(row.__meta__.revisions, fn {name, revision} -> {Atom.to_string(name), revision} end)
   end
 
   defp cancel_write(%job_type{id: id}) do
-    %{"op" => "cancel", "type" => inspect(job_type), "id" => id}
+    %{"op" => "cancel", "entity_type" => inspect(job_type), "entity_id" => id}
   end
 
   # What a cancel of the given job is answered with, as its row stands.
@@ -148,12 +148,12 @@ defmodule Hologram.MutationTest do
     |> DB.create!()
   end
 
-  defp create_write(entity_type, id, data, opts \\ []) do
+  defp create_write(entity_type, id, new_data, opts \\ []) do
     %{
       "op" => "create",
-      "type" => inspect(entity_type),
-      "id" => id,
-      "data" => data,
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
+      "new_data" => new_data,
       "stamp" => Keyword.get(opts, :stamp, stamp())
     }
   end
@@ -161,10 +161,10 @@ defmodule Hologram.MutationTest do
   defp delete_write(entity_type, id, opts \\ []) do
     %{
       "op" => "delete",
-      "type" => inspect(entity_type),
-      "id" => id,
-      "data" => Keyword.get(opts, :data),
-      "based_on" => Keyword.get(opts, :based_on),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
+      "old_data" => Keyword.get(opts, :old_data),
+      "base_revisions" => Keyword.get(opts, :base_revisions),
       "stamp" => Keyword.get(opts, :stamp, stamp())
     }
   end
@@ -172,8 +172,8 @@ defmodule Hologram.MutationTest do
   defp edge_write(op, entity_type, id, relationship, target_id, opts \\ []) do
     %{
       "op" => op,
-      "type" => inspect(entity_type),
-      "id" => id,
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
       "relationship" => relationship,
       "stamp" => Keyword.get(opts, :stamp, stamp()),
       "target_id" => target_id
@@ -241,7 +241,7 @@ defmodule Hologram.MutationTest do
   defp grant_write(user_id, resource, role, opts \\ []) do
     entity_type = resource.__struct__
 
-    data = %{
+    new_data = %{
       "granted_by_id" => Keyword.get(opts, :granted_by_id, user_id),
       "entity_id" => resource.id,
       "entity_type" => Codec.encode_enum_value(entity_type),
@@ -251,7 +251,7 @@ defmodule Hologram.MutationTest do
 
     id = RoleGrant.derive_id(user_id, entity_type, resource.id, role)
 
-    create_write(RoleGrant, id, data, Keyword.delete(opts, :granted_by_id))
+    create_write(RoleGrant, id, new_data, Keyword.delete(opts, :granted_by_id))
   end
 
   # A grant someone else made on a row, and the same grant as a holder of the role on the whole
@@ -287,7 +287,7 @@ defmodule Hologram.MutationTest do
   defp revocation_write(user_id, resource, role, opts \\ []) do
     entity_type = resource.__struct__
 
-    data = %{
+    old_data = %{
       "entity_id" => resource.id,
       "entity_type" => Codec.encode_enum_value(entity_type),
       "role" => Atom.to_string(role),
@@ -296,7 +296,7 @@ defmodule Hologram.MutationTest do
 
     id = RoleGrant.derive_id(user_id, entity_type, resource.id, role)
 
-    delete_write(RoleGrant, id, Keyword.put(opts, :data, data))
+    delete_write(RoleGrant, id, Keyword.put(opts, :old_data, old_data))
   end
 
   # What is recorded under the pair, whichever batch it is - the id is one no batch has.
@@ -333,20 +333,20 @@ defmodule Hologram.MutationTest do
 
   defp server(user_id \\ nil), do: %Server{user_id: user_id}
 
-  defp update_write(entity_type, id, data, opts \\ []) do
+  defp update_write(entity_type, id, new_data, opts \\ []) do
     base = %{
       "op" => "update",
-      "type" => inspect(entity_type),
-      "id" => id,
-      "based_on" => Keyword.get(opts, :based_on),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
+      "base_revisions" => Keyword.get(opts, :base_revisions),
       "stamp" => Keyword.get(opts, :stamp, stamp())
     }
 
-    with_data = if data, do: Map.put(base, "data", data), else: base
+    with_new_data = if new_data, do: Map.put(base, "new_data", new_data), else: base
 
     case Keyword.get(opts, :deltas) do
-      nil -> with_data
-      deltas -> Map.put(with_data, "deltas", deltas)
+      nil -> with_new_data
+      deltas -> Map.put(with_new_data, "deltas", deltas)
     end
   end
 
@@ -373,7 +373,7 @@ defmodule Hologram.MutationTest do
   # A stamp from the wall clock, for a write against a row this test did NOT just create. For one
   # that did, use stamp_above/1: the wall clock can be coarse (Windows ticks it about every 16 ms),
   # so its stamp can equal the revisions of a row written moments ago - and the merge compares
-  # against those whether or not the write carries a based_on.
+  # against those whether or not the write carries base_revisions.
   defp stamp, do: System.os_time(:microsecond)
 
   # A stamp above every revision the row holds. The wall clock alone will not do: it may not have
@@ -492,11 +492,11 @@ defmodule Hologram.MutationTest do
       writes = [
         create_write(MutationModule1, created_id, %{"author_id" => user.id}),
         update_write(MutationModule1, updated_row.id, %{"priority" => 9},
-          based_on: based_on(updated_row),
+          base_revisions: base_revisions(updated_row),
           stamp: stamp_above(updated_row)
         ),
         delete_write(MutationModule1, deleted_row.id,
-          based_on: based_on(deleted_row),
+          base_revisions: base_revisions(deleted_row),
           stamp: stamp_above(deleted_row)
         )
       ]
@@ -534,7 +534,7 @@ defmodule Hologram.MutationTest do
       writes = [
         grant_write(granted.id, resource, :member),
         revocation_write(revoked.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
       ]
@@ -801,7 +801,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: writer_stamp
         )
 
@@ -829,7 +829,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -854,7 +854,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => "9007199254740995"},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -874,7 +874,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -895,7 +895,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9, "public" => false},
-          based_on: %{
+          base_revisions: %{
             "priority" => row.__meta__.revisions.priority,
             "public" => row.__meta__.revisions.public
           },
@@ -919,7 +919,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9, "public" => true},
-          based_on: %{
+          base_revisions: %{
             "priority" => row.__meta__.revisions.priority,
             "public" => row.__meta__.revisions.public
           },
@@ -943,13 +943,13 @@ defmodule Hologram.MutationTest do
 
       losing =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       showing =
         update_write(MutationModule1, row.id, %{"priority" => 0, "public" => true},
-          based_on: %{"priority" => newer, "public" => row.__meta__.revisions.public},
+          base_revisions: %{"priority" => newer, "public" => row.__meta__.revisions.public},
           stamp: newer + 1
         )
 
@@ -980,7 +980,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -999,7 +999,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9, "public" => true},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -1015,7 +1015,7 @@ defmodule Hologram.MutationTest do
     test "keeps updated_at at the newer edit when an older edit to another field lands late" do
       user = create_user("late_edit@example.com")
       row = create_authored(user, priority: 5)
-      seen = based_on(row)
+      seen = base_revisions(row)
 
       # Both above the row's revisions and within what a clock running ahead is allowed. The last
       # digits of the newer one aren't zeros, so the time stored has to keep all six.
@@ -1024,13 +1024,13 @@ defmodule Hologram.MutationTest do
 
       newer_write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: Map.take(seen, ["priority"]),
+          base_revisions: Map.take(seen, ["priority"]),
           stamp: newer
         )
 
       older_write =
         update_write(MutationModule1, row.id, %{"public" => true},
-          based_on: Map.take(seen, ["public"]),
+          base_revisions: Map.take(seen, ["public"]),
           stamp: older
         )
 
@@ -1192,7 +1192,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Module20, row.id, %{"label" => "moved"},
-          based_on: %{"label" => row.__meta__.revisions.label},
+          base_revisions: %{"label" => row.__meta__.revisions.label},
           deltas: %{"count" => 1},
           stamp: stamp_above(row)
         )
@@ -1232,7 +1232,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, row.id,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
@@ -1252,7 +1252,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -1280,7 +1280,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, first_row.id,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: second_row.__meta__.revisions.priority - 1
         )
 
@@ -1300,7 +1300,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, first_row.id,
-          based_on: based_on(second_row),
+          base_revisions: base_revisions(second_row),
           stamp: stamp_above(second_row)
         )
 
@@ -1320,7 +1320,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -1340,13 +1340,13 @@ defmodule Hologram.MutationTest do
 
       delete =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       hiding =
         update_write(MutationModule1, row.id, %{"public" => false},
-          based_on: %{"public" => row.__meta__.revisions.public},
+          base_revisions: %{"public" => row.__meta__.revisions.public},
           stamp: newer + 1
         )
 
@@ -1366,13 +1366,13 @@ defmodule Hologram.MutationTest do
 
       stale =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       winning =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => newer},
+          base_revisions: %{"priority" => newer},
           stamp: newer + 1
         )
 
@@ -1396,13 +1396,13 @@ defmodule Hologram.MutationTest do
 
       stale =
         update_write(MutationModule1, row.id, %{"priority" => 1},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       winning =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => newer},
+          base_revisions: %{"priority" => newer},
           stamp: newer + 1
         )
 
@@ -1613,7 +1613,7 @@ defmodule Hologram.MutationTest do
 
       writes = [
         update_write(MutationModule6, ticket.id, %{"status" => "closed"},
-          based_on: %{"status" => ticket.__meta__.revisions.status},
+          base_revisions: %{"status" => ticket.__meta__.revisions.status},
           stamp: newer - 1
         ),
         same_call(edge_write("add_relationship", MutationModule6, ticket.id, "tags", tag.id))
@@ -1640,7 +1640,7 @@ defmodule Hologram.MutationTest do
         ),
         same_call(edge_write("add_relationship", MutationModule6, first.id, "tags", tag.id)),
         update_write(MutationModule6, second.id, %{"status" => "closed"},
-          based_on: %{"status" => second.__meta__.revisions.status},
+          base_revisions: %{"status" => second.__meta__.revisions.status},
           stamp: newer - 1
         )
       ]
@@ -1878,7 +1878,7 @@ defmodule Hologram.MutationTest do
 
       write =
         MutationModule1
-        |> delete_write(row.id, based_on: based_on(row), stamp: stamp_above(row))
+        |> delete_write(row.id, base_revisions: base_revisions(row), stamp: stamp_above(row))
         |> Map.put("claim", ["authorize", "read"])
 
       assert run(envelope([write]), server(reader.id)) ==
@@ -1894,7 +1894,10 @@ defmodule Hologram.MutationTest do
       row = create_authored(owner, public: true)
 
       write =
-        delete_write(MutationModule1, row.id, based_on: based_on(row), stamp: stamp_above(row))
+        delete_write(MutationModule1, row.id,
+          base_revisions: base_revisions(row),
+          stamp: stamp_above(row)
+        )
 
       assert {:ok,
               %{
@@ -1953,7 +1956,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: stamp_above(row)
         )
 
@@ -2048,7 +2051,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Channel, channel.id, %{"name" => "mine", "topic" => "news"},
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
@@ -2080,7 +2083,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Channel, channel.id, %{"name" => "x"},
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
@@ -2108,7 +2111,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(Channel, channel.id,
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
@@ -2168,7 +2171,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(Channel, channel.id,
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
@@ -2206,7 +2209,7 @@ defmodule Hologram.MutationTest do
                 }}
 
       # The granter is the acting user, whatever the client put in the write.
-      row = EntityOperations.get(RoleGrant, write["id"])
+      row = EntityOperations.get(RoleGrant, write["entity_id"])
 
       assert row.granted_by_id == member.id
       assert row.role == :member
@@ -2216,7 +2219,7 @@ defmodule Hologram.MutationTest do
       assert [%{type: "Hologram.Auth.RoleGrant", entity_id: entity_id, mutation_ref: ref}] =
                oplog_rows(replica_id)
 
-      assert entity_id == write["id"]
+      assert entity_id == write["entity_id"]
       assert ref["replica_id"] == replica_id
     end
 
@@ -2295,7 +2298,7 @@ defmodule Hologram.MutationTest do
                "user_id"
              ]
 
-      assert replacement_values["0"]["id"] == write["id"]
+      assert replacement_values["0"]["id"] == write["entity_id"]
       assert replacement_values["0"]["granted_by_id"] == first_member.id
     end
 
@@ -2308,18 +2311,18 @@ defmodule Hologram.MutationTest do
                run(envelope([write]), server(holder.id))
 
       assert replacement_values["0"]["granted_by_id"] == granter.id
-      assert Auth.can?(holder.id, :read, EntityOperations.get(RoleGrant, write["id"]))
+      assert Auth.can?(holder.id, :read, EntityOperations.get(RoleGrant, write["entity_id"]))
     end
 
     # Answered with nothing, the browser would file the grant for a row that isn't there.
     test "withholds a repeated grant a later write of the batch revokes" do
       %{holder: holder, resource: resource, user: user, write: grant} = repeated_grant()
 
-      row = EntityOperations.get(RoleGrant, grant["id"])
+      row = EntityOperations.get(RoleGrant, grant["entity_id"])
 
       revocation =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
@@ -2422,7 +2425,7 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_row.__meta__.revisions.role + 1
         )
 
@@ -2453,7 +2456,7 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
@@ -2544,7 +2547,7 @@ defmodule Hologram.MutationTest do
 
       update =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
@@ -2639,7 +2642,7 @@ defmodule Hologram.MutationTest do
       user = create_user("type-wide-user@example.com")
       entity_type = PolicyModule2
 
-      data = %{
+      new_data = %{
         "granted_by_id" => admin.id,
         "entity_id" => nil,
         "entity_type" => Codec.encode_enum_value(entity_type),
@@ -2648,7 +2651,7 @@ defmodule Hologram.MutationTest do
       }
 
       id = RoleGrant.derive_id(user.id, entity_type, nil, :member)
-      write = create_write(RoleGrant, id, data)
+      write = create_write(RoleGrant, id, new_data)
 
       message =
         "type-wide roles are granted only by server code claiming trust: true or running outside a session"
@@ -2681,7 +2684,7 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(target.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
@@ -2708,7 +2711,7 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(leaver.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
@@ -2744,7 +2747,7 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_stamp + 1
         )
 
@@ -2756,13 +2759,13 @@ defmodule Hologram.MutationTest do
               }} =
                run(envelope([write]), server(member.id))
 
-      assert Map.keys(overridden_values["0"]) == [
-               "entity_id",
-               "entity_type",
-               "granted_by_id",
-               "role",
-               "user_id"
-             ]
+      assert overridden_values["0"] == %{
+               "entity_id" => resource.id,
+               "entity_type" => Codec.encode_enum_value(resource.__struct__),
+               "granted_by_id" => nil,
+               "role" => "member",
+               "user_id" => user.id
+             }
 
       assert replacement_values["0"]["id"] == first_row.id
       assert EntityOperations.get(RoleGrant, first_row.id) != nil
@@ -2785,7 +2788,7 @@ defmodule Hologram.MutationTest do
 
       stale =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_stamp + 1
         )
 
@@ -2793,7 +2796,7 @@ defmodule Hologram.MutationTest do
 
       leaving =
         revocation_write(member.id, resource, :member,
-          based_on: based_on(member_row),
+          base_revisions: base_revisions(member_row),
           stamp: stamp_above(member_row)
         )
 
@@ -2823,13 +2826,13 @@ defmodule Hologram.MutationTest do
 
       stale =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_stamp + 1
         )
 
       current =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(current_row),
+          base_revisions: base_revisions(current_row),
           stamp: stamp_above(current_row)
         )
 
@@ -3005,7 +3008,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => job.__meta__.revisions.label},
+          base_revisions: %{"label" => job.__meta__.revisions.label},
           stamp: stamp_above(job)
         )
 
@@ -3041,7 +3044,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => revision},
+          base_revisions: %{"label" => revision},
           stamp: newer - 1
         )
 
@@ -3066,7 +3069,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => revision},
+          base_revisions: %{"label" => revision},
           stamp: newer - 1
         )
 
@@ -3114,7 +3117,7 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => job.__meta__.revisions.label},
+          base_revisions: %{"label" => job.__meta__.revisions.label},
           stamp: stamp_above(job)
         )
 
@@ -3453,7 +3456,7 @@ defmodule Hologram.MutationTest do
       # sends its revisions, and a stamp from the wall clock alone can sit below them.
       write =
         delete_write(MutationModule2, referenced.id,
-          based_on: based_on(referenced),
+          base_revisions: base_revisions(referenced),
           stamp: stamp_above(referenced)
         )
 
@@ -3495,7 +3498,7 @@ defmodule Hologram.MutationTest do
       {:ok, %Postgrex.Result{rows: [[row]]}} =
         Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-      assert row =~ write["id"]
+      assert row =~ write["entity_id"]
       refute row =~ "secret-token"
     end
 
@@ -3588,7 +3591,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Channel, channel.id, %{"name" => "a\0b"},
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
@@ -3774,7 +3777,7 @@ defmodule Hologram.MutationTest do
 
       assert run(raw, server(user.id)) == rejected(0, :entity_not_found)
 
-      assert [%{"data" => %{"title" => "a�b"}}] = recorded_writes(replica_id, 1)
+      assert [%{"new_data" => %{"title" => "a�b"}}] = recorded_writes(replica_id, 1)
     end
 
     test "answers a refused batch sent again from its record without evaluating it again" do
@@ -4124,7 +4127,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => seen},
+          base_revisions: %{"priority" => seen},
           stamp: seen
         )
 

@@ -9,7 +9,7 @@ describe("Batch", () => {
   const NOTE = "MyApp.Note";
   const TAG = "MyApp.Tag";
 
-  const create = (id) => ({id, op: "create", type: NOTE});
+  const create = (id) => ({entity_id: id, entity_type: NOTE, op: "create"});
 
   describe("append()", () => {
     it("keeps the writes in the order they were made", () => {
@@ -19,7 +19,7 @@ describe("Batch", () => {
       batch.append(create("n2"));
 
       assert.deepStrictEqual(
-        batch.writes.map((write) => write.id),
+        batch.writes.map((write) => write.entity_id),
         ["n1", "n2"],
       );
     });
@@ -84,7 +84,7 @@ describe("Batch", () => {
 
       it("counts the bytes of a text, not its characters", () => {
         const batch = new Batch("notes");
-        const write = {...create("n1"), data: {title: "zażółć 😀"}};
+        const write = {...create("n1"), new_data: {title: "zażółć 😀"}};
         Config.maxBatchSize = sizeOf([write]) - 1;
 
         assert.equal(batch.append(write), sizeOf([write]));
@@ -96,10 +96,10 @@ describe("Batch", () => {
 
       it("counts a lone surrogate as the replacement character sent for it", () => {
         const batch = new Batch("notes");
-        const write = {...create("n1"), data: {title: "a\ud800"}};
+        const write = {...create("n1"), new_data: {title: "a\ud800"}};
 
         Config.maxBatchSize = sizeOf([
-          {...create("n1"), data: {title: "a\ufffd"}},
+          {...create("n1"), new_data: {title: "a\ufffd"}},
         ]);
 
         assert.isNull(batch.append(write));
@@ -199,7 +199,7 @@ describe("Batch", () => {
       const batch = new Batch("notes");
 
       batch.append(create("n1"));
-      batch.append({id: "n1", op: "update", type: NOTE});
+      batch.append({entity_id: "n1", entity_type: NOTE, op: "update"});
 
       batch.land(new Set([`${NOTE} n1`]));
 
@@ -222,7 +222,7 @@ describe("Batch", () => {
       const batch = new Batch("notes");
 
       batch.append(create("x1"));
-      batch.append({id: "x1", op: "update", type: TAG});
+      batch.append({entity_id: "x1", entity_type: TAG, op: "update"});
 
       batch.land(new Set([`${TAG} x1`]));
 
@@ -319,12 +319,12 @@ describe("Batch", () => {
       const batch = new Batch("notes");
 
       batch.append({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TAG,
         op: "add_relationship",
         relationship: "notes",
         stamp: 1_756_100_000_123_000,
         target_id: "n1",
-        type: TAG,
       });
 
       assert.deepStrictEqual(batch.rowKeys(), new Set([`${TAG} t1`]));
@@ -334,8 +334,8 @@ describe("Batch", () => {
       const batch = new Batch("notes");
 
       batch.append(create("n1"));
-      batch.append({id: "n2", op: "update", type: NOTE});
-      batch.append({id: "n3", op: "delete", type: NOTE});
+      batch.append({entity_id: "n2", entity_type: NOTE, op: "update"});
+      batch.append({entity_id: "n3", entity_type: NOTE, op: "delete"});
 
       assert.deepStrictEqual(
         batch.rowKeys(),
@@ -347,7 +347,7 @@ describe("Batch", () => {
       const batch = new Batch("notes");
 
       batch.append(create("n1"));
-      batch.append({id: "n1", op: "update", type: NOTE});
+      batch.append({entity_id: "n1", entity_type: NOTE, op: "update"});
 
       assert.deepStrictEqual(batch.rowKeys(), new Set([`${NOTE} n1`]));
     });
@@ -356,7 +356,7 @@ describe("Batch", () => {
       const batch = new Batch("notes");
 
       batch.append(create("x1"));
-      batch.append({id: "x1", op: "update", type: TAG});
+      batch.append({entity_id: "x1", entity_type: TAG, op: "update"});
 
       assert.deepStrictEqual(
         batch.rowKeys(),

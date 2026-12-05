@@ -267,17 +267,17 @@ defmodule Hologram.AuthContentionTest do
   # on the grant row as it stands.
   defp revocation_write(user_id, role, resource, row) do
     %{
-      "based_on" => stringify_keys(row.__meta__.revisions),
-      "data" => %{
+      "base_revisions" => stringify_keys(row.__meta__.revisions),
+      "entity_id" => row.id,
+      "entity_type" => inspect(RoleGrant),
+      "old_data" => %{
         "entity_id" => resource.id,
         "entity_type" => Codec.encode_enum_value(resource.__struct__),
         "role" => Atom.to_string(role),
         "user_id" => user_id
       },
-      "id" => row.id,
       "op" => "delete",
-      "stamp" => stamp_above(row),
-      "type" => inspect(RoleGrant)
+      "stamp" => stamp_above(row)
     }
   end
 
@@ -451,18 +451,18 @@ defmodule Hologram.AuthContentionTest do
       |> Map.keys()
       |> Enum.map(&String.to_existing_atom/1)
 
-    based_on =
+    base_revisions =
       row.__meta__.revisions
       |> Map.take(names)
       |> stringify_keys()
 
     %{
-      "based_on" => based_on,
-      "data" => values,
-      "id" => row.id,
+      "base_revisions" => base_revisions,
+      "entity_id" => row.id,
+      "entity_type" => inspect(row.__struct__),
+      "new_data" => values,
       "op" => "update",
-      "stamp" => stamp_above(row),
-      "type" => inspect(row.__struct__)
+      "stamp" => stamp_above(row)
     }
   end
 

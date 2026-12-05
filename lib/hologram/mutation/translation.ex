@@ -314,14 +314,17 @@ defmodule Hologram.Mutation.Translation do
       names = Map.get(unchanged, Integer.to_string(index), [])
 
       case entry do
-        %{"op" => "update", "data" => %{} = data} -> take_unchanged(entry, data, names)
-        _not_an_update -> entry
+        %{"op" => "update", "new_data" => %{} = new_data} ->
+          take_unchanged(entry, new_data, names)
+
+        _not_an_update ->
+          entry
       end
     end)
   end
 
-  defp take_unchanged(entry, data, names) do
-    values = Map.take(data, names)
+  defp take_unchanged(entry, new_data, names) do
+    values = Map.take(new_data, names)
 
     if values == %{} do
       entry
@@ -330,10 +333,10 @@ defmodule Hologram.Mutation.Translation do
       |> Map.keys()
       |> Enum.reduce(entry, fn name, acc ->
         acc
-        |> drop_was(name)
+        |> drop_old_data(name)
         |> drop_revision(name)
       end)
-      |> Map.put("data", Map.drop(data, names))
+      |> Map.put("new_data", Map.drop(new_data, names))
       |> Map.put(:unchanged, values)
     end
   end
@@ -420,7 +423,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp made_for(walked, writes, made) do
-    made_ids = for {{%{"id" => id}, _key}, _place} <- made, into: MapSet.new(), do: id
+    made_ids = for {{%{"entity_id" => id}, _key}, _place} <- made, into: MapSet.new(), do: id
 
     created =
       for {{%{"op" => "create"} = entry, _key}, _place} <- writes,
@@ -434,10 +437,10 @@ defmodule Hologram.Mutation.Translation do
       end)
       |> Enum.group_by(fn {{_entry, key}, _place} -> key end)
 
-    ids = for {{%{"id" => id}, key}, _place} <- made, into: %{}, do: {key, id}
+    ids = for {{%{"entity_id" => id}, key}, _place} <- made, into: %{}, do: {key, id}
 
     for {{entry, key}, place} <- made,
-        {update_place, field} <- [setting_update(updates, ids, key, entry["id"])],
+        {update_place, field} <- [setting_update(updates, ids, key, entry["entity_id"])],
         into: %{},
         do:
           {place,
@@ -445,15 +448,15 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # The row can hold what other writes of the batch sent too (see `put_shared/4`).
-  defp sent_fields(walked, {%{"data" => data}, key}, made_ids) do
+  defp sent_fields(walked, {%{"new_data" => new_data}, key}, made_ids) do
     held =
       for {field, names} <- Map.get(walked.holds, key, %{}),
-          is_map_key(data, field),
+          is_map_key(new_data, field),
           Enum.any?(names),
           into: %{},
           do: {field, last_sent(names, key)}
 
-    for {field, value} <- data, value in made_ids, into: held, do: {field, arrival(key)}
+    for {field, value} <- new_data, value in made_ids, into: held, do: {field, arrival(key)}
   end
 
   defp last_sent(names, key) do
@@ -469,8 +472,8 @@ defmodule Hologram.Mutation.Translation do
   # by, or nil when there is none. The updates are given by their keys, and so are the ids of the rows made.
   defp setting_update(updates, ids, {:made, source, _name, _nth}, id) do
     named =
-      for {{%{"data" => %{} = data}, _key}, place} <- Map.get(updates, source, []),
-          {field, ^id} <- data,
+      for {{%{"new_data" => %{} = new_data}, _key}, place} <- Map.get(updates, source, []),
+          {field, ^id} <- new_data,
           do: {place, field}
 
     case {named, ids} do
@@ -489,14 +492,14 @@ defmodule Hologram.Mutation.Translation do
   # name comes first.
   defp made_names(walked, entry, key) do
     fields =
-      for {field, _value} <- entry["data"],
+      for {field, _value} <- entry["new_data"],
           [sent] <- [made_from(walked, key, field)],
           into: %{},
           do: {field, sent}
 
     for {field, sent} <- fields,
         name = relationship_name(field),
-        name != field and not is_map_key(entry["data"], name),
+        name != field and not is_map_key(entry["new_data"], name),
         into: fields,
         do: {name, relationship_name(sent)}
   end
@@ -518,8 +521,8 @@ defmodule Hologram.Mutation.Translation do
   defp moved_fields(%{"op" => op, "relationship" => name}) when op in @edge_ops,
     do: [{name, {:links, name}}]
 
-  defp moved_fields(%{"data" => data}),
-    do: Enum.map(data, fn {field, _value} -> {field, field} end)
+  defp moved_fields(%{"new_data" => new_data}),
+    do: Enum.map(new_data, fn {field, _value} -> {field, field} end)
 
   defp relationship_name(field), do: String.replace_suffix(field, "_id", "")
 
@@ -534,16 +537,16 @@ defmodule Hologram.Mutation.Translation do
 
   # A create whose reference is set by an update has its fields in both, at one index.
   defp filled_fields(walked) do
-    for {%{"data" => %{} = data}, index} when is_integer(index) <- walked.writes,
-        fields = filled_names(walked, index, data),
+    for {%{"new_data" => %{} = new_data}, index} when is_integer(index) <- walked.writes,
+        fields = filled_names(walked, index, new_data),
         fields != [],
         reduce: %{} do
       acc -> Map.update(acc, Integer.to_string(index), fields, &Enum.sort(fields ++ &1))
     end
   end
 
-  defp filled_names(walked, index, data) do
-    data
+  defp filled_names(walked, index, new_data) do
+    new_data
     |> Map.keys()
     |> Enum.filter(&filled?(walked, index, &1))
   end
@@ -552,14 +555,14 @@ defmodule Hologram.Mutation.Translation do
   defp held_fields(walked) do
     links = linked_holds(walked)
 
-    for {%{"data" => %{} = data} = entry, index} when is_integer(index) <- walked.writes,
+    for {%{"new_data" => %{} = new_data} = entry, index} when is_integer(index) <- walked.writes,
         is_map_key(walked.holds, index),
         reduce: %{} do
       acc ->
         linked = Map.get(links, index, MapSet.new())
 
         held =
-          Map.new(data, fn {field, _value} ->
+          Map.new(new_data, fn {field, _value} ->
             names =
               walked
               |> holds_of(index, type_label(entry), field)
@@ -642,11 +645,11 @@ defmodule Hologram.Mutation.Translation do
     to = Codec.encode_enum_value(op.to)
 
     walked
-    |> update_writes(from, &Map.put(&1, "type", to))
+    |> update_writes(from, &Map.put(&1, "entity_type", to))
     |> move_renamed(from, to)
     |> update_writes(
       @grant_label,
-      &relabel_grant(&1, "entity_type", from, to, fn _data -> true end)
+      &relabel_grant(&1, "entity_type", from, to, fn _grant -> true end)
     )
   end
 
@@ -664,7 +667,7 @@ defmodule Hologram.Mutation.Translation do
     walked
     |> refuse_deleted_value(label, attribute, to, opts[:values])
     |> update_writes(label, fn entry ->
-      Enum.reduce(["data", :unchanged], entry, &relabel_value(&2, &1, attribute, {from, to}))
+      Enum.reduce(["new_data", :unchanged], entry, &relabel_value(&2, &1, attribute, {from, to}))
     end)
   end
 
@@ -681,7 +684,7 @@ defmodule Hologram.Mutation.Translation do
     update_writes(
       walked,
       @grant_label,
-      &relabel_grant(&1, "role", from, to, fn data -> data["entity_type"] == scope end)
+      &relabel_grant(&1, "role", from, to, fn grant -> grant["entity_type"] == scope end)
     )
   end
 
@@ -692,7 +695,7 @@ defmodule Hologram.Mutation.Translation do
     update_writes(
       walked,
       @grant_label,
-      &relabel_grant(&1, "role", from, to, fn _data -> true end)
+      &relabel_grant(&1, "role", from, to, fn _grant -> true end)
     )
   end
 
@@ -750,9 +753,9 @@ defmodule Hologram.Mutation.Translation do
     role = Codec.encode_enum_value(op.name)
 
     remove_writes(walked, fn entry ->
-      data = grant_data(entry)
+      grant = grant_data(entry)
 
-      if data["entity_type"] == scope and data["role"] == role, do: :deleted_role
+      if grant["entity_type"] == scope and grant["role"] == role, do: :deleted_role
     end)
   end
 
@@ -833,11 +836,11 @@ defmodule Hologram.Mutation.Translation do
 
   defp take_withheld_fills({entry, index} = write, walked, types) do
     with {:ok, fields} <- Map.fetch(walked.filled, index),
-         %{"data" => %{} = data} <- entry,
+         %{"new_data" => %{} = new_data} <- entry,
          {:ok, entity_type} <- Map.fetch(types, type_label(entry)) do
       withheld =
         Enum.filter(fields, fn field ->
-          Map.has_key?(data, field) and Fill.withheld?(walked.current, entity_type, field)
+          Map.has_key?(new_data, field) and Fill.withheld?(walked.current, entity_type, field)
         end)
 
       walked =
@@ -845,7 +848,7 @@ defmodule Hologram.Mutation.Translation do
           forget_field(acc, index, field)
         end)
 
-      {{Map.put(entry, "data", Map.drop(data, withheld)), index}, walked}
+      {{Map.put(entry, "new_data", Map.drop(new_data, withheld)), index}, walked}
     else
       _not_filled -> {write, walked}
     end
@@ -903,7 +906,7 @@ defmodule Hologram.Mutation.Translation do
 
   # The field a value moved to is one its client never knew of.
   defp leave_out_withheld(
-         {%{"data" => %{} = data} = entry, {:moved, _source, _label, _id}} = write,
+         {%{"new_data" => %{} = new_data} = entry, {:moved, _source, _label, _id}} = write,
          walked,
          models
        ) do
@@ -911,7 +914,7 @@ defmodule Hologram.Mutation.Translation do
 
     case Map.fetch(models.current_types, label) do
       {:ok, entity_type} ->
-        data
+        new_data
         |> Map.keys()
         |> Enum.filter(&Fill.withheld?(models.current, entity_type, &1))
         |> Enum.reduce({write, walked}, fn field, {write, acc} ->
@@ -949,7 +952,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp carried_fields(entry) do
-    ["based_on", "data", "deltas"]
+    ["base_revisions", "deltas", "new_data"]
     |> Enum.flat_map(fn part ->
       case Map.get(entry, part) do
         fields when is_map(fields) -> Map.keys(fields)
@@ -1004,7 +1007,7 @@ defmodule Hologram.Mutation.Translation do
       Enum.reject(walked.writes, fn {entry, index} ->
         is_map(entry) and entry["op"] == "update" and not call_marker?(entry) and
           (is_tuple(index) or taken_from?(walked, index)) and
-          Enum.all?(["data", "deltas", "was"], &empty_part?(entry[&1]))
+          Enum.all?(["deltas", "new_data", "old_data"], &empty_part?(entry[&1]))
       end)
 
     %{walked | writes: writes}
@@ -1175,7 +1178,7 @@ defmodule Hologram.Mutation.Translation do
   # A nil a later op of the chunk fills is filled in the type of that op, so it isn't cast yet.
   defp put_chunk_typed(walked, index, entry, field) do
     case entry do
-      %{"data" => %{^field => value}} when value != nil ->
+      %{"new_data" => %{^field => value}} when value != nil ->
         %{walked | chunk_typed: MapSet.put(walked.chunk_typed, {index, field})}
 
       %{unchanged: %{^field => value}} when value != nil ->
@@ -1200,9 +1203,9 @@ defmodule Hologram.Mutation.Translation do
   defp cast_value(entry, _field, {type, _opts}, type), do: {entry, []}
 
   defp cast_value(entry, field, {from_type, from_opts}, to_type) do
-    with %{^field => value} = data <- Map.get(entry, "data"),
+    with %{^field => value} = new_data <- Map.get(entry, "new_data"),
          {:ok, cast} <- Cast.value(value, from_type, to_type, from_opts) do
-      {Map.put(entry, "data", Map.put(data, field, cast)), []}
+      {Map.put(entry, "new_data", Map.put(new_data, field, cast)), []}
     else
       :error -> {entry, [{:cast, to_type}]}
       _absent -> {entry, []}
@@ -1218,7 +1221,7 @@ defmodule Hologram.Mutation.Translation do
           not is_map(entry) or type_label(entry) != label or uncast?(acc, index, field) ->
             {write, acc}
 
-          match?(%{"data" => %{^field => ^value}}, entry) ->
+          match?(%{"new_data" => %{^field => ^value}}, entry) ->
             {write, put_uncast(acc, index, field, {spelled, [{:values, values}]})}
 
           match?(%{unchanged: %{^field => ^value}}, entry) ->
@@ -1340,7 +1343,7 @@ defmodule Hologram.Mutation.Translation do
               unreadable: unreadable(acc, write)
           }
 
-          {made, acc} = make_row(write, acc, created, entry["data"], context)
+          {made, acc} = make_row(write, acc, created, entry["new_data"], context)
 
           {made, put_made_row({acc, rows}, made, write, created.reference)}
         else
@@ -1356,19 +1359,19 @@ defmodule Hologram.Mutation.Translation do
   # The row is made without the values typed before the reference was last cleared, which went with the
   # clearing, as if their updates had come in a batch of their own.
   defp drop_older_values(batch, {entry, key}, sources, reference, context) do
-    life = BatchRows.of_write(batch, type_label(entry), entry["id"], key)
+    life = BatchRows.of_write(batch, type_label(entry), entry["entity_id"], key)
 
     older =
-      for {%{"op" => "update", "data" => %{} = data} = other, other_key, _unreadable} <-
+      for {%{"op" => "update", "new_data" => %{} = new_data} = other, other_key, _unreadable} <-
             Enum.take_while(life.changes, &(elem(&1, 1) != key)),
-          Enum.any?(sources, &is_map_key(data, &1)),
+          Enum.any?(sources, &is_map_key(new_data, &1)),
           not Moved.unset?({other, other_key}, reference, context),
           do: other_key
 
     changes = [row(entry), Access.all(), :changes, Access.filter(&(elem(&1, 1) in older))]
 
     update_in(batch, changes, fn {other, other_key, unreadable} ->
-      {Map.update!(other, "data", &Map.drop(&1, sources)), other_key, unreadable}
+      {Map.update!(other, "new_data", &Map.drop(&1, sources)), other_key, unreadable}
     end)
   end
 
@@ -1378,12 +1381,12 @@ defmodule Hologram.Mutation.Translation do
   defp put_made_row(acc, _none_made, _write, _reference), do: acc
 
   defp makes_row?(
-         {%{"op" => "update", "data" => %{} = data} = entry, _key} = write,
+         {%{"op" => "update", "new_data" => %{} = new_data} = entry, _key} = write,
          created,
          sources,
          context
        ) do
-    not call_marker?(entry) and Enum.any?(sources, &(data[&1] != nil)) and
+    not call_marker?(entry) and Enum.any?(sources, &(new_data[&1] != nil)) and
       Moved.unset?(write, created.reference, context)
   end
 
@@ -1392,7 +1395,7 @@ defmodule Hologram.Mutation.Translation do
   # A nil the update sent in the reference gives way to the row made, and filed by the browser it would
   # stand against it, having the same stamp.
   defp put_unwritten_nil(walked, {entry, index}, reference) when is_integer(index) do
-    if match?({:ok, nil}, Map.fetch(entry["data"], reference.field)),
+    if match?({:ok, nil}, Map.fetch(entry["new_data"], reference.field)),
       do:
         put_unwritten_clear(
           walked,
@@ -1410,17 +1413,17 @@ defmodule Hologram.Mutation.Translation do
   # nil too, which would take the row away again. No write of the batch pointed theirs at a row, or none
   # would be made, so none of the nils is a change.
   defp take_nil_reference(
-         {%{"op" => "update", "data" => %{} = data} = entry, key} = write,
+         {%{"op" => "update", "new_data" => %{} = new_data} = entry, key} = write,
          {walked, rows},
          label,
          %{field: field} = reference
        )
-       when is_map_key(data, field) and :erlang.map_get(field, data) == nil do
+       when is_map_key(new_data, field) and :erlang.map_get(field, new_data) == nil do
     if type_label(entry) == label and row(entry) in rows do
       taken =
         entry
-        |> drop_was(field)
-        |> Map.put("data", Map.delete(data, field))
+        |> drop_old_data(field)
+        |> Map.put("new_data", Map.delete(new_data, field))
         |> drop_revision(field)
 
       {{taken, key},
@@ -1453,27 +1456,33 @@ defmodule Hologram.Mutation.Translation do
 
   defp make_row({entry, key} = write, walked, %{reference: reference} = created, context) do
     context = %{context | index: key, unreadable: unreadable(walked, write)}
-    data = fill_data(entry, reference, context)
+    new_data = fill_data(entry, reference, context)
 
-    if data == nil or unneeded_row?(entry, reference, context) do
+    if new_data == nil or unneeded_row?(entry, reference, context) do
       {[write], walked}
     else
       case later_reference(entry, created, context) do
         :none ->
-          make_row(write, walked, created, data, context)
+          make_row(write, walked, created, new_data, context)
 
         :unset ->
           {[write], walked}
 
         {:set, id} ->
-          {filled, walked} = put_reference(write, walked, reference.field, data, id)
+          {filled, walked} = put_reference(write, walked, reference.field, new_data, id)
 
           {[filled], walked}
       end
     end
   end
 
-  defp make_row({entry, key} = write, walked, %{reference: reference} = created, data, context) do
+  defp make_row(
+         {entry, key} = write,
+         walked,
+         %{reference: reference} = created,
+         new_data,
+         context
+       ) do
     made_key = made_key(walked, key, reference.member)
 
     case made_values(write, walked, made_key, created, context) do
@@ -1490,30 +1499,30 @@ defmodule Hologram.Mutation.Translation do
           entry
           |> Map.take(["stamp"])
           |> Map.merge(%{
-            "data" => values,
-            "id" => id,
-            "op" => "create",
-            "type" => Codec.encode_enum_value(created.target)
+            "entity_id" => id,
+            "entity_type" => Codec.encode_enum_value(created.target),
+            "new_data" => values,
+            "op" => "create"
           })
 
         {filled, walked} =
           walked
           |> Map.update!(:made, &MapSet.put(&1, made_key))
           |> put_read_names(arrival(key), read)
-          |> then(&put_reference(write, &1, reference.field, data, id))
+          |> then(&put_reference(write, &1, reference.field, new_data, id))
 
         {[{made, made_key}, filled], walked}
     end
   end
 
-  defp put_reference({_entry, key} = write, walked, field, data, id) do
+  defp put_reference({_entry, key} = write, walked, field, new_data, id) do
     walked =
       walked
       |> forget_hidden(key, field)
       |> forget_unfilled(key, field)
       |> release(key, field)
 
-    put_value(write, walked, field, data, id)
+    put_value(write, walked, field, new_data, id)
   end
 
   # What becomes of the reference of a created row a later write of the batch points at another, which
@@ -1521,7 +1530,7 @@ defmodule Hologram.Mutation.Translation do
   # and is left to the later write then, when it's optional. A unique reference has its row made, as the
   # batch may have to take the other one from a third first.
   defp later_reference(entry, %{reference: reference, target: target}, context) do
-    life = BatchRows.of_write(context.batch, type_label(entry), entry["id"], context.index)
+    life = BatchRows.of_write(context.batch, type_label(entry), entry["entity_id"], context.index)
 
     with false <- Fill.unique?(reference, context),
          {:ok, id} when is_binary(id) <- BatchRows.fetch_set(life, reference.field) do
@@ -1543,7 +1552,7 @@ defmodule Hologram.Mutation.Translation do
   # A row the batch itself deletes leaves nothing to point at the target, which would stand alone, or
   # stand in the delete's way when it's the one pointing.
   defp unneeded_row?(entry, reference, context) do
-    life = BatchRows.of_write(context.batch, type_label(entry), entry["id"], context.index)
+    life = BatchRows.of_write(context.batch, type_label(entry), entry["entity_id"], context.index)
 
     life.gone and not Fill.required?(reference, context)
   end
@@ -1637,10 +1646,10 @@ defmodule Hologram.Mutation.Translation do
   # writes sent of them too, and what's filled from it before their values move has that from it.
   defp put_shared_reads(walked, {entry, key}, {made_key, fill}, context) do
     label = type_label(entry)
-    life = BatchRows.of_write(context.batch, label, entry["id"], key)
+    life = BatchRows.of_write(context.batch, label, entry["entity_id"], key)
 
     for field <- Fill.read_fields(fill, context),
-        {%{"data" => %{^field => _value}}, other, _unreadable} <- life.changes,
+        {%{"new_data" => %{^field => _value}}, other, _unreadable} <- life.changes,
         other != key,
         reduce: walked do
       acc ->
@@ -1686,13 +1695,14 @@ defmodule Hologram.Mutation.Translation do
       {dropped, kept} =
         Enum.split_with(walked.writes, fn {_entry, key} -> made_of?(key, partial) end)
 
-      ids = for {%{"op" => "create", "id" => id}, _key} <- dropped, into: MapSet.new(), do: id
+      ids =
+        for {%{"op" => "create", "entity_id" => id}, _key} <- dropped, into: MapSet.new(), do: id
 
       {writes, walked} =
         kept
         |> Enum.reject(fn {entry, key} ->
           is_map(entry) and
-            (entry["target_id"] in ids or (is_tuple(key) and entry["id"] in ids))
+            (entry["target_id"] in ids or (is_tuple(key) and entry["entity_id"] in ids))
         end)
         |> Enum.map_reduce(walked, &take_references(&1, &2, ids, types))
 
@@ -1713,7 +1723,7 @@ defmodule Hologram.Mutation.Translation do
       walked.current
       |> required_fields(entity_type)
       |> Enum.any?(fn {field, default} ->
-        case entry["data"] do
+        case entry["new_data"] do
           %{^field => value} -> value == nil
           _not_given -> default == nil
         end
@@ -1738,8 +1748,19 @@ defmodule Hologram.Mutation.Translation do
         do: {field, opts[:default]}
   end
 
-  defp take_references({%{"data" => %{} = data} = entry, key}, walked, ids, types) do
-    gone = for {field, value} <- data, value in ids, do: field
+  defp take_references({%{} = entry, _key} = write, walked, ids, types) do
+    part = values_part(entry)
+
+    case entry do
+      %{^part => %{} = values} -> take_references(write, walked, {part, values}, ids, types)
+      _no_values -> {write, walked}
+    end
+  end
+
+  defp take_references(write, walked, _ids, _types), do: {write, walked}
+
+  defp take_references({entry, key}, walked, {part, values}, ids, types) do
+    gone = for {field, value} <- values, value in ids, do: field
 
     walked =
       Enum.reduce(gone, walked, fn field, acc ->
@@ -1750,12 +1771,10 @@ defmodule Hologram.Mutation.Translation do
           else: taken
       end)
 
-    taken = Enum.reduce(gone, entry, &drop_was(&2, &1))
+    taken = Enum.reduce(gone, entry, &drop_old_data(&2, &1))
 
-    {{Map.put(taken, "data", Map.drop(data, gone)), key}, walked}
+    {{Map.put(taken, part, Map.drop(values, gone)), key}, walked}
   end
-
-  defp take_references(write, walked, _ids, _types), do: {write, walked}
 
   defp order_writes(%{current: nil} = walked, _call_starts), do: walked
 
@@ -1811,8 +1830,8 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # The references of the given create to the others of the given ones.
-  defp references_among({%{"id" => id}, _key} = write, creates, walked, types) do
-    ids = for {%{"id" => other_id}, _key} <- creates, other_id != id, do: other_id
+  defp references_among({%{"entity_id" => id}, _key} = write, creates, walked, types) do
+    ids = for {%{"entity_id" => other_id}, _key} <- creates, other_id != id, do: other_id
 
     write
     |> references(walked, types)
@@ -1852,10 +1871,10 @@ defmodule Hologram.Mutation.Translation do
     life =
       walked
       |> batch_rows()
-      |> BatchRows.of_write(type_label(entry), entry["id"], key)
+      |> BatchRows.of_write(type_label(entry), entry["entity_id"], key)
 
     Enum.any?(life.changes, fn
-      {%{"data" => %{^field => _value}} = change, change_key, _unreadable} ->
+      {%{"new_data" => %{^field => _value}} = change, change_key, _unreadable} ->
         change_key != key and change["stamp"] <= update_stamp
 
       _other_fields ->
@@ -1867,14 +1886,14 @@ defmodule Hologram.Mutation.Translation do
   # stamped right above its create, or it would lose to it.
   defp split_create({entry, key}, fields, to_set) do
     update = %{
-      "data" => Map.take(entry["data"], to_set),
-      "id" => entry["id"],
+      "entity_id" => entry["entity_id"],
+      "entity_type" => entry["entity_type"],
+      "new_data" => Map.take(entry["new_data"], to_set),
       "op" => "update",
-      "stamp" => next_stamp(entry["stamp"]),
-      "type" => entry["type"]
+      "stamp" => next_stamp(entry["stamp"])
     }
 
-    {{Map.update!(entry, "data", &Map.drop(&1, fields)), key}, {update, key}}
+    {{Map.update!(entry, "new_data", &Map.drop(&1, fields)), key}, {update, key}}
   end
 
   defp next_stamp(stamp) when is_integer(stamp), do: stamp + 1
@@ -1901,7 +1920,8 @@ defmodule Hologram.Mutation.Translation do
 
     order = %{
       calls: Map.new(calls, fn {call, index} -> {index, call} end),
-      grants: for({{%{"op" => "create", "type" => @grant_label}, _key}, i} <- indexed, do: i),
+      grants:
+        for({{%{"op" => "create", "entity_type" => @grant_label}, _key}, i} <- indexed, do: i),
       lives: lives(indexed),
       ordered: [],
       placed: %{},
@@ -1922,7 +1942,7 @@ defmodule Hologram.Mutation.Translation do
 
   defp call_writes({writes, _references}), do: writes
 
-  defp row(entry), do: {type_label(entry), entry["id"]}
+  defp row(entry), do: {type_label(entry), entry["entity_id"]}
 
   # For each row, whether the calls placed so far leave it created, with its creates and deletes not placed
   # yet, in order.
@@ -1939,8 +1959,8 @@ defmodule Hologram.Mutation.Translation do
   # For each field of a row, the calls with the updates setting it, each with the update's stamp.
   defp sets(indexed) do
     sets =
-      for {{%{"data" => %{} = data, "op" => "update"} = entry, _key}, index} <- indexed,
-          {field, _value} <- data,
+      for {{%{"new_data" => %{} = new_data, "op" => "update"} = entry, _key}, index} <- indexed,
+          {field, _value} <- new_data,
           do: {{row(entry), field}, {index, entry["stamp"]}}
 
     Enum.group_by(sets, &elem(&1, 0), &elem(&1, 1))
@@ -2134,14 +2154,16 @@ defmodule Hologram.Mutation.Translation do
 
   # The references of a write to rows, each with the field holding it, whether the running model requires
   # it and whether a fill gave it.
-  defp references({%{"type" => @grant_label, "data" => %{} = data}, _key}, _walked, types) do
+  defp references({%{"entity_type" => @grant_label} = entry, _key}, _walked, types) do
+    grant = grant_data(entry)
+
     users =
       for {label, entity_type} <- types,
           Reflection.user_entity?(entity_type),
           do: {label, "user_id"}
 
-    for {label, field} <- [{data["entity_type"], "entity_id"} | users],
-        id = data[field],
+    for {label, field} <- [{grant["entity_type"], "entity_id"} | users],
+        id = grant[field],
         do: %{field: field, filled: false, required: true, row: {label, id}}
   end
 
@@ -2160,11 +2182,11 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  defp references({%{"data" => %{} = data} = entry, key}, walked, types) do
+  defp references({%{"new_data" => %{} = new_data} = entry, key}, walked, types) do
     for {name, type, opts} <- current_relationships(walked, types, entry),
         not is_list(type),
         field = "#{name}_id",
-        id = data[field] do
+        id = new_data[field] do
       %{
         field: field,
         filled: not sent_reference?(walked, key, entry, field, id),
@@ -2203,7 +2225,7 @@ defmodule Hologram.Mutation.Translation do
 
     case original(walked, key) do
       %{"op" => op} when op in @edge_ops -> true
-      %{"data" => %{^spelled => ^id}} -> true
+      %{"new_data" => %{^spelled => ^id}} -> true
       _given -> false
     end
   end
@@ -2219,12 +2241,12 @@ defmodule Hologram.Mutation.Translation do
     context = %{context | index: index, unreadable: unreadable(walked, write)}
 
     case fill_data(entry, fill, context) do
-      %{} = data ->
+      %{} = new_data ->
         case Fill.value(fill, entry, context) do
           {:ok, value, read, hidden?} ->
             walked = put_hidden(walked, index, fill.field, hidden?)
 
-            put_fill({entry, index}, walked, {fill, data, value, read}, context)
+            put_fill({entry, index}, walked, {fill, new_data, value, read}, context)
 
           failed ->
             {write, put_failed_fill(walked, index, failed, fill, context)}
@@ -2257,13 +2279,13 @@ defmodule Hologram.Mutation.Translation do
 
   defp fills_unchanged?(%{unchanged: values} = entry, fill, context) do
     cond do
-      Map.has_key?(entry["data"] || %{}, fill.field) -> false
+      Map.has_key?(entry["new_data"] || %{}, fill.field) -> false
       fill.nulls_only -> Map.fetch(values, fill.field) == {:ok, nil}
-      true -> Fill.reads_gone_field?(fill, %{entry | "data" => values}, context)
+      true -> Fill.reads_gone_field?(fill, %{entry | "new_data" => values}, context)
     end
   end
 
-  defp put_fill({entry, index}, walked, {fill, data, value, read}, context) do
+  defp put_fill({entry, index}, walked, {fill, new_data, value, read}, context) do
     label = type_label(entry)
     made = made_holds(walked, {entry, index}, fill, context)
 
@@ -2284,15 +2306,15 @@ defmodule Hologram.Mutation.Translation do
         |> put_read_names(arrival(index), made)
       end
 
-    put_value({entry, index}, landed, fill.field, data, value)
+    put_value({entry, index}, landed, fill.field, new_data, value)
   end
 
   # A field the write didn't send under its name has nothing of the write's to answer with if it goes
   # later. One it sent still is based on the revision the write knew.
-  defp put_value({entry, index}, walked, field, data, value) do
-    filled = Map.put(entry, "data", Map.put(data, field, value))
+  defp put_value({entry, index}, walked, field, new_data, value) do
+    filled = Map.put(entry, "new_data", Map.put(new_data, field, value))
 
-    if sent?(walked, index, data, field) do
+    if sent?(walked, index, new_data, field) do
       {{filled, index}, walked}
     else
       {{drop_revision(filled, field), index},
@@ -2317,7 +2339,7 @@ defmodule Hologram.Mutation.Translation do
     unfilled = Map.get(walked.unfilled, index, MapSet.new())
 
     if is_map(entry) do
-      ["data", "deltas"]
+      ["new_data", "deltas"]
       |> Enum.flat_map(&part_fields(entry[&1]))
       |> Enum.filter(&uncast?(walked, index, &1))
       |> MapSet.new()
@@ -2347,35 +2369,42 @@ defmodule Hologram.Mutation.Translation do
   # when only nils are filled, an update setting it to nil then, and an update carrying a field the
   # fill reads that no current write can.
   defp fill_data(%{"op" => "create"} = entry, fill, _context) do
-    case Map.get(entry, "data", %{}) do
-      %{} = data ->
-        if (fill.nulls_only and Map.get(data, fill.field) == nil) or
-             not Map.has_key?(data, fill.field),
-           do: data
+    case Map.get(entry, "new_data", %{}) do
+      %{} = new_data ->
+        if (fill.nulls_only and Map.get(new_data, fill.field) == nil) or
+             not Map.has_key?(new_data, fill.field),
+           do: new_data
 
       _malformed ->
         nil
     end
   end
 
-  defp fill_data(%{"op" => "update", "data" => %{} = data} = entry, fill, context) do
+  defp fill_data(%{"op" => "update", "new_data" => %{} = new_data} = entry, fill, context) do
     cond do
-      fill.nulls_only and Map.has_key?(data, fill.field) and data[fill.field] == nil -> data
-      fill.nulls_only or Map.has_key?(data, fill.field) -> nil
-      Fill.reads_gone_field?(fill, entry, context) -> data
-      true -> nil
+      fill.nulls_only and Map.has_key?(new_data, fill.field) and new_data[fill.field] == nil ->
+        new_data
+
+      fill.nulls_only or Map.has_key?(new_data, fill.field) ->
+        nil
+
+      Fill.reads_gone_field?(fill, entry, context) ->
+        new_data
+
+      true ->
+        nil
     end
   end
 
   defp fill_data(_entry, _fill, _context), do: nil
 
   # A field of a name the write sent another field under, renamed or deleted since, is none it sent.
-  defp sent?(walked, index, data, field),
-    do: Map.has_key?(data, field) and not filled?(walked, index, field)
+  defp sent?(walked, index, new_data, field),
+    do: Map.has_key?(new_data, field) and not filled?(walked, index, field)
 
   # A filled field was written by no one the write knew of, so it is based on no revision.
-  defp drop_revision(%{"based_on" => %{} = revisions} = entry, field) do
-    Map.put(entry, "based_on", Map.delete(revisions, field))
+  defp drop_revision(%{"base_revisions" => %{} = revisions} = entry, field) do
+    Map.put(entry, "base_revisions", Map.delete(revisions, field))
   end
 
   defp drop_revision(entry, _field), do: entry
@@ -2423,12 +2452,12 @@ defmodule Hologram.Mutation.Translation do
     related =
       if MapSet.size(walked.made) == 0,
         do: [],
-        else: Fill.related_reads(fill, entry["id"], context)
+        else: Fill.related_reads(fill, entry["entity_id"], context)
 
     if related == [] do
       MapSet.new()
     else
-      for {%{"op" => "create", "id" => id} = other_entry, other} <- walked.writes,
+      for {%{"op" => "create", "entity_id" => id} = other_entry, other} <- walked.writes,
           other != key and arrival(other) == arrival(key),
           {label, ^id, field} <- related,
           label == type_label(other_entry),
@@ -2520,7 +2549,7 @@ defmodule Hologram.Mutation.Translation do
   defp move_field(walked, label, from, to) do
     update_walked(walked, label, fn {entry, index} = write, acc ->
       case entry do
-        %{"data" => data} when is_map_key(data, to) -> {write, acc}
+        %{"new_data" => new_data} when is_map_key(new_data, to) -> {write, acc}
         %{"op" => op} when op in @edge_ops -> {write, acc}
         _movable -> {write, move_field_at(acc, index, from, to)}
       end
@@ -2589,9 +2618,20 @@ defmodule Hologram.Mutation.Translation do
     {type, opts}
   end
 
-  defp grant_data(%{"type" => @grant_label, "data" => %{} = data}), do: data
+  defp grant_data(%{"entity_type" => @grant_label} = entry) do
+    case Map.get(entry, values_part(entry)) do
+      %{} = grant -> grant
+      _absent -> %{}
+    end
+  end
 
   defp grant_data(_entry), do: %{}
+
+  # The part of the write holding the values it states: a revocation states the grant it takes,
+  # every other write what it sets.
+  defp values_part(%{"op" => "delete", "entity_type" => @grant_label}), do: "old_data"
+
+  defp values_part(_entry), do: "new_data"
 
   # The updates' values of a field the step deletes go to the rows they live in now (see `Moved`), before
   # the field leaves the writes.
@@ -2666,8 +2706,8 @@ defmodule Hologram.Mutation.Translation do
 
   # A value a fill gave is one to move when it holds something the write sent, and no other row may tell of
   # a hidden one.
-  defp movable?({%{"op" => "update", "data" => %{} = data} = entry, key}, walked, field)
-       when is_map_key(data, field) do
+  defp movable?({%{"op" => "update", "new_data" => %{} = new_data} = entry, key}, walked, field)
+       when is_map_key(new_data, field) do
     not call_marker?(entry) and field not in Map.get(walked.hidden, key, MapSet.new()) and
       walked
       |> holds_of(key, type_label(entry), field)
@@ -2708,7 +2748,11 @@ defmodule Hologram.Mutation.Translation do
     {[write | put_done], moved}
   end
 
-  defp made_for?({%{"op" => "create", "type" => label, "id" => id}, key}, {label, id}, index)
+  defp made_for?(
+         {%{"op" => "create", "entity_type" => label, "entity_id" => id}, key},
+         {label, id},
+         index
+       )
        when is_tuple(key),
        do: arrival(key) == index
 
@@ -2718,7 +2762,8 @@ defmodule Hologram.Mutation.Translation do
   # the field so far.
   defp made_with(done, {label, id}, field, last_value) do
     setting =
-      for {%{"data" => %{^field => value}, "id" => ^id, "type" => ^label} = entry, key} <- done,
+      for {%{"entity_id" => ^id, "entity_type" => ^label, "new_data" => %{^field => value}} =
+             entry, key} <- done,
           do: {entry["op"], key, {:ok, value}}
 
     case setting do
@@ -2745,7 +2790,7 @@ defmodule Hologram.Mutation.Translation do
     update =
       entry
       |> Map.take(["op", "stamp"])
-      |> Map.merge(%{"data" => %{}, "id" => id, "type" => label})
+      |> Map.merge(%{"entity_id" => id, "entity_type" => label, "new_data" => %{}})
 
     {update, {:moved, key, label, id}}
   end
@@ -2773,26 +2818,29 @@ defmodule Hologram.Mutation.Translation do
 
   # A row made for the write has no value the moved one is based on.
   defp put_moved_value(%{"op" => "create"} = target, entry, from, to),
-    do: put_in(target["data"][to], entry["data"][from])
+    do: put_in(target["new_data"][to], entry["new_data"][from])
 
   defp put_moved_value(target, entry, from, to) do
     target
-    |> put_part("data", to, entry["data"][from])
+    |> put_part("new_data", to, entry["new_data"][from])
     |> put_moved_revision(entry, from, to)
-    |> put_moved_was(entry, from, to)
+    |> put_moved_old_data(entry, from, to)
   end
 
   defp put_moved_revision(target, entry, from, to) do
     case entry do
-      %{"based_on" => %{^from => revision}} -> put_part(target, "based_on", to, revision)
-      _based_on_none -> target
+      %{"base_revisions" => %{^from => revision}} ->
+        put_part(target, "base_revisions", to, revision)
+
+      _no_base_revision ->
+        target
     end
   end
 
-  defp put_moved_was(target, entry, from, to) do
+  defp put_moved_old_data(target, entry, from, to) do
     case entry do
-      %{"was" => %{^from => target_id}} when target_id == nil or is_binary(target_id) ->
-        put_part(target, "was", to, target_id)
+      %{"old_data" => %{^from => target_id}} when target_id == nil or is_binary(target_id) ->
+        put_part(target, "old_data", to, target_id)
 
       _not_named ->
         target
@@ -2820,22 +2868,25 @@ defmodule Hologram.Mutation.Translation do
 
   # A reference leaves with the target it was before the write.
   defp take_reference({entry, index}, walked, label, field),
-    do: take_field({drop_was(entry, field), index}, walked, label, field)
+    do: take_field({drop_old_data(entry, field), index}, walked, label, field)
 
   # Only an update names a previous target, of a reference it sets, and any that isn't text or nil
   # is left, with one named by any other write, for the parse to refuse.
-  defp drop_was(%{"op" => "update", "data" => data, "was" => targets} = entry, field)
-       when is_map_key(data, field) and is_map_key(targets, field) do
+  defp drop_old_data(
+         %{"op" => "update", "new_data" => new_data, "old_data" => targets} = entry,
+         field
+       )
+       when is_map_key(new_data, field) and is_map_key(targets, field) do
     case targets do
       %{^field => target_id} when target_id == nil or is_binary(target_id) ->
-        Map.put(entry, "was", Map.delete(targets, field))
+        Map.put(entry, "old_data", Map.delete(targets, field))
 
       _malformed ->
         entry
     end
   end
 
-  defp drop_was(entry, _field), do: entry
+  defp drop_old_data(entry, _field), do: entry
 
   # The field leaves the write's values, amounts and revisions, and what the write carried of it
   # goes with the answer, as the write sent it.
@@ -2844,7 +2895,7 @@ defmodule Hologram.Mutation.Translation do
     original = original(walked, index)
 
     untranslated_values =
-      Enum.reduce(["data", "deltas"], %{}, fn part, acc ->
+      Enum.reduce(["new_data", "deltas"], %{}, fn part, acc ->
         case Map.get(entry, part) do
           %{^field => value} -> put_sent(acc, part, spelled, sent(original, part, spelled, value))
           _absent -> acc
@@ -2852,7 +2903,7 @@ defmodule Hologram.Mutation.Translation do
       end)
 
     taken =
-      Enum.reduce(["data", "deltas", "based_on", :unchanged], entry, fn part, acc ->
+      Enum.reduce(["new_data", "deltas", "base_revisions", :unchanged], entry, fn part, acc ->
         case Map.get(acc, part) do
           fields when is_map(fields) -> Map.put(acc, part, Map.delete(fields, field))
           _absent -> acc
@@ -2898,7 +2949,7 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  defp put_sent(untranslated_values, "data", spelled, sent),
+  defp put_sent(untranslated_values, "new_data", spelled, sent),
     do: Map.put(untranslated_values, spelled, sent)
 
   defp put_sent(untranslated_values, "deltas", spelled, sent),
@@ -2967,10 +3018,10 @@ defmodule Hologram.Mutation.Translation do
        do: %{spelled => original["target_id"]}
 
   defp sent_target(%{"op" => "add_relationship"} = entry, original, spelled),
-    do: %{spelled => sent(original, "data", spelled, entry["target_id"])}
+    do: %{spelled => sent(original, "new_data", spelled, entry["target_id"])}
 
-  defp sent_target(_removal, %{"op" => "update", "data" => %{} = data}, spelled)
-       when :erlang.map_get(spelled, data) == nil,
+  defp sent_target(_removal, %{"op" => "update", "new_data" => %{} = new_data}, spelled)
+       when :erlang.map_get(spelled, new_data) == nil,
        do: %{spelled => nil}
 
   defp sent_target(_removal, _no_nil_sent, _spelled), do: %{}
@@ -3007,8 +3058,8 @@ defmodule Hologram.Mutation.Translation do
       edges ->
         taken =
           entry
-          |> drop_was(field)
-          |> Map.update!("data", &Map.delete(&1, field))
+          |> drop_old_data(field)
+          |> Map.update!("new_data", &Map.delete(&1, field))
           |> drop_revision(field)
 
         walked =
@@ -3023,8 +3074,11 @@ defmodule Hologram.Mutation.Translation do
 
   # The edges the write's reference becomes, or nil when nothing it carries is one's to write.
   # Neither target is read here, so one that's no id reaches the parse as an edge's.
-  defp reference_edges(%{"op" => "create", "data" => %{} = data} = entry, %{field: field} = widen) do
-    case data do
+  defp reference_edges(
+         %{"op" => "create", "new_data" => %{} = new_data} = entry,
+         %{field: field} = widen
+       ) do
+    case new_data do
       %{^field => target_id} when target_id != nil ->
         [edge("add_relationship", entry, target_id, widen)]
 
@@ -3033,8 +3087,11 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  defp reference_edges(%{"op" => "update", "data" => %{} = data} = entry, %{field: field} = widen) do
-    case {data, Map.get(entry, "was")} do
+  defp reference_edges(
+         %{"op" => "update", "new_data" => %{} = new_data} = entry,
+         %{field: field} = widen
+       ) do
+    case {new_data, Map.get(entry, "old_data")} do
       {%{^field => target_id}, %{^field => previous_id}} ->
         added = if target_id != nil, do: [{"add_relationship", target_id}], else: []
 
@@ -3065,8 +3122,8 @@ defmodule Hologram.Mutation.Translation do
   defp edge(op, entry, target_id, %{label: label, name: name}) do
     %{
       "op" => op,
-      "type" => label,
-      "id" => entry["id"],
+      "entity_type" => label,
+      "entity_id" => entry["entity_id"],
       "relationship" => name,
       "stamp" => entry["stamp"],
       "target_id" => target_id
@@ -3120,8 +3177,8 @@ defmodule Hologram.Mutation.Translation do
     index = arrival(key)
 
     case original(walked, index) do
-      %{"data" => %{} = data} ->
-        put_unwritten(walked, index, Map.take(data, made_from(walked, key, links)))
+      %{"new_data" => %{} = new_data} ->
+        put_unwritten(walked, index, Map.take(new_data, made_from(walked, key, links)))
 
       _not_sent ->
         walked
@@ -3130,7 +3187,7 @@ defmodule Hologram.Mutation.Translation do
 
   defp put_unwritten_clear(walked, index, spelled, [], _links) do
     case original(walked, index) do
-      %{"data" => %{^spelled => sent}} -> put_unwritten(walked, index, %{spelled => sent})
+      %{"new_data" => %{^spelled => sent}} -> put_unwritten(walked, index, %{spelled => sent})
       _not_sent -> walked
     end
   end
@@ -3183,31 +3240,32 @@ defmodule Hologram.Mutation.Translation do
   # A grant's id is derived from its labels, so a grant relabeled takes the id its new labels derive,
   # as the grants at rest do. Only an id its old labels derived moves: any other is no id an older
   # client minted, and is left for the parse to refuse, rather than made right by the rewriting.
-  defp relabel_grant(%{"data" => %{} = data} = entry, column, from, to, scoped?) do
-    if data[column] == from and scoped?.(data) do
-      relabeled = Map.put(data, column, to)
+  defp relabel_grant(entry, column, from, to, scoped?) do
+    grant = grant_data(entry)
 
-      old_id = grant_id(data)
+    if grant[column] == from and scoped?.(grant) do
+      relabeled = Map.put(grant, column, to)
+      relabeled_entry = Map.put(entry, values_part(entry), relabeled)
+
+      old_id = grant_id(grant)
 
       case entry do
-        %{"id" => ^old_id} when old_id != nil ->
-          %{entry | "data" => relabeled, "id" => grant_id(relabeled)}
+        %{"entity_id" => ^old_id} when old_id != nil ->
+          %{relabeled_entry | "entity_id" => grant_id(relabeled)}
 
         _not_derived ->
-          %{entry | "data" => relabeled}
+          relabeled_entry
       end
     else
       entry
     end
   end
 
-  defp relabel_grant(entry, _column, _from, _to, _scoped?), do: entry
-
   # The derivation reads the number an id spells, and raises on text that spells none.
-  defp grant_id(%{"user_id" => user_id, "role" => role} = data)
+  defp grant_id(%{"user_id" => user_id, "role" => role} = grant)
        when is_binary(user_id) and is_binary(role) do
-    entity_type = data["entity_type"]
-    entity_id = data["entity_id"]
+    entity_type = grant["entity_type"]
+    entity_id = grant["entity_id"]
 
     if Validator.attribute_value_valid?(user_id, :id) and
          (entity_id == nil or Validator.attribute_value_valid?(entity_id, :id)) and
@@ -3216,7 +3274,7 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  defp grant_id(_data), do: nil
+  defp grant_id(_grant), do: nil
 
   defp rename_edge(%{"op" => op, "relationship" => from} = entry, from, to)
        when op in @edge_ops do
@@ -3236,7 +3294,8 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp rename_field(entry, from, to) do
-    Enum.reduce(["data", "deltas", "based_on", "was", :unchanged], entry, fn part, acc ->
+    Enum.reduce(["new_data", "deltas", "base_revisions", "old_data", :unchanged], entry, fn part,
+                                                                                            acc ->
       case Map.get(acc, part) do
         fields when is_map(fields) -> Map.put(acc, part, rename_key(fields, from, to))
         _absent -> acc
@@ -3263,7 +3322,7 @@ defmodule Hologram.Mutation.Translation do
     |> Enum.any?(fn {relationship, type, _opts} -> relationship == name and is_list(type) end)
   end
 
-  defp type_label(%{"type" => label}) when is_binary(label), do: label
+  defp type_label(%{"entity_type" => label}) when is_binary(label), do: label
 
   defp type_label(_entry), do: nil
 

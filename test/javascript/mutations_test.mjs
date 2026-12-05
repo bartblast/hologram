@@ -23,11 +23,11 @@ describe("Mutations", () => {
       seq: 7,
       writes: [
         {
-          data: {title: "alpha"},
-          id: "02wLIRxqmq3AUo6vl2OW37",
+          entity_id: "02wLIRxqmq3AUo6vl2OW37",
+          entity_type: "MyApp.Task",
+          new_data: {title: "alpha"},
           op: "create",
           stamp: 1_756_100_000_123_000,
-          type: "MyApp.Task",
         },
       ],
     };
@@ -101,12 +101,12 @@ describe("Mutations", () => {
     it("sends the body as bytes", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({...batch, writes: [{data: {title: "zażółć"}}]});
+      await Mutations.send({...batch, writes: [{new_data: {title: "zażółć"}}]});
 
       assert.instanceOf(fetchStub.firstCall.args[1].body, Uint8Array);
 
       assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
-        {data: {title: "zażółć"}},
+        {new_data: {title: "zażółć"}},
       ]);
     });
 
@@ -191,12 +191,12 @@ describe("Mutations", () => {
       await Mutations.send({
         ...batch,
         writes: [
-          {data: {n: 9007199254740993n}, deltas: {m: -9007199254740993n}},
+          {deltas: {m: -9007199254740993n}, new_data: {n: 9007199254740993n}},
         ],
       });
 
       assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
-        {data: {n: "9007199254740993"}, deltas: {m: "-9007199254740993"}},
+        {deltas: {m: "-9007199254740993"}, new_data: {n: "9007199254740993"}},
       ]);
     });
 
@@ -207,7 +207,7 @@ describe("Mutations", () => {
 
       await Mutations.send({
         ...batch,
-        writes: [{data: {title: "a\uD800b"}}],
+        writes: [{new_data: {title: "a\uD800b"}}],
       });
 
       const body = sentBody();
@@ -215,7 +215,7 @@ describe("Mutations", () => {
       assert.notInclude(body.toLowerCase(), "\\ud800");
 
       assert.deepStrictEqual(JSON.parse(body).writes, [
-        {data: {title: "a\uFFFDb"}},
+        {new_data: {title: "a\uFFFDb"}},
       ]);
     });
 
@@ -534,11 +534,11 @@ describe("Mutations", () => {
 
       hanging();
 
-      const empty = {...batch, writes: [{data: {title: ""}}]};
+      const empty = {...batch, writes: [{new_data: {title: ""}}]};
       const envelopeSize = Mutations.encodePayload(empty).length;
       const title = "a".repeat(1_000_000 - envelopeSize);
 
-      Mutations.send({...batch, writes: [{data: {title}}]}).catch(() => {});
+      Mutations.send({...batch, writes: [{new_data: {title}}]}).catch(() => {});
 
       const {body, signal} = fetchStub.firstCall.args[1];
 

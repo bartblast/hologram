@@ -2611,11 +2611,11 @@ describe("Elixir_Hologram_Auth", () => {
       const batch = Batches.open("verdicts");
 
       batch.append({
-        data: {title: "Moved"},
-        id,
+        entity_id: id,
+        entity_type: type,
+        new_data: {title: "Moved"},
         op: "update",
         stamp: 1,
-        type,
       });
 
       return batch;
@@ -6829,17 +6829,17 @@ describe("a grant written into a batch", () => {
       assert.deepStrictEqual(
         grantEntry(USER_ID, ENTITY_TYPE, RESOURCE_ID, "member", ACTOR_ID),
         {
-          data: {
+          entity_id: GRANT_ID,
+          entity_type: "Hologram.Auth.RoleGrant",
+          new_data: {
             granted_by_id: ACTOR_ID,
             entity_id: RESOURCE_ID,
             entity_type: ENTITY_TYPE,
             role: "member",
             user_id: USER_ID,
           },
-          id: GRANT_ID,
           op: "create",
           stamp: STAMP,
-          type: "Hologram.Auth.RoleGrant",
         },
       );
     });
@@ -7116,17 +7116,22 @@ describe("grant_role/3", () => {
 
     assert.deepStrictEqual(Batches.current().writes, [
       {
-        data: {
+        entity_id: deriveGrantId(
+          GATED_BOB,
+          GATED_DOCUMENT,
+          GATED_DOC,
+          "viewer",
+        ),
+        entity_type: GATED_GRANT,
+        new_data: {
           granted_by_id: GATED_ALICE,
           entity_id: GATED_DOC,
           entity_type: GATED_DOCUMENT,
           role: "viewer",
           user_id: GATED_BOB,
         },
-        id: deriveGrantId(GATED_BOB, GATED_DOCUMENT, GATED_DOC, "viewer"),
         op: "create",
         stamp: STAMP,
-        type: GATED_GRANT,
       },
     ]);
   });
@@ -7146,7 +7151,7 @@ describe("grant_role/3", () => {
     assert.equal(writes.length, 1);
     assert.equal(writes[0].op, "create");
     assert.equal(
-      writes[0].id,
+      writes[0].entity_id,
       deriveGrantId(GATED_BOB, GATED_DOCUMENT, GATED_DOC, "viewer"),
     );
   });
@@ -7158,7 +7163,7 @@ describe("grant_role/3", () => {
 
     grant(user, Type.atom("viewer"), document());
 
-    assert.equal(Batches.current().writes[0].data.user_id, GATED_BOB);
+    assert.equal(Batches.current().writes[0].new_data.user_id, GATED_BOB);
   });
 
   // The pending row is readable through the overlay, so a check that reads grants sees it the
@@ -7589,7 +7594,7 @@ describe("revoke_role/3", () => {
     assert.equal(writes.length, 1);
     assert.equal(writes[0].op, "delete");
     assert.equal(
-      writes[0].id,
+      writes[0].entity_id,
       deriveGrantId(GATED_BOB, GATED_DOCUMENT, GATED_DOC, "viewer"),
     );
   });
@@ -7605,17 +7610,22 @@ describe("revoke_role/3", () => {
 
     assert.deepStrictEqual(Batches.current().writes, [
       {
-        based_on: REVISIONS,
-        data: {
+        base_revisions: REVISIONS,
+        entity_id: deriveGrantId(
+          GATED_BOB,
+          GATED_DOCUMENT,
+          GATED_DOC,
+          "viewer",
+        ),
+        entity_type: GATED_GRANT,
+        old_data: {
           entity_id: GATED_DOC,
           entity_type: GATED_DOCUMENT,
           role: "viewer",
           user_id: GATED_BOB,
         },
-        id: deriveGrantId(GATED_BOB, GATED_DOCUMENT, GATED_DOC, "viewer"),
         op: "delete",
         stamp: STAMP,
-        type: GATED_GRANT,
       },
     ]);
   });
@@ -7655,7 +7665,7 @@ describe("revoke_role/3", () => {
 
     assert.equal(Batches.current().writes.length, 1);
     assert.equal(
-      Batches.current().writes[0].id,
+      Batches.current().writes[0].entity_id,
       deriveGrantId(GATED_ALICE, GATED_DOCUMENT, GATED_DOC, "editor"),
     );
   });

@@ -107,9 +107,9 @@ defmodule Hologram.Mutation.DedupTest do
   defp unread_write do
     %{
       "op" => "create",
-      "type" => inspect(Module8),
-      "id" => "not-an-entity-id",
-      "data" => %{"title" => "x"},
+      "entity_type" => inspect(Module8),
+      "entity_id" => "not-an-entity-id",
+      "new_data" => %{"title" => "x"},
       "stamp" => System.os_time(:microsecond)
     }
   end

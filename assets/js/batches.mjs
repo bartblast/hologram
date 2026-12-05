@@ -28,8 +28,8 @@ const HAND_OVER_PAUSE_MS = 10;
 // takes the next sequence number and joins the queue in the order it was made.
 //
 // That order is the order it ships, and the ordering is load-bearing rather than tidy: a later
-// batch may name a row an earlier one created, and its based_on for a column an earlier one wrote
-// is that batch's own stamp. Shipping them out of order turns a sound chain into a refusal.
+// batch may name a row an earlier one created, and its base_revisions for a column an earlier one
+// wrote is that batch's own stamp. Shipping them out of order turns a sound chain into a refusal.
 //
 // ONE SLOT rather than a stack of open batches, because "the batch opened last" is not "the batch
 // of the action running now": an action that awaits is still open while another runs, so a stack
@@ -137,8 +137,9 @@ export default class Batches {
   // another tab is a number this one will not spend.
   //
   // The CLOCK follows the writes it takes, for the same reason it follows a frame's revisions: a
-  // batch this tab seals next may name a row one of these wrote, and its `based_on` for that column
-  // is that batch's stamp - a stamp of this tab's own that did not clear it would be refused.
+  // batch this tab seals next may name a row one of these wrote, and its `base_revisions` for that
+  // column is that batch's stamp - a stamp of this tab's own that did not clear it would be
+  // refused.
   //
   // Deliberately does NOT send. Waking the sender belongs to whatever took these up, once
   // everything it takes up is in place - and a function that only picks things up is one a test can
@@ -426,8 +427,9 @@ export default class Batches {
   }
 
   // Sends the pending batches, oldest first, ONE AT A TIME. The ordering is not politeness: a
-  // later batch may name a row an earlier one created, and its based_on for a column an earlier
-  // one wrote is that batch's own stamp - so overlapping them turns a sound chain into a refusal.
+  // later batch may name a row an earlier one created, and its base_revisions for a column an
+  // earlier one wrote is that batch's own stamp - so overlapping them turns a sound chain into a
+  // refusal.
   static flush() {
     // ONE TAB OF A BROWSER SENDS, and it is the one holding the group's lock. A batch made in any
     // tab is filed in the one queue they share, so the leader's own reading of that queue is what
@@ -987,7 +989,7 @@ export default class Batches {
 
       batch.writes.forEach((write, index) => {
         if (
-          unsent.has(`${write.type} ${write.id}`) ||
+          unsent.has(`${write.entity_type} ${write.entity_id}`) ||
           Batches.#pointsAtAny(write, unsent)
         ) {
           batch.landed.add(index);
@@ -1468,10 +1470,10 @@ export default class Batches {
       for (const write of batch.writes) {
         if (
           write.op === "create" &&
-          types.has(write.type) &&
-          LocalDatabase.baseRow(write.type, write.id) === null
+          types.has(write.entity_type) &&
+          LocalDatabase.baseRow(write.entity_type, write.entity_id) === null
         ) {
-          unsent.add(`${write.type} ${write.id}`);
+          unsent.add(`${write.entity_type} ${write.entity_id}`);
         }
       }
     }
@@ -1481,11 +1483,16 @@ export default class Batches {
 
   // Whether the write is an edge whose target is one of the given rows, keyed "<type> <id>".
   static #pointsAtAny(write, rowKeys) {
-    if (write.target_id === undefined || !Model.isEntityType(write.type)) {
+    if (
+      write.target_id === undefined ||
+      !Model.isEntityType(write.entity_type)
+    ) {
       return false;
     }
 
-    const relationship = Model.relationships(write.type)[write.relationship];
+    const relationship = Model.relationships(write.entity_type)[
+      write.relationship
+    ];
 
     return (
       relationship !== undefined &&

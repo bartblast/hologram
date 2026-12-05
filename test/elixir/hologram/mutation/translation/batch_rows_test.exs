@@ -15,9 +15,11 @@ defmodule Hologram.Mutation.Translation.BatchRowsTest do
 
   defp write(op, id, type \\ "A")
 
-  defp write("cancel", id, type), do: %{"op" => "cancel", "type" => type, "id" => id}
+  defp write("cancel", id, type),
+    do: %{"op" => "cancel", "entity_type" => type, "entity_id" => id}
 
-  defp write(op, id, type), do: %{"op" => op, "type" => type, "id" => id, "stamp" => 5}
+  defp write(op, id, type),
+    do: %{"op" => op, "entity_type" => type, "entity_id" => id, "stamp" => 5}
 
   test "new/2 skips what names no row" do
     assert rows([nil, %{}, write("create", 1), write("create", "1", nil)]) == %{}

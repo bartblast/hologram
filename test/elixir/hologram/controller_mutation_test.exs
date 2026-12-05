@@ -83,9 +83,9 @@ defmodule Hologram.ControllerMutationTest do
   defp authored_write(id) do
     %{
       "op" => "update",
-      "type" => inspect(MutationModule1),
-      "id" => id,
-      "data" => %{"priority" => 9},
+      "entity_type" => inspect(MutationModule1),
+      "entity_id" => id,
+      "new_data" => %{"priority" => 9},
       "stamp" => (System.os_time(:millisecond) + 60_000) * 1000
     }
   end
@@ -129,8 +129,8 @@ defmodule Hologram.ControllerMutationTest do
   defp move_write(counter) do
     %{
       "op" => "update",
-      "type" => inspect(Module20),
-      "id" => counter.id,
+      "entity_type" => inspect(Module20),
+      "entity_id" => counter.id,
       "deltas" => %{"count" => 1},
       "stamp" => System.os_time(:microsecond)
     }
@@ -177,9 +177,9 @@ defmodule Hologram.ControllerMutationTest do
   defp public_write(id, opts \\ []) do
     %{
       "op" => "create",
-      "type" => inspect(MutationModule2),
-      "id" => id,
-      "data" => %{"public" => true},
+      "entity_type" => inspect(MutationModule2),
+      "entity_id" => id,
+      "new_data" => %{"public" => true},
       "stamp" => Keyword.get(opts, :stamp, System.os_time(:microsecond))
     }
   end
@@ -355,9 +355,9 @@ defmodule Hologram.ControllerMutationTest do
     test "answers a refused batch with the write and the reason" do
       write = %{
         "op" => "create",
-        "type" => inspect(Module19),
-        "id" => Entity.generate_id(),
-        "data" => %{"code" => "c"},
+        "entity_type" => inspect(Module19),
+        "entity_id" => Entity.generate_id(),
+        "new_data" => %{"code" => "c"},
         "stamp" => System.os_time(:microsecond)
       }
 

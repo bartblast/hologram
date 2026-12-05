@@ -38,7 +38,12 @@ describe("Batches", () => {
   const TAG = "MyApp.Tag";
   const TODO = "MyApp.Todo";
 
-  const write = (id) => ({id, op: "delete", stamp: 1, type: TODO});
+  const write = (id) => ({
+    entity_id: id,
+    entity_type: TODO,
+    op: "delete",
+    stamp: 1,
+  });
 
   // Shared by every describe that needs a write to FOLD - the overlay builds a created row from
   // the model's settable fields, so a fold against no model is a fold of nothing.
@@ -158,11 +163,11 @@ describe("Batches", () => {
     });
 
     const creating = (id, title) => ({
-      data: {done: false, title},
-      id,
+      entity_id: id,
+      entity_type: TODO,
+      new_data: {done: false, title},
       op: "create",
       stamp: STAMP,
-      type: TODO,
     });
 
     const sealed = (...writes) => {
@@ -2068,7 +2073,7 @@ describe("Batches", () => {
         assert.deepStrictEqual(sent, ["r-minted:1", "r-minted:2"]);
 
         assert.deepStrictEqual(
-          sendStub.getCalls().map((call) => call.args[0].writes[0].id),
+          sendStub.getCalls().map((call) => call.args[0].writes[0].entity_id),
           ["t1", "t2"],
         );
       });
@@ -2100,7 +2105,7 @@ describe("Batches", () => {
         ]);
 
         assert.deepStrictEqual(
-          sendStub.getCalls().map((call) => call.args[0].writes[0].id),
+          sendStub.getCalls().map((call) => call.args[0].writes[0].entity_id),
           ["t2", "t1", "t3"],
         );
       });
@@ -2134,7 +2139,7 @@ describe("Batches", () => {
         ]);
 
         assert.deepStrictEqual(
-          sendStub.getCalls().map((call) => call.args[0].writes[0].id),
+          sendStub.getCalls().map((call) => call.args[0].writes[0].entity_id),
           ["t1", "t2", "t3"],
         );
       });
@@ -2321,11 +2326,11 @@ describe("Batches", () => {
       LocalDatabase.putRow(TODO, {done: false, id: "t1", title: "held"});
 
       sealed({
-        based_on: {},
-        id: "t1",
+        base_revisions: {},
+        entity_id: "t1",
+        entity_type: TODO,
         op: "delete",
         stamp: STAMP,
-        type: TODO,
       });
 
       sendStub.resolves(confirmed());
@@ -2337,12 +2342,12 @@ describe("Batches", () => {
 
     it("records a confirmed edge in the base", async () => {
       sealed({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op: "add_relationship",
         relationship: "tags",
         stamp: STAMP,
         target_id: "g1",
-        type: TODO,
       });
 
       sendStub.resolves(confirmed());
@@ -2367,12 +2372,12 @@ describe("Batches", () => {
       });
 
       sealed({
-        based_on: {title: 99},
-        data: {title: "mine"},
-        id: "t1",
+        base_revisions: {title: 99},
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "mine"},
         op: "update",
         stamp: STAMP,
-        type: TODO,
       });
 
       sendStub.resolves(
@@ -2402,11 +2407,11 @@ describe("Batches", () => {
       });
 
       sealed({
-        based_on: {done: 99, title: 99},
-        id: "t1",
+        base_revisions: {done: 99, title: 99},
+        entity_id: "t1",
+        entity_type: TODO,
         op: "delete",
         stamp: STAMP,
-        type: TODO,
       });
 
       sendStub.resolves(
@@ -2442,24 +2447,24 @@ describe("Batches", () => {
       Batches.open("todos");
 
       Batches.current().append({
-        based_on: {title: 11},
-        data: {title: "first"},
-        id: "t1",
+        base_revisions: {title: 11},
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "first"},
         op: "update",
         stamp: STAMP,
-        type: TODO,
       });
 
       Batches.close();
       Batches.open("todos");
 
       Batches.current().append({
-        based_on: {done: 10},
-        data: {done: true},
-        id: "t1",
+        base_revisions: {done: 10},
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {done: true},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
 
       Batches.close();
@@ -4069,20 +4074,20 @@ describe("Batches", () => {
     const STAMP = 1_756_100_000_123_000;
 
     const create = (id, type = TODO) => ({
-      data: {title: "created here"},
-      id,
+      entity_id: id,
+      entity_type: type,
+      new_data: {title: "created here"},
       op: "create",
       stamp: STAMP,
-      type,
     });
 
     const edge = (id, targetId) => ({
-      id,
+      entity_id: id,
+      entity_type: TODO,
       op: "add_relationship",
       relationship: "tags",
       stamp: STAMP,
       target_id: targetId,
-      type: TODO,
     });
 
     const queued = (seq, ...writes) => {
@@ -4333,7 +4338,12 @@ describe("Batches", () => {
   });
 
   describe("the queue reads", () => {
-    const write = (id) => ({id, op: "delete", stamp: 1, type: TODO});
+    const write = (id) => ({
+      entity_id: id,
+      entity_type: TODO,
+      op: "delete",
+      stamp: 1,
+    });
 
     const queued = (id) => {
       Batches.open("todos");
@@ -4399,11 +4409,11 @@ describe("Batches", () => {
         seq,
         writes: [
           {
-            data: {done: false, title: "made elsewhere"},
-            id,
+            entity_id: id,
+            entity_type: TODO,
+            new_data: {done: false, title: "made elsewhere"},
             op: "create",
             stamp: STAMP,
-            type: TODO,
           },
         ],
       };
@@ -4559,22 +4569,22 @@ describe("Batches", () => {
       };
 
       const move = {
-        based_on: {},
-        data: {},
+        base_revisions: {},
         deltas: {votes: 1},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {},
         op: "update",
         stamp: STAMP,
-        type: TODO,
       };
 
       const update = (id, title, stamp) => ({
-        based_on: {},
-        data: {title},
-        id,
+        base_revisions: {},
+        entity_id: id,
+        entity_type: TODO,
+        new_data: {title},
         op: "update",
         stamp,
-        type: TODO,
       });
 
       const putRow = (row) =>
@@ -4601,7 +4611,12 @@ describe("Batches", () => {
 
       it("doesn't apply a delete", () => {
         putRow({id: "t1", title: "stored"});
-        adopted(3, {id: "t1", op: "delete", stamp: STAMP, type: TODO});
+        adopted(3, {
+          entity_id: "t1",
+          entity_type: TODO,
+          op: "delete",
+          stamp: STAMP,
+        });
 
         Batches.settle(3, confirmed);
 
@@ -4874,7 +4889,7 @@ describe("Batches", () => {
   });
 
   describe("carryAcrossSuspension()", () => {
-    const ids = (batch) => batch.writes.map((write) => write.id);
+    const ids = (batch) => batch.writes.map((write) => write.entity_id);
 
     it("leaves nothing running while the action is away", () => {
       Batches.open("todos");
@@ -5787,12 +5802,12 @@ describe("Batches", () => {
       sinon.stub(Batches, "flush");
 
       const edge = (op) => ({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op,
         relationship: "tags",
         stamp: 1_756_100_000_123_000,
         target_id: "g1",
-        type: TODO,
       });
 
       // A store that failed after the page had one, which numbers a batch only in its turn.
@@ -5853,12 +5868,12 @@ describe("Batches", () => {
       sinon.stub(Batches, "flush");
 
       const edge = (op) => ({
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op,
         relationship: "tags",
         stamp: 1_756_100_000_123_000,
         target_id: "g1",
-        type: TODO,
       });
 
       Durability.hadStore = true;
@@ -5921,11 +5936,11 @@ describe("Batches", () => {
           seq: 3,
           writes: [
             {
-              data: {done: false, title: "made elsewhere"},
-              id: "t1",
+              entity_id: "t1",
+              entity_type: TODO,
+              new_data: {done: false, title: "made elsewhere"},
               op: "create",
               stamp: STAMP,
-              type: TODO,
             },
           ],
         },
@@ -5961,11 +5976,11 @@ describe("Batches", () => {
       const closeFiled = () => {
         Batches.open("todos");
         Batches.current().append({
-          data: {done: false, title: "mine"},
-          id: "t1",
+          entity_id: "t1",
+          entity_type: TODO,
+          new_data: {done: false, title: "mine"},
           op: "create",
           stamp: STAMP,
-          type: TODO,
         });
 
         const batch = Batches.close();
@@ -6226,11 +6241,11 @@ describe("Batches", () => {
       seq,
       writes: [
         {
-          data: {done: false, title: "stored"},
-          id,
+          entity_id: id,
+          entity_type: TODO,
+          new_data: {done: false, title: "stored"},
           op: "create",
           stamp: STAMP,
-          type: TODO,
         },
       ],
     });
@@ -6324,11 +6339,11 @@ describe("Batches", () => {
         ...stored(4, "t1"),
         writes: [
           {
-            data: {title: "edited"},
-            id: "t1",
+            entity_id: "t1",
+            entity_type: TODO,
+            new_data: {title: "edited"},
             op: "update",
             stamp: STAMP + 1,
-            type: TODO,
           },
         ],
       };
@@ -6364,11 +6379,11 @@ describe("Batches", () => {
           ...stored(9, "t1"),
           writes: [
             {
-              data: {title: "edited"},
-              id: "t1",
+              entity_id: "t1",
+              entity_type: TODO,
+              new_data: {title: "edited"},
               op: "update",
               stamp: STAMP + 1,
-              type: TODO,
             },
           ],
         },
@@ -6385,11 +6400,11 @@ describe("Batches", () => {
       Batches.adopt([stored(3, "t2")]);
 
       Batches.current().append({
-        data: {title: "edited"},
-        id: "t2",
+        entity_id: "t2",
+        entity_type: TODO,
+        new_data: {title: "edited"},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
 
       assert.equal(LocalDatabase.getRow(TODO, "t2").title, "edited");
@@ -6406,11 +6421,11 @@ describe("Batches", () => {
 
       Batches.open("todos");
       Batches.current().append({
-        data: {title: "edited"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "edited"},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
       Batches.close();
 
@@ -6497,8 +6512,8 @@ describe("Batches", () => {
       assert.equal(Batches.close().seq, 10);
     });
 
-    // A batch this tab seals next may name a row one of these wrote, and its based_on for that
-    // column is this stamp - a stamp of its own that did not clear it would be refused.
+    // A batch this tab seals next may name a row one of these wrote, and its base_revisions for
+    // that column is this stamp - a stamp of its own that did not clear it would be refused.
     //
     // AHEAD of this machine's wall clock, which is what makes the lifting observable at all: a
     // stamp is at least the wall clock, so a write stamped in the past is cleared whether or not
@@ -6519,12 +6534,12 @@ describe("Batches", () => {
       const ahead = Date.now() * 1000 + 10_000_000;
 
       const edge = {
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
         op: "add_relationship",
         relationship: "tags",
         stamp: ahead,
         target_id: "g1",
-        type: TODO,
       };
 
       Batches.adopt([{...stored(3, "t1"), writes: [edge]}]);
@@ -6550,11 +6565,11 @@ describe("Batches", () => {
       Batches.open("todos");
 
       Batches.current().append({
-        data: {title: "open"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TODO,
+        new_data: {title: "open"},
         op: "update",
         stamp: STAMP + 1,
-        type: TODO,
       });
 
       Batches.adopt([stored(3, "t1")]);

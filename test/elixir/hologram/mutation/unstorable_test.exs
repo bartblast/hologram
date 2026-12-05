@@ -32,9 +32,9 @@ defmodule Hologram.Mutation.UnstorableTest do
   defp create_write(id, title) do
     %{
       "op" => "create",
-      "type" => inspect(Module8),
-      "id" => id,
-      "data" => %{"title" => title},
+      "entity_type" => inspect(Module8),
+      "entity_id" => id,
+      "new_data" => %{"title" => title},
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -132,9 +132,9 @@ defmodule Hologram.Mutation.UnstorableTest do
 
     write = %{
       "op" => "update",
-      "type" => inspect(Module8),
-      "id" => row.id,
-      "data" => %{"title" => @refused_title},
+      "entity_type" => inspect(Module8),
+      "entity_id" => row.id,
+      "new_data" => %{"title" => @refused_title},
       "stamp" => row.__meta__.revisions.title + 1_000_000
     }
 
@@ -215,9 +215,9 @@ defmodule Hologram.Mutation.UnstorableTest do
 
       write = %{
         "op" => "create",
-        "type" => inspect(Module5),
-        "id" => id,
-        "data" => %{"title" => "x"},
+        "entity_type" => inspect(Module5),
+        "entity_id" => id,
+        "new_data" => %{"title" => "x"},
         "stamp" => System.os_time(:microsecond)
       }
 

@@ -18,7 +18,7 @@ defmodule Hologram.Mutation.RecordTest do
   @other_replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e10"
   @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
   @translation %{"names" => %{"0" => %{"phase" => "stage"}}, "positions" => [0]}
-  @writes [%{"data" => %{"a" => 1}, "op" => "create"}]
+  @writes [%{"new_data" => %{"a" => 1}, "op" => "create"}]
 
   defp claim(replica_id, seq, opts \\ []) do
     batch_id = Keyword.get(opts, :batch_id, Entity.generate_id())
@@ -479,20 +479,20 @@ defmodule Hologram.Mutation.RecordTest do
     end
 
     test "spells a NUL as U+FFFD in every string of the kept writes, keys included" do
-      writes = [%{"data" => %{"a\0b" => "c\0d\0", "n" => 1, "x" => nil}}]
+      writes = [%{"new_data" => %{"a\0b" => "c\0d\0", "n" => 1, "x" => nil}}]
 
       assert refuse(@replica_id, 1, Entity.generate_id(), writes: writes) == :ok
 
       assert [%{rejected_writes: kept}] = rows()
-      assert kept == [%{"data" => %{"a�b" => "c�d�", "n" => 1, "x" => nil}}]
+      assert kept == [%{"new_data" => %{"a�b" => "c�d�", "n" => 1, "x" => nil}}]
     end
 
     test "keeps a struct the host app's JSON decoder put in the batch" do
-      writes = [%{"data" => %{"on" => ~D[2026-01-02]}}]
+      writes = [%{"new_data" => %{"on" => ~D[2026-01-02]}}]
 
       assert refuse(@replica_id, 1, Entity.generate_id(), writes: writes) == :ok
 
-      assert [%{rejected_writes: [%{"data" => %{"on" => "2026-01-02"}}]}] = rows()
+      assert [%{rejected_writes: [%{"new_data" => %{"on" => "2026-01-02"}}]}] = rows()
     end
 
     test "keeps the first of two refusals of one batch" do

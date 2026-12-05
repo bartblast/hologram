@@ -164,7 +164,7 @@ defmodule Hologram.Mutation do
 
   defp apply_changes(write, changes, edges, index) do
     result =
-      %{write | data: changes}
+      %{write | new_data: changes}
       |> Write.to_entity()
       |> put_edges(edges)
       |> Writer.update()
@@ -178,14 +178,14 @@ defmodule Hologram.Mutation do
   # A job's framework fields don't count when its delete is weighed: no app code can write them, so
   # there's no edit to keep, and a job kept for one of them could run again after a retry.
   defp apply_delete(write, row, index) do
-    case Merge.resolve_delete(write.based_on, write.stamp, weighed_revisions(row)) do
+    case Merge.resolve_delete(write.base_revisions, write.stamp, weighed_revisions(row)) do
       :delete -> {run_delete(write, index), nil}
       :drop -> {lost_values(write, stored_columns(row)), :row}
     end
   end
 
   defp apply_revocation(write, row) do
-    case Merge.resolve_delete(write.based_on, write.stamp, row.__meta__.revisions) do
+    case Merge.resolve_delete(write.base_revisions, write.stamp, row.__meta__.revisions) do
       :delete ->
         Auth.apply_revocation_write(row, Context.actor_entity_id())
 
@@ -214,7 +214,7 @@ defmodule Hologram.Mutation do
         Connection.rollback({:rejected, index, violations})
 
       :present ->
-        case EntityOperations.get(RoleGrant, write.id, lock: :update) do
+        case EntityOperations.get(RoleGrant, write.entity_id, lock: :update) do
           nil when retries_left > 0 ->
             apply_grant(write, index, created_rows, retries_left - 1)
 
@@ -224,7 +224,7 @@ defmodule Hologram.Mutation do
                     "its derivation - every grant row's id is derived from the grant it states"
 
           _row ->
-            {lost_values(write, Map.keys(write.data)), :row}
+            {lost_values(write, Map.keys(write.new_data)), :row}
         end
     end
   end
@@ -360,11 +360,11 @@ defmodule Hologram.Mutation do
     row = lock_row(write, index)
     edges = edge_ops(followers)
 
-    unjudged = Writer.check_update!(row, write.data, write.deltas, edges, write.stamp)
+    unjudged = Writer.check_update!(row, write.new_data, write.deltas, edges, write.stamp)
     check_values(write, index)
 
     {changes, lost} =
-      Merge.resolve(write.data, write.based_on, write.stamp, row.__meta__.revisions)
+      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
 
     apply_changes(write, changes, edges, index)
 
@@ -392,7 +392,7 @@ defmodule Hologram.Mutation do
     grant = Write.to_entity(write)
     Auth.authorize_revocation_write!(grant, Context.actor_entity_id())
 
-    case EntityOperations.get(RoleGrant, write.id, lock: :update) do
+    case EntityOperations.get(RoleGrant, write.entity_id, lock: :update) do
       nil -> {%{}, nil}
       row -> apply_revocation(write, row)
     end
@@ -407,7 +407,7 @@ defmodule Hologram.Mutation do
       raise Hologram.AccessDeniedError, message: Validator.user_delete_message(write.entity_type)
     end
 
-    case EntityOperations.get(write.entity_type, write.id, lock: :update) do
+    case EntityOperations.get(write.entity_type, write.entity_id, lock: :update) do
       # Deleting a row that is not there is what the verb itself does: nothing, and no complaint.
       nil ->
         {%{}, nil}
@@ -486,7 +486,7 @@ defmodule Hologram.Mutation do
   # the values that win, and a losing one goes into the answer, stored as jsonb, which can't hold
   # some of what a write can carry.
   defp check_values(write, index) do
-    case Entity.validate(write.entity_type, write.data) do
+    case Entity.validate(write.entity_type, write.new_data) do
       :ok -> :ok
       {:error, violations} -> Connection.rollback({:rejected, index, violations})
     end
@@ -513,9 +513,9 @@ defmodule Hologram.Mutation do
   # one on the way in, which is the one rewrite the design forbids.
   defp clock_off?(%Write{stamp: nil}, _clock_allowance_ms), do: false
 
-  defp clock_off?(%Write{stamp: stamp, based_on: based_on}, clock_allowance_ms) do
+  defp clock_off?(%Write{stamp: stamp, base_revisions: base_revisions}, clock_allowance_ms) do
     stamp > System.os_time(:microsecond) + clock_allowance_ms * 1000 or
-      Enum.any?(based_on, fn {_name, revision} -> stamp <= revision end)
+      Enum.any?(base_revisions, fn {_name, revision} -> stamp <= revision end)
   end
 
   # What each write LOST and what its answer is to say stands in its place
@@ -720,7 +720,7 @@ defmodule Hologram.Mutation do
   end
 
   defp lock_row(write, index) do
-    case EntityOperations.get(write.entity_type, write.id, lock: :update) do
+    case EntityOperations.get(write.entity_type, write.entity_id, lock: :update) do
       nil -> Connection.rollback({:rejected, index, :entity_not_found})
       row -> row
     end
@@ -728,14 +728,16 @@ defmodule Hologram.Mutation do
 
   # What the write tried to set and did not, spelled as the client sent it. This is the only place
   # a losing value survives: it never reached the row, so it is in no log, and a batch that was
-  # CONFIRMED keeps no writes. A dropped delete carries no values, so its columns answer nothing.
+  # CONFIRMED keeps no writes. A dropped revocation answers the grant it stated. Any other dropped
+  # delete carries no values, so its columns answer nothing.
   defp lost_values(_write, []), do: %{}
 
   defp lost_values(write, names) do
     types = field_types(write.entity_type)
+    values = if write.op == :delete, do: write.old_data, else: write.new_data
 
     Map.new(names, fn name ->
-      {Atom.to_string(name), Codec.encode_wire(Map.get(write.data, name), types[name])}
+      {Atom.to_string(name), Codec.encode_wire(Map.get(values, name), types[name])}
     end)
   end
 
@@ -796,9 +798,9 @@ defmodule Hologram.Mutation do
   # What the writes sent back unchanged. The browser keeps the value it held, with its revision.
   defp unchanged_values(%{info: info, sent: sent}) do
     for {position, names} <- info.unchanged,
-        %{"data" => %{} = data} <- [sent_write(sent, position)],
+        %{"new_data" => %{} = new_data} <- [sent_write(sent, position)],
         into: %{},
-        do: {position, Map.take(data, names)}
+        do: {position, Map.take(new_data, names)}
   end
 
   # A value a fill gave is none the sender wrote, and can be of a row they may not read, so it never
@@ -815,7 +817,8 @@ defmodule Hologram.Mutation do
 
     sent =
       case sent_write(sent_writes, position) do
-        %{"data" => %{} = data} -> data
+        %{"op" => "delete", "old_data" => %{} = old_data} -> old_data
+        %{"new_data" => %{} = new_data} -> new_data
         _no_values -> %{}
       end
 
@@ -896,7 +899,7 @@ defmodule Hologram.Mutation do
           moved_replacement_entry(lens, sent_write(sent, position), fields, entry)
 
         _own ->
-          old_replacement_entry(lens, elem(rewritten, index)["type"], entry)
+          old_replacement_entry(lens, elem(rewritten, index)["entity_type"], entry)
       end
 
     if old_entry == nil,
@@ -914,7 +917,7 @@ defmodule Hologram.Mutation do
   # What the row a write's value moved to holds in its place, as the tab is given it for the write's own
   # row: the path its value is read by leads to that row. Only the value kept is put at the path's end, so
   # one the tab is given from more than that is left out, and the browser keeps what it holds.
-  defp moved_replacement_entry(lens, %{"type" => label}, fields, entry) do
+  defp moved_replacement_entry(lens, %{"entity_type" => label}, fields, entry) do
     with entity_type when entity_type != nil <- Lens.current_type(lens, label) do
       computed = Lens.computed_fields(lens, entity_type)
       revisions = Map.get(entry, "$revisions", %{})
@@ -1032,8 +1035,8 @@ defmodule Hologram.Mutation do
   # The rows this batch has made, which is what tells a creator's own grant from any other: a
   # creator grant names a row an earlier write of the same batch created, and nothing else can.
   # Recorded after the write lands, so a grant can only name a row already made when it arrives.
-  defp put_created(verdicts, %Write{op: :create, entity_type: entity_type, id: id}) do
-    Map.update!(verdicts, :created, &MapSet.put(&1, {entity_type, id}))
+  defp put_created(verdicts, %Write{entity_id: entity_id, entity_type: entity_type, op: :create}) do
+    Map.update!(verdicts, :created, &MapSet.put(&1, {entity_type, entity_id}))
   end
 
   defp put_created(verdicts, _write), do: verdicts
@@ -1069,11 +1072,19 @@ defmodule Hologram.Mutation do
     |> Enum.map(fn {write, index} ->
       case made_for do
         %{^index => %{field: field, place: place, sent: sent}} ->
-          %{entity_type: entity_type, id: id} = elem(rewritten, place)
+          %{entity_id: entity_id, entity_type: entity_type} = elem(rewritten, place)
           sent = sent_stamps(write, sent, sent_writes, clock_allowance_ms)
           field = String.to_existing_atom(field)
 
-          %{write | made_for: %{entity_type: entity_type, field: field, id: id, sent: sent}}
+          %{
+            write
+            | made_for: %{
+                entity_id: entity_id,
+                entity_type: entity_type,
+                field: field,
+                sent: sent
+              }
+          }
 
         _not_made ->
           write
@@ -1101,10 +1112,10 @@ defmodule Hologram.Mutation do
 
     unmoved =
       references
-      |> Enum.group_by(&{&1.position, &1.entity_type, &1.relationship, &1.id})
+      |> Enum.group_by(&{&1.position, &1.entity_type, &1.relationship, &1.entity_id})
       |> Map.values()
       |> Enum.reject(fn edges ->
-        Enum.any?(edges, &MapSet.member?(moved, {&1.entity_type, &1.relationship, &1.id}))
+        Enum.any?(edges, &MapSet.member?(moved, {&1.entity_type, &1.relationship, &1.entity_id}))
       end)
 
     overridden_values =
@@ -1148,7 +1159,8 @@ defmodule Hologram.Mutation do
   # row. Read off the resend's writes, which its sender chose, so only a row they may read comes
   # back.
   defp remade_grants(writes, replacement_values, actor_id) do
-    for {%Write{op: :delete, entity_type: RoleGrant, id: id}, index} <- Enum.with_index(writes),
+    for {%Write{op: :delete, entity_type: RoleGrant, entity_id: id}, index} <-
+          Enum.with_index(writes),
         key = Integer.to_string(index),
         not Map.has_key?(replacement_values, key),
         row = readable_grant(id, actor_id),
@@ -1182,12 +1194,12 @@ defmodule Hologram.Mutation do
   end
 
   defp readable_entry(
-         %Write{entity_type: entity_type, id: id} = write,
+         %Write{entity_id: entity_id, entity_type: entity_type} = write,
          spec,
          later_writes,
          actor_id
        ) do
-    case EntityOperations.get(entity_type, id) do
+    case EntityOperations.get(entity_type, entity_id) do
       nil ->
         gone_entry(write, spec)
 
@@ -1431,7 +1443,7 @@ defmodule Hologram.Mutation do
 
   defp made_revisions(%Write{made_for: %{field: field} = made_for} = write) do
     with %{^field => nil} = row <-
-           EntityOperations.get(made_for.entity_type, made_for.id, lock: :update),
+           EntityOperations.get(made_for.entity_type, made_for.entity_id, lock: :update),
          revision = Map.get(row.__meta__.revisions, field, 0),
          true <- revision < write.stamp do
       write.entity_type
@@ -1553,7 +1565,7 @@ defmodule Hologram.Mutation do
       valid? =
         is_integer(stamp) and stamp > write.stamp and
           not clock_off?(
-            %Write{based_on: seen_revisions(sent_write), stamp: stamp},
+            %Write{base_revisions: seen_revisions(sent_write), stamp: stamp},
             clock_allowance_ms
           )
 
@@ -1562,8 +1574,8 @@ defmodule Hologram.Mutation do
   end
 
   # The revisions the write says it saw, as it arrived, so what isn't one is passed over.
-  defp seen_revisions(%{"based_on" => %{} = based_on}),
-    do: Map.filter(based_on, fn {_name, revision} -> is_integer(revision) end)
+  defp seen_revisions(%{"base_revisions" => %{} = base_revisions}),
+    do: Map.filter(base_revisions, fn {_name, revision} -> is_integer(revision) end)
 
   defp seen_revisions(_write), do: %{}
 
@@ -1690,9 +1702,15 @@ defmodule Hologram.Mutation do
   # so a later write's set the server already applied isn't applied again on top. When a frame
   # carrying the row lands first, the browser applies none of the batch's writes to it and files
   # nothing of the answer, so the values never show.
-  defp without_later_moves(row, %Write{entity_type: entity_type, id: id}, later_writes) do
+  defp without_later_moves(
+         row,
+         %Write{entity_id: entity_id, entity_type: entity_type},
+         later_writes
+       ) do
     later_writes
-    |> Enum.filter(&(&1.op == :update and &1.entity_type == entity_type and &1.id == id))
+    |> Enum.filter(
+      &(&1.op == :update and &1.entity_type == entity_type and &1.entity_id == entity_id)
+    )
     |> Enum.flat_map(& &1.deltas)
     |> Enum.reduce(row, fn {name, amount}, row -> Map.update!(row, name, &(&1 - amount)) end)
   end
@@ -1700,7 +1718,7 @@ defmodule Hologram.Mutation do
   # The values are the user's, so the log names only where they were headed.
   defp warn_untranslated_values(%{info: info, sent: sent}) do
     for {position, fields} <- info.untranslated_values do
-      type = sent_write(sent, position)["type"]
+      entity_type = sent_write(sent, position)["entity_type"]
 
       {amounts, values} = Map.pop(fields, "$deltas", %{})
 
@@ -1711,7 +1729,7 @@ defmodule Hologram.Mutation do
         |> Enum.join(", ")
 
       Logger.warning(
-        "Hologram left out #{names} of an older build's write to #{type}: no current write can carry them"
+        "Hologram left out #{names} of an older build's write to #{entity_type}: no current write can carry them"
       )
     end
 
@@ -1738,12 +1756,12 @@ defmodule Hologram.Mutation do
           |> Enum.with_index(),
         op in [:add_relationship, :delete_relationship],
         key = Integer.to_string(position),
-        %{"op" => "update", "data" => %{} = data} <- [sent_write(sent, key)],
+        %{"op" => "update", "new_data" => %{} = new_data} <- [sent_write(sent, key)],
         field = widened_field(info, index, key, Atom.to_string(write.relationship)),
-        is_map_key(data, field) do
+        is_map_key(new_data, field) do
       write
-      |> Map.take([:entity_type, :id, :relationship])
-      |> Map.merge(%{index: index, position: position, sent: data[field]})
+      |> Map.take([:entity_id, :entity_type, :relationship])
+      |> Map.merge(%{index: index, position: position, sent: new_data[field]})
     end
   end
 

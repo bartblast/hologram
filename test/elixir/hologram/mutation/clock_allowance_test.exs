@@ -55,9 +55,9 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       "writes" => [
         %{
           "op" => "create",
-          "type" => inspect(Module2),
-          "id" => Entity.generate_id(),
-          "data" => %{"public" => true},
+          "entity_type" => inspect(Module2),
+          "entity_id" => Entity.generate_id(),
+          "new_data" => %{"public" => true},
           "stamp" => stamp
         }
       ]
@@ -124,7 +124,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
                  clock_rejection()
 
         assert Record.find(batch["replica_id"], batch["seq"], batch["batch_id"]) == nil
-        assert EntityOperations.get(Module2, write["id"]) == nil
+        assert EntityOperations.get(Module2, write["entity_id"]) == nil
       end
     end
   end

@@ -354,11 +354,12 @@ defmodule Hologram.Mutation.Translation.Fill do
   still lands, as a link, so it is not one.
   """
   @spec reads_gone_field?(t, map, context) :: boolean
-  def reads_gone_field?(%{backfill: {:computed, term}}, %{"data" => %{} = data}, context) do
+  def reads_gone_field?(%{backfill: {:computed, term}}, %{"new_data" => %{} = new_data}, context) do
     term
     |> own_reads(context.model, context.entity)
     |> Enum.any?(fn {field, name} ->
-      (Map.has_key?(data, field) or field in context.unreadable) and not carriable?(context, name)
+      (Map.has_key?(new_data, field) or field in context.unreadable) and
+        not carriable?(context, name)
     end)
   end
 
@@ -432,8 +433,8 @@ defmodule Hologram.Mutation.Translation.Fill do
   # server-only one not as the sender set it.
   defp read_row(term, entry, context) do
     label = Codec.encode_enum_value(context.entity)
-    life = BatchRows.of_write(context.batch, label, entry["id"], context.index)
-    row = {entry["id"], life}
+    life = BatchRows.of_write(context.batch, label, entry["entity_id"], context.index)
+    row = {entry["entity_id"], life}
     paths = read_paths(term)
 
     # A row the batch deletes is filled with what it and the rows deleted with it were. A row a create
@@ -443,7 +444,7 @@ defmodule Hologram.Mutation.Translation.Fill do
         at_rest?: false,
         hide_own?: false,
         keep_gone?: life.gone,
-        own: {context.entity, entry["id"], life.base}
+        own: {context.entity, entry["entity_id"], life.base}
       })
 
     case read_marked(row, paths, context) do
@@ -638,7 +639,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   # can't be known.
   defp carried_values(entry, own, context) do
     entry
-    |> part("data")
+    |> part("new_data")
     |> Map.reject(fn {field, _value} -> field in context.unreadable end)
     |> Enum.reduce_while({:ok, %{}}, fn {field, value}, {:ok, acc} ->
       case decode_carried(own, field, value) do
@@ -821,7 +822,7 @@ defmodule Hologram.Mutation.Translation.Fill do
 
     for {id, life} <- BatchRows.of_type(context.batch, Codec.encode_enum_value(type)),
         Enum.any?(life.changes, fn {entry, _index, unreadable} ->
-          field in unreadable or Map.has_key?(part(entry, "data"), field)
+          field in unreadable or Map.has_key?(part(entry, "new_data"), field)
         end),
         do: id
   end
@@ -935,7 +936,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   defp changes_fields?({entry, _index, _unreadable}),
-    do: part(entry, "data") != %{} or part(entry, "deltas") != %{}
+    do: part(entry, "new_data") != %{} or part(entry, "deltas") != %{}
 
   defp source(id, life), do: %{id: id, life: life, revisions: %{}, stored: :unread}
 
@@ -1016,14 +1017,14 @@ defmodule Hologram.Mutation.Translation.Fill do
         (hidden?(index, field.key, context) and
            not reads_hidden?(source, field.entity, context))
 
-    case {unreadable?, part(entry, "data"), part(entry, "deltas")} do
-      {true, _data, _deltas} ->
+    case {unreadable?, part(entry, "new_data"), part(entry, "deltas")} do
+      {true, _new_data, _deltas} ->
         {:ok, {:unreadable, revision}}
 
-      {false, data, _deltas} when is_map_key(data, field.key) ->
+      {false, new_data, _deltas} when is_map_key(new_data, field.key) ->
         apply_value({entry, index}, acc, source, field, context)
 
-      {false, _data, deltas} when is_map_key(deltas, field.key) ->
+      {false, _new_data, deltas} when is_map_key(deltas, field.key) ->
         with {:ok, amount} <- decode_amount(deltas[field.key]),
              {:ok, moved} <- move(value, amount, source, field, context) do
           {:ok, {moved, next_revision(entry, revision, source, field, context)}}
@@ -1038,7 +1039,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   # server-only in the running model: no merge decides on one, as none can land, and whether it would
   # win tells when the field last changed, which no client is told.
   defp apply_value({entry, index}, {_value, revision} = acc, source, field, context) do
-    with {:ok, decoded} <- decode_set(entry["data"][field.key], field.type) do
+    with {:ok, decoded} <- decode_set(entry["new_data"][field.key], field.type) do
       set = {{:set, decoded}, revision}
 
       case wins?(entry, revision, source, field, context) do
@@ -1094,7 +1095,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     with {:ok, held} <- held_revision(revision, source, field, context) do
       seen =
         entry
-        |> part("based_on")
+        |> part("base_revisions")
         |> Map.get(field.key, 0)
 
       {_winners, losers} =

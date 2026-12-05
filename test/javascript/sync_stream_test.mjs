@@ -234,11 +234,11 @@ describe("SyncStream", () => {
       LocalDatabase.putRow(TASK, {id: "t2", title: "gone on the server"});
 
       pending({
-        data: {title: "my own title"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TASK,
+        new_data: {title: "my own title"},
         op: "update",
         stamp: 1,
-        type: TASK,
       });
 
       eventSource.listeners.sync_resync({data: resyncFrame("rebuild")});
@@ -281,11 +281,11 @@ describe("SyncStream", () => {
       LocalDatabase.putRow(TASK, {id: "t1", title: "before the resync"});
 
       pending({
-        data: {title: "mine"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TASK,
+        new_data: {title: "mine"},
         op: "update",
         stamp: 1,
-        type: TASK,
       });
 
       eventSource.listeners.sync_resync({data: resyncFrame()});
@@ -309,11 +309,11 @@ describe("SyncStream", () => {
     // sweep has no reason to take it.
     it("keeps a create confirmed while the refill ran", () => {
       const batch = pending({
-        data: {title: "made here"},
-        id: "t2",
+        entity_id: "t2",
+        entity_type: TASK,
+        new_data: {title: "made here"},
         op: "create",
         stamp: 1000,
-        type: TASK,
       });
 
       eventSource.listeners.sync_resync({data: resyncFrame()});
@@ -329,11 +329,11 @@ describe("SyncStream", () => {
     // the overlay puts it there, and it stays until the server rules on it.
     it("keeps a create still pending across the marker", () => {
       pending({
-        data: {title: "made here"},
-        id: "t2",
+        entity_id: "t2",
+        entity_type: TASK,
+        new_data: {title: "made here"},
         op: "create",
         stamp: 1000,
-        type: TASK,
       });
 
       eventSource.listeners.sync_resync({data: resyncFrame()});
@@ -376,11 +376,11 @@ describe("SyncStream", () => {
       LocalDatabase.putRow(TASK, {id: "t1", title: "before the resync"});
 
       pending({
-        data: {title: "mine"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TASK,
+        new_data: {title: "mine"},
         op: "update",
         stamp: 1,
-        type: TASK,
       });
 
       eventSource.listeners.sync_resync({data: resyncFrame()});
@@ -924,7 +924,13 @@ describe("SyncStream", () => {
           landed: [],
           seq: 3,
           writes: [
-            {data: {}, id: "t1", op: "create", stamp: 1, type: "MyApp.Task"},
+            {
+              entity_id: "t1",
+              entity_type: "MyApp.Task",
+              new_data: {},
+              op: "create",
+              stamp: 1,
+            },
           ],
         },
       ]);
@@ -1330,11 +1336,11 @@ describe("SyncStream", () => {
       Batches.open("tasks");
 
       Batches.current().append({
-        data: {title: "mine"},
-        id,
+        entity_id: id,
+        entity_type: TASK,
+        new_data: {title: "mine"},
         op: "update",
         stamp: 1,
-        type: TASK,
       });
 
       return Batches.close();
