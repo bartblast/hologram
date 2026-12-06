@@ -51,6 +51,11 @@ defmodule Hologram.Migration.TailBuildTest do
   VALUES (gen_random_uuid(), $1, $2, now(), now(), 0, now(), 0, now(), '{}')
   """
 
+  @insert_note """
+  INSERT INTO "hologram_data"."my_app_note" ("id", "slug", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+  VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')
+  """
+
   # The value of Hologram.Migrator's @advisory_lock_key, hardcoded for the same reason as in
   # the contention suite: the key is frozen, so a test that followed a change to it would
   # hide what it exists to catch.
@@ -572,7 +577,10 @@ defmodule Hologram.Migration.TailBuildTest do
 
     # A leftover of a table renamed since, whose retired name another table's index holds: the
     # retirement drops the key's index rather than renaming it, and the tail leaves the leftover.
-    # The boot drops it after the files, as a retired index no key of the model replaces.
+    # The boot keeps the leftover through the pending files, since the note's key over its column
+    # has an index a build left invalid over repeats, so the name is still taken when the file
+    # retires the task's key. The repair after the files then refuses the note's repeats. The
+    # leftover is a plain index here, so the rows can repeat its column.
     test "leaves another table's index under the retired name of a replaced key", %{
       observer: observer,
       scratch: scratch
@@ -588,7 +596,7 @@ defmodule Hologram.Migration.TailBuildTest do
             entity_type: MyApp.Note,
             name: :slug,
             type: :string,
-            opts: [],
+            opts: [optional: true, unique: true],
             line: 4
           }
         ])
@@ -603,32 +611,42 @@ defmodule Hologram.Migration.TailBuildTest do
 
         Postgrex.query!(
           observer,
-          ~s{CREATE UNIQUE INDEX "my_app_task_slug_kind_$old_uidx" ON "hologram_data"."my_app_note" ("slug")},
+          ~s{CREATE INDEX "my_app_task_slug_kind_$old_uidx" ON "hologram_data"."my_app_note" ("slug")},
           []
         )
 
-        # The suite runs at :warning, and the line is an info one. The module is async: false,
-        # so raising the level for one run touches no other test.
-        level = Logger.level()
-        Logger.configure(level: :info)
+        Postgrex.query!(
+          observer,
+          """
+          UPDATE pg_catalog.pg_index SET "indisvalid" = false, "indisready" = false
+          WHERE "indexrelid" = '"hologram_data"."my_app_note_slug_$uidx"'::regclass
+          """,
+          []
+        )
 
-        log =
-          try do
-            ExUnit.CaptureLog.capture_log([level: :info], fn ->
-              :ok = run([create, keyed, note, reordered], full_model, @context)
-            end)
-          after
-            Logger.configure(level: level)
-          end
+        for _note <- 1..2 do
+          Postgrex.query!(observer, @insert_note, ["taken"])
+        end
 
-        assert log =~
-                 ~s(dropping retired unique index "my_app_task_slug_kind_$old_uidx" on table ) <>
-                   ~s("my_app_note" - no unique key over its columns needs it)
+        expected_msg =
+          ~s{found 1 duplicate key in "my_app_note" over ("slug") - } <>
+            "a unique index cannot be built while rows repeat a key - " <>
+            "update the rows or drop the unique declaration"
+
+        assert_error RuntimeError, expected_msg, fn ->
+          run([create, keyed, note, reordered], full_model, @context)
+        end
       end)
 
       assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
       assert index_flags(observer, "my_app_task_slug_kind_$uidx") == :absent
-      assert retired_indexes(observer) == []
+
+      assert index_flags(observer, "my_app_task_slug_kind_$old_uidx") == %{
+               unique: false,
+               valid: true
+             }
+
+      assert retired_indexes(observer) == ["my_app_task_slug_kind_$old_uidx"]
     end
 
     # The issue's case: a node on the release before writes while the tail builds. The build is held
