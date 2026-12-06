@@ -188,6 +188,29 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     """)
   end
 
+  # Holds the timers of actions delayed by 3 seconds, the delay of the "Delayed note" button, until
+  # the test lets them go, so a delayed action can't run before a step the test waits for.
+  defp hold_delayed_action_timers(session) do
+    execute_script(session, """
+    const heldTimers = [];
+    const setTimeoutWithoutHold = globalThis.setTimeout;
+
+    globalThis.setTimeout = (callback, delay, ...args) => {
+      if (delay === 3000) {
+        heldTimers.push(() => callback(...args));
+        return 0;
+      }
+
+      return setTimeoutWithoutHold(callback, delay, ...args);
+    };
+
+    globalThis.__releaseDelayedActionTimers = () => {
+      globalThis.setTimeout = setTimeoutWithoutHold;
+      heldTimers.splice(0).forEach((release) => release());
+    };
+    """)
+  end
+
   # Every stream the server runs, the held ones included, as far as it knows.
   defp live_stream_pids do
     for {pid, _value} <- Registry.lookup(Hologram.PubSub, "hologram_live_reload"), do: pid
@@ -677,16 +700,17 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> assert_same_page_load()
   end
 
-  # The login lands within the action's delay, so its timer fires once the tab has moved to Bob. A
-  # run slow enough for the login to land after it fails, it can't pass falsely.
+  # The action's timer is held until the tab has moved to Bob, however long the login takes.
   feature "drops a delayed action dispatched for the previous user", %{session: session} do
     session
     |> log_in_as_ann()
     |> await_local_fill()
     |> record_dropped_waiting_actions()
+    |> hold_delayed_action_timers()
     |> click(button("Delayed note"))
     |> click(button("Log in as Bob"))
     |> assert_serves_bob()
+    |> execute_script("globalThis.__releaseDelayedActionTimers();")
     |> assert_dropped_waiting_action()
   end
 
