@@ -108,6 +108,15 @@ defmodule Hologram do
     end
   end
 
+  # A release that ships and starts :mix runs Mix with no project pushed, and its Mix env says
+  # nothing about the build. A registered project stack means Mix is loaded, and checking it first
+  # spares a node without Mix the code server round trip on every call.
+  @doc false
+  @spec mix_project?() :: boolean
+  def mix_project? do
+    Process.whereis(Mix.ProjectStack) != nil and Mix.Project.get() != nil
+  end
+
   @doc """
   Returns the secret key base.
 
@@ -125,7 +134,10 @@ defmodule Hologram do
   defp build_env(missing_advice) do
     case :persistent_term.get(@build_env_key, nil) do
       nil ->
-        path = Path.join(Reflection.build_dir(), Reflection.build_env_file_name())
+        path =
+          missing_advice
+          |> build_env_dir!()
+          |> Path.join(Reflection.build_env_file_name())
 
         case File.read(path) do
           {:ok, content} ->
@@ -140,6 +152,19 @@ defmodule Hologram do
 
       build_env ->
         build_env
+    end
+  end
+
+  # Reflection.build_dir/0 can't name the dir when the code server can't place Hologram's app,
+  # like in an escript or with Hologram's ebin outside a hologram/ebin path.
+  defp build_env_dir!(missing_advice) do
+    case :code.priv_dir(:hologram) do
+      {:error, reason} ->
+        raise "Hologram could not read the env the app was built in, since it could not find " <>
+                "its priv dir (#{inspect(reason)}). #{missing_advice}"
+
+      _priv_dir ->
+        Reflection.build_dir()
     end
   end
 
@@ -163,13 +188,6 @@ defmodule Hologram do
     else
       raise "Hologram requires the SECRET_KEY_BASE environment variable to be set in this environment."
     end
-  end
-
-  # A release that ships and starts :mix runs Mix with no project pushed, and its Mix env says
-  # nothing about the build.
-  defp mix_project? do
-    Code.ensure_loaded?(Mix) and Process.whereis(Mix.ProjectStack) != nil and
-      Mix.Project.get() != nil
   end
 
   defp mix_project_env do

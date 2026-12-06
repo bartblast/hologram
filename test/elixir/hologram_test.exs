@@ -328,6 +328,55 @@ defmodule HologramTest do
 
       assert call_on_peer_without_mix([{~c"HOLOGRAM_ENV", ~c"prod"}]) == {:ok, :prod}
     end
+
+    test "raises on a node started without Mix or the release script when Hologram's priv dir can't be found" do
+      hologram_ebin_dir = module_ebin_dir(Hologram)
+
+      # The code server places an app's priv dir by its ebin's parent dir name, which a link to
+      # the same ebin from a dir of another name doesn't give.
+      link_parent_dir =
+        Path.join(System.tmp_dir!(), "hologram_env_test_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(link_parent_dir)
+      link_ebin_dir = Path.join(link_parent_dir, "ebin")
+      File.ln_s!(hologram_ebin_dir, link_ebin_dir)
+
+      try do
+        replace_ebin_dir = fn code_path ->
+          Enum.map(code_path, fn dir ->
+            if to_string(dir) == hologram_ebin_dir,
+              do: String.to_charlist(link_ebin_dir),
+              else: dir
+          end)
+        end
+
+        assert {:raised, message} = call_on_peer_without_mix([], replace_ebin_dir)
+        assert message =~ "could not find its priv dir (:bad_name)"
+        assert message =~ "Set the HOLOGRAM_ENV environment variable"
+      after
+        File.rm_rf!(link_parent_dir)
+      end
+    end
+  end
+
+  describe "mix_project?/0" do
+    test "is true in a Mix project" do
+      assert mix_project?()
+    end
+
+    test "is false when Mix runs with no project" do
+      project = Mix.Project.pop()
+
+      try do
+        refute mix_project?()
+      after
+        Mix.ProjectStack.push(project.name, project.config, project.file)
+      end
+    end
+
+    test "is false on a node started without Mix" do
+      assert call_on_peer_without_mix([], &Function.identity/1, :mix_project?) == {:ok, false}
+    end
   end
 
   describe "secret_key_base/0" do
@@ -369,16 +418,16 @@ defmodule HologramTest do
     end
   end
 
-  # Calls Hologram.env/0 on a fresh node with this node's code path minus Mix's, the way a :peer
-  # node or a bare `erl` boot runs, with the given OS env vars set.
-  defp call_on_peer_without_mix(env_vars) do
-    mix_ebin_dir =
-      Mix
-      |> :code.which()
-      |> to_string()
-      |> Path.dirname()
+  # Calls the given Hologram function (env/0 by default) on a fresh node with this node's code
+  # path minus Mix's, the way a :peer node or a bare `erl` boot runs, with the given OS env vars
+  # set and the code path passed through map_code_path.
+  defp call_on_peer_without_mix(env_vars, map_code_path \\ &Function.identity/1, fun \\ :env) do
+    mix_ebin_dir = module_ebin_dir(Mix)
 
-    code_path = Enum.reject(:code.get_path(), &(to_string(&1) == mix_ebin_dir))
+    code_path =
+      :code.get_path()
+      |> Enum.reject(&(to_string(&1) == mix_ebin_dir))
+      |> map_code_path.()
 
     {:ok, peer, _node} =
       :peer.start_link(%{
@@ -391,12 +440,19 @@ defmodule HologramTest do
     try do
       false = :peer.call(peer, Code, :ensure_loaded?, [Mix])
 
-      {:ok, :peer.call(peer, Hologram, :env, [])}
+      {:ok, :peer.call(peer, Hologram, fun, [])}
     rescue
       error in RuntimeError -> {:raised, error.message}
     after
       :peer.stop(peer)
     end
+  end
+
+  defp module_ebin_dir(module) do
+    module
+    |> :code.which()
+    |> to_string()
+    |> Path.dirname()
   end
 
   defp put_release_env_vars do

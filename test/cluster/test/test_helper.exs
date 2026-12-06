@@ -9,8 +9,7 @@ ExUnit.start()
 # connects, on this node or on a peer. Each run gets databases of its own, so runs that
 # overlap leave each other's tables alone. The second database is the one the migration
 # scenarios claim for the production mechanism, reached by the name this run gave it.
-# Positioned after ExUnit.start - the env guard recognizes the test env by the running
-# ExUnit server.
+# Under mix test, the env guard sees the test env whether or not MIX_ENV is set.
 databases = Hologram.Test.DatabaseBootstrap.run!(["hologram_cluster_tests_migrations"])
 
 Application.put_env(

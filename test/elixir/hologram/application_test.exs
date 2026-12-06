@@ -75,6 +75,54 @@ defmodule Hologram.ApplicationTest do
       :ok = Supervisor.stop(pid)
     end
 
+    test "starts the dev supervisor without live reload when no Mix project is loaded" do
+      original_hologram_env = System.get_env("HOLOGRAM_ENV")
+
+      on_exit(fn ->
+        if original_hologram_env do
+          System.put_env("HOLOGRAM_ENV", original_hologram_env)
+        else
+          System.delete_env("HOLOGRAM_ENV")
+        end
+      end)
+
+      # A release built as dev, run the way its error message advises.
+      System.put_env("HOLOGRAM_ENV", "dev")
+      System.put_env("HOLOGRAM_START", "1")
+
+      # Without a Mix project, Hologram finds the app it serves among the loaded apps that depend
+      # on it, the way a release does.
+      app_spec =
+        {:application, :hologram_application_test_app,
+         [description: ~c"", vsn: ~c"0.0.0", modules: [], applications: [:hologram]]}
+
+      :ok = :application.load(app_spec)
+
+      # A failed start would exit this process before the project goes back on the stack.
+      Process.flag(:trap_exit, true)
+      project = Mix.Project.pop()
+
+      result =
+        try do
+          start(:my_app, :temporary)
+        after
+          Mix.ProjectStack.push(project.name, project.config, project.file)
+          :application.unload(:hologram_application_test_app)
+          Process.flag(:trap_exit, false)
+        end
+
+      assert {:ok, pid} = result
+
+      children = Supervisor.which_children(pid)
+      child_modules = Enum.map(children, fn {module, _pid, _type, _modules} -> module end)
+
+      assert Hologram.Router.PageModuleResolver in child_modules
+      refute Hologram.LiveReload in child_modules
+      refute Hologram.LiveReload.TaskSupervisor in child_modules
+
+      :ok = Supervisor.stop(pid)
+    end
+
     test "drops the handle of a tracer an earlier start ran when it runs none" do
       System.delete_env("HOLOGRAM_START")
 
