@@ -2106,7 +2106,7 @@ export default class Durability {
     }
 
     if (ownerChanged) {
-      return "somebody else is signed in";
+      return "somebody else is logged in";
     }
 
     return null;

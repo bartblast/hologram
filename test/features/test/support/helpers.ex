@@ -17,6 +17,7 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Session
   alias HologramFeatureTests.Entities.Account
+  alias HologramFeatureTests.Entities.Badge
   alias HologramFeatureTests.Entities.Bench
   alias HologramFeatureTests.Entities.Binder
   alias HologramFeatureTests.Entities.Booking
@@ -76,6 +77,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Vault
   alias HologramFeatureTests.Entities.Voucher
   alias HologramFeatureTests.Entities.Waybill
+  alias HologramFeatureTests.Entities.WikiPage
   alias HologramFeatureTests.Entities.Workshop
   alias HologramFeatureTests.Jobs.FlakyRun
   alias HologramFeatureTests.Jobs.HoldRun
@@ -2025,6 +2027,7 @@ defmodule HologramFeatureTests.Helpers do
     tables =
       [
         Account,
+        Badge,
         Bench,
         Binder,
         Booking,
@@ -2092,6 +2095,7 @@ defmodule HologramFeatureTests.Helpers do
         Vault,
         Voucher,
         Waybill,
+        WikiPage,
         Workshop
       ]
       |> Enum.map(&Mapper.table_name/1)

@@ -75,14 +75,15 @@ defmodule Hologram.Policy.Evaluator do
   them, in its order with its bounds applied, the rows of the query an if picks, or none for nil. A
   derived field such a query reads is computed as a rule's own is.
 
-  For an anonymous session a user_id() predicate is false, whichever way it points, and a grant
-  reference is held by nobody - the actor is nobody rather than nil, since a nil actor would make
-  rows with a missing reference match everyone. So a conjunction naming the actor fails, and a
-  disjunction answers through its other alternatives: `author_id == user_id() or shared == true`
-  still grants a visitor the shared rows. An any naming the actor answers through what is left of
-  its condition, and a none or an all whose condition names the actor anywhere is false, since it
-  asks about nobody. A delegating rule is evaluated as any other, because the entity type it
-  delegates to answers its own actor-referencing rules the same way.
+  For an anonymous session a user_id() predicate is false, whichever way it points, logged_in() is
+  false, and a grant reference is held by nobody - the actor is nobody rather than nil, since a nil
+  actor would make rows with a missing reference match everyone. So a conjunction naming the actor
+  fails, and a disjunction answers through its other alternatives: `author_id == user_id() or
+  shared == true` still grants a visitor the shared rows. An any naming the actor answers through
+  what is left of its condition, and a none or an all whose condition names the actor anywhere -
+  logged_in() names them as a user_id() predicate does - is false, since it asks about nobody. A
+  delegating rule is evaluated as any other, because the entity type it delegates to answers its
+  own actor-referencing rules the same way.
 
   Grant references, delegations and the rows a path reads are resolved by the given checker
   function, called as checker.(requirement, entity, actor user id). For the rule's grant reference
@@ -195,6 +196,10 @@ defmodule Hologram.Policy.Evaluator do
        when quantifier in @quantifiers do
     quantifier_holds?({quantifier, source, clauses}, rows, actor_user_id, checker, polarity)
   end
+
+  # Whether the rule is checked for a user, which reads no row.
+  defp clause_holds?({:logged_in}, _rows, actor_user_id, _checker, _polarity),
+    do: actor_user_id != nil
 
   defp clause_holds?(triple, rows, actor_user_id, checker, _polarity) do
     predicate_holds?(triple, rows, actor_user_id, checker)

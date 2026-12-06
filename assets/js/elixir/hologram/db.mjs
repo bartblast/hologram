@@ -84,7 +84,7 @@ function currentBatch(verb) {
   // somebody else's rows.
   if (batch.actorKeyChanges !== LocalDatabase.actorKeyChanges) {
     Interpreter.raiseMisuseError(
-      `${verb} was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action`,
+      `${verb} was called after the logged-in user changed while this action was suspended - writes made for the new user belong in a new action`,
     );
   }
 
@@ -759,7 +759,7 @@ function deleteRow(entityType, id) {
   // WARNING: the message must match user_delete_message/1 in Hologram.Entity.Validator.
   if (entityType === globalThis.Hologram.sync?.userEntity) {
     Interpreter.raiseMisuseError(
-      `cannot delete ${entityType} - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id`,
+      `cannot delete ${entityType} - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and log out each of their sessions with delete_user_id`,
     );
   }
 

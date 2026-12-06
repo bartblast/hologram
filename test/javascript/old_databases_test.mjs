@@ -1041,7 +1041,10 @@ describe("OldDatabases", () => {
       assert.deepStrictEqual(sent, ["b9"]);
       assert.deepStrictEqual(await queuedIds(), ["b1"]);
 
-      sinon.assert.calledOnce(warnStub);
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: writes queued before an update are kept, since the server doesn't know the data model they were made under",
+      );
     });
 
     it("asks about a model the server can't place once per page load", async () => {
@@ -1051,7 +1054,10 @@ describe("OldDatabases", () => {
       await OldDatabases.drain();
 
       sinon.assert.calledOnce(sendStub);
-      sinon.assert.calledOnce(warnStub);
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: writes queued before an update are kept, since the server doesn't know the data model they were made under",
+      );
     });
 
     it("keeps a batch whose number is taken where there's no spare pair, and goes on to the next database", async () => {

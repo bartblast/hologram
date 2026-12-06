@@ -33,7 +33,7 @@ defmodule Hologram.Job do
       Job.create!(MyApp.Jobs.NotifyMembers, project_id: project.id, reason: :archived)
 
   Refuse the transaction and the job never existed, so nothing runs. Let it commit and the job
-  runs, as the user who enqueued it. A job a signed-out visitor enqueued runs as a signed-out
+  runs, as the user who enqueued it. A job a logged-out visitor enqueued runs as a logged-out
   visitor, so the rules judge its run/1 and it says `trust` to go past them. A job enqueued outside
   a session, or with `trust: true` and no user to record, runs as the server.
 
@@ -129,7 +129,7 @@ defmodule Hologram.Job do
   Deleting a job removes its row and doesn't stop a run in progress, though no retry follows.
 
   `actor_kind` says who the job runs as: `:user` for the user in `actor`, `:visitor` for a
-  signed-out visitor, or `:server` for the server. There is no `actor` for the last two.
+  logged-out visitor, or `:server` for the server. There is no `actor` for the last two.
 
   `actor` needs a user entity type to point at. In an app with none, `actor_id` is nil, `actor`
   isn't included, no query or rule can name either, and a session's job runs as a visitor.
@@ -174,7 +174,7 @@ defmodule Hologram.Job do
 
   Called by a worker with the job as it was read from its row, after the row committed, once per
   attempt, as whoever enqueued it - so reads are filtered and writes are evaluated as that user's
-  or, for a signed-out visitor's job, as an anonymous session's. A job whose actor_kind is :server
+  or, for a logged-out visitor's job, as an anonymous session's. A job whose actor_kind is :server
   runs with no session. Returns :ok when the work is done, or {:error, reason} when it failed.
   Raising fails the attempt with the exception. A failed attempt is tried again until the job is out
   of attempts, so this has to be safe to run more than once.
@@ -273,7 +273,7 @@ defmodule Hologram.Job do
   doesn't wait for it.
 
   In a session, the cancel is evaluated against the session user's policies for :cancel, an anonymous
-  session's for a signed-out visitor, against the row as it stands, and raises
+  session's for a logged-out visitor, against the row as it stands, and raises
   Hologram.AccessDeniedError when no rule grants it, also for a job that has already ended. A job
   claiming the server's own authority through trust/1 is cancelled without evaluation, and code
   outside a session cancels raw without a claim. A job whose id names no row is not evaluated at all:
@@ -322,8 +322,8 @@ defmodule Hologram.Job do
 
   The create settles who the job runs as, recorded in its actor_kind and actor:
 
-    * a signed-in user's job runs as that user, with or without a trust claim
-    * a signed-out visitor's job runs as an anonymous session, judged by the rules, and so does one
+    * a logged-in user's job runs as that user, with or without a trust claim
+    * a logged-out visitor's job runs as an anonymous session, judged by the rules, and so does one
       from a user id no user entity can have, like an app's own serial id, and any session's in an
       app with no user entity type
     * a job created outside a session, like in a seed, a Mix task, a console or an app's own plug or
@@ -331,9 +331,9 @@ defmodule Hologram.Job do
 
   Returns {:ok, job} with the written job, or {:error, violations} naming each attribute or
   reference that broke its declaration - the same answers, and the same checks, as writing any
-  other row. A signed-in user whose own row is gone is a violation of `actor_id`.
+  other row. A logged-in user whose own row is gone is a violation of `actor_id`.
 
-  In a session, signed in or not, the write is evaluated for :create. The :trust option claims the
+  In a session, logged in or not, the write is evaluated for :create. The :trust option claims the
   server's own authority instead, which is what a webhook, a seed or a job enqueuing another job
   does. It is the only option.
 

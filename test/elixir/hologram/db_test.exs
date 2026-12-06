@@ -660,11 +660,39 @@ defmodule Hologram.DBTest do
       capture_log(fn ->
         pool = start_unreachable_pool()
 
-        assert_raise DBConnection.ConnectionError, ~r/^ssl connect: .*:unknown_ca/s, fn ->
-          Connection.with_connection(pool, fn ->
-            await_database(connection_opts: connection_opts, retry_interval_ms: 10)
-          end)
-        end
+        error =
+          assert_raise DBConnection.ConnectionError, ~r/^ssl connect: .*:unknown_ca/s, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        assert Exception.message(error) =~ "set ssl entry :ca_cert_path"
+
+        stop_unreachable_pool()
+      end)
+    end
+
+    test "raises, naming ca_cert_path, when the server's certificate is issued for another host" do
+      proxy = start_supervised!({TLSProxy, cert: :other_host})
+
+      connection_opts =
+        Config.connection_opts(
+          port: TLSProxy.port(proxy),
+          ssl: [cacertfile: TLSProxy.ca_cert_path(proxy), verify: :verify_peer]
+        )
+
+      capture_log(fn ->
+        pool = start_unreachable_pool()
+
+        error =
+          assert_raise DBConnection.ConnectionError, ~r/hostname_check_failed/, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        assert Exception.message(error) =~ "set ssl entry :ca_cert_path"
 
         stop_unreachable_pool()
       end)
@@ -690,14 +718,45 @@ defmodule Hologram.DBTest do
       capture_log(fn ->
         pool = start_unreachable_pool()
 
-        assert_raise DBConnection.ConnectionError, ~r/^ssl recv .*:unknown_ca/s, fn ->
-          Connection.with_connection(pool, fn ->
-            await_database(connection_opts: connection_opts, retry_interval_ms: 10)
-          end)
-        end
+        error =
+          assert_raise DBConnection.ConnectionError, ~r/^ssl recv .*:unknown_ca/s, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        refute Exception.message(error) =~ "ca_cert_path"
 
         stop_unreachable_pool()
       end)
+    end
+
+    test "raises, naming ssl: false and ?sslmode=disable, when the server offers no encryption" do
+      proxy = start_supervised!({TLSProxy, tls: false})
+
+      connection_opts =
+        Config.connection_opts(port: TLSProxy.port(proxy), ssl: [verify: :verify_none])
+
+      capture_log(fn ->
+        pool = start_unreachable_pool()
+
+        error =
+          assert_raise Postgrex.Error, fn ->
+            Connection.with_connection(pool, fn ->
+              await_database(connection_opts: connection_opts, retry_interval_ms: 10)
+            end)
+          end
+
+        message = Exception.message(error)
+
+        assert message =~ "ssl not available"
+        assert message =~ "set ssl: false"
+        assert message =~ "?sslmode=disable"
+
+        stop_unreachable_pool()
+      end)
+
+      assert TLSProxy.refused_sessions(proxy) == 1
     end
 
     test "raises when the TLS options are refused" do
@@ -962,7 +1021,7 @@ defmodule Hologram.DBTest do
     end
 
     test "raises a write error naming a taken key once, with the values given" do
-      create!(Module53.new(a: "bang_key_a", b: "bang_key_b"))
+      create!(keyed(Module53, a: "bang_key_a", b: "bang_key_b"))
 
       expected_msg =
         normalize_newlines("""
@@ -971,7 +1030,7 @@ defmodule Hologram.DBTest do
         """)
 
       assert_error Hologram.WriteError, expected_msg, fn ->
-        create!(Module53.new(a: "bang_key_a", b: "bang_key_b"))
+        create!(keyed(Module53, a: "bang_key_a", b: "bang_key_b"))
       end
     end
 
@@ -1298,8 +1357,8 @@ defmodule Hologram.DBTest do
     test "raises for a to-one relationship" do
       expected_msg =
         "relationship :c of Hologram.Test.Fixtures.Entity.Module3 is a to-one relationship, " <>
-          "stored as the c_id column of the entity's own table - a join table backs a to-many " <>
-          "relationship only"
+          "stored as the c_id column of the entity type's own table - a join table backs a " <>
+          "to-many relationship only"
 
       assert_error MisuseError, expected_msg, fn -> join_table_name(Module3, :c) end
     end
@@ -2219,8 +2278,8 @@ defmodule Hologram.DBTest do
     # An update gives only its changes, so the key's line spells out the changed field and
     # names the rest by the key.
     test "raises naming a taken key with the changed values" do
-      create!(Module53.new(a: "update_key_a", b: "update_key_b"))
-      entity = create!(Module53.new(a: "update_key_a", b: "update_key_free"))
+      create!(keyed(Module53, a: "update_key_a", b: "update_key_b"))
+      entity = create!(keyed(Module53, a: "update_key_a", b: "update_key_free"))
 
       expected_msg =
         "cannot update Hologram.Test.Fixtures.Entity.Module53 #{inspect(entity.id)}:\n" <>
@@ -2235,8 +2294,8 @@ defmodule Hologram.DBTest do
 
     # A move names no value, so the key's line gives none.
     test "raises naming a key a counter's move repeats" do
-      create!(Module54.new(count: 3, name: "moved_bang"))
-      entity = create!(Module54.new(count: 4, name: "moved_bang"))
+      create!(keyed(Module54, count: 3, name: "moved_bang"))
+      entity = create!(keyed(Module54, count: 4, name: "moved_bang"))
 
       expected_msg =
         "cannot update Hologram.Test.Fixtures.Entity.Module54 #{inspect(entity.id)}:\n" <>

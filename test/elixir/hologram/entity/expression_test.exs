@@ -33,6 +33,16 @@ defmodule Hologram.Entity.ExpressionTest do
     value
   end
 
+  # Parses the options and the fields of a key's line and lowers the options.
+  defp lower_key(opts, fields \\ "[workspace, team, number]", op \\ :unique) do
+    unique_opts(
+      Code.string_to_quoted!(opts, line: 12),
+      Code.string_to_quoted!(fields, line: 12),
+      op,
+      env()
+    )
+  end
+
   # The env of a line written where variables of the given names are bound, as a pinned name reads
   # one.
   defp env_binding(names) do
@@ -224,6 +234,194 @@ defmodule Hologram.Entity.ExpressionTest do
       assert_error Hologram.CompileError,
                    "lib/my_app/channel.ex:12: unique names a field with a bare name, or with a pinned expression when the name comes from the surrounding code, got: __MODULE__",
                    fn -> lower_unique("[__MODULE__, slug]") end
+    end
+  end
+
+  describe "unique_opts/4" do
+    test "lowers one check" do
+      assert lower_key("[when: number != nil]") == [when: [number: {:!=, nil}]]
+    end
+
+    test "lowers checks joined with and, in the order written" do
+      assert lower_key("[when: team != nil and number != nil]") == [
+               when: [team: {:!=, nil}, number: {:!=, nil}]
+             ]
+    end
+
+    test "lowers checks in any grouping" do
+      assert lower_key("[when: team != nil and (number != nil and (workspace != nil))]") == [
+               when: [team: {:!=, nil}, number: {:!=, nil}, workspace: {:!=, nil}]
+             ]
+    end
+
+    test "keeps a repeated check for the model to normalize" do
+      assert lower_key("[when: number != nil and number != nil]") == [
+               when: [number: {:!=, nil}, number: {:!=, nil}]
+             ]
+    end
+
+    test "lowers a migration's key, whose fields are atoms" do
+      assert lower_key("[when: number != nil]", "[:workspace, :number]", :add_unique) == [
+               when: [number: {:!=, nil}]
+             ]
+    end
+
+    test "leaves a name to the declaration when the fields are pinned" do
+      assert lower_key("[when: slug != nil]", "^fields") == [when: [slug: {:!=, nil}]]
+    end
+
+    test "leaves a name to the declaration when an element is pinned" do
+      assert lower_key("[when: slug != nil]", "[workspace, ^field]") == [when: [slug: {:!=, nil}]]
+    end
+
+    test "raises on options not written in place" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: unique takes its options as a keyword list written in place, like unique [workspace, number], when: number != nil, got: opts",
+                   fn -> lower_key("opts") end
+    end
+
+    test "raises on pinned options" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: unique takes its options as a keyword list written in place, like unique [workspace, number], when: number != nil, got: ^opts",
+                   fn -> lower_key("^opts") end
+    end
+
+    test "raises on options with a tail" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: unique takes its options as a keyword list written in place, like unique [workspace, number], when: number != nil, got: [{:when, number != nil} | rest]",
+                   fn -> lower_key("[{:when, number != nil} | rest]") end
+    end
+
+    test "raises on empty options" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:7: unique takes when: in its options, like unique [workspace, number], when: number != nil, got: []",
+                   fn -> lower_key("[]") end
+    end
+
+    test "raises on another option, spelling the migration's example in a migration" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:7: add_unique takes one option, when:, like add_unique [:workspace, :number], when: number != nil, got: name: :by_number",
+                   fn ->
+                     lower_key(
+                       "[when: number != nil, name: :by_number]",
+                       "[:workspace, :number]",
+                       :add_unique
+                     )
+                   end
+    end
+
+    test "raises on a repeated when:" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: unique takes when: once - join its checks with and, like when: team != nil and number != nil",
+                   fn -> lower_key("[when: team != nil, when: number != nil]") end
+    end
+
+    test "raises on nil on the left side, naming the field's side" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition names the field on the left side, got: nil != number - write number != nil",
+                   fn -> lower_key("[when: nil != number]") end
+    end
+
+    test "raises on nil on the left side of a field outside the key, naming the key's fields" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition names slug, which is not a field of the key [workspace, team, number] - it takes only != nil checks on the key's own fields",
+                   fn -> lower_key("[when: nil != slug]") end
+    end
+
+    test "raises on a check of a field outside the key, naming the key's fields" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:13: a key's condition names slug, which is not a field of the key [workspace, team, number] - it takes only != nil checks on the key's own fields",
+                   fn -> lower_key("[when: number != nil and\nslug != nil]") end
+    end
+
+    test "raises on the reference column of a to-one in the key, naming its spelling" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition names workspace_id, which is not a field of the key [:workspace, :number] - it takes only != nil checks on the key's own fields - a condition names a to-one as the key does: write workspace != nil",
+                   fn ->
+                     lower_key(
+                       "[when: workspace_id != nil]",
+                       "[:workspace, :number]",
+                       :add_unique
+                     )
+                   end
+    end
+
+    test "raises on an equality" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: number == nil",
+                   fn -> lower_key("[when: number == nil]") end
+    end
+
+    test "raises on another value" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: number != 1",
+                   fn -> lower_key("[when: number != 1]") end
+    end
+
+    test "raises on an or" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: number != nil or team != nil",
+                   fn -> lower_key("[when: number != nil or team != nil]") end
+    end
+
+    test "raises on a not" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: not (number == nil)",
+                   fn -> lower_key("[when: not (number == nil)]") end
+    end
+
+    test "raises on a path" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: workspace.name != nil",
+                   fn -> lower_key("[when: workspace.name != nil]") end
+    end
+
+    test "raises on a pinned name" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: ^field != nil",
+                   fn -> lower_key("[when: ^field != nil]") end
+    end
+
+    test "raises on a pinned nil" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: number != ^nil",
+                   fn -> lower_key("[when: number != ^nil]") end
+    end
+
+    test "raises on an atom" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:7: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: :number",
+                   fn -> lower_key("[when: :number]") end
+    end
+
+    test "raises on a keyword list" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:7: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: [number: nil]",
+                   fn -> lower_key("[when: [number: nil]]") end
+    end
+
+    test "raises on a bare nil" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:7: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: nil",
+                   fn -> lower_key("[when: nil]") end
+    end
+
+    test "raises on a call" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: present(number)",
+                   fn -> lower_key("[when: present(number)]") end
+    end
+
+    test "raises on a quantifier" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: any(team.members, role != nil)",
+                   fn -> lower_key("[when: any(team.members, role != nil)]") end
+    end
+
+    test "raises on the module" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/channel.ex:12: a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: __MODULE__ != nil",
+                   fn -> lower_key("[when: __MODULE__ != nil]") end
     end
   end
 end

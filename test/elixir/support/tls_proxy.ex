@@ -9,6 +9,8 @@ defmodule Hologram.Test.TLSProxy do
   # runs the TLS handshake with a certificate of its own test CA and relays the decrypted stream
   # to the server, which sees a plain connection. A connection that opens with anything else is
   # relayed as is. A failed handshake closes the connection, the way a server refusing it would.
+  # Started with tls: false, it answers N to an SSLRequest and closes the connection instead, as a
+  # server that offers no TLS does - the client gives up after the N anyway.
   #
   # The upstream is read once, at start, so that a test can then point the config at the proxy.
 
@@ -80,6 +82,12 @@ defmodule Hologram.Test.TLSProxy do
   def plain_sessions(proxy), do: GenServer.call(proxy, {:count, :plain_sessions})
 
   @doc """
+  Returns how many SSLRequests the proxy refused, started with `tls: false`.
+  """
+  @spec refused_sessions(GenServer.server()) :: non_neg_integer
+  def refused_sessions(proxy), do: GenServer.call(proxy, {:count, :refused_sessions})
+
+  @doc """
   Returns the port the proxy listens on.
   """
   @spec port(GenServer.server()) :: :inet.port_number()
@@ -96,6 +104,8 @@ defmodule Hologram.Test.TLSProxy do
       common name
     * `:client_cert` - whether the proxy asks the client for a certificate, false by default.
       A client that sends none still gets through
+    * `:tls` - whether the proxy offers TLS, true by default. When false it answers an SSLRequest
+      with N and closes the connection, as a server without TLS does
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts)
@@ -135,7 +145,12 @@ defmodule Hologram.Test.TLSProxy do
         [verify: :verify_none]
       end
 
-    ssl_opts = [cert: certs.server_cert, key: certs.server_key] ++ client_cert_opts
+    ssl_opts =
+      if Keyword.get(opts, :tls, true) do
+        [cert: certs.server_cert, key: certs.server_key] ++ client_cert_opts
+      else
+        false
+      end
 
     {:ok, listen_socket} = :gen_tcp.listen(0, [:binary, active: false, ip: :loopback])
     {:ok, port} = :inet.port(listen_socket)
@@ -151,6 +166,7 @@ defmodule Hologram.Test.TLSProxy do
        dir: dir,
        plain_sessions: 0,
        port: port,
+       refused_sessions: 0,
        tls_sessions: 0
      }}
   end
@@ -202,6 +218,11 @@ defmodule Hologram.Test.TLSProxy do
 
   defp carry(client, proxy, upstream, ssl_opts) do
     case :gen_tcp.recv(client, 8, @handshake_timeout_ms) do
+      {:ok, @ssl_request} when ssl_opts == false ->
+        GenServer.cast(proxy, {:session, :refused_sessions})
+        :gen_tcp.send(client, "N")
+        :gen_tcp.close(client)
+
       {:ok, @ssl_request} ->
         :ok = :gen_tcp.send(client, "S")
         carry_tls(client, proxy, upstream, ssl_opts)

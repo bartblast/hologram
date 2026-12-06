@@ -39,7 +39,7 @@ defmodule Hologram.TestTest do
 
     test "raises for a user struct with a nil id" do
       expected_msg =
-        "cannot act as Hologram.Test.Fixtures.Entity.Module14 with a nil id - it would run as a signed-out visitor instead of that user, so an authorization test would pass for the wrong reason"
+        "cannot act as Hologram.Test.Fixtures.Entity.Module14 with a nil id - it would run as a logged-out visitor instead of that user, so an authorization test would pass for the wrong reason"
 
       assert_error MisuseError, expected_msg, fn -> as_user(%Module14{}) end
     end
@@ -73,7 +73,7 @@ defmodule Hologram.TestTest do
 
     test "raises for a user struct with a nil id" do
       expected_msg =
-        "cannot act as Hologram.Test.Fixtures.Entity.Module14 with a nil id - it would run as a signed-out visitor instead of that user, so an authorization test would pass for the wrong reason"
+        "cannot act as Hologram.Test.Fixtures.Entity.Module14 with a nil id - it would run as a logged-out visitor instead of that user, so an authorization test would pass for the wrong reason"
 
       assert_error MisuseError, expected_msg, fn -> as_user(%Module14{}, fn -> :ok end) end
     end

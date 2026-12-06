@@ -309,7 +309,9 @@ defmodule Hologram.Mutation.Translation.Fill do
     with {:ok, {entity_type, name}} <- forward(fill, context),
          {_name, _type, opts} <- member(context.current, entity_type, fill.kind, name) do
       opts[:unique] == true or
-        Enum.any?(context.current.entity_types[entity_type].uniques, &(name in &1))
+        Enum.any?(context.current.entity_types[entity_type].uniques, fn {fields, _opts} ->
+          name in fields
+        end)
     else
       _gone -> false
     end

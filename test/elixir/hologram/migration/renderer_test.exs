@@ -358,6 +358,10 @@ defmodule Hologram.Migration.RendererTest do
       }
     end
 
+    defp unique_op(:add_unique) do
+      %{op: :add_unique, entity_type: MyApp.Address, fields: [:street, :city], opts: [], line: 8}
+    end
+
     defp unique_op(kind) do
       %{op: kind, entity_type: MyApp.Address, fields: [:street, :city], line: 8}
     end
@@ -2793,26 +2797,28 @@ defmodule Hologram.Migration.RendererTest do
           opts: [],
           line: 6
         },
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], line: 7}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], opts: [], line: 7}
       ]
 
       result = render(ops, Model.empty())
 
       assert result.tail == []
 
-      assert %{columns: ["owner_id", "slug"], nulls_distinct: true} =
+      assert %{columns: ["owner_id", "slug"], nulls_distinct: false} =
                Enum.find(
                  result.transactional,
                  &(&1.op == :create_index and &1.index == "my_app_task_owner_id_slug_$uidx")
                )
 
-      assert result.post_model.entity_types[MyApp.Task].uniques == [[:owner, :slug]]
+      assert result.post_model.entity_types[MyApp.Task].uniques == [{[:owner, :slug], []}]
     end
 
     test "builds a key's index of a table that predates the file in the tail" do
       pre = model(%{MyApp.Task => %{attributes: [{:kind, :string, []}, {:slug, :string, []}]}})
 
-      ops = [%{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3}]
+      ops = [
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 3}
+      ]
 
       result = render(ops, pre)
 
@@ -2830,7 +2836,7 @@ defmodule Hologram.Migration.RendererTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
@@ -2847,13 +2853,13 @@ defmodule Hologram.Migration.RendererTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
       ops = [
         %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 4}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4}
       ]
 
       result = render(ops, pre)
@@ -2956,7 +2962,7 @@ defmodule Hologram.Migration.RendererTest do
       pre = model(%{MyApp.Task => %{attributes: [{:kind, :string, []}, {:slug, :string, []}]}})
 
       ops = [
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 3},
         %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
       ]
 
@@ -2973,6 +2979,39 @@ defmodule Hologram.Migration.RendererTest do
              ] = result.tail
 
       refute Enum.any?(result.transactional, &(&1[:from] == "my_app_task_kind_slug_$uidx"))
+    end
+
+    test "builds a key with a condition added before a rename of a checked attribute under the renamed names" do
+      pre = model(%{MyApp.Task => %{attributes: [{:kind, :string, []}, {:slug, :string, []}]}})
+
+      ops = [
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 3
+        },
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :create_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_handle_$uidx",
+                 columns: ["kind", "handle"],
+                 not_null: ["handle"],
+                 nulls_distinct: false,
+                 unique: true
+               }
+             ] = result.tail
+
+      assert result.post_model.entity_types[MyApp.Task].uniques == [
+               {[:kind, :handle], [when: [handle: {:!=, nil}]]}
+             ]
     end
 
     test "builds a unique index added before an entity rename on the renamed table" do
@@ -3469,7 +3508,7 @@ defmodule Hologram.Migration.RendererTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :integer, []}, {:slug, :integer, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
@@ -3494,7 +3533,49 @@ defmodule Hologram.Migration.RendererTest do
                }
              ]
 
-      assert result.post_model.entity_types[MyApp.Task].uniques == [[:kind, :handle]]
+      assert result.post_model.entity_types[MyApp.Task].uniques == [{[:kind, :handle], []}]
+    end
+
+    test "renames a key's index with an attribute its condition checks" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :integer, []}, {:slug, :integer, []}],
+            relationships: [{:owner, MyApp.User, []}],
+            uniques: [
+              {[:kind, :slug], [when: [slug: {:!=, nil}]]},
+              {[:owner, :slug], [when: [owner: {:!=, nil}, slug: {:!=, nil}]]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      ops = [
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3},
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :owner, to: :author, line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert result.tail == []
+
+      assert Enum.filter(result.transactional, &(&1.op == :rename_index)) == [
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_kind_slug_$uidx",
+                 to: "my_app_task_kind_handle_$uidx"
+               },
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_owner_id_slug_$uidx",
+                 to: "my_app_task_owner_id_handle_$uidx"
+               },
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_owner_id_handle_$uidx",
+                 to: "my_app_task_author_id_handle_$uidx"
+               }
+             ]
     end
 
     test "renames a key's index with a to-one relationship it names" do
@@ -3503,7 +3584,7 @@ defmodule Hologram.Migration.RendererTest do
           MyApp.Task => %{
             attributes: [{:slug, :integer, []}],
             relationships: [{:owner, MyApp.User, []}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           },
           MyApp.User => %{}
         })
@@ -3528,7 +3609,7 @@ defmodule Hologram.Migration.RendererTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :integer, []}, {:size, :integer, []}, {:slug, :integer, []}],
-            uniques: [[:kind, :slug], [:slug, :size]]
+            uniques: [{[:kind, :slug], []}, {[:slug, :size], []}]
           }
         })
 
@@ -3555,14 +3636,14 @@ defmodule Hologram.Migration.RendererTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :integer, []}, {:size, :integer, []}, {:slug, :integer, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
       ops = [
         %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 3},
         %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :handle], line: 4},
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:handle, :size], line: 5}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:handle, :size], opts: [], line: 5}
       ]
 
       result = render(ops, pre)
@@ -3584,7 +3665,7 @@ defmodule Hologram.Migration.RendererTest do
              ]
 
       assert [%{op: :create_index, index: "my_app_task_handle_size_$uidx"}] = result.tail
-      assert result.post_model.entity_types[MyApp.Task].uniques == [[:handle, :size]]
+      assert result.post_model.entity_types[MyApp.Task].uniques == [{[:handle, :size], []}]
     end
 
     test "renames a key's index with its entity" do
@@ -3592,7 +3673,7 @@ defmodule Hologram.Migration.RendererTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :integer, []}, {:slug, :integer, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 

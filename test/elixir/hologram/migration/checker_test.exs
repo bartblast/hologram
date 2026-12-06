@@ -75,8 +75,8 @@ defmodule Hologram.Migration.CheckerTest do
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
       expected_msg =
-        "migration history does not produce this model - " <>
-          "1 model change has no migration (MyApp.Task) - run mix holo.gen.migration"
+        "migration history does not produce this data model - " <>
+          "1 data model change has no migration (MyApp.Task) - run mix holo.gen.migration"
 
       assert_error RuntimeError, expected_msg, fn -> check!(migrations, current) end
     end

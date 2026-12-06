@@ -479,9 +479,9 @@ defmodule Hologram.DB.SchemaReconciler do
     execute_statements(DDL.statements(op))
   end
 
-  # Asked again here, with the run's added columns in place: one filled with its default can
-  # make rows repeat a key the preflight could not ask about. A tightening fill is asked about
-  # before it runs (see Preflight.check_fill!/4).
+  # Asked again here, with the run's added columns in place: one filled with its default, or one
+  # left NULL in every row, can make rows repeat a key the preflight could not ask about. A
+  # tightening fill is asked about before it runs (see Preflight.check_fill!/4).
   defp apply_op(%{op: :create_index, unique: true} = op, _mapping) do
     Preflight.check_unique_index!(op)
 
@@ -875,7 +875,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp raise_alien!(description) do
     raise "unknown #{description} in the #{Mapper.data_schema()} schema - " <>
-            "this schema is model-managed - " <>
+            "this schema is derived from the data model - " <>
             "move the object to another schema or remove it"
   end
 

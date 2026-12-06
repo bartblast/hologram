@@ -52,6 +52,13 @@ defmodule Hologram.Entity.DerivedTest do
         condition(Module34, channel_id: {:==, {:actor}})
       end
     end
+
+    test "raises on logged_in()" do
+      expected_msg =
+        "a derived field's condition can't name the acting user - only a policy condition can, got: [{:logged_in}] - a derived value is the same whoever reads it"
+
+      assert_error MisuseError, expected_msg, fn -> condition(Module34, [{:logged_in}]) end
+    end
   end
 
   describe "deciding_sort_keys/1" do

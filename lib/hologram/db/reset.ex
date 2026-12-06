@@ -637,9 +637,14 @@ defmodule Hologram.DB.Reset do
         end
 
       {:error, reason} ->
+        reason_message =
+          reason
+          |> Config.explain_connect_error()
+          |> Exception.message()
+
         raise "could not connect to database \"#{database}\" at " <>
                 "#{database_opts[:host]}:#{database_opts[:port]} as user " <>
-                "\"#{database_opts[:user]}\": #{Exception.message(reason)}"
+                "\"#{database_opts[:user]}\": #{reason_message}"
     end
   end
 end

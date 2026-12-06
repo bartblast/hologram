@@ -870,7 +870,7 @@ defmodule Hologram.Migration.Value.CheckTest do
           opts: [optional: true],
           line: 8
         },
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:other, :value], line: 9}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:other, :value], opts: [], line: 9}
       ]
 
       assert validate_ops!(ops, @model) == :ok
@@ -879,7 +879,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "keeps the share of a key a string splits with an integer" do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 2673)),
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:rank, :value], line: 8}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:rank, :value], opts: [], line: 8}
       ]
 
       assert validate_ops!(ops, @model) == :ok
@@ -1022,7 +1022,7 @@ defmodule Hologram.Migration.Value.CheckTest do
       ops = [
         add_attribute(:string, optional: true, backfill: String.duplicate("a", 2000)),
         %{op: :rename_attribute, entity_type: MyApp.Task, from: :value, to: :renamed, line: 8},
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:renamed, :title], line: 9}
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:renamed, :title], opts: [], line: 9}
       ]
 
       error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, @model) end
@@ -1827,7 +1827,7 @@ defmodule Hologram.Migration.Value.CheckTest do
           opts: [optional: true],
           line: 3
         },
-        %{op: :add_unique, entity_type: MyApp.Place, fields: [:zip, :name], line: 4},
+        %{op: :add_unique, entity_type: MyApp.Place, fields: [:zip, :name], opts: [], line: 4},
         create_place()
       ]
 
@@ -1932,7 +1932,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "doesn't bound a computed fill by an index the file adds before a later op converts it" do
       ops = [
         add_attribute(:string, optional: true),
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:value, :title], line: 8},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:value, :title], opts: [], line: 8},
         update(:update_attribute, :value,
           optional: false,
           backfill: %Value{term: {:name, [:code]}}
@@ -1945,7 +1945,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "bounds a computed fill by a key standing before the file when a later op converts it" do
       model =
-        put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :title]])
+        put_in(@model.entity_types[MyApp.Task].uniques, [{[:code, :title], []}])
 
       ops = [
         update(:update_attribute, :code,
@@ -1961,7 +1961,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "follows a key the file adds and deletes again before the fill" do
       ops = [
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 7},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], opts: [], line: 7},
         %{op: :delete_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 8},
         update(:update_attribute, :code,
           optional: false,
@@ -2014,11 +2014,11 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "bounds a computed fill by a key standing before the file that it deletes and adds back" do
-      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :title]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [{[:code, :title], []}])
 
       ops = [
         %{op: :delete_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 7},
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 8},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], opts: [], line: 8},
         update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
@@ -2031,7 +2031,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "bounds a computed fill by a key standing before the file with its fields out of order" do
-      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:title, :code]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [{[:title, :code], []}])
 
       ops = [
         update(:update_attribute, :code,
@@ -2046,7 +2046,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "follows a key standing before the file through a rename that puts its fields out of order" do
-      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :title]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [{[:code, :title], []}])
 
       ops = [
         %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :alpha, line: 7},
@@ -2062,7 +2062,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "follows a key standing before the file through a rename of its relationship" do
-      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :owner]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [{[:code, :owner], []}])
 
       ops = [
         %{op: :rename_relationship, entity_type: MyApp.Task, from: :owner, to: :lead, line: 7},
@@ -2078,7 +2078,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "doesn't bound a computed fill by a key over a relationship the file deleted and added back" do
-      model = put_in(@model.entity_types[MyApp.Task].uniques, [[:code, :owner]])
+      model = put_in(@model.entity_types[MyApp.Task].uniques, [{[:code, :owner], []}])
 
       ops = [
         %{op: :delete_unique, entity_type: MyApp.Task, fields: [:code, :owner], line: 7},
@@ -2091,7 +2091,7 @@ defmodule Hologram.Migration.Value.CheckTest do
           opts: [optional: true],
           line: 9
         },
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :owner], line: 10},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :owner], opts: [], line: 10},
         update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
@@ -2194,7 +2194,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     test "follows a key the file adds before the fill and deletes after it" do
       ops = [
-        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], line: 7},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :title], opts: [], line: 7},
         update(:update_attribute, :code,
           optional: false,
           backfill: %Value{term: {:name, [:title]}}
