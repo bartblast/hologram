@@ -725,6 +725,7 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> await_local_fill()
     |> record_dropped_waiting_actions()
     |> click(button("Hold"))
+    |> await_script("return typeof globalThis.__releaseHold === 'function';")
     |> click(button("Write note"))
     |> click(button("Log in as Bob"))
     |> assert_serves_bob()
