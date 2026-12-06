@@ -47,7 +47,7 @@ defmodule Hologram.Auth.Context do
   @remote_answer_timeout 5_000
 
   @doc """
-  Returns the user id of the actor set for the calling process, or nil for a signed-out visitor's
+  Returns the user id of the actor set for the calling process, or nil for a logged-out visitor's
   session and when the process has no session. session?/0 tells those two apart.
   """
   @spec actor_user_id() :: Server.identity_id() | nil
@@ -89,7 +89,7 @@ defmodule Hologram.Auth.Context do
   end
 
   @doc """
-  Returns true when the calling process is working for a session, signed in or not, or false when
+  Returns true when the calling process is working for a session, logged in or not, or false when
   it is server code outside Hologram's request handling. Raises Hologram.MisuseError in a process
   started for a session's work that carries no session, which is neither (see
   started_by_request?/0).
@@ -112,7 +112,7 @@ defmodule Hologram.Auth.Context do
   @doc """
   Returns the id of the user the calling process is working for, like actor_user_id/0, but raises
   Hologram.MisuseError in a process started for a session's work that carries no session, where
-  nil would read as a signed-out visitor.
+  nil would read as a logged-out visitor.
   """
   @spec user_id() :: Server.identity_id() | nil
   def user_id do
@@ -178,7 +178,7 @@ defmodule Hologram.Auth.Context do
 
   @doc """
   Runs the given function with the given user id set as the calling process' actor and returns its result.
-  A nil user id runs it as a signed-out visitor's session.
+  A nil user id runs it as a logged-out visitor's session.
   The actor set before the call is restored afterwards, raised exceptions included, so nested calls compose.
   Raises Hologram.MisuseError for a value no user is identified by, before the function runs and with the
   actor left as it was - so no work runs as a user id like false, which the checks testing for an actor

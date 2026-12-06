@@ -302,7 +302,7 @@ defmodule Hologram.Policy.ValidatorTest do
       end
 
       expected_msg =
-        "unsupported allow :delete in Hologram.Policy.ValidatorTest.UserDeleteFixture - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+        "unsupported allow :delete in Hologram.Policy.ValidatorTest.UserDeleteFixture - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and log out each of their sessions with delete_user_id"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_model!([UserDeleteFixture], [])
@@ -603,6 +603,54 @@ defmodule Hologram.Policy.ValidatorTest do
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_model!([InlinePolicyFixture127], [])
       end
+    end
+
+    test "rejects logged_in() without a user entity designation" do
+      defmodule InlinePolicyFixture207 do
+        use Hologram.Entity
+
+        attribute :public, :boolean, default: false
+
+        allow :read, when: public == true or logged_in()
+      end
+
+      expected_msg =
+        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture207 - it names logged_in(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([InlinePolicyFixture207], [])
+      end
+    end
+
+    test "names user_id() for a line also asking logged_in() without a user entity designation" do
+      defmodule InlinePolicyFixture208 do
+        use Hologram.Entity
+
+        attribute :author_id, :id
+
+        allow :read, when: logged_in() and author_id == user_id()
+      end
+
+      expected_msg =
+        "invalid predicate for allow :read in Hologram.Policy.ValidatorTest.InlinePolicyFixture208 - it names user_id(), but no entity type is designated as the user entity - add use Hologram.Entity, user: true to your user module"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([InlinePolicyFixture208], [])
+      end
+    end
+
+    test "accepts logged_in() on read and update lines" do
+      defmodule InlinePolicyFixture209 do
+        use Hologram.Entity
+
+        attribute :public, :boolean, default: false
+        attribute :title, :string, optional: true
+
+        allow :read, when: public == true or logged_in()
+        allow :update, when: logged_in() and new(title) != nil
+      end
+
+      assert validate_model!([Module14, InlinePolicyFixture209], []) == :ok
     end
 
     test "accepts a condition on a job's actor" do
@@ -4142,6 +4190,23 @@ defmodule Hologram.Policy.ValidatorTest do
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_model!([Module14, DisjunctionGateFixture], [])
+      end
+    end
+
+    test "rejects logged_in() the gate cannot honor" do
+      defmodule LoggedInGateFixture do
+        use Hologram.Entity
+
+        role :owner
+
+        allow :grant_role, to: :owner, when: logged_in()
+      end
+
+      expected_msg =
+        "invalid predicate logged_in() for allow :grant_role in Hologram.Policy.ValidatorTest.LoggedInGateFixture - :grant_role is checked without loading the row, so it takes own role names and global role modules only"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([Module14, LoggedInGateFixture], [])
       end
     end
 

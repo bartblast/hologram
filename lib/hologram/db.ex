@@ -113,7 +113,7 @@ defmodule Hologram.DB do
 
   In a session - a Hologram page, command or middleware, or a job run as the user who created it -
   the write is evaluated against the session user's policies for :create, an anonymous session's
-  for a signed-out visitor, against the row being inserted, and raises
+  for a logged-out visitor, against the row being inserted, and raises
   Hologram.AccessDeniedError when no rule grants it.
   The grant rows the answer rests on are held until the write commits, so a revocation of one of
   them lands after the write, and a grant made meanwhile is not seen - the write is refused where
@@ -193,11 +193,11 @@ defmodule Hologram.DB do
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
   overwrite its personal fields with update/1, revoke the roles the user holds with
-  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  Auth.revoke_role and log out each of their sessions with delete_user_id, which logs out only the
   session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
-  anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE -
+  anonymous session's for a logged-out visitor, against the row as it stands, read FOR UPDATE -
   naming the row by type and id carries no claim, so a trusted delete is `entity |> trust() |>
   DB.delete()`. The grant rows the answer rests on are held until
   the delete commits, so a revocation of one of them lands after the delete, and a grant made
@@ -233,11 +233,11 @@ defmodule Hologram.DB do
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
   overwrite its personal fields with update/1, revoke the roles the user holds with
-  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  Auth.revoke_role and log out each of their sessions with delete_user_id, which logs out only the
   session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
-  anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE, and
+  anonymous session's for a logged-out visitor, against the row as it stands, read FOR UPDATE, and
   raises Hologram.AccessDeniedError when no
   rule grants it. The grant rows the answer rests on are held until the delete commits, so a
   revocation of one of them lands after the delete, and a grant made meanwhile is not seen - the
@@ -356,14 +356,14 @@ defmodule Hologram.DB do
 
   In a session - a Hologram page, command or middleware, or a job run as the user who created it -
   the query is read through the session user's :read policies, an anonymous session's for a
-  signed-out visitor: the rows the policies grant, each included relationship filtered by its
+  logged-out visitor: the rows the policies grant, each included relationship filtered by its
   own type's :read rules, a
   single-result query answering nil and a counting query counting only what the user may read -
   exactly as a template's derived query is. A session user id no user entity can have - an
   app's own serial id - reads as an anonymous session would. Code outside a session reads
   raw: the trusted tier, for seeds, Mix tasks, a console and an app's own plugs and controllers.
 
-  A query marked with trust/1 is read raw in a session too, signed in or not - the server's own
+  A query marked with trust/1 is read raw in a session too, logged in or not - the server's own
   authority, the spelling for a read that must see past the acting user's policies.
 
   While a template or a derived function is being evaluated, the rows hold their server-only
@@ -403,7 +403,7 @@ defmodule Hologram.DB do
   back into their logical types.
 
   In a session, the row is read through the session user's :read policies, an anonymous session's
-  for a signed-out visitor, and a row the policies withhold reads as nil - as if it did not exist,
+  for a logged-out visitor, and a row the policies withhold reads as nil - as if it did not exist,
   which is what the template tier and the client answer. Code outside a session reads the row
   raw. A by-id read carries no claim, so a trusted one is
   `type |> filter(id: ^id) |> one() |> trust() |> DB.read()`.
@@ -681,7 +681,7 @@ defmodule Hologram.DB do
   mapping does not explain.
 
   In a session, the update is evaluated against the session user's update rules, an anonymous
-  session's for a signed-out visitor, against the row as it stands, read FOR UPDATE: every field it
+  session's for a logged-out visitor, against the row as it stands, read FOR UPDATE: every field it
   changes - a reference field counting as its
   relationship - has to be covered by a rule that holds, a field-limited line covering it (one whose
   `only:` lists it, or whose `except:` leaves it out) or a line covering the whole row, and
@@ -738,7 +738,7 @@ defmodule Hologram.DB do
   and an edge that raises takes the values with it.
 
   In a session, the write is evaluated against the session user's update rules, an anonymous
-  session's for a signed-out visitor, and raises Hologram.AccessDeniedError when no rule grants it.
+  session's for a logged-out visitor, and raises Hologram.AccessDeniedError when no rule grants it.
   Every field it changes - a value put or moved,
   a to-one's reference field as its relationship, an edge as its to-many relationship - has to be
   covered by an update rule that holds: a field-limited line covering it (one whose `only:` lists

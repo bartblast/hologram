@@ -11,6 +11,7 @@ defmodule Hologram.Policy.ReadersTest do
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyModule3
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
   alias Hologram.Test.Fixtures.Policy.Module6, as: PolicyModule6
+  alias Hologram.Test.Fixtures.Policy.Module68, as: PolicyModule68
   alias Hologram.Test.Fixtures.Policy.Module8, as: PolicyModule8
   alias Hologram.Test.Fixtures.Policy.Readers.Module1
   alias Hologram.Test.Fixtures.Policy.Readers.Module11
@@ -191,6 +192,10 @@ defmodule Hologram.Policy.ReadersTest do
 
     test "an inequality on the acting user is unlisted" do
       assert classify(Module5) == [{:unlisted, rule([{:owner_id, :!=, {:actor}}])}]
+    end
+
+    test "a logged_in() rule is unlisted" do
+      assert classify(PolicyModule68) == [{:unlisted, rule([{:logged_in}])}]
     end
 
     test "the acting user named only inside a none is unlisted" do

@@ -432,7 +432,7 @@ defmodule Hologram.Template.PropReadsTest do
     test "a module that is compiled already" do
       ast = Template.dom_ast("<MyComponent a={@x} />")
 
-      assert record_in_module(ast, __MODULE__) == ast
+      assert record_in_module(ast, Module7) == ast
     end
   end
 end
