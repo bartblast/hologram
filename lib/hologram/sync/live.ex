@@ -458,12 +458,15 @@ defmodule Hologram.Sync.Live do
 
   defp own_row_moved?(%{op: op}, _read_names) when op in [:create, :delete], do: true
 
-  defp own_row_moved?(%{entity_type: entity_type, new_data: new_data, op: :update}, read_names)
+  defp own_row_moved?(
+         %{entity_type: entity_type, new_data: new_data, old_data: old_data, op: :update},
+         read_names
+       )
        when is_map(new_data) do
     names = Map.get(read_names, entity_type, MapSet.new())
 
     :update
-    |> written_names(new_data)
+    |> written_names(new_data, old_data)
     |> Enum.any?(&MapSet.member?(names, &1))
   end
 
@@ -672,9 +675,9 @@ defmodule Hologram.Sync.Live do
   # The names the effects wrote of each row, with the highest number they gave it.
   defp written(effects) do
     Enum.reduce(effects, %{}, fn
-      %{entity_id: id, new_data: new_data, op: op, seq: seq}, written
+      %{entity_id: id, new_data: new_data, old_data: old_data, op: op, seq: seq}, written
       when op in @written_ops and is_map(new_data) ->
-        names = MapSet.new(written_names(op, new_data))
+        names = MapSet.new(written_names(op, new_data, old_data))
 
         Map.update(written, id, {names, seq}, fn {more_names, other_seq} ->
           {MapSet.union(more_names, names), max(other_seq, seq)}
@@ -699,5 +702,12 @@ defmodule Hologram.Sync.Live do
   end
 
   # The name of every field an effect of the given op and new data wrote, as the log spells it.
-  defp written_names(op, new_data), do: Map.keys(new_data) ++ system_names(op)
+  # An update a migration logged by dropping fields names them in its old data alone, and a deploy
+  # whose files declare them again reads it under the same model, so they count as written. An app
+  # update's old data holds only references its new data names too.
+  defp written_names(op, new_data, old_data) when is_map(old_data) do
+    Map.keys(new_data) ++ Map.keys(old_data) ++ system_names(op)
+  end
+
+  defp written_names(op, new_data, _old_data), do: Map.keys(new_data) ++ system_names(op)
 end

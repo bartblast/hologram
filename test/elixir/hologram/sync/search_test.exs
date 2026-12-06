@@ -347,6 +347,25 @@ defmodule Hologram.Sync.SearchTest do
              }
     end
 
+    test "lists the rows a chain leads back to from an attribute an update dropped" do
+      %{bottoms: bottoms, top: top} = seed_chain()
+
+      effects = [effect(:update, PolicyModule1, top.id, %{}, %{"public" => true})]
+
+      assert candidates(effects, @chain_edges) == %{
+               rows: %{PolicyModule12 => ids(bottoms)},
+               whole_types: %{}
+             }
+    end
+
+    test "lists nothing for an update dropping a column the edges don't name" do
+      %{top: top} = seed_chain()
+
+      effects = [effect(:update, PolicyModule1, top.id, %{}, %{"priority" => 3})]
+
+      assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
+    end
+
     test "unions the rows of effects reaching the same chain" do
       %{bottoms: bottoms, other_bottom: other_bottom, other_top: other_top, top: top} =
         seed_chain()
