@@ -187,8 +187,8 @@ defmodule Hologram.Migrator do
       differing = differing_changes(replayed, current_model)
       names = Enum.join(differing, ", ")
 
-      raise "migration history does not produce this model - " <>
-              "#{length(differing)} model #{changes_phrase(differing)} no migration " <>
+      raise "migration history does not produce this data model - " <>
+              "#{length(differing)} data model #{changes_phrase(differing)} no migration " <>
               "(#{names}) - run mix holo.gen.migration"
     end
 
@@ -217,10 +217,10 @@ defmodule Hologram.Migrator do
     if drift_ops != [] do
       lines = Enum.map_join(drift_ops, "\n", &"  * #{describe_difference(&1)}")
 
-      raise "schema drift detected - the database does not match the model:\n" <>
+      raise "schema drift detected - the database does not match the data model:\n" <>
               lines <>
-              "\n#{Mapper.data_schema()} is model-managed - restore what is missing, remove what " <>
-              "was added by hand, or express the change as a migration"
+              "\n#{Mapper.data_schema()} is derived from the data model - restore what is " <>
+              "missing, remove what was added by hand, or express the change as a migration"
     end
 
     :ok
@@ -233,7 +233,7 @@ defmodule Hologram.Migrator do
   """
   @spec describe_difference(%{atom => any}) :: String.t()
   def describe_difference(%{op: :add_column} = op) do
-    ~s(column "#{op.column}" on table "#{op.table}" declared by the model is missing)
+    ~s(column "#{op.column}" on table "#{op.table}" declared by the data model is missing)
   end
 
   def describe_difference(%{op: :add_enum_value} = op) do
@@ -241,7 +241,7 @@ defmodule Hologram.Migrator do
   end
 
   def describe_difference(%{op: :add_foreign_key} = op) do
-    ~s(constraint "#{op.constraint}" on table "#{op.table}" declared by the model is missing)
+    ~s(constraint "#{op.constraint}" on table "#{op.table}" declared by the data model is missing)
   end
 
   def describe_difference(%{op: :alter_column} = op) do
@@ -249,40 +249,40 @@ defmodule Hologram.Migrator do
   end
 
   def describe_difference(%{op: :create_enum_type} = op) do
-    ~s(enum type "#{op.enum_type}" declared by the model is missing)
+    ~s(enum type "#{op.enum_type}" declared by the data model is missing)
   end
 
   def describe_difference(%{op: :create_index} = op) do
-    ~s(index "#{op.index}" declared by the model is missing)
+    ~s(index "#{op.index}" declared by the data model is missing)
   end
 
   def describe_difference(%{op: :create_table} = op) do
-    ~s(table "#{op.table}" declared by the model is missing)
+    ~s(table "#{op.table}" declared by the data model is missing)
   end
 
   def describe_difference(%{op: :drop_column} = op) do
-    ~s(column "#{op.column}" on table "#{op.table}" is not derived from the model)
+    ~s(column "#{op.column}" on table "#{op.table}" is not derived from the data model)
   end
 
   def describe_difference(%{op: :drop_enum_type} = op) do
-    ~s(enum type "#{op.enum_type}" is not derived from the model)
+    ~s(enum type "#{op.enum_type}" is not derived from the data model)
   end
 
   def describe_difference(%{op: :drop_foreign_key} = op) do
-    ~s(constraint "#{op.constraint}" on table "#{op.table}" is not derived from the model)
+    ~s(constraint "#{op.constraint}" on table "#{op.table}" is not derived from the data model)
   end
 
   def describe_difference(%{op: :drop_index, non_plain: reasons} = op) do
-    ~s(index "#{op.index}" is not derived from the model ) <>
+    ~s(index "#{op.index}" is not derived from the data model ) <>
       "(it has #{Enum.map_join(reasons, ", ", &describe_non_plain_reason/1)})"
   end
 
   def describe_difference(%{op: :drop_index} = op) do
-    ~s(index "#{op.index}" is not derived from the model)
+    ~s(index "#{op.index}" is not derived from the data model)
   end
 
   def describe_difference(%{op: :drop_table} = op) do
-    ~s(table "#{op.table}" is not derived from the model)
+    ~s(table "#{op.table}" is not derived from the data model)
   end
 
   def describe_difference(%{op: :rebuild_enum_type} = op) do
@@ -294,16 +294,18 @@ defmodule Hologram.Migrator do
   end
 
   def describe_difference(%{op: :rename_enum_type} = op) do
-    ~s(enum type "#{op.from}" is named outside the derived scheme - the model derives "#{op.to}")
+    ~s(enum type "#{op.from}" is named outside the derived scheme - ) <>
+      ~s(the data model derives "#{op.to}")
   end
 
   def describe_difference(%{op: :rename_index} = op) do
     ~s(index "#{op.from}" on table "#{op.table}" is named outside the derived scheme - ) <>
-      ~s(the model derives "#{op.to}")
+      ~s(the data model derives "#{op.to}")
   end
 
   def describe_difference(%{op: :rename_table} = op) do
-    ~s(table "#{op.from}" is named outside the derived scheme - the model derives "#{op.to}")
+    ~s(table "#{op.from}" is named outside the derived scheme - ) <>
+      ~s(the data model derives "#{op.to}")
   end
 
   @doc """
@@ -1057,7 +1059,7 @@ defmodule Hologram.Migrator do
 
       marker.managed_by == "reconciliation" ->
         raise "the configured database is managed by schema reconciliation, which " <>
-                "converges dev databases from the model - migrations never apply to " <>
+                "converges dev databases from the data model - migrations never apply to " <>
                 "one - point the config at a database of this environment"
 
       marker.managed_by != @managed_by ->

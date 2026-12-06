@@ -958,7 +958,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
         insert_trip("b", street: "Main")
 
-        assert_raise RuntimeError, ~r/index "by_hand" is not derived from the model/, fn ->
+        assert_raise RuntimeError, ~r/index "by_hand" is not derived from the data model/, fn ->
           apply_file(context, ops)
         end
 
