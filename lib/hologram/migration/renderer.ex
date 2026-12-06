@@ -1551,7 +1551,11 @@ defmodule Hologram.Migration.Renderer do
           written?: false
         }
 
-        %{keep_op(op, walked) | retiring: [retiring | walked.retiring]}
+        # The migrator drops a retired index a stopped node left over the key's columns with it -
+        # see its apply_op/2 clause for :drop_index.
+        dropped = Map.merge(op, %{columns: index.columns, table: index.table})
+
+        %{keep_op(dropped, walked) | retiring: [retiring | walked.retiring]}
 
       true ->
         keep_op(op, walked)

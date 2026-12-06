@@ -856,7 +856,37 @@ defmodule Hologram.Migrator do
   # skipped op cannot hide a wrong result: the repair builds what the model derives and is
   # missing, and the drift check and the shadow verifier compare the schema the files leave
   # with the model's.
-  defp apply_op(%{op: kind} = op, _later_ops) when kind in [:drop_index, :rename_index] do
+  #
+  # A drop of a unique index on a table that existed before the file also takes the retired
+  # indexes over the same columns on its table, which a node that stopped before the end of a
+  # replacement's tail left (see drop_retired_indexes/1). The boot keeps one through the pending
+  # files while its replacement can't be built, and a file that drops the key's index ends the key,
+  # so kept it would check the file's later writes under rules nothing declares any more, and
+  # refuse them on every boot. The renderer names the table and columns on the op, since the
+  # dropped index may be gone by then - dropped ahead of a change, or never built on a history
+  # this node does not fully know - and the file holds the table from its start (TableLock). A key
+  # the same file declares again over those columns has its new index built at the end of the
+  # file's transaction, and one a later file declares as any new key.
+  defp apply_op(%{op: :drop_index} = op, _later_ops) do
+    op
+    |> Map.put(:if_exists, true)
+    |> Map.drop([:columns, :table])
+    |> DDL.statements()
+    |> execute_statements()
+
+    op
+    |> retired_predecessors()
+    |> Enum.each(fn index ->
+      execute_statements(DDL.statements(%{op: :drop_index, index: index}))
+
+      Logger.info(
+        ~s(Hologram: dropping retired unique index "#{index}" on table "#{op.table}" - a ) <>
+          "migration op drops the key it kept enforced"
+      )
+    end)
+  end
+
+  defp apply_op(%{op: :rename_index} = op, _later_ops) do
     op
     |> Map.put(:if_exists, true)
     |> DDL.statements()
@@ -1441,6 +1471,17 @@ defmodule Hologram.Migrator do
       execute_statements(DDL.statements(%{op: :drop_index, index: op.index}))
     end
   end
+
+  # The retired indexes on the dropped key's table, over the same columns.
+  defp retired_predecessors(%{table: table, columns: columns}) do
+    for retired <- retired_indexes(),
+        retired.table == table,
+        is_list(retired.columns),
+        MapSet.new(retired.columns) == MapSet.new(columns),
+        do: retired.index
+  end
+
+  defp retired_predecessors(_op), do: []
 
   defp index_table(index) do
     Enum.find_value(Introspection.schema().tables, fn {table, definition} ->

@@ -3190,7 +3190,15 @@ defmodule Hologram.Migration.RendererTest do
 
       result = render(ops, pre)
 
-      assert result.transactional == [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}]
+      assert result.transactional == [
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 columns: ["kind", "slug"]
+               }
+             ]
+
       assert [%{op: :create_index, index: "my_app_task_size_slug_$uidx"}] = result.tail
     end
 
@@ -4088,7 +4096,12 @@ defmodule Hologram.Migration.RendererTest do
                  from: "my_app_task_kind_slug_$uidx",
                  to: "my_app_task_kind_handle_$uidx"
                },
-               %{op: :drop_index, index: "my_app_task_kind_handle_$uidx"}
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_handle_$uidx",
+                 columns: ["kind", "handle"]
+               }
              ]
 
       assert [%{op: :create_index, index: "my_app_task_handle_size_$uidx"}] = result.tail

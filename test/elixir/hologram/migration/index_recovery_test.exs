@@ -1122,6 +1122,117 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       end)
     end
 
+    # The pending file deletes the key, so the retired index the boot kept beside the replacement
+    # it couldn't build goes with the key's index, before the file's fill: kept, it would refuse
+    # the fill under rules nothing declares any more, on every boot.
+    test "drops a retired index kept through the pending files with the index of the key a " <>
+           "pending file deletes",
+         %{chain: chain, model: model, scratch: scratch} do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      unkeyed =
+        migration("20260813091527000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            changes: [optional: false, backfill: "plain"],
+            line: 4
+          }
+        ])
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, "plain", "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        insert_slug_kind_code("s", nil, "c")
+        insert_slug_kind_code("s", "plain", "d")
+
+        assert run(
+                 Enum.concat(tightened_chain, [unkeyed]),
+                 Model.fold(tightened_model, unkeyed.ops),
+                 @context
+               ) == :ok
+
+        assert index_names("my_app_task") == [@code_index]
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 4
+      end)
+    end
+
+    # The earlier file's copy writes every row, through the replacement, which takes writes over
+    # the repeats of its key, so the boot drops it ahead of the copy, since the later file drops
+    # it anyway. The later file's drop then finds no index, and still takes the retired one.
+    test "drops a retired index kept through the pending files with the key a pending file " <>
+           "deletes after an earlier file dropped the key's index ahead of a write",
+         %{chain: chain, model: model, scratch: scratch} do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      copied =
+        migration("20260813091527000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :note,
+            type: :string,
+            opts: [optional: true, backfill: %Value{term: {:name, [:code]}}],
+            line: 3
+          }
+        ])
+
+      unkeyed =
+        migration("20260813091528000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            changes: [optional: false, backfill: "plain"],
+            line: 4
+          }
+        ])
+
+      pending = [copied, unkeyed]
+      post_model = Enum.reduce(pending, tightened_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, "plain", "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        insert_slug_kind_code("s", nil, "c")
+        insert_slug_kind_code("s", "plain", "d")
+        set_index_ready(@slug_kind_index, true)
+
+        level = Logger.level()
+        Logger.configure(level: :info)
+
+        log =
+          try do
+            ExUnit.CaptureLog.capture_log([level: :info], fn ->
+              assert run(Enum.concat(tightened_chain, pending), post_model, @context) == :ok
+            end)
+          after
+            Logger.configure(level: level)
+          end
+
+        assert log =~ ~s(Hologram: dropping unbuilt unique index "#{@slug_kind_index}")
+
+        assert log =~
+                 ~s(Hologram: dropping retired unique index "#{@retired_index}" on table "my_app_task" - a migration op drops the key it kept enforced)
+
+        assert index_names("my_app_task") == [@code_index]
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 4
+      end)
+    end
+
     test "drops a retired index a killed drop left invalid", %{
       chain: chain,
       keyed_model: keyed_model,

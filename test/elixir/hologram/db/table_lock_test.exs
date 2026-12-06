@@ -779,6 +779,16 @@ defmodule Hologram.DB.TableLockTest do
       assert plan(ops, @schema) == %{"card" => :access_exclusive}
     end
 
+    test "a missing index dropped with its table and columns" do
+      op = %{op: :drop_index, table: "tag", index: "tag_missing_index", columns: ["name"]}
+
+      assert plan([op], @schema) == %{"tag" => :access_exclusive}
+    end
+
+    test "a missing index dropped without its table" do
+      assert plan([%{op: :drop_index, index: "missing_index"}], @schema) == %{}
+    end
+
     test "an index created and then dropped" do
       ops = [
         %{op: :create_index, table: "tag", index: "tag_name_index"},

@@ -347,9 +347,12 @@ defmodule Hologram.DB.TableLock do
     |> put_start_locks(references, :access_exclusive)
   end
 
-  # A retired index stays, but its rename locks the table like a drop.
+  # A retired index stays, but its rename locks the table like a drop. A drop that names its
+  # table locks it even when the index is gone, for the retired index it takes along.
   defp lock_for(walked, %{op: kind} = op) when kind in [:drop_index, :retire_index] do
-    put_start_lock(walked, walked.indexes[op.index], :access_exclusive)
+    table = walked.indexes[op.index] || (op[:columns] && start_name(walked, op.table))
+
+    put_start_lock(walked, table, :access_exclusive)
   end
 
   defp lock_for(walked, %{op: :drop_table} = op) do
