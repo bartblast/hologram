@@ -1905,7 +1905,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       expected_msg =
         ~s(unknown table "alien" in the hologram_data schema - ) <>
-          "this schema is model-managed - move the object to another schema or remove it"
+          "this schema is derived from the data model - move the object to another schema or remove it"
 
       log =
         capture_info_log(fn ->
@@ -2198,7 +2198,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       expected_msg =
         ~s(unknown index "hand_made_slug_index" in the hologram_data schema - ) <>
-          "this schema is model-managed - move the object to another schema or remove it"
+          "this schema is derived from the data model - move the object to another schema or remove it"
 
       assert_error RuntimeError, expected_msg, fn -> reconcile(context) end
     end
@@ -2696,7 +2696,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       expected_msg =
         ~s(unknown table "hand_made_links" in the hologram_data schema - ) <>
-          "this schema is model-managed - move the object to another schema or remove it"
+          "this schema is derived from the data model - move the object to another schema or remove it"
 
       assert_error RuntimeError, expected_msg, fn -> reconcile(context) end
     end
@@ -2708,7 +2708,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       expected_msg =
         ~s(unknown table "alien" in the hologram_data schema - ) <>
-          "this schema is model-managed - move the object to another schema or remove it"
+          "this schema is derived from the data model - move the object to another schema or remove it"
 
       assert_error RuntimeError, expected_msg, fn ->
         reconcile(reconcile_context([Module1]))
@@ -2723,7 +2723,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       expected_msg =
         ~s(unknown table "alien" in the hologram_data schema - ) <>
-          "this schema is model-managed - move the object to another schema or remove it" <>
+          "this schema is derived from the data model - move the object to another schema or remove it" <>
           @reset_hint
 
       assert_error RuntimeError, expected_msg, fn ->
@@ -2753,7 +2753,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       expected_msg =
         ~s(unknown column "extra" on table "test_fixtures_entity_module1" ) <>
-          "in the hologram_data schema - this schema is model-managed - " <>
+          "in the hologram_data schema - this schema is derived from the data model - " <>
           "move the object to another schema or remove it"
 
       assert_error RuntimeError, expected_msg, fn ->
@@ -3355,7 +3355,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       expected_msg =
         ~s(unknown enum type "hand_made_status" in the hologram_data schema - ) <>
-          "this schema is model-managed - move the object to another schema or remove it"
+          "this schema is derived from the data model - move the object to another schema or remove it"
 
       assert_error RuntimeError, expected_msg, fn -> reconcile(context) end
     end

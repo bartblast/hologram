@@ -54,7 +54,7 @@ defmodule Hologram.Runtime.Session do
   `nil` if absent.
 
   A value `put_user_id/2` refuses reads as `nil`: only a session persisted before it was refused
-  holds one, and the stale value reads as no user on every request until a sign-in replaces it,
+  holds one, and the stale value reads as no user on every request until logging in replaces it,
   rather than failing them.
   """
   @spec get_user_id(Plug.Conn.t()) :: Server.identity_id() | nil

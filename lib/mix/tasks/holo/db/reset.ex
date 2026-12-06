@@ -196,7 +196,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     if Model.exists?() do
       print(~s(Built the Hologram schema of database "#{database}"))
     else
-      print("The app declares no entities - no Hologram schema to build")
+      print("The app declares no entity types - no Hologram schema to build")
     end
   end
 

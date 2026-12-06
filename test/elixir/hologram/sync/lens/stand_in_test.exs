@@ -1996,7 +1996,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       # logged starts with its time.
       warning =
         "Hologram: the old_clients_get of :title on MyApp.Trip (line 3 of its migration) " <>
-          "raised RuntimeError. Tabs of an older model aren't sent the rows it happens for."
+          "raised RuntimeError. Tabs of an older data model aren't sent the rows it happens for."
 
       assert [logged] =
                log

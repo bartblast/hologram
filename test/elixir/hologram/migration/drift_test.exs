@@ -110,9 +110,9 @@ defmodule Hologram.Migration.DriftTest do
 
         expected_msg =
           normalize_newlines("""
-          schema drift detected - the database does not match the model:
-            * column "rogue" on table "my_app_task" is not derived from the model
-          hologram_data is model-managed - restore what is missing, remove what was added by hand, or express the change as a migration\
+          schema drift detected - the database does not match the data model:
+            * column "rogue" on table "my_app_task" is not derived from the data model
+          hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
           """)
 
         assert_error RuntimeError, expected_msg, fn -> run(chain, model, @context) end
@@ -209,9 +209,9 @@ defmodule Hologram.Migration.DriftTest do
 
         expected_msg =
           normalize_newlines("""
-          schema drift detected - the database does not match the model:
-            * index "rogue_index" is not derived from the model
-          hologram_data is model-managed - restore what is missing, remove what was added by hand, or express the change as a migration\
+          schema drift detected - the database does not match the data model:
+            * index "rogue_index" is not derived from the data model
+          hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
           """)
 
         ExUnit.CaptureLog.capture_log(fn ->
@@ -406,7 +406,7 @@ defmodule Hologram.Migration.DriftTest do
 
         ExUnit.CaptureLog.capture_log(fn ->
           assert_raise RuntimeError,
-                       ~r/index "my_app_task_code_\$uidx" declared by the model is missing/,
+                       ~r/index "my_app_task_code_\$uidx" declared by the data model is missing/,
                        fn -> run(code_chain, code_model, @context) end
         end)
 
@@ -431,7 +431,7 @@ defmodule Hologram.Migration.DriftTest do
 
         ExUnit.CaptureLog.capture_log(fn ->
           assert_raise RuntimeError,
-                       ~r/column "author_id" on table "my_app_task" declared by the model is missing/,
+                       ~r/column "author_id" on table "my_app_task" declared by the data model is missing/,
                        fn ->
                          run(chain, model, @context)
                        end
@@ -451,7 +451,7 @@ defmodule Hologram.Migration.DriftTest do
           Connection.query(~s{ALTER TABLE "hologram_data"."my_app_task" DROP COLUMN "author_id"})
 
         assert_raise RuntimeError,
-                     ~r/column "author_id" on table "my_app_task" declared by the model is missing/,
+                     ~r/column "author_id" on table "my_app_task" declared by the data model is missing/,
                      fn ->
                        run(chain, model, @context)
                      end
@@ -472,9 +472,9 @@ defmodule Hologram.Migration.DriftTest do
 
         expected_msg =
           normalize_newlines("""
-          schema drift detected - the database does not match the model:
-            * index "rogue_$idx" is not derived from the model
-          hologram_data is model-managed - restore what is missing, remove what was added by hand, or express the change as a migration\
+          schema drift detected - the database does not match the data model:
+            * index "rogue_$idx" is not derived from the data model
+          hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
           """)
 
         assert_error RuntimeError, expected_msg, fn -> check_drift!(mapping) end
@@ -498,9 +498,9 @@ defmodule Hologram.Migration.DriftTest do
 
         expected_msg =
           normalize_newlines("""
-          schema drift detected - the database does not match the model:
-            * index "#{@index}" is not derived from the model (it has a predicate)
-          hologram_data is model-managed - restore what is missing, remove what was added by hand, or express the change as a migration\
+          schema drift detected - the database does not match the data model:
+            * index "#{@index}" is not derived from the data model (it has a predicate)
+          hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
           """)
 
         assert_error RuntimeError, expected_msg, fn -> run(chain, model, @context) end

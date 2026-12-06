@@ -1206,8 +1206,8 @@ defmodule Hologram.MigratorTest do
       }
 
       expected_msg =
-        "migration history does not produce this model - " <>
-          "2 model changes have no migration (MyApp.Comment, MyApp.Roles.Admin) - " <>
+        "migration history does not produce this data model - " <>
+          "2 data model changes have no migration (MyApp.Comment, MyApp.Roles.Admin) - " <>
           "run mix holo.gen.migration"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
@@ -1232,8 +1232,8 @@ defmodule Hologram.MigratorTest do
       }
 
       expected_msg =
-        "migration history does not produce this model - " <>
-          "1 model change has no migration (the user entity type) - " <>
+        "migration history does not produce this data model - " <>
+          "1 data model change has no migration (the user entity type) - " <>
           "run mix holo.gen.migration"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
@@ -1257,8 +1257,8 @@ defmodule Hologram.MigratorTest do
       }
 
       expected_msg =
-        "migration history does not produce this model - " <>
-          "2 model changes have no migration (MyApp.Comment, the user entity " <>
+        "migration history does not produce this data model - " <>
+          "2 data model changes have no migration (MyApp.Comment, the user entity " <>
           "type) - run mix holo.gen.migration"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
@@ -1300,9 +1300,9 @@ defmodule Hologram.MigratorTest do
 
       expected_msg =
         normalize_newlines("""
-        schema drift detected - the database does not match the model:
-          * index "task_title_hotfix" is not derived from the model
-        hologram_data is model-managed - restore what is missing, remove what was added by hand, or express the change as a migration\
+        schema drift detected - the database does not match the data model:
+          * index "task_title_hotfix" is not derived from the data model
+        hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check_drift!(mapping) end
@@ -1314,9 +1314,9 @@ defmodule Hologram.MigratorTest do
 
       expected_msg =
         normalize_newlines("""
-        schema drift detected - the database does not match the model:
-          * column "title" on table "my_app_task" declared by the model is missing
-        hologram_data is model-managed - restore what is missing, remove what was added by hand, or express the change as a migration\
+        schema drift detected - the database does not match the data model:
+          * column "title" on table "my_app_task" declared by the data model is missing
+        hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check_drift!(mapping) end
@@ -1329,9 +1329,9 @@ defmodule Hologram.MigratorTest do
 
       expected_msg =
         normalize_newlines("""
-        schema drift detected - the database does not match the model:
-          * column "title_$sort" on table "my_app_task" declared by the model is missing
-        hologram_data is model-managed - restore what is missing, remove what was added by hand, or express the change as a migration\
+        schema drift detected - the database does not match the data model:
+          * column "title_$sort" on table "my_app_task" declared by the data model is missing
+        hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check_drift!(mapping) end
@@ -1343,28 +1343,68 @@ defmodule Hologram.MigratorTest do
       op = %{op: :rename_index, table: "task", from: "task_old_$idx", to: "task_new_$idx"}
 
       assert describe_difference(op) ==
-               ~s(index "task_old_$idx" on table "task" is named outside the derived scheme - the model derives "task_new_$idx")
+               ~s(index "task_old_$idx" on table "task" is named outside the derived scheme - the data model derives "task_new_$idx")
     end
 
     test "describes an index nothing derives with the ways it isn't plain" do
       op = %{op: :drop_index, index: "task_project_id_$idx", non_plain: [:include, :predicate]}
 
       assert describe_difference(op) ==
-               ~s|index "task_project_id_$idx" is not derived from the model (it has INCLUDE columns, a predicate)|
+               ~s|index "task_project_id_$idx" is not derived from the data model (it has INCLUDE columns, a predicate)|
     end
 
     test "describes a renamed enum type" do
       op = %{op: :rename_enum_type, from: "task_old_$enum", to: "task_status_$enum"}
 
       assert describe_difference(op) ==
-               ~s(enum type "task_old_$enum" is named outside the derived scheme - the model derives "task_status_$enum")
+               ~s(enum type "task_old_$enum" is named outside the derived scheme - the data model derives "task_status_$enum")
     end
 
     test "describes a renamed table" do
       op = %{op: :rename_table, from: "task_tags_$join", to: "task_labels_$join"}
 
       assert describe_difference(op) ==
-               ~s(table "task_tags_$join" is named outside the derived scheme - the model derives "task_labels_$join")
+               ~s(table "task_tags_$join" is named outside the derived scheme - the data model derives "task_labels_$join")
+    end
+
+    test "describes a missing foreign key" do
+      op = %{op: :add_foreign_key, table: "task", constraint: "task_project_id_$fkey"}
+
+      assert describe_difference(op) ==
+               ~s(constraint "task_project_id_$fkey" on table "task" declared by the data model is missing)
+    end
+
+    test "describes a missing enum type" do
+      op = %{op: :create_enum_type, enum_type: "task_status_$enum"}
+
+      assert describe_difference(op) ==
+               ~s(enum type "task_status_$enum" declared by the data model is missing)
+    end
+
+    test "describes a missing table" do
+      op = %{op: :create_table, table: "task"}
+
+      assert describe_difference(op) == ~s(table "task" declared by the data model is missing)
+    end
+
+    test "describes an enum type nothing derives" do
+      op = %{op: :drop_enum_type, enum_type: "task_rogue_$enum"}
+
+      assert describe_difference(op) ==
+               ~s(enum type "task_rogue_$enum" is not derived from the data model)
+    end
+
+    test "describes a foreign key nothing derives" do
+      op = %{op: :drop_foreign_key, table: "task", constraint: "task_rogue_fkey"}
+
+      assert describe_difference(op) ==
+               ~s(constraint "task_rogue_fkey" on table "task" is not derived from the data model)
+    end
+
+    test "describes a table nothing derives" do
+      op = %{op: :drop_table, table: "rogue"}
+
+      assert describe_difference(op) == ~s(table "rogue" is not derived from the data model)
     end
   end
 
@@ -1469,7 +1509,7 @@ defmodule Hologram.MigratorTest do
 
       expected_msg =
         "the configured database is managed by schema reconciliation, which converges " <>
-          "dev databases from the model - migrations never apply to one - " <>
+          "dev databases from the data model - migrations never apply to one - " <>
           "point the config at a database of this environment"
 
       assert_error RuntimeError, expected_msg, fn -> ensure_managed!(@context) end

@@ -327,6 +327,21 @@ defmodule Hologram.Entity.Derived.ValidatorTest do
       assert validate([Fixture218]) == :ok
     end
 
+    test "returns :ok for rules naming logged_in() beside a derived field" do
+      defmodule Fixture221 do
+        use Hologram.Entity
+
+        attribute :status, :string
+
+        derived :shout, :string, fn status -> status end
+
+        allow :read, when: shout == "a" or logged_in()
+        allow :update, when: logged_in() and new(shout) == "b"
+      end
+
+      assert validate([Fixture221]) == :ok
+    end
+
     test "raises on a sequence number a bounded sort orders by after a unique id" do
       line = __ENV__.line + 15
 

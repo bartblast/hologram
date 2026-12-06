@@ -138,7 +138,7 @@ defmodule Hologram.Auth do
   user may read. Where no verdict speaks for the question, the browser answers no while the server
   may answer yes: a check on a new struct, any create among them, or on a struct an action changed
   and hasn't written yet, a check on, or delegating to, a row the browser created that the server
-  hasn't sent back with its verdicts, a check about another user, or about a visitor in a signed-in
+  hasn't sent back with its verdicts, a check about another user, or about a visitor in a logged-in
   session, a check while a write of the browser's the server hasn't answered names a type the
   operation's rules read, a check on a row held from before the rules changed, until sync sends it
   again, and a rule delegating `:create` to a row whose create rules read a row the browser doesn't
@@ -266,7 +266,7 @@ defmodule Hologram.Auth do
   a global role is held without an entity, so it applies everywhere.
   Granting a role the user already holds keeps the original grant, metadata included.
 
-  Trusted-only: raises in a session, signed in or not, since no role qualifies its holder to hand
+  Trusted-only: raises in a session, logged in or not, since no role qualifies its holder to hand
   out powers that span the whole app. Server code in a session that means it claims the server's
   authority with grant_role/4: `Auth.grant_role(user, MyApp.Admin, :global, trust: true)`.
   """
@@ -282,10 +282,10 @@ defmodule Hologram.Auth do
   as grant_role/2 does. Granting a role the user already holds on the same entity keeps the
   original grant, metadata included.
 
-  A signed-in user must be allowed to grant the role by the entity type's allow :grant_role rules,
+  A logged-in user must be allowed to grant the role by the entity type's allow :grant_role rules,
   the same answer can?/3 gives for {:grant_role, role} - by default their own role and every role
   it extends, so nobody hands out more than they hold, or a global role the line names. A
-  signed-out visitor grants nothing. Code outside a session, like a seed, a Mix task, a console or
+  logged-out visitor grants nothing. Code outside a session, like a seed, a Mix task, a console or
   an app's own plug or controller, grants whatever it needs, and a type-wide grant is
   trusted-only. The gate's answer holds until the grant lands: a revocation of the role it rests
   on waits for the grant to commit rather than slipping in between the two.
@@ -296,7 +296,7 @@ defmodule Hologram.Auth do
   @doc """
   Like grant_role/3, with options. `trust: true` is the only one: it claims the server's own
   authority, so the grant passes no gate, on a row, on a whole type or globally, in a session
-  signed in or not. It is how a sign-up command gives the new user a role:
+  logged in or not. It is how a sign-up command gives the new user a role:
 
       Auth.grant_role(user, :member, team, trust: true)
       Auth.grant_role(user, MyApp.Admin, :global, trust: true)
@@ -361,7 +361,7 @@ defmodule Hologram.Auth do
   end
 
   def apply_grant_write(%RoleGrant{}, nil, _created_rows) do
-    raise Hologram.AccessDeniedError, signed_in_write_message("granted")
+    raise Hologram.AccessDeniedError, logged_in_write_message("granted")
   end
 
   def apply_grant_write(%RoleGrant{} = grant, actor_user_id, created_rows) do
@@ -458,7 +458,7 @@ defmodule Hologram.Auth do
   Takes the user entity or a bare user id. The role is a module defined with use Hologram.Role.
   Revoking a role the user does not hold is a no-op.
 
-  Trusted-only: raises in a session, signed in or not, as its granting counterpart does. Server
+  Trusted-only: raises in a session, logged in or not, as its granting counterpart does. Server
   code in a session that means it claims the server's authority with revoke_role/4:
   `Auth.revoke_role(user, MyApp.Admin, :global, trust: true)`.
   """
@@ -472,12 +472,12 @@ defmodule Hologram.Auth do
   module for the entity, or :global for the global role module the second argument names, as
   revoke_role/2 does. Revoking a role the user does not hold is a no-op.
 
-  For a signed-in user: revoking one's own role is always allowed, which is how a member leaves
+  For a logged-in user: revoking one's own role is always allowed, which is how a member leaves
   an entity - revoking someone else's requires being allowed to revoke that role by the entity
   type's allow :revoke_role rules, the same answer can?/3 gives for {:revoke_role, role}.
   Whether an entity may lose its last manager is the app's rule, not the framework's: a global
   role the gate names, or trusted code, can always grant on an entity nobody administers.
-  A signed-out visitor revokes nothing. Code outside a session, like a seed, a Mix task, a console
+  A logged-out visitor revokes nothing. Code outside a session, like a seed, a Mix task, a console
   or an app's own plug or controller, is subject to neither gate, and is how an entity's roles are
   set up and torn down. A type-wide revocation is trusted-only. The gate's answer holds
   until the revocation lands: a revocation of the role it rests on waits for this one to commit
@@ -494,7 +494,7 @@ defmodule Hologram.Auth do
   @doc """
   Like revoke_role/3, with options. `trust: true` is the only one: it claims the server's own
   authority, so the revocation passes no gate, on a row, on a whole type or globally, in a session
-  signed in or not:
+  logged in or not:
 
       Auth.revoke_role(user, :member, team, trust: true)
       Auth.revoke_role(user, MyApp.Admin, :global, trust: true)
@@ -574,7 +574,7 @@ defmodule Hologram.Auth do
   # from its grant. Asked about the grant rather than the row, the gate answers the same whether
   # or not the row exists.
   def authorize_revocation_write!(_grant, nil) do
-    raise Hologram.AccessDeniedError, signed_in_write_message("revoked")
+    raise Hologram.AccessDeniedError, logged_in_write_message("revoked")
   end
 
   def authorize_revocation_write!(%RoleGrant{entity_id: nil} = grant, _actor_user_id) do
@@ -609,7 +609,7 @@ defmodule Hologram.Auth do
   its writes are judged by them rather than trusted.
 
   Raises Hologram.MisuseError in a process started for a request's work that doesn't carry the user
-  (see `as_current_user/1`), since nil there would read as a signed-out visitor.
+  (see `as_current_user/1`), since nil there would read as a logged-out visitor.
   """
   @spec user_id() :: Server.identity_id() | nil
   defdelegate user_id, to: Context
@@ -622,7 +622,7 @@ defmodule Hologram.Auth do
 
   Call it in the process doing the request's work, so outside the function you hand to the `Task`:
   the user is remembered right here, and stays the same whatever that process goes on to do. The
-  wrapped function is judged by the same rules as the request, a signed-out visitor's included.
+  wrapped function is judged by the same rules as the request, a logged-out visitor's included.
   Called in code no request started, like a seed, it keeps the server's authority.
 
   Run the wrapped function in a process started for it. A long-lived process that runs one, handed
@@ -697,7 +697,7 @@ defmodule Hologram.Auth do
 
   defp authorize_grant!(entity_type, entity_id, role) do
     if Context.session?() do
-      actor_user_id = signed_in_actor!("granted")
+      actor_user_id = logged_in_actor!("granted")
 
       check_grant!(gate_entity(entity_type, entity_id), role, actor_user_id)
     else
@@ -713,7 +713,7 @@ defmodule Hologram.Auth do
 
   defp authorize_revoke!(entity_type, entity_id, user_id, role) do
     if Context.session?() do
-      actor_user_id = signed_in_actor!("revoked")
+      actor_user_id = logged_in_actor!("revoked")
 
       check_revocation!(gate_entity(entity_type, entity_id), user_id, role, actor_user_id)
     else
@@ -1849,15 +1849,15 @@ defmodule Hologram.Auth do
 
   # The session's user, for a gate only a signed-in user can pass: a signed-out visitor is refused
   # the way a browser batch from one is.
-  defp signed_in_actor!(verb) do
+  defp logged_in_actor!(verb) do
     case Context.actor_user_id() do
-      nil -> raise Hologram.AccessDeniedError, signed_in_write_message(verb)
+      nil -> raise Hologram.AccessDeniedError, logged_in_write_message(verb)
       actor_user_id -> actor_user_id
     end
   end
 
-  defp signed_in_write_message(verb) do
-    "a role is #{verb} only by a signed-in user - nobody is signed in"
+  defp logged_in_write_message(verb) do
+    "a role is #{verb} only by a logged-in user - nobody is logged in"
   end
 
   defp single_or_list([role_name]), do: role_name

@@ -26,9 +26,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   ## Data model
 
   A compile validates the data model once its module info PLT is in line with the beams, before it
-  derives or builds anything from the model. A caller that has work of its own to do on a valid
-  model before the bundles are built (live reload, to bring the database schema in line), or that
-  wants to hear of an invalid one, does it with two options:
+  derives or builds anything from the data model. A caller that has work of its own to do on a
+  valid data model before the bundles are built (live reload, to bring the database schema in
+  line), or that wants to hear of an invalid one, does it with two options:
 
     * `:data_model_failed` - called when the data model step fails, the validation or the
       `:data_model_ready` call, with the kind and the reason as a `catch` binds them (`:error` and
@@ -42,10 +42,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       the indexes they need). A compile that raises here builds nothing, and the next one keeps the
       data layer it derived and calls it again. Defaults to doing nothing.
 
-  An invocation that never compiles (Hologram off in dev and test) validates the model from the
-  beams instead, and only when the Elixir compile manifest of a loaded application moved since the
-  last validation that passed in the same build dir, which leaves the data model inputs dump there
-  (see `Hologram.Compiler.DataModelInputs`). A language server's build validates nothing.
+  An invocation that never compiles (Hologram off in dev and test) validates the data model from
+  the beams instead, and only when the Elixir compile manifest of a loaded application moved since
+  the last validation that passed in the same build dir, which leaves the data model inputs dump
+  there (see `Hologram.Compiler.DataModelInputs`). A language server's build validates nothing.
 
   ## Build dir
 

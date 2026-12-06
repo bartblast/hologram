@@ -274,7 +274,7 @@ defmodule Hologram.Query.ExpressionTest do
 
     test "raises on a bare name alone" do
       assert_error Hologram.CompileError,
-                   "lib/my_app/queries.ex:12: unsupported expression in a condition: done - a condition is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
+                   "lib/my_app/queries.ex:12: unsupported expression in a condition: done - a condition is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), logged_in(), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
                    fn -> lower_condition("done") end
     end
 
@@ -416,7 +416,7 @@ defmodule Hologram.Query.ExpressionTest do
 
     test "raises on nil" do
       assert_error Hologram.CompileError,
-                   "lib/my_app/queries.ex:7: unsupported expression in a condition: nil - a condition is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
+                   "lib/my_app/queries.ex:7: unsupported expression in a condition: nil - a condition is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), logged_in(), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
                    fn -> lower_condition("nil") end
     end
 
@@ -434,7 +434,7 @@ defmodule Hologram.Query.ExpressionTest do
 
     test "raises on true" do
       assert_error Hologram.CompileError,
-                   "lib/my_app/queries.ex:7: unsupported expression in a condition: true - a condition is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
+                   "lib/my_app/queries.ex:7: unsupported expression in a condition: true - a condition is a comparison (==, !=, <, <=, >, >=, in, not in), a search (starts_with, contains), logged_in(), comparisons joined with and, alternatives joined with or, a quantifier over a relationship's rows (any, none, all), or a pinned list of predicates",
                    fn -> lower_condition("true") end
     end
 
@@ -442,6 +442,72 @@ defmodule Hologram.Query.ExpressionTest do
       assert_error Hologram.CompileError,
                    "lib/my_app/queries.ex:12: the left side of a comparison names an attribute of the entity or a path to one, got: user_id()",
                    fn -> lower_condition("user_id() == owner_id") end
+    end
+
+    test "lowers logged_in()" do
+      assert lower_condition("logged_in()") == [{:logged_in}]
+    end
+
+    test "lowers logged_in() as an alternative" do
+      assert lower_condition("public == true or logged_in()") ==
+               [or: [[public: {:==, true}], [{:logged_in}]]]
+    end
+
+    test "lowers logged_in() in a conjunction" do
+      assert lower_condition("logged_in() and archived == false") ==
+               [{:logged_in}, archived: {:==, false}]
+    end
+
+    test "lowers logged_in() inside a quantifier's condition" do
+      assert lower_condition("any(member <- members, logged_in())") ==
+               [any: {[:members], [{:logged_in}]}]
+    end
+
+    test "lowers logged_in() next to new() in an update line" do
+      assert lower(&condition(&1, env_binding([]), true), "logged_in() and new(title) != nil") ==
+               [{:logged_in}, {{:outer, 1, :title}, {:!=, nil}}]
+    end
+
+    test "raises on logged_in with arguments" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: logged_in takes no arguments, got: logged_in(:admin) - write logged_in()",
+                   fn -> lower_condition("logged_in(:admin)") end
+    end
+
+    test "raises on logged_in?()" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: logged_in? isn't available in a condition - write logged_in(), got: logged_in?()",
+                   fn -> lower_condition("logged_in?()") end
+    end
+
+    test "raises on paren-less logged_in" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: paren-less logged_in - did you mean logged_in()?",
+                   fn -> lower_condition("logged_in") end
+    end
+
+    test "raises on logged_in() as the left side of a comparison" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: the left side of a comparison names an attribute of the entity or a path to one, got: logged_in() - logged_in() is a condition of its own, write it without a comparison",
+                   fn -> lower_condition("logged_in() == true") end
+    end
+
+    test "raises on logged_in() as the right side of a comparison" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: a comparison operand is a literal, an attribute, a path, user_id() or a pinned expression, got: logged_in() - logged_in() is a condition of its own, write it without a comparison",
+                   fn -> lower_condition("public == logged_in()") end
+    end
+
+    test "raises on user_id() != nil" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: the left side of a comparison names an attribute of the entity or a path to one, got: user_id() - to ask whether a user is logged in, write logged_in()",
+                   fn -> lower_condition("user_id() != nil") end
+    end
+
+    test "raises on nil != user_id()" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:7: the left side of a comparison names an attribute of the entity or a path to one, got: nil - to ask whether a user is logged in, write logged_in()",
+                   fn -> lower_condition("nil != user_id()") end
     end
   end
 
@@ -2203,6 +2269,18 @@ defmodule Hologram.Query.ExpressionTest do
       assert_error Hologram.CompileError,
                    "lib/my_app/queries.ex:12: a filter can't name the acting user - only a policy condition can, got: user_id() - to filter by a user's id, pin a variable holding it: ^user_id",
                    fn -> lower_predicates("a == 1 or owner_id == user_id()") end
+    end
+
+    test "raises on logged_in()" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: a filter can't ask whether a user is logged in - only a policy condition can, got: logged_in() - the read rules decide what a visitor reads",
+                   fn -> lower_predicates("logged_in()") end
+    end
+
+    test "raises on logged_in() in a quantifier's condition" do
+      assert_error Hologram.CompileError,
+                   "lib/my_app/queries.ex:12: a filter can't ask whether a user is logged in - only a policy condition can, got: logged_in() - the read rules decide what a visitor reads",
+                   fn -> lower_predicates("any(member <- members, logged_in())") end
     end
   end
 end

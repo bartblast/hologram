@@ -179,9 +179,11 @@ defmodule Hologram.Migration.ChangedFileTest do
       route(scratch, fn ->
         log =
           capture_log(fn ->
-            assert_raise RuntimeError, ~r/migration history does not produce this model/, fn ->
-              run(chain, model, @context)
-            end
+            assert_raise RuntimeError,
+                         ~r/migration history does not produce this data model/,
+                         fn ->
+                           run(chain, model, @context)
+                         end
           end)
 
         assert warnings(log) == [@edited_warning]

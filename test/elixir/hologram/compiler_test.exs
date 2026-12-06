@@ -3809,6 +3809,22 @@ defmodule Hologram.CompilerTest do
              )
     end
 
+    test "bakes logged_in() as a clause of its own" do
+      entity_types = MapSet.new([Hologram.Test.Fixtures.Policy.Module69, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[{"or":[[["public","==",true]],[{"loggedIn":true}]]}],"to":null,"via":null}]/
+             )
+    end
+
     test "bakes quantified conditions in the shape the query kernel's filters take" do
       put_derived_definitions([UserEntity])
 
