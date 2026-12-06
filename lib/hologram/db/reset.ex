@@ -131,7 +131,9 @@ defmodule Hologram.DB.Reset do
   schemas and nothing else, so tables of an Ecto repo sharing it stay. Refuses, changing
   nothing, while another client is connected to the database, when its marker says it belongs
   to another app, another env, or the migrator - the given app and env are the current ones -
-  or when it has more than one row, when its encoding isn't UTF8, since the boot after the reset
+  or when it has more than one row, when it has Hologram schemas but no marker and its host isn't
+  this machine (localhost, 127.0.0.1 or ::1, see Hologram.DB.Config.local_host?/1), since the
+  reset can't tell a dev database from a production one then, when its encoding isn't UTF8, since the boot after the reset
   would refuse to claim it, when something outside the two schemas depends on them, which the drop
   would take along, or when the database name is longer than PostgreSQL's 63 bytes.
 
@@ -142,6 +144,7 @@ defmodule Hologram.DB.Reset do
     refuse_env!(env)
 
     database = database_opts[:database]
+    host = database_opts[:host]
     refuse_long_name!(database)
 
     {:ok, _started} = Application.ensure_all_started(:postgrex)
@@ -150,10 +153,10 @@ defmodule Hologram.DB.Reset do
       cond do
         # The maintenance connection would count as another session of it.
         database == "postgres" ->
-          clear!(maintenance_pid, database, otp_app, env)
+          clear!(maintenance_pid, database, host, otp_app, env)
 
         database_exists?(maintenance_pid, database) ->
-          with_connection(database_opts, database, &clear!(&1, database, otp_app, env))
+          with_connection(database_opts, database, &clear!(&1, database, host, otp_app, env))
 
         true ->
           DatabaseBootstrap.create_database!(maintenance_pid, database)
@@ -174,10 +177,22 @@ defmodule Hologram.DB.Reset do
     end
   end
 
-  defp check_marker!(pid, database, otp_app, env) do
+  # With no marker, a database on this machine is taken for a dev one. On another host it could
+  # be a production database, which the reset can't tell apart from a dev one, so it's left alone.
+  # The host is judged as written, the same rule as the ssl default (see Config.local_host?/1).
+  defp check_marker!(pid, database, host, otp_app, env) do
     case read_marker(pid, database) do
       nil ->
-        :ok
+        if Config.local_host?(host) do
+          :ok
+        else
+          raise ~s(database "#{database}" at host "#{host}" has Hologram schemas but no marker ) <>
+                  "saying which app and env it belongs to, and the host isn't this machine " <>
+                  "(localhost, 127.0.0.1 or ::1) - the reset can't tell a dev database from a " <>
+                  "production one there, so it leaves it alone - if you're sure nothing in it " <>
+                  ~s(is needed, drop the "hologram_system" and "hologram_data" schemas by hand, ) <>
+                  "then run the reset again"
+        end
 
       %{otp_app: marker_app} when marker_app != otp_app ->
         raise ~s(database "#{database}" belongs to app "#{marker_app}" - the current app is ) <>
@@ -266,13 +281,13 @@ defmodule Hologram.DB.Reset do
 
   # A session-wide lock timeout, which the connection's end clears: a client that connected after
   # the session check and holds a lock the reset needs makes it fail instead of hanging.
-  defp clear!(pid, database, otp_app, env) do
+  defp clear!(pid, database, host, otp_app, env) do
     check_no_other_sessions!(pid, database)
 
     Connection.query!(pid, "SET lock_timeout = #{literal(@lock_timeout)}")
 
     if hologram_schemas?(pid) do
-      check_marker!(pid, database, Atom.to_string(otp_app), Atom.to_string(env))
+      check_marker!(pid, database, host, Atom.to_string(otp_app), Atom.to_string(env))
       check_encoding!(pid, database)
       check_no_outside_dependents!(pid, database)
       drop_hologram_schemas!(pid)

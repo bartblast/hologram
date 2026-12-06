@@ -180,6 +180,10 @@ defmodule Hologram.DB.ResetTest do
     end)
   end
 
+  defp no_marker_message(scratch_opts) do
+    ~s(database "#{scratch_opts[:database]}" at host "127.1" has Hologram schemas but no marker saying which app and env it belongs to, and the host isn't this machine \(localhost, 127.0.0.1 or ::1\) - the reset can't tell a dev database from a production one there, so it leaves it alone - if you're sure nothing in it is needed, drop the "hologram_system" and "hologram_data" schemas by hand, then run the reset again)
+  end
+
   defp other_table_rows(scratch_opts) do
     with_scratch(scratch_opts, fn connection ->
       %{rows: rows} = Postgrex.query!(connection, ~s(SELECT "id" FROM "public"."kept"), [])
@@ -201,6 +205,12 @@ defmodule Hologram.DB.ResetTest do
       %{rows: rows} = Postgrex.query!(connection, ~s(SELECT "id" FROM "hologram_data"."post"), [])
       rows
     end)
+  end
+
+  # The suite's server through a host that isn't in the local list: Erlang parses 127.1 as
+  # 127.0.0.1 itself, with no lookup. A remote host defaults ssl to verify_full, so it's turned off.
+  defp remote(database_opts) do
+    Keyword.merge(database_opts, host: "127.1", ssl: false)
   end
 
   # Without Postgrex's timeout, since a DROP DATABASE can take longer on a busy server. ExUnit's own
@@ -894,7 +904,7 @@ defmodule Hologram.DB.ResetTest do
       end)
     end
 
-    test "drops Hologram schemas that have no marker table", %{
+    test "drops the Hologram schemas of a local database that has no marker table", %{
       database_opts: database_opts,
       scratch: scratch,
       scratch_opts: scratch_opts
@@ -908,7 +918,7 @@ defmodule Hologram.DB.ResetTest do
       assert hologram_schemas(scratch_opts) == []
     end
 
-    test "drops Hologram schemas whose marker table is empty", %{
+    test "drops the Hologram schemas of a local database whose marker table is empty", %{
       database_opts: database_opts,
       scratch: scratch,
       scratch_opts: scratch_opts
@@ -918,6 +928,58 @@ defmodule Hologram.DB.ResetTest do
       disconnect(scratch_opts)
 
       assert reset!(database_opts, :hologram, :dev) == :dropped
+
+      assert hologram_schemas(scratch_opts) == []
+    end
+
+    test "refuses a remote database that has no marker table, changing nothing", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      query!(scratch, ~s(CREATE SCHEMA "hologram_data"))
+      query!(scratch, ~s[CREATE TABLE "hologram_data"."post" ("id" integer PRIMARY KEY)])
+      query!(scratch, ~s[INSERT INTO "hologram_data"."post" VALUES (7)])
+      disconnect(scratch_opts)
+
+      message = no_marker_message(scratch_opts)
+
+      assert_raise RuntimeError, message, fn ->
+        reset!(remote(database_opts), :hologram, :dev)
+      end
+
+      assert hologram_schemas(scratch_opts) == ["hologram_data"]
+      assert post_rows(scratch_opts) == [[7]]
+    end
+
+    test "refuses a remote database whose marker table is empty, changing nothing", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      claim(scratch)
+      query!(scratch, ~s(DELETE FROM "hologram_system"."database"))
+      disconnect(scratch_opts)
+
+      message = no_marker_message(scratch_opts)
+
+      assert_raise RuntimeError, message, fn ->
+        reset!(remote(database_opts), :hologram, :dev)
+      end
+
+      assert hologram_schemas(scratch_opts) == ["hologram_data", "hologram_system"]
+      assert post_rows(scratch_opts) == [[7]]
+    end
+
+    test "drops the Hologram schemas of a remote database this app and env manage", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      claim(scratch)
+      disconnect(scratch_opts)
+
+      assert reset!(remote(database_opts), :hologram, :dev) == :dropped
 
       assert hologram_schemas(scratch_opts) == []
     end
