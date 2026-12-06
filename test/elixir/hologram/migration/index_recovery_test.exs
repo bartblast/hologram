@@ -1166,10 +1166,11 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
     # The earlier file's copy writes every row, through the replacement, which takes writes over
     # the repeats of its key, so the boot drops it ahead of the copy, since the later file drops
-    # it anyway - and the retired index with it, whose key the later file deletes. The later
-    # file's drop then finds neither.
-    test "drops a retired index and a replacement taking writes ahead of an earlier file's " <>
-           "write when a later pending file deletes the key",
+    # it anyway. The retired index stays through the copy, which writes none of its key, so the old
+    # rules stay enforced until the later file deletes the key - committed on its own, the earlier
+    # file would leave them unenforced were the later file refused.
+    test "drops a replacement taking writes ahead of an earlier file's write, and keeps the " <>
+           "retired index until a later pending file deletes the key",
          %{chain: chain, model: model, scratch: scratch} do
       tightened_chain = Enum.concat(chain, [@tightened])
       tightened_model = Model.fold(model, @tightened.ops)
@@ -1225,9 +1226,10 @@ defmodule Hologram.Migration.IndexRecoveryTest do
           end
 
         assert log =~ ~s(Hologram: dropping unbuilt unique index "#{@slug_kind_index}")
+        refute log =~ "ahead of a change it would check"
 
         assert log =~
-                 ~s(Hologram: dropping retired unique index "#{@retired_index}" on table "my_app_task" ahead of a change it would check - a later migration op drops its key)
+                 ~s(Hologram: dropping retired unique index "#{@retired_index}" on table "my_app_task" - a migration op drops the key it kept enforced)
 
         assert index_names("my_app_task") == [@code_index]
         assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 4

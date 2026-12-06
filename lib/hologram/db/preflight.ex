@@ -10,6 +10,14 @@ defmodule Hologram.DB.Preflight do
   alias Hologram.Entity.Validator
   alias Hologram.Migration.Value.SQL
 
+  @typedoc "A write to a table's rows, as the checks of the indexes it goes through take it."
+  @type change ::
+          {:rewrite, [String.t()]}
+          | :update
+          | {:fill, String.t()}
+          | {:link, String.t(), {String.t(), list}}
+          | {:insert, %{atom => any}, {String.t(), list}}
+
   @doc """
   Validates that the existing rows can follow the given op, against the database as it
   stands now, the way run!/3 does for a list of ops.
@@ -249,15 +257,8 @@ defmodule Hologram.DB.Preflight do
   An index introspection marks as not plain is hand-made, and is skipped, as check_cast!/1
   skips it.
   """
-  @spec check_invalid_unique_indexes!(
-          String.t(),
-          {:rewrite, [String.t()]}
-          | :update
-          | {:fill, String.t()}
-          | {:link, String.t(), {String.t(), list}}
-          | {:insert, %{atom => any}, {String.t(), list}},
-          (String.t(), boolean -> boolean)
-        ) :: [String.t()]
+  @spec check_invalid_unique_indexes!(String.t(), change, (String.t(), boolean -> boolean)) ::
+          [String.t()]
   def check_invalid_unique_indexes!(table, change, removable?) do
     invalid = invalid_indexes()
 
@@ -273,6 +274,13 @@ defmodule Hologram.DB.Preflight do
       []
     end
   end
+
+  @doc """
+  Returns whether the given change writes the key of a unique index over the given columns: fills
+  or converts one of them, or creates rows. Only such a change can make the index's keys repeat.
+  """
+  @spec writes_key?(change, [String.t()]) :: boolean
+  def writes_key?(change, index_columns), do: covers?(change, index_columns)
 
   @doc """
   Validates that the rows the given unique index op's table holds at this moment repeat no key

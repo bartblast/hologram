@@ -1350,7 +1350,7 @@ defmodule Hologram.Migrator do
   # The op that removes the index names one that is gone by then - see the apply_op/2 clause
   # for :drop_index and :rename_index.
   defp drop_removed_indexes(table, change, later_ops) do
-    drop_retired_indexes_ahead(table, later_ops)
+    drop_retired_indexes_ahead(table, change, later_ops)
 
     removable? = fn index, covered? -> removed_later?(index, table, covered?, later_ops) end
 
@@ -1373,10 +1373,16 @@ defmodule Hologram.Migrator do
   # write, as that op would drop it. A key a node that never stopped retired is enforced by then
   # only under its new rules, so the write isn't checked by anything the rows would lack.
   #
+  # Only when the write could make its keys repeat, though: each file commits on its own, so a
+  # later file that refuses leaves the drop committed, and the old rules unenforced while running
+  # nodes still write by them. A write that leaves the key's columns alone and creates no rows
+  # can't be refused by it, so it stands, to go with the key.
+  #
   # A plain drop inside the file's transaction, like the drops in drop_removed_indexes/3: the file
   # holds the lock from its start on a table a retired index stands on (see TableLock.plan/3).
-  defp drop_retired_indexes_ahead(table, later_ops) do
+  defp drop_retired_indexes_ahead(table, change, later_ops) do
     for %{index: index, columns: columns} <- retired_indexes_on(table),
+        Preflight.writes_key?(change, columns),
         key_dropped_later?(index, table, columns, later_ops) do
       execute_statements(DDL.statements(%{op: :drop_index, index: index}))
 
