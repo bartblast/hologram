@@ -170,6 +170,10 @@ describe("Sse", () => {
 
       sinon.stub(Hologram.dataLayer, "listenToStream");
 
+      // The stream opened once a pair arrives greets with no page, so it needs no sync settings: a
+      // test file before this one can leave the runtime on a page it mounted.
+      sinon.stub(Hologram, "pageModule").returns(null);
+
       Replica.offer({id: "replica-page", token: "token-page"});
       Replica.requestMint();
       Replica.refuseMint();
