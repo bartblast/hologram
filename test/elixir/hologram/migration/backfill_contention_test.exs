@@ -8,6 +8,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
   # connection.
   use Hologram.Test.ScratchDatabaseCase, async: false
 
+  import ExUnit.CaptureLog, only: [capture_log: 1]
   import Hologram.Migrator, only: [apply_pending: 3, run: 3]
 
   alias Hologram.Auth.RoleGrant
@@ -544,6 +545,35 @@ defmodule Hologram.Migration.BackfillContentionTest do
       :ok
     end
 
+    # Stops each write of the trips, under all the file's locks, until the session it returns lets go
+    # of its advisory lock.
+    defp pause_trip_updates(%{scratch: scratch} = context) do
+      Postgrex.query!(
+        scratch,
+        """
+        CREATE FUNCTION "public"."pause"() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM pg_advisory_xact_lock(1);
+          RETURN NEW;
+        END
+        $$
+        """,
+        []
+      )
+
+      Postgrex.query!(
+        scratch,
+        ~s|CREATE TRIGGER "pause" BEFORE UPDATE ON "hologram_data"."my_app_trip" | <>
+          ~s|FOR EACH ROW EXECUTE FUNCTION "public"."pause"()|,
+        []
+      )
+
+      holder = start_session(context, :holder)
+      Postgrex.query!(holder, "SELECT pg_advisory_lock(1)", [])
+
+      holder
+    end
+
     # Each op updates the trips, so the second one checks the reference to the team.
     defp write_trips_twice do
       [
@@ -586,30 +616,8 @@ defmodule Hologram.Migration.BackfillContentionTest do
     # check reads, while the file's second write of them waits for the row.
     @tag :requires_superuser
     test "finishes when the session deletes a row the trips point at",
-         %{scratch: scratch, scratch_opts: scratch_opts} = context do
-      # Stops the file at its first write of the trips, under all its locks.
-      Postgrex.query!(
-        scratch,
-        """
-        CREATE FUNCTION "public"."pause"() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-          PERFORM pg_advisory_xact_lock(1);
-          RETURN NEW;
-        END
-        $$
-        """,
-        []
-      )
-
-      Postgrex.query!(
-        scratch,
-        ~s|CREATE TRIGGER "pause" BEFORE UPDATE ON "hologram_data"."my_app_trip" | <>
-          ~s|FOR EACH ROW EXECUTE FUNCTION "public"."pause"()|,
-        []
-      )
-
-      holder = start_session(context, :holder)
-      Postgrex.query!(holder, "SELECT pg_advisory_lock(1)", [])
+         %{scratch_opts: scratch_opts} = context do
+      holder = pause_trip_updates(context)
 
       migration = start_file(context, write_trips_twice())
       wait_for_blocked_sessions(scratch_opts, 1)
@@ -634,6 +642,55 @@ defmodule Hologram.Migration.BackfillContentionTest do
       # as a restrict violation, earlier versions as a foreign key violation.
       assert {:error, %Postgrex.Error{postgres: %{code: code}}} = Task.await(delete, 30_000)
       assert code in [:foreign_key_violation, :restrict_violation]
+    end
+
+    # The file's table locks don't cover the migration table, which a session can hold SHARE while it
+    # waits for the trips, and the file's INSERT into it then closes the cycle.
+    @tag :requires_superuser
+    test "runs the file again when PostgreSQL stops it as a deadlock victim",
+         %{scratch: scratch, scratch_opts: scratch_opts} = context do
+      holder = pause_trip_updates(context)
+
+      log =
+        capture_log(fn ->
+          migration = start_file(context, write_trips_twice())
+          wait_for_blocked_sessions(scratch_opts, 1)
+
+          # Looks for a deadlock long after the file does, so it's the file PostgreSQL stops.
+          session = start_session(context)
+          Postgrex.query!(session, "SET deadlock_timeout = '60s'", [])
+          Postgrex.query!(session, "BEGIN", [])
+
+          Postgrex.query!(
+            session,
+            ~s|LOCK TABLE "hologram_system"."migration" IN SHARE MODE|,
+            []
+          )
+
+          update =
+            Task.async(fn ->
+              Postgrex.query(
+                session,
+                ~s|UPDATE "hologram_data"."my_app_trip" SET "id" = "id"|,
+                []
+              )
+            end)
+
+          wait_for_blocked_sessions(scratch_opts, 2)
+
+          Postgrex.query!(holder, "SELECT pg_advisory_unlock(1)", [])
+
+          assert {:ok, _result} = Task.await(update, 30_000)
+          Postgrex.query!(session, "COMMIT", [])
+
+          assert Task.await(migration, 30_000) == :ok
+        end)
+
+      assert log =~
+               "Hologram: migration 20260813142237000 was stopped by a deadlock, running it again"
+
+      assert values(scratch, ~s|SELECT "first" FROM "hologram_data"."my_app_trip"|) == [1]
+      assert values(scratch, ~s|SELECT "second" FROM "hologram_data"."my_app_trip"|) == [2]
     end
   end
 
