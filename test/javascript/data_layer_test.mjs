@@ -2033,7 +2033,10 @@ describe("DataLayer", () => {
 
     beforeEach(() => {
       wasFollowed = SyncStream.followedTag;
-      globalThis.Hologram.sync = {dataModelDigest: "model-1"};
+      globalThis.Hologram.sync = {
+        dataModelDigest: "model-1",
+        protocolVersion: 3,
+      };
     });
 
     afterEach(() => {
@@ -2041,12 +2044,13 @@ describe("DataLayer", () => {
       delete globalThis.Hologram.sync;
     });
 
-    it("names the identity the tab follows and its model", () => {
+    it("names the identity the tab follows, its model and its protocol version", () => {
       SyncStream.followedTag = "1.tag-1";
 
       assert.deepStrictEqual(DataLayer.commandIdentity(), {
         dataModelDigest: "model-1",
         identityTag: "1.tag-1",
+        protocolVersion: 3,
       });
     });
 
@@ -4483,6 +4487,7 @@ describe("DataLayer", () => {
 
       globalThis.Hologram.sync = {
         dataModelDigest: "model-1",
+        protocolVersion: 3,
         model: {
           [TASK]: {
             attributes: {id: "id", title: "string"},

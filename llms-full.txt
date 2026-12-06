@@ -4113,7 +4113,7 @@ These calls act on instances that are connected right now. `subscribe` signals c
 
 ##### Example: Notifying a User Across Their Tabs
 
-With the layout subscribed to the user's identity channel, a finished background job can notify every signed-in tab on every device:
+With the layout subscribed to the user's identity channel, a finished background job can notify every logged-in tab on every device:
 
 ```elixir
 Hologram.Realtime.broadcast_action(
@@ -4159,7 +4159,7 @@ ExUnit.start()
 Hologram.Test.setup()
 ```
 
-It compiles the app's pages, starts Hologram, and builds the schema from your model. Each test run makes databases of its own and never touches the configured one, so two runs against one server don't meet. A run also drops the databases that earlier runs left behind. The configured database user must be allowed to create databases. A superuser is, and so is a role with `CREATEDB`:
+It compiles the app's pages, starts Hologram, and builds the schema from your data model. Each test run makes databases of its own and never touches the configured one, so two runs against one server don't meet. A run also drops the databases that earlier runs left behind. The configured database user must be allowed to create databases. A superuser is, and so is a role with `CREATEDB`:
 
 ```sql
 ALTER ROLE my_app CREATEDB;
@@ -4199,7 +4199,7 @@ If a process is killed or times out in the middle of a query, the test loses its
 
 ##### Acting as a User
 
-Test code has no user, so it reads and writes past the access rules. Call `as_user/1` to run the rest of the test as a user, or `as_user/2` to run one function as a user. `nil` stands for a signed-out visitor.
+Test code has no user, so it reads and writes past the access rules. Call `as_user/1` to run the rest of the test as a user, or `as_user/2` to run one function as a user. `nil` stands for a logged-out visitor.
 
 ```elixir
 test "hides another user's todos", %{other_user: other_user} do
@@ -4292,7 +4292,7 @@ end
 
 #### Apps That Use Ecto
 
-Hologram's cases and Ecto's sandbox work side by side. In an app with entities, check out the repo in `setup`:
+Hologram's cases and Ecto's sandbox work side by side. In an app with entity types, check out the repo in `setup`:
 
 ```elixir
 defmodule MyApp.ReportTest do

@@ -36,7 +36,7 @@ defmodule Hologram.Migration.ShadowVerifierTest do
   defp mismatch_message do
     normalize_newlines("""
     shadow verification failed - replaying the migration history does not produce the data model's schema:
-      * column "done" on table "my_app_task" declared by the model is missing\
+      * column "done" on table "my_app_task" declared by the data model is missing\
     """)
   end
 
@@ -170,8 +170,10 @@ defmodule Hologram.Migration.ShadowVerifierTest do
         "shadow verification could not reach the Postgres server at localhost:59999 as " <>
           ~s(user "postgres" - it opens its own connection there to build the scratch ) <>
           "database. The connection error logged above says which of these it is: no " <>
-          ~s(server running, refused credentials, or a missing "postgres" maintenance ) <>
-          "database."
+          ~s(server running, refused credentials, a missing "postgres" maintenance ) <>
+          "database, or a TLS failure - a server that offers no encryption (set ssl: false " <>
+          "or add ?sslmode=disable to the url) or a certificate that fails the check (set " <>
+          "ssl entry :ca_cert_path)."
 
       assert_error RuntimeError, expected_msg, fn ->
         verify!(@migrations, Model.fold(Model.empty(), @ops))

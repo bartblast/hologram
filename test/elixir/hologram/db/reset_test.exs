@@ -870,6 +870,30 @@ defmodule Hologram.DB.ResetTest do
       assert TLSProxy.plain_sessions(proxy) == 0
     end
 
+    test "raises naming ssl: false when the server offers no encryption", %{
+      database_opts: database_opts,
+      scratch_opts: scratch_opts
+    } do
+      disconnect(scratch_opts)
+
+      proxy = start_supervised!({TLSProxy, tls: false})
+
+      tls_opts =
+        database_opts
+        |> Keyword.put(:port, TLSProxy.port(proxy))
+        |> Keyword.put(:ssl, mode: :require)
+
+      capture_log(fn ->
+        error =
+          assert_raise RuntimeError, ~r/^could not connect to database "postgres" at /, fn ->
+            reset!(tls_opts, :hologram, :dev)
+          end
+
+        assert Exception.message(error) =~ "ssl not available - "
+        assert Exception.message(error) =~ "set ssl: false"
+      end)
+    end
+
     test "drops Hologram schemas that have no marker table", %{
       database_opts: database_opts,
       scratch: scratch,

@@ -318,7 +318,7 @@ defmodule HologramClusterTests.MigrationTest do
     end
 
     test "a production node refuses a database managed by schema reconciliation" do
-      # The database dev's mechanism would leave behind: converged from the model and
+      # The database dev's mechanism would leave behind: converged from the data model and
       # carrying a reconciliation marker, with no migration history at all.
       with_migrations_db(fn -> SchemaReconciler.reconcile(reconciliation_context()) end)
 
@@ -326,7 +326,7 @@ defmodule HologramClusterTests.MigrationTest do
 
       assert boot_error_message(peer) ==
                "the configured database is managed by schema reconciliation, which " <>
-                 "converges dev databases from the model - migrations never apply to " <>
+                 "converges dev databases from the data model - migrations never apply to " <>
                  "one - point the config at a database of this environment"
 
       refute serving?(peer)
@@ -348,7 +348,7 @@ defmodule HologramClusterTests.MigrationTest do
       assert message =~ "schema drift detected"
 
       assert message =~
-               ~s(column "title" on table "entities_item" declared by the model is missing)
+               ~s(column "title" on table "entities_item" declared by the data model is missing)
 
       # The refusal is a boot-time gate: the node already serving finished its own boot
       # long before, and nothing revisits that decision underneath it.

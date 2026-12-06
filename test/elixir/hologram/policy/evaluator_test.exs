@@ -49,6 +49,13 @@ defmodule Hologram.Policy.EvaluatorTest do
     end
   end
 
+  describe "clause_holds?/4 - logged_in()" do
+    test "holds for a user and fails for a visitor" do
+      assert clause_holds?({:logged_in}, %Module26{}, "u1", &deny/3)
+      refute clause_holds?({:logged_in}, %Module26{}, nil, &deny/3)
+    end
+  end
+
   describe "grants?/5" do
     test "returns false for an operation with no rules" do
       entity = %Module1{public: true}
@@ -1418,6 +1425,16 @@ defmodule Hologram.Policy.EvaluatorTest do
 
       refute rule_matches?(none_rule, %Module26{}, nil, checker)
       refute rule_matches?(all_rule, %Module26{}, nil, checker)
+    end
+
+    # logged_in() is false for every message a visitor's none asks about, but the none names the
+    # actor, so it grants a visitor nothing.
+    test "refuses an anonymous none holding logged_in()" do
+      checker = messages_checker([%Module28{body: "hi"}])
+      rule = quantified_rule(none: {[:messages], [{:logged_in}]})
+
+      refute rule_matches?(rule, %Module26{}, nil, checker)
+      refute rule_matches?(rule, %Module26{}, "u1", checker)
     end
 
     # A none rests on every message, so it asks for them as a whole set - a message joining the set

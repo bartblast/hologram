@@ -55,7 +55,7 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   defp add_unique(entity, fields) do
-    %{op: :add_unique, entity_type: entity, fields: fields, line: 8}
+    %{op: :add_unique, entity_type: entity, fields: fields, opts: [], line: 8}
   end
 
   defp apply_file(%{create: create, first_model: first_model}, ops) do
@@ -958,7 +958,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
         insert_trip("b", street: "Main")
 
-        assert_raise RuntimeError, ~r/index "by_hand" is not derived from the model/, fn ->
+        assert_raise RuntimeError, ~r/index "by_hand" is not derived from the data model/, fn ->
           apply_file(context, ops)
         end
 
@@ -2243,6 +2243,24 @@ defmodule Hologram.Migration.ExtractTest do
         create_address([street: [], city: []], [
           add_unique(MyApp.Address, [:street, :city]),
           extract(street: field(:street), city: field(:city))
+        ]),
+        ~s(the backfill of column "address_id" on table "my_app_trip" creates rows in ) <>
+          ~s{"my_app_address" that would make 1 key repeat over ("street", "city") - fix the } <>
+          "data or the backfill, or drop the unique declaration before the op"
+      )
+    end
+
+    # The rows leave city out, so they hold nil in it and repeat the key through it.
+    test "refuses keys repeating through a field the new rows leave out", context do
+      assert_refused(
+        context,
+        fn ->
+          insert_trip("a", street: "Main", city: "Oslo")
+          insert_trip("b", street: "Main", city: "Rome")
+        end,
+        create_address([street: [], city: [optional: true]], [
+          add_unique(MyApp.Address, [:street, :city]),
+          extract(street: field(:street))
         ]),
         ~s(the backfill of column "address_id" on table "my_app_trip" creates rows in ) <>
           ~s{"my_app_address" that would make 1 key repeat over ("street", "city") - fix the } <>

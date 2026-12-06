@@ -347,7 +347,7 @@ export default class OldDatabases {
       // refused, so the tab isn't stopped over it.
       if (Batches.refusalAtom(answer) === "unknown_data_model") {
         console.warn(
-          "Hologram: writes queued before an update are kept, since the server doesn't know the model they were made under",
+          "Hologram: writes queued before an update are kept, since the server doesn't know the data model they were made under",
         );
 
         return $.#skip(name);

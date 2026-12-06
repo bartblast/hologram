@@ -573,7 +573,7 @@ defmodule Hologram.Template.Renderer do
     :throw, {@restart_render, _user_id, _changes} ->
       raise Hologram.MisuseError,
         message:
-          "#{inspect(page_module)} changed the signed-in user in a layout's or component's " <>
+          "#{inspect(page_module)} changed the logged-in user in a layout's or component's " <>
             "init/3 again when it was rendered for the new user - change it in one place: " <>
             "the page's init/3, middleware or a command"
   end
@@ -611,7 +611,7 @@ defmodule Hologram.Template.Renderer do
 
   @doc """
   Returns the session user's row as the given user sees it, spelled the way a page carries its rows
-  (see `Hologram.Sync.Carry.take/1`), or nil when there's no row to carry: nobody is signed in, the
+  (see `Hologram.Sync.Carry.take/1`), or nil when there's no row to carry: nobody is logged in, the
   app designates no user entity type, the id isn't an entity id, or the user's read rules deny the
   row. On a build checking permissions on the client, the rows its type's rules read through
   relationships come with it.

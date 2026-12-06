@@ -119,11 +119,12 @@ describe("Client", () => {
         Hologram.dataLayer = originalDataLayer;
       });
 
-      it("names the identity the tab follows and its model", () => {
+      it("names the identity the tab follows, its model and its protocol version", () => {
         Hologram.dataLayer = {
           commandIdentity: () => ({
             dataModelDigest: "model-1",
             identityTag: "1.tag-1",
+            protocolVersion: 3,
           }),
         };
 
@@ -133,6 +134,7 @@ describe("Client", () => {
           [Type.atom("identity_tag"), Type.bitstring("1.tag-1")],
           [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
           [Type.atom("data_model_digest"), Type.bitstring("model-1")],
+          [Type.atom("protocol_version"), Type.integer(3)],
           [Type.atom("module"), module],
           [Type.atom("name"), name],
           [Type.atom("params"), params],
@@ -360,6 +362,55 @@ describe("Client", () => {
         HologramRuntimeError,
         "invalid param value type (only atom, float, integer and string types are allowed), got: <<10::size(4)>>",
       );
+    });
+  });
+
+  describe("buildPageRequestPayload()", () => {
+    let originalInstanceId, originalSync;
+
+    beforeEach(() => {
+      App.subscriptionReceiptRegistry.entries.clear();
+
+      originalInstanceId = App.instanceId;
+      App.instanceId = "test-instance-id";
+
+      originalSync = globalThis.Hologram.sync;
+    });
+
+    afterEach(() => {
+      App.instanceId = originalInstanceId;
+      globalThis.Hologram.sync = originalSync;
+    });
+
+    it("names the tab's model and protocol version when it has a data layer", () => {
+      globalThis.Hologram.sync = {
+        dataModelDigest: "model-1",
+        protocolVersion: 3,
+      };
+
+      const result = Client.buildPageRequestPayload();
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.atom("data_model_digest"), Type.bitstring("model-1")],
+        [Type.atom("protocol_version"), Type.integer(3)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("names neither when the tab has no data layer", () => {
+      globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload();
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -614,7 +665,11 @@ describe("Client", () => {
   });
 
   describe("fetchPage()", () => {
-    let fetchStub, onNotPageStub, onSuccessStub, originalInstanceId;
+    let fetchStub,
+      onNotPageStub,
+      onSuccessStub,
+      originalInstanceId,
+      originalSync;
 
     const pageModule = Type.alias("MyPage");
 
@@ -633,6 +688,11 @@ describe("Client", () => {
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
 
+      // The request names the tab's build, read from here: a test file before this one can leave
+      // it set to settings without one.
+      originalSync = globalThis.Hologram.sync;
+      globalThis.Hologram.sync = null;
+
       IdentityTracker.init("1.tag-1");
     });
 
@@ -640,6 +700,7 @@ describe("Client", () => {
       sinon.restore();
       App.subscriptionReceiptRegistry.entries.clear();
       App.instanceId = originalInstanceId;
+      globalThis.Hologram.sync = originalSync;
 
       IdentityTracker.documentPeriod = null;
       IdentityTracker.period = null;
@@ -1686,6 +1747,7 @@ describe("Client", () => {
             Hologram.dataLayer.commandIdentity = () => ({
               dataModelDigest: "model-1",
               identityTag: "1.tag-1",
+              protocolVersion: 3,
             });
           });
 
@@ -1711,6 +1773,7 @@ describe("Client", () => {
                 Hologram.dataLayer.commandIdentity = () => ({
                   dataModelDigest: "model-1",
                   identityTag: "2.tag-2",
+                  protocolVersion: 3,
                 });
               }
 

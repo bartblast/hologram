@@ -36,6 +36,7 @@ defmodule Hologram.DB.IndexPlanTest do
   alias Hologram.Test.Fixtures.Entity.Module55
   alias Hologram.Test.Fixtures.Entity.Module56
   alias Hologram.Test.Fixtures.Entity.Module57
+  alias Hologram.Test.Fixtures.Entity.Module68
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @mapping Mapper.derive!(
@@ -74,9 +75,12 @@ defmodule Hologram.DB.IndexPlanTest do
       range: range,
       range_sorted: range_sorted,
       order: order,
-      nulls_first: MapSet.new(nulls_first)
+      nulls_first: MapSet.new(nulls_first),
+      null_checked: MapSet.new()
     }
   end
+
+  defp null_checked(need, columns), do: %{need | null_checked: MapSet.new(columns)}
 
   defp term_needs(query) do
     query
@@ -132,8 +136,14 @@ defmodule Hologram.DB.IndexPlanTest do
     end
 
     test "needs a string's IS NULL only when a unique index holds its raw column" do
-      assert term_needs(filter(Module19, code == nil)) == [need(@module19, ["code"])]
-      assert term_needs(filter(Module19, code in [nil, "x"])) == [need(@module19, ["code"])]
+      code = need(@module19, ["code"])
+
+      assert term_needs(filter(Module19, code == nil)) == [null_checked(code, ["code"])]
+
+      assert term_needs(filter(Module19, code in [nil, "x"])) == [
+               code,
+               null_checked(code, ["code"])
+             ]
     end
 
     test "needs the sort key of a string a unique index holds raw beside other columns" do
@@ -222,25 +232,33 @@ defmodule Hologram.DB.IndexPlanTest do
     end
 
     test "needs a column an IS NULL narrows, the nil-holding membership included" do
-      assert term_needs(filter(Module2, b == nil)) == [need(@module2, ["b"])]
-      assert term_needs(filter(Module2, b in [nil, 1])) == [need(@module2, ["b"])]
-      assert term_needs(filter(Module2, b == 1 or b == nil)) == [need(@module2, ["b"])]
+      b = need(@module2, ["b"])
+      missing_b = null_checked(b, ["b"])
+
+      assert term_needs(filter(Module2, b == nil)) == [missing_b]
+      assert term_needs(filter(Module2, b in [nil, 1])) == [b, missing_b]
+      assert term_needs(filter(Module2, b == 1 or b == nil)) == [b, missing_b]
     end
 
     test "crosses an all-nil membership, an IS NULL, with each arm of an OR beside it" do
       query = filter(Module2, b in [nil] and (a == true or c == "x"))
 
       assert term_needs(query) == [
-               need(@module2, ["b"]),
-               need(@module2, ["a", "b"]),
-               need(@module2, ["b", "c_$sort"])
+               null_checked(need(@module2, ["b"]), ["b"]),
+               null_checked(need(@module2, ["a", "b"]), ["b"]),
+               null_checked(need(@module2, ["b", "c_$sort"]), ["b"])
              ]
     end
 
     test "crosses a nil-holding membership, the OR it compiles to, with no OR beside it" do
       query = filter(Module2, b in [nil, 1] and (a == true or c == "x"))
 
-      expected = [need(@module2, ["a"]), need(@module2, ["b"]), need(@module2, ["c_$sort"])]
+      expected = [
+        need(@module2, ["a"]),
+        need(@module2, ["b"]),
+        null_checked(need(@module2, ["b"]), ["b"]),
+        need(@module2, ["c_$sort"])
+      ]
 
       assert query
              |> term_needs()
@@ -392,7 +410,14 @@ defmodule Hologram.DB.IndexPlanTest do
       names = [:percent, :priority, :rating, :released_on]
       arms = Enum.flat_map(names, &[[{&1, :==, value(&1)}], [{&1, :==, nil}]])
 
-      assert length(filter_needs(Module10, [{:or, [[{:count, :==, 1}] | arms]}])) == 5
+      needs = filter_needs(Module10, [{:or, [[{:count, :==, 1}] | arms]}])
+
+      assert length(needs) == 9
+
+      assert needs
+             |> Enum.map(&null_checked(&1, []))
+             |> Enum.uniq()
+             |> length() == 5
     end
 
     test "counts the needs of ORs beside each other toward one cap" do
@@ -552,7 +577,7 @@ defmodule Hologram.DB.IndexPlanTest do
         |> take(5)
 
       assert term_needs(membership) == [need(@module4, ["c"])]
-      assert term_needs(missing) == [need(@module2, ["b"])]
+      assert term_needs(missing) == [null_checked(need(@module2, ["b"]), ["b"])]
     end
 
     test "orders after a range when the ordering leads with the range's column" do
@@ -1180,6 +1205,19 @@ defmodule Hologram.DB.IndexPlanTest do
       assert rule_needs(Module2, rules) == [need(@module2, ["a"]), need(@module2, ["b"])]
     end
 
+    # For a user logged_in() holds, so an alternative of it lets every row through and a conjunction
+    # needs the rest. An anonymous session folds logged_in() away as false.
+    test "needs nothing for logged_in() and what's left of its rule beside it" do
+      alternative = [rule(Module2, or: [[a: true], [{:logged_in}]])]
+      conjunction = [rule(Module2, [{:logged_in}, {:b, 1}])]
+
+      assert rule_needs(Module2, alternative) == []
+      assert rule_needs(Module2, alternative, true) == [need(@module2, ["a"])]
+      assert rule_needs(Module2, [rule(Module2, [{:logged_in}])]) == []
+      assert rule_needs(Module2, conjunction) == [need(@module2, ["b"])]
+      assert rule_needs(Module2, conjunction, true) == []
+    end
+
     test "needs the related rows a rule's quantifier reads, a lone rule's at the top" do
       quantifier = Stage.predicate_triples!(Module26, any: {[:messages], [position: 1]})
       quantified = %{predicates: quantifier, to: nil, via: nil}
@@ -1299,6 +1337,163 @@ defmodule Hologram.DB.IndexPlanTest do
     end
   end
 
+  describe "a unique index with a condition" do
+    @module52 "test_fixtures_entity_module52"
+
+    # Gives the unique index over the given columns the given condition columns, as the mapper will
+    # once a model holds a key with a condition.
+    defp with_condition(mapping, entity_type, columns, not_null) do
+      update_in(mapping, [entity_type, :indexes], fn indexes ->
+        Map.new(indexes, fn
+          {name, %{unique: true, columns: ^columns} = index} ->
+            {name, Map.put(index, :not_null, not_null)}
+
+          entry ->
+            entry
+        end)
+      end)
+    end
+
+    defp planned(query, mapping) do
+      query
+      |> Stage.normalize()
+      |> needs(mapping)
+      |> select(mapping)
+    end
+
+    defp planned_columns(plan, table) do
+      plan
+      |> Map.get(table, %{})
+      |> Map.values()
+      |> Enum.map(& &1.columns)
+      |> Enum.sort()
+    end
+
+    test "gives the to-one leading a key with a condition on another field an index of its own" do
+      mapping = with_condition(@mapping, Module52, ["workspace_id", "slug"], ["slug"])
+
+      assert mapping
+             |> framework_plan()
+             |> planned_columns(@module52) == [["workspace_id"]]
+
+      assert @mapping
+             |> framework_plan()
+             |> planned_columns(@module52) == []
+    end
+
+    test "gives the to-one leading a key an entity type declares with a condition an index of its " <>
+           "own" do
+      mapping = Mapper.derive!([Module1, Module68], [])
+
+      assert mapping
+             |> framework_plan()
+             |> planned_columns("test_fixtures_entity_module68") == [["workspace_id"]]
+    end
+
+    test "serves the leading column from a key whose condition is on that column alone" do
+      mapping = with_condition(@mapping, Module52, ["workspace_id", "slug"], ["workspace_id"])
+
+      assert mapping
+             |> framework_plan()
+             |> planned_columns(@module52) == []
+    end
+
+    test "serves an equality, a membership or a range on the condition's column" do
+      mapping = with_condition(@mapping, Module52, ["position", "workspace_id"], ["position"])
+      id = "02wSyz8E9khZO82QLJOgGt"
+
+      assert planned(filter(Module52, position == 1 and workspace_id == ^id), mapping) == %{}
+      assert planned(filter(Module52, position in [1, 2]), mapping) == %{}
+      assert planned(filter(Module52, position > 1), mapping) == %{}
+
+      assert select([need(@module52, ["position", "workspace_id"])], mapping) == %{}
+      assert select([need(@module52, [], "position", [], [], true)], mapping) == %{}
+    end
+
+    test "doesn't serve an order, an IS NULL or a membership holding nil on the condition's column" do
+      mapping = with_condition(@mapping, Module52, ["position", "workspace_id"], ["position"])
+
+      ordered =
+        Module52
+        |> sort(position)
+        |> take(5)
+
+      for query <- [
+            ordered,
+            filter(Module52, position == nil),
+            filter(Module52, position in [1, nil])
+          ] do
+        assert planned_columns(planned(query, mapping), @module52) == [["position"]]
+        assert planned(query, @mapping) == %{}
+      end
+    end
+
+    test "serves an IS NULL on its column when another condition gives the column a value" do
+      mapping = with_condition(@mapping, Module52, ["position", "workspace_id"], ["position"])
+      query = filter(Module52, position == nil and position == 1)
+
+      assert query
+             |> Stage.normalize()
+             |> needs(mapping) == [need(@module52, ["position"])]
+
+      assert planned(query, mapping) == %{}
+    end
+
+    test "doesn't serve an IS NULL on its column beside the other columns of the key" do
+      mapping = with_condition(@mapping, Module52, ["position", "workspace_id"], ["position"])
+      need = null_checked(need(@module52, ["position", "workspace_id"]), ["position"])
+
+      assert [need]
+             |> select(mapping)
+             |> planned_columns(@module52) == [["position", "workspace_id"]]
+
+      assert select([need], @mapping) == %{}
+    end
+
+    test "never serves a string's IS NULL from a key with a condition leading with the string" do
+      mapping = with_condition(@mapping, Module54, ["name", "count"], ["name"])
+
+      assert filter_needs(Module54, [{:name, :==, nil}]) == [
+               null_checked(need(@module54, ["name"]), ["name"])
+             ]
+
+      assert Module54
+             |> filter(name == nil)
+             |> Stage.normalize()
+             |> needs(mapping) == []
+    end
+
+    test "serves a string's IS NULL from a plain unique index on the string beside a key with a condition" do
+      mapping =
+        @mapping
+        |> with_condition(Module54, ["name", "count"], ["name"])
+        |> put_in([Module54, :indexes, "test_fixtures_entity_module54_name_$uidx"], %{
+          columns: ["name"],
+          nulls_distinct: true,
+          unique: true
+        })
+
+      assert Module54
+             |> filter(name == nil)
+             |> Stage.normalize()
+             |> needs(mapping) == [null_checked(need(@module54, ["name"]), ["name"])]
+    end
+
+    test "keeps a raw string a key with a condition serves only when the need proves the condition" do
+      proved = with_condition(@mapping, Module54, ["name", "count"], ["name"])
+      unproved = with_condition(@mapping, Module54, ["name", "count"], ["count"])
+      query = filter(Module54, name == "x")
+
+      assert query
+             |> Stage.normalize()
+             |> needs(proved) == [need(@module54, ["name"])]
+
+      assert query
+             |> Stage.normalize()
+             |> needs(unproved) == [need(@module54, ["name_$sort"])]
+    end
+  end
+
   describe "dumped_needs/1" do
     test "reads the needs the build dumped" do
       needs = [need(@module2, ["b"])]
@@ -1336,6 +1531,17 @@ defmodule Hologram.DB.IndexPlanTest do
                need(@module2, [], "b", [], [], true),
                need(@module2, ["b"])
              ]
+    end
+
+    test "reads a need dumped before needs carried null-checked columns with none" do
+      old_need =
+        @module2
+        |> need(["b"])
+        |> Map.delete(:null_checked)
+
+      dump_path = write_dump([old_need])
+
+      assert dumped_needs(dump_path) == [need(@module2, ["b"])]
     end
 
     test "needs nothing when there is no dump" do

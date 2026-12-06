@@ -1285,9 +1285,9 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       System.put_env("HOLOGRAM_ENV", "dev")
 
       expected_msg =
-        "Hologram.Test.setup/0 gives an app with entities a database of its own for the test " <>
-          "run, which it creates and points the database config at, so it runs in the test env " <>
-          "only - the current env is :dev."
+        "Hologram.Test.setup/0 gives an app with entity types a database of its own for the " <>
+          "test run, which it creates and points the database config at, so it runs in the " <>
+          "test env only - the current env is :dev."
 
       assert_error RuntimeError, expected_msg, fn -> run_once!() end
     end

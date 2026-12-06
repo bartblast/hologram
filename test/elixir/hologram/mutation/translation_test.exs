@@ -4225,7 +4225,7 @@ defmodule Hologram.Mutation.TranslationTest do
     # Unique alone, and with another field.
     for unique <- [
           update_relationship(:place, unique: true),
-          %{op: :add_unique, entity_type: Task, fields: [:place, :signed_by]}
+          %{op: :add_unique, entity_type: Task, fields: [:place, :signed_by], opts: []}
         ] do
       steps = steps([fill, delete(:stage), unique], place_model([optional]))
 
