@@ -3526,6 +3526,10 @@ export default class Hologram {
   // page mounts under, begins (see #mountEpochStart).
   static #noteMountEpochStart(epoch) {
     $.#mountEpochStart = {epoch: epoch, actorKeyChanges: $.#actorKeyChanges()};
+
+    // The last mount's change of user is spent: what was dispatched for its page now belongs to a
+    // page that has been left.
+    $.#mountedUserChange = null;
   }
 
   static #onReady(callback) {
@@ -4193,7 +4197,14 @@ export default class Hologram {
           continue;
         }
 
-        // Dropped while its component is blocked too: it has nothing to wait for either.
+        if ($.domEpoch !== $.registryEpoch || $.isMounting || $.isRendering) {
+          break;
+        }
+
+        // Only once no page waits for its mount: until the mount takes in its data, it can't be told
+        // whether the page's user is the one the tab took up while its code loaded (see
+        // #mountedUserChange). Dropped while its component is blocked, though: it has nothing to
+        // wait for then.
         if (!$.#isOfCurrentUser(epoch, actorKeyChanges, isPushed)) {
           ActionQueue.removeAt(index);
 
@@ -4205,10 +4216,6 @@ export default class Hologram {
           );
 
           continue;
-        }
-
-        if ($.domEpoch !== $.registryEpoch || $.isMounting || $.isRendering) {
-          break;
         }
 
         // A cid is text by construction, and reading a bitstring's text fills in nothing on it -
