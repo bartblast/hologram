@@ -212,6 +212,20 @@ export default class Hologram {
 
   static #isInitiated = false;
 
+  // The epoch the next mount runs under and the count of changes of the logged-in user when that
+  // epoch began: {epoch, actorKeyChanges}, noted where a navigation starts the epoch its page
+  // mounts under (see #noteMountEpochStart). Null until a navigation notes one.
+  static #mountEpochStart = null;
+
+  // The change of user the last mount made, when it took up a page the server rendered for another
+  // user: {epoch, before, after}, the mounted page's epoch, the count of changes of the logged-in
+  // user when that epoch began and the count once the mount took in its data. What that page's own
+  // scripts dispatched during the transition was stamped before the count moved, by the mount or by
+  // the tab taking up the page's user while its code loaded, and still runs (see #isOfCurrentUser).
+  // A pushed action isn't the page's own and isn't kept. Null when the user didn't change since the
+  // epoch began.
+  static #mountedUserChange = null;
+
   // True while #runActions walks the queue. A running action can enqueue another one synchronously
   // (an event its own code fires on the DOM, a debounce flush), and that one is picked up by the
   // walk already on the stack rather than by a nested one, which would run it in the middle of its
@@ -380,11 +394,17 @@ export default class Hologram {
   // Puts an action on the queue and runs the queue: a DOM event's dispatch, a timer scheduleAction
   // set, a command's reply, a server push. A mount and a render put their own actions on the queue
   // directly, through enqueueActionAfterDelay, since they run it themselves once they are done. An
-  // action carries the epoch of the page it was reasoning about when it was created, and
-  // #runActions compares that against where the client has got to by the time the action reaches
-  // the head of the queue.
-  static enqueueAction(action, epoch = $.registryEpoch) {
-    ActionQueue.enqueue(action, epoch);
+  // action carries the epoch of the page it was reasoning about when it was created, and how many
+  // times the logged-in user had changed by then, and #runActions compares both against where the
+  // client has got to by the time the action reaches the head of the queue. A pushed action is
+  // marked as such (see schedulePushedAction).
+  static enqueueAction(
+    action,
+    epoch = $.registryEpoch,
+    actorKeyChanges = $.#actorKeyChanges(),
+    isPushed = false,
+  ) {
+    ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
     Hologram.#runActions();
   }
 
@@ -393,7 +413,11 @@ export default class Hologram {
   // themselves once they are done, and a delayed one enters through scheduleAction's timer, which
   // runs it.
   // Deps: [:maps.get/3]
-  static enqueueActionAfterDelay(action, epoch = $.registryEpoch) {
+  static enqueueActionAfterDelay(
+    action,
+    epoch = $.registryEpoch,
+    actorKeyChanges = $.#actorKeyChanges(),
+  ) {
     const delay = Erlang_Maps["get/3"](
       Type.atom("delay"),
       action,
@@ -401,9 +425,9 @@ export default class Hologram {
     );
 
     if (delay.value === 0n) {
-      ActionQueue.enqueue(action, epoch);
+      ActionQueue.enqueue(action, epoch, actorKeyChanges);
     } else {
-      Hologram.scheduleAction(action, epoch);
+      Hologram.scheduleAction(action, epoch, actorKeyChanges);
     }
   }
 
@@ -419,7 +443,11 @@ export default class Hologram {
   // synchronous action returns nothing.
   // TODO: make private (tested implicitely in feature tests)
   // Deps: [:maps.get/2]
-  static executeAction(action, epoch = $.registryEpoch) {
+  static executeAction(
+    action,
+    epoch = $.registryEpoch,
+    actorKeyChanges = $.#actorKeyChanges(),
+  ) {
     // Before the target is looked up: the new user's page may be the one that holds it.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
       $.#renderForNewUser();
@@ -539,6 +567,7 @@ export default class Hologram {
             target,
             startTime,
             epoch,
+            actorKeyChanges,
           );
         },
         (error) => {
@@ -556,6 +585,7 @@ export default class Hologram {
       target,
       startTime,
       epoch,
+      actorKeyChanges,
     );
   }
 
@@ -753,8 +783,9 @@ export default class Hologram {
 
     // The dispatch below can run later than the event that caused it - a debounce or a throttle
     // holds it, and a navigation can start in between - so the page the user acted on is recorded
-    // now, while it is still the page on screen.
+    // now, while it is still the page on screen, and so is the logged-in user it was acting as.
     const epoch = $.domEpoch;
+    const actorKeyChanges = $.#actorKeyChanges();
 
     return () => {
       const dispatch = Dispatch.fromSpecDom(
@@ -785,9 +816,9 @@ export default class Hologram {
             // idle queue runs it at once - which is what lets a raising action reach the "error"
             // event the feature tests read.
             if (delay.value === 0n) {
-              return Hologram.enqueueAction(dispatch, epoch);
+              return Hologram.enqueueAction(dispatch, epoch, actorKeyChanges);
             } else {
-              return Hologram.scheduleAction(dispatch, epoch);
+              return Hologram.scheduleAction(dispatch, epoch, actorKeyChanges);
             }
           }
         }
@@ -806,6 +837,15 @@ export default class Hologram {
         ) {
           console.warn(
             "Hologram: dropped a command dispatched on a page that has been left:",
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), dispatch),
+            ),
+          );
+        } else if (!$.#isOfCurrentUser(epoch, actorKeyChanges)) {
+          // A debounce or a throttle held it while someone logged in or out. The server would run
+          // it as the new user, with what the previous one typed.
+          console.warn(
+            "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
             Interpreter.inspect(
               Erlang_Maps["get/2"](Type.atom("name"), dispatch),
             ),
@@ -1596,8 +1636,16 @@ export default class Hologram {
   // Deps: [:maps.get/3]
   // The stamp is the page the action belongs to, which every caller knows better than this
   // default does: a DOM dispatch passes the displayed page's epoch, a next action its parent's,
-  // and a pushed action the page it was sent to (see schedulePushedAction).
-  static scheduleAction(action, epoch = $.registryEpoch) {
+  // and a pushed action the page it was sent to (see schedulePushedAction). The count of changes of
+  // the logged-in user is read when the action is scheduled, not when the timer fires, so an action
+  // whose user changed during the delay is dropped rather than run as the new one. A pushed action
+  // stays marked as such on the queue (see schedulePushedAction).
+  static scheduleAction(
+    action,
+    epoch = $.registryEpoch,
+    actorKeyChanges = $.#actorKeyChanges(),
+    isPushed = false,
+  ) {
     const delay = Erlang_Maps["get/3"](
       Type.atom("delay"),
       action,
@@ -1605,7 +1653,7 @@ export default class Hologram {
     );
 
     setTimeout(() => {
-      Hologram.enqueueAction(action, epoch);
+      Hologram.enqueueAction(action, epoch, actorKeyChanges, isPushed);
     }, Number(delay.value));
   }
 
@@ -1625,18 +1673,31 @@ export default class Hologram {
   // The epoch is the page the action belongs to: a command reply's next action carries the page
   // the command was sent from, and a broadcast - one that came over SSE, or a command reply's self
   // echo - takes the page the registry answers for when it arrives. A navigation while the chunks
-  // are fetched leaves the action stamped with that page, so that the queue drops it as stale.
+  // are fetched leaves the action stamped with that page, so that the queue drops it as stale. The
+  // count of changes of the logged-in user is read on arrival too - for a command reply after the
+  // reply's user has been taken up, so a sign-in's own action runs - and a change of user while the
+  // chunks are fetched drops it the same way.
+  //
+  // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
+  // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
+  // page's own scripts dispatched (see #isOfCurrentUser), even when it arrived with the page's
+  // epoch, in the window a popstate opens before the mount.
   // Deps: [:maps.get/2]
-  static schedulePushedAction(action, chunkDigests, epoch = $.registryEpoch) {
+  static schedulePushedAction(
+    action,
+    chunkDigests,
+    epoch = $.registryEpoch,
+    actorKeyChanges = $.#actorKeyChanges(),
+  ) {
     $.requestChunks(chunkDigests);
 
     if (ScriptRegistry.isLoaded(chunkDigests)) {
-      $.scheduleAction(action, epoch);
+      $.scheduleAction(action, epoch, actorKeyChanges, true);
       return;
     }
 
     ScriptRegistry.whenLoaded(chunkDigests).then(
-      () => $.scheduleAction(action, epoch),
+      () => $.scheduleAction(action, epoch, actorKeyChanges, true),
       (digest) => {
         console.warn(
           "Hologram: dropped a pushed action whose chunk failed to load:",
@@ -1645,6 +1706,12 @@ export default class Hologram {
         );
       },
     );
+  }
+
+  // How many times the logged-in user changed (see LocalDatabase.actorKeyChanges). An app with no data
+  // layer has no logged-in user to follow, so the count never moves.
+  static #actorKeyChanges() {
+    return Hologram.dataLayer?.actorKeyChanges() ?? 0;
   }
 
   // Takes in the tables a document stored, when they were stored for the identity this document
@@ -2064,7 +2131,7 @@ export default class Hologram {
         target: Type.bitstring(target),
       });
 
-      ActionQueue.enqueue(action, $.registryEpoch);
+      ActionQueue.enqueue(action, $.registryEpoch, $.#actorKeyChanges());
     });
   }
 
@@ -2334,6 +2401,7 @@ export default class Hologram {
       // otherwise an action armed before this point would settle against state that has been
       // replaced underneath it.
       $.registryEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
+      $.#noteMountEpochStart($.registryEpoch);
     } catch (error) {
       // The document's first mount stepped aside for this popstate (see mountDocument).
       if (Hologram.virtualDocument === null && popstate === $.#popstateCount) {
@@ -2798,6 +2866,32 @@ export default class Hologram {
     );
   }
 
+  // Whether an action stamped with the given epoch and count of changes of the logged-in user was
+  // dispatched for the user the tab follows now. It was when no user change happened since, and when
+  // the only changes since are the tab taking up the user of the page it was dispatched for, during
+  // that page's transition (see #mountedUserChange) - however many times the count moved on the
+  // way, since all the page's scripts dispatched then was for the page's user. A pushed action was
+  // sent for the user the tab followed when it arrived, not for the page, so it counts only when no
+  // user change happened since.
+  static #isOfCurrentUser(epoch, actorKeyChanges, isPushed = false) {
+    const current = $.#actorKeyChanges();
+
+    if (actorKeyChanges === current) {
+      return true;
+    }
+
+    const change = $.#mountedUserChange;
+
+    // A stamp never exceeds the current count, so one from the change's start on is within it.
+    return (
+      !isPushed &&
+      change !== null &&
+      change.epoch === epoch &&
+      actorKeyChanges >= change.before &&
+      change.after === current
+    );
+  }
+
   // Whether a payload was described for an identity that has since changed: a prefetch kept across
   // a logout, or a response that left the server before one. A payload stamped with no period
   // predates stamping.
@@ -3120,6 +3214,18 @@ export default class Hologram {
 
     let mountData = null;
 
+    // The mount data can say the page was rendered for another user than the one the tab had - a
+    // login made outside Hologram - and taking it in moves the count of changes of the logged-in
+    // user. The tab can also have taken up that user while the page's code loaded, from the stream
+    // or a handshake. What the page's own scripts dispatched during the transition was dispatched
+    // for that page, so it is recorded as of the user the mount takes up (see #isOfCurrentUser),
+    // counting from when the page's epoch began. A mount whose epoch no navigation noted counts
+    // from here.
+    const actorKeyChangesBefore =
+      $.#mountEpochStart?.epoch === epoch
+        ? $.#mountEpochStart.actorKeyChanges
+        : $.#actorKeyChanges();
+
     if ($.#shouldLoadMountData) {
       mountData = Hologram.#loadMountData(isPageModuleRegistered);
     } else {
@@ -3128,6 +3234,17 @@ export default class Hologram {
       // A restored page has no mount data to take in, which tells the data layer otherwise.
       Hologram.dataLayer?.mountRestoredPage();
     }
+
+    const actorKeyChangesAfter = $.#actorKeyChanges();
+
+    $.#mountedUserChange =
+      actorKeyChangesAfter === actorKeyChangesBefore
+        ? null
+        : {
+            epoch: epoch,
+            before: actorKeyChangesBefore,
+            after: actorKeyChangesAfter,
+          };
 
     if (!isPageModuleRegistered) {
       $.#registerPageModule($.#pageModule);
@@ -3258,11 +3375,11 @@ export default class Hologram {
 
   // How the tab leaves this document for a page it can't show in-app: a response a page's
   // middleware wrote itself, a target outside the app, a page whose held code a live reload has
-  // replaced, or any page once the server stopped serving this tab after a deploy or serves it
-  // across models, the next page being another build's code. Only a stopped tab shows the reload
-  // notice. Nothing the person was doing is lost, once what they wrote is in the store, which is
-  // waited for first, up to a deadline (see DataLayer.saved). A navigation begun meanwhile takes
-  // over.
+  // replaced, a page from a server of another build, or any page once the server stopped serving
+  // this tab after a deploy or serves it across models, the next page being another build's code.
+  // Only a stopped tab shows the reload notice. Nothing the person was doing is lost, once what they
+  // wrote is in the store, which is waited for first, up to a deadline (see DataLayer.saved). A
+  // navigation begun meanwhile takes over.
   //
   // A page meant for the history entry the browser is on goes into that entry rather than a new
   // one, so the browser lands where the server sent it rather than asking for a redirect again.
@@ -3403,6 +3520,16 @@ export default class Hologram {
     } catch {
       return false;
     }
+  }
+
+  // Notes the count of changes of the logged-in user as the given epoch, the one a navigation's
+  // page mounts under, begins (see #mountEpochStart).
+  static #noteMountEpochStart(epoch) {
+    $.#mountEpochStart = {epoch: epoch, actorKeyChanges: $.#actorKeyChanges()};
+
+    // The last mount's change of user is spent: what was dispatched for its page now belongs to a
+    // page that has been left.
+    $.#mountedUserChange = null;
   }
 
   static #onReady(callback) {
@@ -3550,6 +3677,7 @@ export default class Hologram {
     // level. What the destination's script dispatches from here on carries that epoch and waits
     // for the mount, while everything armed before this line belongs to the page being left.
     $.domEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
+    $.#noteMountEpochStart($.domEpoch);
 
     const pageModule = Deserializer.deserialize(payload.pageModule);
     const isPageModuleRegistered = $.#isPageModuleRegistered(pageModule);
@@ -3642,6 +3770,7 @@ export default class Hologram {
     target,
     startTime,
     epoch,
+    actorKeyChanges,
   ) {
     // Checked against the module that ran the action, before anything in the result takes effect,
     // so an action that fails it changes nothing: its rows are dropped with it, as for an action
@@ -3688,8 +3817,19 @@ export default class Hologram {
       }
 
       // A next command belongs to the page its action belonged to, like a next action below, so
-      // its reply is dropped if that page has been left by the time it lands.
-      Client.sendCommand(nextCommand, epoch);
+      // its reply is dropped if that page has been left by the time it lands. An action that was
+      // awaiting while someone logged in or out sends none: the server would run it as the new
+      // user, with what the action had for the previous one.
+      if ($.#isOfCurrentUser(epoch, actorKeyChanges)) {
+        Client.sendCommand(nextCommand, epoch);
+      } else {
+        console.warn(
+          "Hologram: dropped a command an action sent after the logged-in user changed:",
+          Interpreter.inspect(
+            Erlang_Maps["get/2"](Type.atom("name"), nextCommand),
+          ),
+        );
+      }
     }
 
     let savedComponentStruct = Erlang_Maps["put/3"](
@@ -3751,7 +3891,9 @@ export default class Hologram {
       // parent's stamp rather than reading the epoch afresh. That matters when the next action
       // has a delay: its timer can fire after a navigation, and the inherited stamp is what makes
       // it drop instead of landing on a page that never produced it. (A parent that settles after
-      // a navigation never gets this far - executeAction drops its whole result.)
+      // a navigation never gets this far - executeAction drops its whole result.) It inherits the
+      // parent's count of changes of the logged-in user too, so a parent that was awaiting while
+      // someone logged in or out doesn't hand an action to the new user.
       //
       // A next action with no delay runs before the browser paints, so that two components a
       // chain changes are never painted disagreeing. The browser paints between tasks, and a
@@ -3763,10 +3905,10 @@ export default class Hologram {
       // microtask's walk finds nothing left to do. A chain with no delay doesn't yield until it
       // ends, so an action that puts itself again with no delay is an infinite loop.
       if (delay.value === 0n) {
-        ActionQueue.enqueue(nextAction, epoch);
+        ActionQueue.enqueue(nextAction, epoch, actorKeyChanges);
         queueMicrotask(() => $.#runActions());
       } else {
-        Hologram.scheduleAction(nextAction, epoch);
+        Hologram.scheduleAction(nextAction, epoch, actorKeyChanges);
       }
     }
 
@@ -4012,8 +4154,10 @@ export default class Hologram {
   // queue again: the settled action, the mount, the finished render.
   //
   // An action stamped with a page that has been left, or whose navigation failed before it could
-  // mount, is dropped when the walk reaches it - nothing can answer for it any more. The warning is
-  // the trace a button that appears to do nothing leaves behind.
+  // mount, is dropped when the walk reaches it - nothing can answer for it any more. So is an action
+  // that was waiting while someone logged in or out: what it reads, the user it acts as and its
+  // render would be the new user's. The warning is the trace a button that appears to do nothing
+  // leaves behind.
   //
   // One action is no reason to drop the rest: a single focusout flushes every pending slot on the
   // element at once, so a run of several is the ordinary case, and they have nothing to do with one
@@ -4036,7 +4180,8 @@ export default class Hologram {
       let index = 0;
 
       while (index < ActionQueue.entries.length) {
-        const {action, epoch} = ActionQueue.entries[index];
+        const {action, epoch, actorKeyChanges, isPushed} =
+          ActionQueue.entries[index];
 
         // Dropped whatever the page is doing: a stale entry has nothing to wait for.
         if ($.#hasPageBeenLeft(epoch)) {
@@ -4056,6 +4201,23 @@ export default class Hologram {
           break;
         }
 
+        // Only once no page waits for its mount: until the mount takes in its data, it can't be told
+        // whether the page's user is the one the tab took up while its code loaded (see
+        // #mountedUserChange). Dropped while its component is blocked, though: it has nothing to
+        // wait for then.
+        if (!$.#isOfCurrentUser(epoch, actorKeyChanges, isPushed)) {
+          ActionQueue.removeAt(index);
+
+          console.warn(
+            "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), action),
+            ),
+          );
+
+          continue;
+        }
+
         // A cid is text by construction, and reading a bitstring's text fills in nothing on it -
         // encoding it as a map key would cache its bytes on the action's own struct.
         const targetKey = Bitstring.toText(
@@ -4072,7 +4234,7 @@ export default class Hologram {
         let result;
 
         try {
-          result = Hologram.executeAction(action, epoch);
+          result = Hologram.executeAction(action, epoch, actorKeyChanges);
         } catch (error) {
           firstError ??= error;
           continue;

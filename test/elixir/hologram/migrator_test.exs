@@ -892,6 +892,98 @@ defmodule Hologram.MigratorTest do
     end
   end
 
+  describe "apply_pending/3, an entity type deleted and created again" do
+    setup do
+      ensure_managed!(@context)
+
+      create =
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :title,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          },
+          %{op: :create_entity_type, entity_type: MyApp.Other, line: 5}
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+      insert_task_rows(["'a'", "'b'"], "title")
+
+      %{model: model}
+    end
+
+    test "leaves the recreated entity type with no rows", %{model: model} do
+      recreate =
+        migration("20260813091523000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :integer,
+            opts: [optional: true],
+            line: 5
+          }
+        ])
+
+      apply_pending([recreate], model, @context)
+
+      assert task_rows(~s("id")) == []
+
+      columns = table_columns("my_app_task")
+
+      assert "code" in columns
+      refute "title" in columns
+    end
+
+    test "adds a required attribute to the recreated entity type without a value for the old rows",
+         %{model: model} do
+      recreate =
+        migration("20260813091523000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Task, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :integer,
+            opts: [],
+            line: 5
+          }
+        ])
+
+      apply_pending([recreate], model, @context)
+
+      assert task_rows(~s("id")) == []
+    end
+
+    test "leaves no rows with a rename between the delete and the create", %{model: model} do
+      recreate =
+        migration("20260813091523000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Task, line: 3},
+          %{op: :rename_entity_type, from: MyApp.Other, to: MyApp.Job, line: 4},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 5},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :integer,
+            opts: [],
+            line: 6
+          }
+        ])
+
+      apply_pending([recreate], model, @context)
+
+      assert task_rows(~s("id")) == []
+    end
+  end
+
   describe "applied_versions/0" do
     test "returns the recorded versions" do
       ensure_managed!(@context)

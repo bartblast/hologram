@@ -12,7 +12,11 @@ import Overlay from "../../assets/js/overlay.mjs";
 defineRuntimeGlobals();
 
 describe("LocalDatabase", () => {
+  let originalSync;
+
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     LocalDatabase.reset();
     Overlay.reset();
   });
@@ -23,6 +27,8 @@ describe("LocalDatabase", () => {
   // a bug: the ordering decides, not the code.
   afterEach(() => {
     Overlay.reset();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   // A delete is the one write that folds without asking the model anything, which is what makes it
@@ -175,6 +181,42 @@ describe("LocalDatabase", () => {
       patched("Theirs", stamp + 1);
 
       assert.equal(LocalDatabase.getRow(TASK, "t1").title, "Theirs");
+    });
+  });
+
+  describe("actorKey", () => {
+    beforeEach(() => {
+      LocalDatabase.actorKey = null;
+      LocalDatabase.isActorKeySet = false;
+      LocalDatabase.actorKeyChanges = 0;
+    });
+
+    it("doesn't count the first user set as a change", () => {
+      LocalDatabase.actorKey = "user-1";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 0);
+      assert.strictEqual(LocalDatabase.actorKey, "user-1");
+    });
+
+    it("counts a later change of user", () => {
+      LocalDatabase.actorKey = "user-1";
+      LocalDatabase.actorKey = "user-2";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 1);
+    });
+
+    it("doesn't count the same user set again", () => {
+      LocalDatabase.actorKey = "user-1";
+      LocalDatabase.actorKey = "user-1";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 0);
+    });
+
+    it("counts a user set after a first visitor once", () => {
+      LocalDatabase.actorKey = null;
+      LocalDatabase.actorKey = "user-1";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 1);
     });
   });
 

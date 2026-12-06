@@ -35,6 +35,10 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     * when the database belongs to another app or env, or its migrations build it,
     * when the database's encoding isn't UTF8, the one Hologram needs, since a database's encoding
       can't change - point the config at another database,
+    * when the database has Hologram schemas but no marker saying which app and env it belongs
+      to, and its host isn't localhost, 127.0.0.1 or ::1, since the reset can't tell it from a
+      production database then - drop the `hologram_system` and `hologram_data` schemas by hand
+      if nothing in them is needed,
     * when objects outside Hologram's schemas depend on them, since dropping the schemas would
       delete those objects too,
     * when the configured database name is longer than PostgreSQL's limit of 63 bytes,

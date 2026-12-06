@@ -28,6 +28,8 @@ defineRuntimeGlobals();
 // test/elixir/hologram/component/derived_test.exs. What differs is where a query's rows come from:
 // the client answers from its own database.
 describe("Renderer derived fields", () => {
+  let originalSync;
+
   const ROW = "Hologram.Test.Fixtures.Entity.Module2";
   const CID = Type.bitstring("my_component");
 
@@ -220,6 +222,8 @@ describe("Renderer derived fields", () => {
     rows.data.map((row) => Bitstring.toText(fieldOf(row, "c")));
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     renderedVars = null;
     renderedVarsByModule = {};
     initStruct = null;
@@ -258,6 +262,8 @@ describe("Renderer derived fields", () => {
     Hologram.dataLayer = null;
     SyncStream.rowsChangedSinceRender = false;
     sinon.restore();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   const rowStruct = (id) =>

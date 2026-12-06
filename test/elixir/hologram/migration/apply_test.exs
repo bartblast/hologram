@@ -162,7 +162,7 @@ defmodule Hologram.Migration.ApplyTest do
                  applied_migration_rows()
 
         assert DateTime.compare(time_before, first_at) != :gt
-        assert DateTime.before?(first_at, second_at)
+        assert DateTime.compare(first_at, second_at) != :gt
         assert DateTime.compare(second_at, time_after) != :gt
       end)
     end

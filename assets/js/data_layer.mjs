@@ -124,6 +124,11 @@ export default class DataLayer {
   // The catch-up waiting out CATCH_UP_DELAY_MS, if any.
   static catchUpTimer = null;
 
+  // How many times the logged-in user changed (see LocalDatabase.actorKeyChanges).
+  static actorKeyChanges() {
+    return LocalDatabase.actorKeyChanges;
+  }
+
   // Based on run_query!/4
   //
   // Answers the given normalized term a derived field of the given module is defined by, for the
@@ -342,16 +347,17 @@ export default class DataLayer {
     Batches.close();
   }
 
-  // What a command tells the server of this tab: the tag of the identity it follows and the digest
-  // of its data model. The reply names the identity the session is left with when that's another
-  // one (see followReplyIdentity), and brings the user's row when the model is the server's. Null
-  // while the tab follows no identity.
+  // What a command tells the server of this tab: the tag of the identity it follows, and the digest
+  // of its data model and the sync protocol version of its bundle. The reply names the identity the
+  // session is left with when that's another one (see followReplyIdentity), and brings the user's
+  // row when the model and the protocol are the server's. Null while the tab follows no identity.
   static commandIdentity() {
     return SyncStream.followedTag === null
       ? null
       : {
           dataModelDigest: globalThis.Hologram.sync.dataModelDigest,
           identityTag: SyncStream.followedTag,
+          protocolVersion: globalThis.Hologram.sync.protocolVersion,
         };
   }
 

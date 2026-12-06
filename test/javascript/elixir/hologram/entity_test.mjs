@@ -29,6 +29,8 @@ defineRuntimeGlobals();
 // baked model entries standing for the Elixir fixtures rather than the fixtures themselves.
 
 describe("Elixir_Hologram_Entity", () => {
+  let originalSync;
+
   const SERVER_ONLY = "Hologram.Entity.ServerOnly";
 
   const ACCOUNT = "MyApp.Account";
@@ -96,6 +98,8 @@ describe("Elixir_Hologram_Entity", () => {
   // default and an optional attribute, one declaring relationships of both cardinalities, one
   // declaring an inverse, and a job, whose framework-owned attributes no caller may set.
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [ACCOUNT]: {
@@ -277,6 +281,10 @@ describe("Elixir_Hologram_Entity", () => {
     };
 
     Model.reset();
+  });
+
+  afterEach(() => {
+    globalThis.Hologram.sync = originalSync;
   });
 
   const field = (struct, name) =>

@@ -38,7 +38,7 @@ defmodule Hologram.DB.Config do
     set_config('tcp_user_timeout', '60000', false)
   """
 
-  # The hosts ssl defaults to off for - this machine, judged by the host as written, see resolve!/2.
+  # The hosts that count as this machine, judged by the host as written - see local_host?/1.
   @local_hosts ["localhost", "127.0.0.1", "::1"]
 
   @required_keys [:database, :host, :password, :user]
@@ -238,6 +238,29 @@ defmodule Hologram.DB.Config do
   """
   @spec keepalive_statement() :: String.t()
   def keepalive_statement, do: @keepalive_statement
+
+  @doc """
+  Tells whether the given host is this machine: localhost (in any case), 127.0.0.1 or ::1, judged
+  by the host as written, with no lookup. Takes a charlist host too, as Postgrex does. Gives false
+  for nil and anything else, a list that isn't a valid charlist included.
+
+  The one definition of a local host, shared by the ssl default (see resolve!/2) and the dev
+  database reset (see Hologram.DB.Reset), so that the two can't drift. A Docker Compose host like
+  db counts as remote, an SSH tunnel on localhost as local.
+  """
+  @spec local_host?(term) :: boolean
+  def local_host?(host) when is_binary(host), do: String.downcase(host) in @local_hosts
+
+  def local_host?(host) when is_list(host) do
+    host
+    |> List.to_string()
+    |> local_host?()
+  rescue
+    ArgumentError -> false
+    UnicodeConversionError -> false
+  end
+
+  def local_host?(_host), do: false
 
   @doc """
   Returns the Postgrex connection options of the given resolved database options (see
@@ -450,18 +473,7 @@ defmodule Hologram.DB.Config do
   # missing host rather than the system's CAs failing to load first.
   defp default_ssl(nil), do: false
 
-  defp default_ssl(host) when is_binary(host), do: String.downcase(host) not in @local_hosts
-
-  # Postgrex takes a charlist host too. A list that isn't one is judged like any other host.
-  defp default_ssl(host) when is_list(host) do
-    host
-    |> List.to_string()
-    |> default_ssl()
-  rescue
-    ArgumentError -> true
-  end
-
-  defp default_ssl(_host), do: true
+  defp default_ssl(host), do: not local_host?(host)
 
   defp merge_url_ssl!(ssl, []), do: ssl
 

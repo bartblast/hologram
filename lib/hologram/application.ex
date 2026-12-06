@@ -39,13 +39,21 @@ defmodule Hologram.Application do
   end
 
   defp children(:dev) do
-    if Hologram.enabled?() do
-      # The task supervisor comes first: Hologram.LiveReload runs each live reload pass under it,
-      # unlinked, so that a pass that fails is logged instead of taking the watcher down with it.
-      base_children() ++
-        [{Task.Supervisor, name: Hologram.LiveReload.TaskSupervisor}, Hologram.LiveReload]
-    else
-      []
+    cond do
+      not Hologram.enabled?() ->
+        []
+
+      # Live reload recompiles through Mix, so a dev build run without a Mix project, like a
+      # release built as dev, runs without it.
+      not Hologram.mix_project?() ->
+        base_children()
+
+      true ->
+        # The task supervisor comes first: Hologram.LiveReload runs each live reload pass under
+        # it, unlinked, so that a pass that fails is logged instead of taking the watcher down
+        # with it.
+        base_children() ++
+          [{Task.Supervisor, name: Hologram.LiveReload.TaskSupervisor}, Hologram.LiveReload]
     end
   end
 
