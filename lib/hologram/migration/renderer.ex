@@ -59,9 +59,10 @@ defmodule Hologram.Migration.Renderer do
   backfill, which is what their log entries are written from at its end: the number its
   :create_rows op carries, the :link column pointing at them, the :pairs_table joining them
   to their source rows once the file widens that link and the :target_table holding them,
-  each nil when the file leaves none. :removals names each column the file drops that stood
-  before it, under the table and column names it had then, for the log entries of the values it
-  held - all but a widened to-one's, whose values move to the join table.
+  each nil when the file leaves none. :removals names each column and table the file drops that
+  stood before it, under the table and column names it had then, for the log entries of the values
+  it held - all but a widened to-one's column, whose values move to the join table. A dropped
+  table's removal takes the place of its columns' the file dropped before it.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -1370,14 +1371,27 @@ defmodule Hologram.Migration.Renderer do
     }
   end
 
+  # The table's removal stands for every value its rows held, so it takes the place of the removals
+  # of its columns the file dropped earlier.
   defp track_names(%{op: :drop_table} = op, names) do
     on_table? = fn {table, _column} -> table == op.table end
+
+    removals =
+      if MapSet.member?(names.new_tables, op.table) do
+        names.removals
+      else
+        origin = Map.get(names.tables, op.table, op.table)
+        kept = Enum.reject(names.removals, &(&1.op == :drop_column and &1.table == origin))
+
+        [%{op: :drop_table, table: origin} | kept]
+      end
 
     %{
       names
       | columns: Map.reject(names.columns, fn {column, _origin} -> on_table?.(column) end),
         new_columns: MapSet.reject(names.new_columns, on_table?),
         new_tables: MapSet.delete(names.new_tables, op.table),
+        removals: removals,
         tables: Map.delete(names.tables, op.table),
         widened: MapSet.reject(names.widened, on_table?)
     }

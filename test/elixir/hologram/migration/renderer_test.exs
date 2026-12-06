@@ -4891,5 +4891,66 @@ defmodule Hologram.Migration.RendererTest do
                %{op: :drop_column, table: "my_app_task", column: "title_$sort"}
              ]
     end
+
+    test "names a deleted entity type's table as it stood before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3},
+        %{op: :delete_entity_type, entity_type: MyApp.Job, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :drop_table, table: "my_app_task"}]
+    end
+
+    # The rename puts the drops in chunks of their own, so the column's drop renders on its own.
+    test "names a deleted entity type's table in place of its columns dropped before", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        removed(:delete_attribute, :code, 3),
+        renamed(:title, :name, 4),
+        %{op: :delete_entity_type, entity_type: MyApp.Task, line: 5}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :drop_table, table: "my_app_task"}]
+    end
+
+    test "keeps a to-one's column dropped ahead of the type it pointed at", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        removed(:delete_relationship, :place, 3),
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "place_id"},
+               %{op: :drop_table, table: "my_app_place"}
+             ]
+    end
+
+    test "leaves out the table of an entity type the file created and deleted again", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Stop, line: 3},
+        %{op: :delete_entity_type, entity_type: MyApp.Stop, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names the join table of a deleted to-many", %{pre_model: pre_model} do
+      pre_model =
+        put_in(
+          pre_model.entity_types[MyApp.Task].relationships,
+          [{:places, [MyApp.Place], []}]
+        )
+
+      assert removals([removed(:delete_relationship, :places, 3)], pre_model) == [
+               %{op: :drop_table, table: "my_app_task_places_$join"}
+             ]
+    end
   end
 end

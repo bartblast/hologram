@@ -29,7 +29,8 @@ defmodule Hologram.Migration.LogEntriesTest do
         %{op: :create_entity_type, entity_type: MyApp.Trip, line: 3},
         attribute(MyApp.Trip, :code, :string, optional: true),
         attribute(MyApp.Trip, :seats, :integer, optional: true),
-        to_one(MyApp.Trip, :owner, MyApp.User, optional: true)
+        to_one(MyApp.Trip, :owner, MyApp.User, optional: true),
+        to_one(MyApp.Trip, :riders, [MyApp.User], [])
       ])
 
     first_model = Model.fold(Model.empty(), create.ops)
@@ -45,8 +46,28 @@ defmodule Hologram.Migration.LogEntriesTest do
     run([create, file], Model.fold(first_model, file.ops), @context)
   end
 
+  # Applies a file of the given ops first, then the given function's rows, then a file of the given
+  # later ops, and returns what the function returned.
+  defp apply_files(%{create: create, first_model: first_model}, ops, insert_rows, later_ops) do
+    file = migration("20260813110000000", ops)
+    later_file = migration("20260813142237000", later_ops)
+    model = Model.fold(first_model, file.ops)
+
+    assert run([create, file], model, @context) == :ok
+
+    inserted = insert_rows.()
+
+    assert run([create, file, later_file], Model.fold(model, later_file.ops), @context) == :ok
+
+    inserted
+  end
+
   defp attribute(entity, name, type, opts) do
     %{op: :add_attribute, entity_type: entity, name: name, type: type, opts: opts, line: 4}
+  end
+
+  defp delete_entity_type(entity) do
+    %{op: :delete_entity_type, entity_type: entity, line: 13}
   end
 
   defp delete_attribute(entity, name) do
@@ -57,7 +78,26 @@ defmodule Hologram.Migration.LogEntriesTest do
     %{op: :delete_relationship, entity_type: entity, name: name, line: 11}
   end
 
+  defp entries do
+    for entry <- log(), do: {entry.op, entry.entity_type, entry.entity_id, entry.old_data}
+  end
+
   defp id_text(id), do: Codec.decode(id, :id)
+
+  defp insert_pair(join_table \\ "my_app_trip_riders_$join", source_id, target_id) do
+    {:ok, _result} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."#{join_table}" ("source_id", "target_id") VALUES ($1, $2)|,
+        [source_id, target_id]
+      )
+
+    :ok
+  end
+
+  defp pair_removal(trip_id, user_id) do
+    {"delete_relationship", "MyApp.Trip", trip_id,
+     %{"relationship" => "riders", "target_id" => id_text(user_id)}}
+  end
 
   defp insert_row(table, values) do
     columns = Enum.map_join(values, fn {name, _value} -> ~s(, "#{name}") end)
@@ -129,6 +169,13 @@ defmodule Hologram.Migration.LogEntriesTest do
 
   defp removals do
     for entry <- log(), do: {entry.entity_type, entry.entity_id, entry.new_data, entry.old_data}
+  end
+
+  # The times an app delete's entry holds, each encoded as Oplog encodes a system attribute's value.
+  defp old_times do
+    moment = Codec.encode_json(@old_moment, :datetime)
+
+    Map.new(~w(created_at server_created_at server_updated_at updated_at), &{&1, moment})
   end
 
   defp rename_attribute(entity, from, to) do
@@ -276,6 +323,340 @@ defmodule Hologram.Migration.LogEntriesTest do
         assert_raise RuntimeError, fn -> apply_file(context, ops) end
 
         assert log() == []
+      end)
+    end
+  end
+
+  describe "run/3, a deleted entity type" do
+    test "logs what an app delete of each row logs, its pairs ahead of it",
+         %{first_model: first_model, scratch: scratch} = context do
+      route(scratch, fn ->
+        user_ids =
+          Enum.sort([insert_row("my_app_user", nick: "a"), insert_row("my_app_user", [])])
+
+        coded_id = insert_row("my_app_trip", code: "x", owner_id: hd(user_ids))
+        seated_id = insert_row("my_app_trip", seats: 3)
+
+        user_ids
+        |> Enum.reverse()
+        |> Enum.each(&insert_pair(coded_id, &1))
+
+        assert apply_file(context, [delete_entity_type(MyApp.Trip)]) == :ok
+
+        coded =
+          Map.merge(old_times(), %{
+            "code" => "x",
+            "owner_id" => id_text(hd(user_ids)),
+            "seats" => nil
+          })
+
+        seated = Map.merge(old_times(), %{"code" => nil, "owner_id" => nil, "seats" => 3})
+
+        coded_entries = [
+          pair_removal(coded_id, Enum.at(user_ids, 0)),
+          pair_removal(coded_id, Enum.at(user_ids, 1)),
+          {"delete", "MyApp.Trip", coded_id, coded}
+        ]
+
+        seated_entries = [{"delete", "MyApp.Trip", seated_id, seated}]
+
+        assert entries() ==
+                 if(coded_id < seated_id,
+                   do: coded_entries ++ seated_entries,
+                   else: seated_entries ++ coded_entries
+                 )
+
+        assert Enum.all?(log(), &(&1.data_model_digest == Model.digest(first_model)))
+        assert Enum.all?(log(), &(&1.new_data == nil and &1.authority == "migration"))
+      end)
+    end
+
+    test "logs nothing for an empty table", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        assert apply_file(context, [delete_entity_type(MyApp.Trip)]) == :ok
+
+        assert log() == []
+      end)
+    end
+
+    test "names a type renamed then deleted as it stood before the file",
+         %{scratch: scratch} = context do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 12},
+        delete_entity_type(MyApp.Journey)
+      ]
+
+      route(scratch, fn ->
+        trip_id = insert_row("my_app_trip", code: "x")
+
+        assert apply_file(context, ops) == :ok
+
+        assert [{"delete", "MyApp.Trip", ^trip_id, _old_data}] = entries()
+      end)
+    end
+
+    # The rename puts the drops in chunks of their own, so the field's drop renders on its own.
+    test "logs only the deletes for a type and its field the file deletes",
+         %{scratch: scratch} = context do
+      ops = [
+        delete_attribute(MyApp.Trip, :code),
+        rename_attribute(MyApp.Trip, :seats, :places),
+        delete_entity_type(MyApp.Trip)
+      ]
+
+      route(scratch, fn ->
+        trip_id = insert_row("my_app_trip", code: "x")
+
+        assert apply_file(context, ops) == :ok
+
+        assert [{"delete", "MyApp.Trip", ^trip_id, %{"code" => "x"}}] = entries()
+      end)
+    end
+
+    test "logs the deletes of a type the file deletes and creates again",
+         %{scratch: scratch} = context do
+      ops = [
+        delete_entity_type(MyApp.Trip),
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 14},
+        attribute(MyApp.Trip, :code, :string, optional: true)
+      ]
+
+      route(scratch, fn ->
+        trip_id = insert_row("my_app_trip", code: "x")
+
+        assert apply_file(context, ops) == :ok
+
+        assert [{"delete", "MyApp.Trip", ^trip_id, %{"code" => "x"}}] = entries()
+      end)
+    end
+
+    test "logs the updates of a to-one dropped ahead of the type it pointed at",
+         %{scratch: scratch} = context do
+      ops = [
+        delete_relationship(MyApp.Trip, :owner),
+        delete_relationship(MyApp.Trip, :riders),
+        delete_entity_type(MyApp.User)
+      ]
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "a")
+        trip_id = insert_row("my_app_trip", owner_id: user_id)
+        insert_pair(trip_id, user_id)
+
+        assert apply_file(context, ops) == :ok
+
+        assert [
+                 {"update", "MyApp.Trip", ^trip_id, %{"owner_id" => _owner_id}},
+                 {"delete_relationship", "MyApp.Trip", ^trip_id, _pair},
+                 {"delete", "MyApp.User", ^user_id, %{"nick" => "a"}}
+               ] = entries()
+      end)
+    end
+  end
+
+  describe "run/3, deleted entity types pointing at each other" do
+    # The zone's table sorts after the area's, which is the order the tables drop in.
+    test "log the type pointing at the other first", %{scratch: scratch} = context do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Area, line: 2},
+        %{op: :create_entity_type, entity_type: MyApp.Zone, line: 3},
+        to_one(MyApp.Zone, :area, MyApp.Area, optional: true)
+      ]
+
+      later_ops = [delete_entity_type(MyApp.Area), delete_entity_type(MyApp.Zone)]
+
+      route(scratch, fn ->
+        {area_id, zone_id} =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              area_id = insert_row("my_app_area", [])
+
+              {area_id, insert_row("my_app_zone", area_id: area_id)}
+            end,
+            later_ops
+          )
+
+        assert [
+                 {"delete", "MyApp.Zone", ^zone_id, %{"area_id" => _area_id}},
+                 {"delete", "MyApp.Area", ^area_id, _old_data}
+               ] = entries()
+      end)
+    end
+
+    # The rename puts each type's delete in a chunk of its own, the area's first, and the zone's
+    # dropped to-one to the area gives way to the zone's delete.
+    test "log the updates of a to-one ahead of every delete, across chunks",
+         %{scratch: scratch} = context do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Area, line: 2},
+        %{op: :create_entity_type, entity_type: MyApp.Zone, line: 3},
+        to_one(MyApp.Zone, :area, MyApp.Area, optional: true),
+        to_one(MyApp.Trip, :zone, MyApp.Zone, optional: true)
+      ]
+
+      later_ops = [
+        delete_relationship(MyApp.Zone, :area),
+        delete_entity_type(MyApp.Area),
+        rename_attribute(MyApp.User, :nick, :handle),
+        delete_relationship(MyApp.Trip, :zone),
+        delete_entity_type(MyApp.Zone)
+      ]
+
+      route(scratch, fn ->
+        {area_id, zone_id, trip_id} =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              area_id = insert_row("my_app_area", [])
+              zone_id = insert_row("my_app_zone", area_id: area_id)
+
+              {area_id, zone_id, insert_row("my_app_trip", zone_id: zone_id)}
+            end,
+            later_ops
+          )
+
+        assert [
+                 {"update", "MyApp.Trip", ^trip_id, %{"zone_id" => _zone_id}},
+                 {"delete", "MyApp.Zone", ^zone_id, %{"area_id" => _area_id}},
+                 {"delete", "MyApp.Area", ^area_id, _old_data}
+               ] = entries()
+      end)
+    end
+
+    # The spot and the zone point at each other, and both at the area, whose table sorts first.
+    # Inside the loop no order is one app code could write, so the spot's delete ahead of the
+    # zone's pair to it is only the order the sort picks.
+    test "log a loop of types ahead of a type it points at", %{scratch: scratch} = context do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Area, line: 2},
+        %{op: :create_entity_type, entity_type: MyApp.Spot, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Zone, line: 4},
+        to_one(MyApp.Spot, :area, MyApp.Area, optional: true),
+        to_one(MyApp.Spot, :zone, MyApp.Zone, optional: true),
+        to_one(MyApp.Zone, :area, MyApp.Area, optional: true),
+        to_one(MyApp.Zone, :spots, [MyApp.Spot], [])
+      ]
+
+      later_ops = [
+        delete_entity_type(MyApp.Area),
+        delete_entity_type(MyApp.Spot),
+        delete_entity_type(MyApp.Zone)
+      ]
+
+      route(scratch, fn ->
+        {area_id, spot_id, zone_id} =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              area_id = insert_row("my_app_area", [])
+              zone_id = insert_row("my_app_zone", area_id: area_id)
+              spot_id = insert_row("my_app_spot", area_id: area_id, zone_id: zone_id)
+              insert_pair("my_app_zone_spots_$join", zone_id, spot_id)
+
+              {area_id, spot_id, zone_id}
+            end,
+            later_ops
+          )
+
+        assert [
+                 {"delete", "MyApp.Spot", ^spot_id, _spot},
+                 {"delete_relationship", "MyApp.Zone", ^zone_id, %{"relationship" => "spots"}},
+                 {"delete", "MyApp.Zone", ^zone_id, _zone},
+                 {"delete", "MyApp.Area", ^area_id, _area}
+               ] = entries()
+      end)
+    end
+
+    # "acme_user" sorts before "hologram_role_grant", the order the tables drop in.
+    test "log the grant store ahead of the user entity type it points at",
+         %{scratch: scratch} = context do
+      ops = [
+        %{op: :create_entity_type, entity_type: Acme.User, line: 2},
+        %{op: :add_role, entity_type: MyApp.Trip, name: :editor, opts: [], line: 3},
+        %{op: :set_user_entity_type, entity_type: Acme.User, line: 4}
+      ]
+
+      later_ops = [
+        %{op: :delete_role_grants, line: 3},
+        delete_entity_type(Acme.User)
+      ]
+
+      route(scratch, fn ->
+        {user_id, grant_id} =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              user_id = insert_row("acme_user", [])
+
+              grant_id =
+                insert_row("hologram_role_grant",
+                  user_id: user_id,
+                  role: "editor",
+                  entity_type: "MyApp.Trip"
+                )
+
+              {user_id, grant_id}
+            end,
+            later_ops
+          )
+
+        assert [
+                 {"delete", "Hologram.Auth.RoleGrant", ^grant_id, %{"user_id" => _user_id}},
+                 {"delete", "Acme.User", ^user_id, _old_data}
+               ] = entries()
+      end)
+    end
+  end
+
+  describe "run/3, a deleted to-many" do
+    # The type's table sorts ahead of the join table, which is the order the tables drop in.
+    test "logs its pairs ahead of the deletes of the type it pointed at, deleted too",
+         %{scratch: scratch} = context do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Area, line: 2},
+        to_one(MyApp.Trip, :areas, [MyApp.Area], [])
+      ]
+
+      later_ops = [delete_relationship(MyApp.Trip, :areas), delete_entity_type(MyApp.Area)]
+
+      route(scratch, fn ->
+        {area_id, trip_id} =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              area_id = insert_row("my_app_area", [])
+              trip_id = insert_row("my_app_trip", [])
+              insert_pair("my_app_trip_areas_$join", trip_id, area_id)
+
+              {area_id, trip_id}
+            end,
+            later_ops
+          )
+
+        assert [
+                 {"delete_relationship", "MyApp.Trip", ^trip_id, %{"relationship" => "areas"}},
+                 {"delete", "MyApp.Area", ^area_id, _old_data}
+               ] = entries()
+      end)
+    end
+
+    test "logs a delete_relationship per pair", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        user_ids = Enum.sort([insert_row("my_app_user", []), insert_row("my_app_user", [])])
+        trip_ids = Enum.sort([insert_row("my_app_trip", []), insert_row("my_app_trip", [])])
+
+        for trip_id <- trip_ids, user_id <- user_ids, do: insert_pair(trip_id, user_id)
+
+        assert apply_file(context, [delete_relationship(MyApp.Trip, :riders)]) == :ok
+
+        assert entries() ==
+                 for(trip_id <- trip_ids, user_id <- user_ids, do: pair_removal(trip_id, user_id))
       end)
     end
   end
