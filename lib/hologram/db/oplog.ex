@@ -164,9 +164,9 @@ defmodule Hologram.DB.Oplog do
   An update a migration makes by dropping fields has an empty `:new_data` and the values the fields
   held in its `:old_data`. One it makes by filling or converting fields has the values the row holds
   once the migration is done in its `:new_data`, and nil in its `:old_data` for each to-one it filled
-  that the migration added, the only old references it still knows. Neither carries a `:seq`, each
-  takes a serial here: the row keeps its number, since the migration isn't a write its revisions
-  record.
+  that it knows held nil, because the migration added it or filled only the rows holding nil, the
+  only old references it still knows. Neither carries a `:seq`, each takes a serial here: the row
+  keeps its number, since the migration isn't a write its revisions record.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
   def append_encoded([], _data_model_digest), do: :ok

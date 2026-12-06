@@ -5012,6 +5012,10 @@ defmodule Hologram.Migration.RendererTest do
 
     defp filled(ops, pre_model), do: render(ops, pre_model).filled
 
+    defp tightened(changes, line) do
+      %{op: :update_attribute, entity_type: MyApp.Task, name: :code, changes: changes, line: line}
+    end
+
     test "names a constant fill of an added column, whose rows held nil", %{pre_model: pre_model} do
       assert filled([added(:rank, [optional: true, backfill: 3], 3)], pre_model) == [
                %{column: "rank", number: 1, old_nil: true, scope: :all, table: "my_app_task"}
@@ -5084,6 +5088,52 @@ defmodule Hologram.Migration.RendererTest do
       ops = [converted(3), %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}]
 
       assert filled(ops, pre_model) == []
+    end
+
+    test "names a value given on turning a column required, numbered on its op", %{
+      pre_model: pre_model
+    } do
+      ops = [tightened([optional: false, backfill: 7], 3)]
+      rendered = render(ops, pre_model)
+
+      assert rendered.filled == [
+               %{column: "code", number: 1, old_nil: true, scope: :ids, table: "my_app_task"}
+             ]
+
+      assert [%{op: :alter_column, fill_number: 1}] = rendered.transactional
+    end
+
+    test "names a computed fill of the rows holding nil, numbered on its op", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        added(:rank, [optional: true], 3),
+        tightened([optional: false, backfill: %Value{term: {:name, [:rank]}}], 4)
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.filled == [
+               %{column: "code", number: 1, old_nil: true, scope: :ids, table: "my_app_task"}
+             ]
+
+      assert [%{fill_number: 1}] = Enum.filter(rendered.transactional, &(&1.op == :fill_column))
+    end
+
+    test "numbers a fill of the rows holding nil among the other steps", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        tightened([optional: false, backfill: 7], 4)
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert Enum.map(rendered.filled, &{&1.number, &1.column, &1.scope}) == [
+               {1, "rank", :all},
+               {2, "code", :ids}
+             ]
+
+      assert [%{fill_number: 2}] = Enum.filter(rendered.transactional, &Map.has_key?(&1, :fill))
     end
   end
 end

@@ -1126,7 +1126,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ],
                [
                  "old_data",
-                 "What the change replaced or removed. All fields the app declared and the entity's four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity's ID is left out."
+                 "What the change replaced or removed. All fields the app declared and the entity's four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added or filled only where they held nil, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity's ID is left out."
                ]
              ]
     end

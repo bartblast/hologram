@@ -67,9 +67,12 @@ defmodule Hologram.Migration.Renderer do
   grant store when the file empties it. A dropped table's removal takes the place of its columns'
   and its rows' the file removed before it. :filled names each step that writes a column's values,
   numbered in the order they apply, under the names the file leaves, for the log entries of the rows it
-  wrote: the :scope of rows it writes, :all for a constant or computed fill of every row and
-  :non_null for a type change, and :old_nil, whether every row held nil before it because the file
-  added the column. A column or table the file drops again takes its steps with it.
+  wrote: the :scope of rows it writes, :all for a constant or computed fill of every row,
+  :non_null for a type change and :ids for a fill of the rows holding nil, whose op carries the
+  step's number as its :fill_number, for the migrator to keep the ids of the rows it filled under,
+  and :old_nil, whether every row it writes held nil before it, because the file added the column
+  or the step fills only the rows holding nil. A column or table the file drops again takes its
+  steps with it.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -1316,6 +1319,8 @@ defmodule Hologram.Migration.Renderer do
 
     walked =
       Enum.reduce(physical_ops, initial, fn op, walked ->
+        op = put_fill_number(op, walked.names)
+
         %{walk_op(op, walked) | names: track_names(op, walked.names)}
       end)
 
@@ -1349,6 +1354,11 @@ defmodule Hologram.Migration.Renderer do
     if Map.get(op, :backfill) == nil, do: names, else: put_filled(names, op, :all)
   end
 
+  # A tightening carrying a fill keeps its type - see put_declared_default/2.
+  defp track_names(%{op: :alter_column, fill_number: _number} = op, names) do
+    put_filled(names, op, :ids)
+  end
+
   defp track_names(%{op: :alter_column, before: %{type: from}, after: %{type: to}} = op, names)
        when from != to do
     put_filled(names, op, :non_null)
@@ -1356,6 +1366,10 @@ defmodule Hologram.Migration.Renderer do
 
   defp track_names(%{op: :fill_column, nulls_only: false} = op, names) do
     put_filled(names, op, :all)
+  end
+
+  defp track_names(%{op: :fill_column, fill_number: _number} = op, names) do
+    put_filled(names, op, :ids)
   end
 
   # Emptying a table removes its rows the way dropping it does, unless the file made the table.
@@ -1481,21 +1495,32 @@ defmodule Hologram.Migration.Renderer do
 
   defp track_names(_op, names), do: names
 
-  # A step writing the given scope of a column's rows: :all of them, or the :non_null ones a type
-  # change converts. The old value of a column the file added was nil in every row.
+  # A step writing the given scope of a column's rows: :all of them, the :non_null ones a type
+  # change converts, or the :ids the migrator keeps of the ones holding nil it fills. The old value
+  # of a column the file added was nil in every row, and so was that of each row an :ids step fills.
   defp put_filled(names, op, scope) do
     number = names.fill_count + 1
 
     filled = %{
       column: op.column,
       number: number,
-      old_nil: MapSet.member?(names.new_columns, {op.table, op.column}),
+      old_nil: scope == :ids or MapSet.member?(names.new_columns, {op.table, op.column}),
       scope: scope,
       table: op.table
     }
 
     %{names | fill_count: number, filled: [filled | names.filled]}
   end
+
+  # A fill of the rows holding nil can't tell them from the others once it has run, so the migrator
+  # keeps their ids, under the number its step takes in :filled - see put_filled/3.
+  defp put_fill_number(%{op: :fill_column, nulls_only: true} = op, names),
+    do: Map.put(op, :fill_number, names.fill_count + 1)
+
+  defp put_fill_number(%{op: :alter_column, fill: _value} = op, names),
+    do: Map.put(op, :fill_number, names.fill_count + 1)
+
+  defp put_fill_number(op, _names), do: op
 
   defp put_link_kept(%{op: :create_rows, number: number} = op, created_rows) do
     created = Enum.find(created_rows, &(&1.number == number))

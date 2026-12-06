@@ -205,6 +205,16 @@ defmodule Hologram.Migration.LogEntriesTest do
     rows
   end
 
+  defp tighten(entity, name, backfill) do
+    %{
+      op: :update_attribute,
+      entity_type: entity,
+      name: name,
+      changes: [optional: false, backfill: backfill],
+      line: 9
+    }
+  end
+
   defp to_one(entity, name, target, opts) do
     %{op: :add_relationship, entity_type: entity, name: name, type: target, opts: opts, line: 7}
   end
@@ -964,6 +974,157 @@ defmodule Hologram.Migration.LogEntriesTest do
       route(scratch, fn ->
         assert apply_file(context, [attribute(MyApp.User, :mood, :string, backfill: "calm")]) ==
                  :ok
+
+        assert log() == []
+      end)
+    end
+  end
+
+  describe "run/3, a fill of the rows holding nil" do
+    test "logs only the rows a computed fill wrote", %{scratch: scratch} = context do
+      ops = [tighten(MyApp.Trip, :code, %Value{term: {:name, [:owner, :nick]}})]
+
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", nick: "zoe")
+        insert_row("my_app_trip", code: "a", owner_id: owner_id)
+        filled_id = insert_row("my_app_trip", code: nil, owner_id: owner_id)
+
+        assert apply_file(context, ops) == :ok
+
+        assert fills() == [{"MyApp.Trip", filled_id, %{"code" => "zoe"}, nil}]
+      end)
+    end
+
+    test "logs only the rows an Elixir fn fill wrote", %{scratch: scratch} = context do
+      ops = [
+        tighten(MyApp.User, :nick, %Value{
+          term: {:function, __MODULE__, :shout, [:id]},
+          args: [:id]
+        })
+      ]
+
+      route(scratch, fn ->
+        insert_row("my_app_user", nick: "zoe")
+        filled_id = insert_row("my_app_user", nick: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        nick = shout(id_text(filled_id))
+
+        assert fills() == [{"MyApp.User", filled_id, %{"nick" => nick}, nil}]
+      end)
+    end
+
+    test "logs a nil old reference for a to-one standing before the file",
+         %{scratch: scratch} = context do
+      first_ops = [to_one(MyApp.Trip, :guide, MyApp.User, optional: true)]
+
+      later_ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: %Value{term: {:name, [:guide]}}],
+          line: 9
+        }
+      ]
+
+      route(scratch, fn ->
+        {guide_id, filled_id} =
+          apply_files(
+            context,
+            first_ops,
+            fn ->
+              owner_id = insert_row("my_app_user", nick: "zoe")
+              guide_id = insert_row("my_app_user", nick: "max")
+              insert_row("my_app_trip", owner_id: owner_id, guide_id: guide_id)
+
+              {guide_id, insert_row("my_app_trip", owner_id: nil, guide_id: guide_id)}
+            end,
+            later_ops
+          )
+
+        assert fills() == [
+                 {"MyApp.Trip", filled_id, %{"owner_id" => id_text(guide_id)},
+                  %{"owner_id" => nil}}
+               ]
+      end)
+    end
+
+    test "logs only the rows that held nil for a value given on turning a field required",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", nick: "zoe")
+        held_id = insert_row("my_app_trip", code: "a", owner_id: owner_id)
+        filled_id = insert_row("my_app_trip", code: nil, owner_id: nil)
+
+        ops = [
+          tighten(MyApp.Trip, :code, "none"),
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Trip,
+            name: :owner,
+            changes: [optional: false, backfill: id_text(owner_id)],
+            line: 9
+          }
+        ]
+
+        assert apply_file(context, ops) == :ok
+
+        assert fills() == [
+                 {"MyApp.Trip", filled_id, %{"code" => "none", "owner_id" => id_text(owner_id)},
+                  %{"owner_id" => nil}}
+               ]
+
+        refute Enum.any?(log(), &(&1.entity_id == held_id))
+      end)
+    end
+
+    test "logs a row a fill and a type change both wrote once", %{scratch: scratch} = context do
+      ops = [
+        tighten(MyApp.Trip, :seats, 0),
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Trip,
+          name: :seats,
+          changes: [type: :string],
+          line: 10
+        }
+      ]
+
+      route(scratch, fn ->
+        held_id = insert_row("my_app_trip", seats: 4)
+        filled_id = insert_row("my_app_trip", seats: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        assert Enum.sort(fills()) ==
+                 Enum.sort([
+                   {"MyApp.Trip", held_id, %{"seats" => "4"}, nil},
+                   {"MyApp.Trip", filled_id, %{"seats" => "0"}, nil}
+                 ])
+      end)
+    end
+
+    test "logs only the removals of a field the file fills and drops again",
+         %{scratch: scratch} = context do
+      ops = [tighten(MyApp.Trip, :code, "none"), delete_attribute(MyApp.Trip, :code)]
+
+      route(scratch, fn ->
+        held_id = insert_row("my_app_trip", code: "a")
+        insert_row("my_app_trip", code: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        assert removals() == [{"MyApp.Trip", held_id, %{}, %{"code" => "a"}}]
+      end)
+    end
+
+    test "logs nothing when no row held nil", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        insert_row("my_app_trip", code: "a")
+
+        assert apply_file(context, [tighten(MyApp.Trip, :code, "none")]) == :ok
 
         assert log() == []
       end)

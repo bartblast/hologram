@@ -699,6 +699,8 @@ defmodule Hologram.Migrator do
   # the parameter of an UPDATE that matches no row. Asked before the fill: under a unique
   # index that stands, a fill making rows repeat a key would fail in PostgreSQL - and so would
   # one writing a row that already repeats the key of an invalid one that still checks writes.
+  # The filled rows' ids are kept for their log entries, so a role that may not create temporary
+  # tables can't turn a column required over rows holding nil - see FillLog.create_filled!/0.
   defp apply_op(%{op: :alter_column, fill: value} = op, later_ops) do
     if nulls?(op) do
       drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
@@ -750,6 +752,7 @@ defmodule Hologram.Migrator do
 
       check_filled!(op)
       FillCheck.check!(op, on_page: fill_companions_writer(op))
+      FillLog.keep_filled_ids!(op.fill_number)
       FillCheck.drop_filled_ids!()
       log_row_fill(op, count)
     end
@@ -777,6 +780,7 @@ defmodule Hologram.Migrator do
       FillCheck.fill_nulls!(op)
       check_filled!(op)
       FillCheck.check!(op, on_page: fill_companions_writer(op))
+      FillLog.keep_filled_ids!(op.fill_number)
       FillCheck.drop_filled_ids!()
     end
   end
@@ -1427,8 +1431,13 @@ defmodule Hologram.Migrator do
 
     table = ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(op.table)})
     column = Mapper.quote_identifier(op.column)
-    statement = "UPDATE #{table} SET #{set_sql} WHERE #{column} IS NULL"
+    update = ~s|UPDATE #{table} SET #{set_sql} WHERE #{column} IS NULL RETURNING "id"|
 
+    # The filled rows' ids are kept in the same statement, since nothing tells them apart after.
+    statement =
+      ~s|WITH "$filled" AS (#{update}) #{FillLog.insert_filled(op.fill_number)} FROM "$filled"|
+
+    FillLog.create_filled!()
     FillCheck.query_fill!(op, statement, Enum.map(assignments, &elem(&1, 1)))
   end
 

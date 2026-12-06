@@ -11,10 +11,57 @@ defmodule Hologram.Migration.Value.FillLog do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.Revisions
+  alias Hologram.Migration.Value.FillCheck
   alias Hologram.Migration.Value.LogRows
+
+  # The rows the file's fills of the rows holding nil wrote, by the number of the step - see
+  # keep_filled_ids!/1. Named in pg_temp for the reason FillCheck names its own there.
+  @filled ~s(pg_temp."$fill_logged")
+
+  # The rows a fill of the rows holding nil wrote while it runs - see FillCheck.fill_nulls!/1.
+  @filled_ids ~s(pg_temp."$fill_ids")
 
   # The rows the file's creates made, which their create entries log - see RowCreate.
   @logged ~s(pg_temp."$logged")
+
+  @doc """
+  Creates the temporary table that keeps the rows the fill steps of the rows holding nil wrote, for
+  the current transaction at most, unless it exists already, and returns :ok. log!/3 drops it.
+
+  Raises naming the grant when the role may not create temporary tables, which turning a column
+  required with a value over rows holding nil needs, as any fill of the rows holding nil does.
+  """
+  @spec create_filled!() :: :ok
+  def create_filled! do
+    FillCheck.create_temp_table!(
+      ~s|CREATE TEMP TABLE IF NOT EXISTS #{@filled} | <>
+        ~s|("number" bigint, "id" uuid, PRIMARY KEY ("number", "id")) ON COMMIT DROP|,
+      "a backfill filling the rows holding nil"
+    )
+  end
+
+  @doc """
+  Returns the start of a statement keeping the rows a query selects an "id" column from as written
+  by the fill step of the given number, to be followed by its FROM clause. Call create_filled!/0
+  first.
+  """
+  @spec insert_filled(pos_integer) :: String.t()
+  def insert_filled(number) when is_integer(number),
+    do: ~s|INSERT INTO #{@filled} ("number", "id") SELECT #{number}, "id"|
+
+  @doc """
+  Keeps the rows whose ids FillCheck keeps for a fill of the rows holding nil as written by the fill
+  step of the given number, and returns :ok. Call it before FillCheck.drop_filled_ids!/0.
+  """
+  @spec keep_filled_ids!(pos_integer) :: :ok
+  # sobelow_skip ["SQL.Query"]
+  def keep_filled_ids!(number) do
+    create_filled!()
+
+    {:ok, _result} = Connection.query("#{insert_filled(number)} FROM #{@filled_ids}")
+
+    :ok
+  end
 
   @doc """
   Writes the log entries of the given fill steps of a rendered file (its `:filled`), given the
@@ -23,32 +70,47 @@ defmodule Hologram.Migration.Value.FillLog do
   which drops what tells the rows the file's creates made.
 
   Each row a step wrote gets one `update` holding every field the file wrote on it, with the value
-  it holds now. A step writes every row, or for a type change every row holding a value, whether
-  the value came out new or not. Its old_data holds nil for each to-one among them that held nil in
-  every row before the file, since the file added it, and is nil when there are none: the value
-  that a to-one standing before the file held is gone by now. A row a create of the file made gets
-  none, its `create` holds the values already. Only the fields the app declared count.
+  it holds now. A step writes every row, for a type change every row holding a value, or for a fill
+  of the rows holding nil the rows kept with keep_filled_ids!/1 or insert_filled/1, whether the
+  value came out new or not. Its old_data holds nil for each to-one among them that every step
+  writing it knew held nil, a step coming after the file added it or filling only rows holding nil,
+  and is nil when there are none: the value that another to-one held is gone by now. A row a create
+  of the file made gets none, its `create` holds the values already. Only the fields the app
+  declared count.
   """
   @spec log!(list(map), %{module => map}, String.t()) :: :ok
-  def log!([], _mapping, _data_model_digest), do: :ok
-
   def log!(filled, mapping, data_model_digest) do
-    written_at = DateTime.from_unix!(Clock.stamp(), :microsecond)
-    skip_created = logged?()
+    kept_filled = exists?(@filled)
 
-    if skip_created, do: index_logged!()
+    if filled != [] do
+      written_at = DateTime.from_unix!(Clock.stamp(), :microsecond)
+      skip_created = exists?(@logged)
 
-    filled
-    |> Enum.group_by(& &1.table)
-    |> Enum.sort_by(fn {_table, [first | _rest]} -> first.number end)
-    |> Enum.each(fn {table, steps} ->
-      log_table!(table, steps, mapping, skip_created, written_at, data_model_digest)
-    end)
+      if skip_created, do: index_logged!()
+
+      filled
+      |> Enum.group_by(& &1.table)
+      |> Enum.sort_by(fn {_table, [first | _rest]} -> first.number end)
+      |> Enum.each(fn {table, steps} ->
+        log_table!(
+          table,
+          steps,
+          mapping,
+          {skip_created, kept_filled},
+          written_at,
+          data_model_digest
+        )
+      end)
+    end
+
+    if kept_filled, do: {:ok, _result} = Connection.query("DROP TABLE #{@filled}")
+
+    :ok
   end
 
   # The steps of one column write the rows any of them writes. Its old value is known to be nil only
   # when every one of them knows it.
-  defp filled_columns(entry, steps) do
+  defp filled_columns(entry, steps, kept_filled) do
     for {name, column_steps} <-
           steps
           |> Enum.group_by(& &1.column)
@@ -60,7 +122,7 @@ defmodule Hologram.Migration.Value.FillLog do
         old_nil:
           match?(%{source: {:relationship, _name}}, column) and
             Enum.all?(column_steps, & &1.old_nil),
-        scope: Enum.map_join(column_steps, " OR ", &scope_sql(&1, column))
+        scope: Enum.map_join(column_steps, " OR ", &scope_sql(&1, column, kept_filled))
       }
     end
   end
@@ -92,9 +154,11 @@ defmodule Hologram.Migration.Value.FillLog do
     }
   end
 
-  defp log_table!(table, steps, mapping, skip_created, written_at, data_model_digest) do
+  defp log_table!(table, steps, mapping, temp_tables, written_at, data_model_digest) do
+    {skip_created, kept_filled} = temp_tables
+
     with {entity_type, entry} <- LogRows.table_entry(mapping, table),
-         [_first | _rest] = columns <- filled_columns(entry, steps) do
+         [_first | _rest] = columns <- filled_columns(entry, steps, kept_filled) do
       selected =
         Enum.map_join(columns, fn %{column: column, scope: scope} ->
           ~s|, "$t".#{Mapper.quote_identifier(column.name)}, (#{scope})|
@@ -134,14 +198,21 @@ defmodule Hologram.Migration.Value.FillLog do
     :ok
   end
 
-  defp logged? do
-    {:ok, %{rows: [[table]]}} = Connection.query("SELECT to_regclass('#{@logged}')::text")
+  defp exists?(table) do
+    {:ok, %{rows: [[name]]}} = Connection.query("SELECT to_regclass('#{table}')::text")
 
-    table != nil
+    name != nil
   end
 
-  defp scope_sql(%{scope: :all}, _column), do: "true"
+  defp scope_sql(%{scope: :all}, _column, _kept_filled), do: "true"
 
-  defp scope_sql(%{scope: :non_null}, column),
+  # A fill of the rows holding nil writes none when there are none, and then keeps no ids, so no
+  # table of them may stand.
+  defp scope_sql(%{scope: :ids}, _column, false), do: "false"
+
+  defp scope_sql(%{number: number, scope: :ids}, _column, true),
+    do: ~s|"$t"."id" IN (SELECT "id" FROM #{@filled} WHERE "number" = #{number})|
+
+  defp scope_sql(%{scope: :non_null}, column, _kept_filled),
     do: ~s|"$t".#{Mapper.quote_identifier(column.name)} IS NOT NULL|
 end
