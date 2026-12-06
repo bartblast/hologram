@@ -59,16 +59,27 @@ export default class LocalDatabase {
   }
 
   static set actorKey(actorKey) {
-    if ((actorKey ?? null) !== (LocalDatabase.#actorKey ?? null)) {
+    if (
+      LocalDatabase.isActorKeySet &&
+      (actorKey ?? null) !== (LocalDatabase.#actorKey ?? null)
+    ) {
       LocalDatabase.actorKeyChanges += 1;
     }
 
     LocalDatabase.#actorKey = actorKey;
+    LocalDatabase.isActorKeySet = true;
   }
 
   // How many times the user above changed. A user who signs out and back in is the same id again,
-  // and this tells the two apart: what was read in between was somebody else's.
+  // and this tells the two apart: what was read in between was somebody else's. The first page
+  // saying who the client is isn't a change: nothing was read for anyone before it.
   static actorKeyChanges = 0;
+
+  // Made public to make tests easier
+  //
+  // Whether the user above was ever set, which is when changes of it start counting. A reset leaves
+  // it, like the user.
+  static isActorKeySet = false;
 
   // The same user as the data layer reads them - the id of a user entity, or null for a visitor and
   // for a user id no user entity can have, like an app's own serial id. The rules, the grants and

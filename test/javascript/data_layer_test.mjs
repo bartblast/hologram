@@ -65,6 +65,24 @@ describe("DataLayer", () => {
     sinon.restore();
   });
 
+  describe("actorKeyChanges()", () => {
+    let actorKeyChanges;
+
+    beforeEach(() => {
+      actorKeyChanges = LocalDatabase.actorKeyChanges;
+    });
+
+    afterEach(() => {
+      LocalDatabase.actorKeyChanges = actorKeyChanges;
+    });
+
+    it("answers how many times the logged-in user changed", () => {
+      LocalDatabase.actorKeyChanges = 3;
+
+      assert.strictEqual(DataLayer.actorKeyChanges(), 3);
+    });
+  });
+
   describe("answerDerivedQuery()", () => {
     const TASK = "MyApp.Task";
 
