@@ -1226,7 +1226,7 @@ defmodule Hologram.Sync.Lens.StandIn do
     if Process.put(key, true) != true do
       Logger.warning(
         "Hologram: the old_clients_get of #{inspect(origin.name)} on #{inspect(origin.entity)} " <>
-          "(line #{origin.line} of its migration) #{problem}. Tabs of an older model " <>
+          "(line #{origin.line} of its migration) #{problem}. Tabs of an older data model " <>
           "aren't sent the rows it happens for."
       )
     end

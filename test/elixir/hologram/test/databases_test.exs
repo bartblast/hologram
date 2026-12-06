@@ -627,8 +627,8 @@ defmodule Hologram.Test.DatabasesTest do
       start_supervised!({Databases, database_opts: []})
 
       expected_msg =
-        "there's no database to give the test, because the app has no entities. Use the app's own " <>
-          "test setup, like Ecto's sandbox"
+        "there's no database to give the test, because the app has no entity types. Use " <>
+          "the app's own test setup, like Ecto's sandbox"
 
       assert_error RuntimeError, expected_msg, fn -> lease() end
     end
@@ -642,8 +642,8 @@ defmodule Hologram.Test.DatabasesTest do
       start_supervised!(Databases)
 
       expected_msg =
-        "no database can be leased: the test run has none. An app with entities gets one from " <>
-          "Hologram.Test.setup/0, called from its test helper"
+        "no database can be leased: the test run has none. An app with entity types gets " <>
+          "one from Hologram.Test.setup/0, called from its test helper"
 
       assert_error RuntimeError, expected_msg, fn -> lease() end
     end
@@ -994,8 +994,8 @@ defmodule Hologram.Test.DatabasesTest do
       start_supervised!({Databases, database_opts: []})
 
       expected_msg =
-        "there's no database to give the test, because the app has no entities. Use the app's own " <>
-          "test setup, like Ecto's sandbox"
+        "there's no database to give the test, because the app has no entity types. Use " <>
+          "the app's own test setup, like Ecto's sandbox"
 
       assert_error RuntimeError, expected_msg, fn -> lease_sandbox() end
     end

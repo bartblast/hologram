@@ -875,7 +875,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp raise_alien!(description) do
     raise "unknown #{description} in the #{Mapper.data_schema()} schema - " <>
-            "this schema is model-managed - " <>
+            "this schema is derived from the data model - " <>
             "move the object to another schema or remove it"
   end
 

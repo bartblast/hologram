@@ -329,8 +329,8 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
       true ->
         refuse_outside_test!(
-          "Hologram.Test.setup/0 gives an app with entities a database of its own for the test " <>
-            "run, which it creates and points the database config at",
+          "Hologram.Test.setup/0 gives an app with entity types a database of its own for the " <>
+            "test run, which it creates and points the database config at",
           "setup/0"
         )
 
