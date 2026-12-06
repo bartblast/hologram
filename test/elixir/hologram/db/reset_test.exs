@@ -15,6 +15,25 @@ defmodule Hologram.DB.ResetTest do
     env: "dev"
   }
 
+  @remote_host "remote.hologram.test"
+
+  # An Erlang host table entry for the remote host, looked up before the OS resolver, so the
+  # tests reach the suite's server through a host that isn't in the local list on every OS.
+  # The OS resolver can't do it: it rejects short forms like 127.1 on Windows.
+  setup_all do
+    old_lookup = :inet_db.res_option(:lookup)
+
+    :inet_db.add_host({127, 0, 0, 1}, [String.to_charlist(@remote_host)])
+    :inet_db.set_lookup([:file | old_lookup -- [:file]])
+
+    on_exit(fn ->
+      :inet_db.set_lookup(old_lookup)
+      :inet_db.del_host({127, 0, 0, 1})
+    end)
+
+    :ok
+  end
+
   # The suite's server, pointed at the test's own scratch database.
   setup %{scratch_opts: scratch_opts} do
     database_opts =
@@ -181,7 +200,7 @@ defmodule Hologram.DB.ResetTest do
   end
 
   defp no_marker_message(scratch_opts) do
-    ~s(database "#{scratch_opts[:database]}" at host "127.1" has Hologram schemas but no marker saying which app and env it belongs to, and the host isn't this machine \(localhost, 127.0.0.1 or ::1\) - the reset can't tell a dev database from a production one there, so it leaves it alone - if you're sure nothing in it is needed, drop the "hologram_system" and "hologram_data" schemas by hand, then run the reset again)
+    ~s(database "#{scratch_opts[:database]}" at host "#{@remote_host}" has Hologram schemas but no marker saying which app and env it belongs to, and the host isn't this machine \(localhost, 127.0.0.1 or ::1\) - the reset can't tell a dev database from a production one there, so it leaves it alone - if you're sure nothing in it is needed, drop the "hologram_system" and "hologram_data" schemas by hand, then run the reset again)
   end
 
   defp other_table_rows(scratch_opts) do
@@ -207,10 +226,11 @@ defmodule Hologram.DB.ResetTest do
     end)
   end
 
-  # The suite's server through a host that isn't in the local list: Erlang parses 127.1 as
-  # 127.0.0.1 itself, with no lookup. A remote host defaults ssl to verify_full, so it's turned off.
+  # The suite's server through a host that isn't in the local list, which the Erlang host table
+  # entry from setup_all maps to 127.0.0.1. A remote host defaults ssl to verify_full, so it's
+  # turned off.
   defp remote(database_opts) do
-    Keyword.merge(database_opts, host: "127.1", ssl: false)
+    Keyword.merge(database_opts, host: @remote_host, ssl: false)
   end
 
   # Without Postgrex's timeout, since a DROP DATABASE can take longer on a busy server. ExUnit's own
