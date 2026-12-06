@@ -1341,7 +1341,8 @@ defmodule Hologram.Migrator do
   # the next boot builds again before its pending files - invalid over the same rows, taking
   # no writes - and meets the same way. A plain drop, which needs the lock that keeps reads
   # out until the commit: the file holds it from its start on every table asked about here, a
-  # create's target included while an invalid unique index stands on it (see lock_tables!/2).
+  # create's target included while an invalid or retired unique index stands on it (see
+  # lock_tables!/2).
   #
   # Logged as it runs, like any step of a file, so a refusal later in the file follows a line
   # about a drop the transaction took back.
@@ -1349,6 +1350,8 @@ defmodule Hologram.Migrator do
   # The op that removes the index names one that is gone by then - see the apply_op/2 clause
   # for :drop_index and :rename_index.
   defp drop_removed_indexes(table, change, later_ops) do
+    drop_retired_indexes_ahead(table, later_ops)
+
     removable? = fn index, covered? -> removed_later?(index, table, covered?, later_ops) end
 
     table
@@ -1362,6 +1365,111 @@ defmodule Hologram.Migrator do
       )
     end)
   end
+
+  # A retired index left on the table by a node that stopped (see drop_retired_indexes/1) checks
+  # a write under the key's old rules, and refuses one the rows can't pass on every boot when its
+  # replacement couldn't be built before the files - though a later op deletes the key, which drops
+  # the retired index with it (see the apply_op/2 clause for :drop_index). So it goes ahead of the
+  # write, as that op would drop it. A key a node that never stopped retired is enforced by then
+  # only under its new rules, so the write isn't checked by anything the rows would lack.
+  #
+  # A plain drop inside the file's transaction, like the drops in drop_removed_indexes/3: the file
+  # holds the lock from its start on a table a retired index stands on (see TableLock.plan/3).
+  defp drop_retired_indexes_ahead(table, later_ops) do
+    for %{index: index, columns: columns} <- retired_indexes_on(table),
+        key_dropped_later?(index, table, columns, later_ops) do
+      execute_statements(DDL.statements(%{op: :drop_index, index: index}))
+
+      Logger.info(
+        ~s(Hologram: dropping retired unique index "#{index}" on table "#{table}" ahead of a ) <>
+          "change it would check - a later migration op drops its key"
+      )
+    end
+  end
+
+  # Only names are read first: a retired index stands only on a node that stopped.
+  defp retired_indexes_on(table) do
+    statement = """
+    SELECT "indexname" FROM pg_catalog.pg_indexes
+    WHERE "schemaname" = $1 AND "tablename" = $2 AND "indexname" LIKE '%$old_uidx'
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement, [Mapper.data_schema(), table])
+
+    case Enum.filter(rows, fn [index] -> Mapper.retired_index?(index) end) do
+      [] ->
+        []
+
+      retired ->
+        indexes = Introspection.schema().tables[table].indexes
+
+        for [index] <- retired, is_list(indexes[index].columns) do
+          %{index: index, columns: indexes[index].columns}
+        end
+    end
+  end
+
+  # Whether an op after this one drops the unique key over the columns: a key's drop carries its
+  # table and columns, as the renderer stamps them, or the table or one of the columns goes. Or a
+  # later file replaces the key again, retiring its index under the same name on the same table,
+  # which its tail drops. The table and columns are followed through renames, the name needn't be:
+  # no op renames a retired index.
+  #
+  # A drop of the name the walk meets first, with no retirement before it, is the tail of the file
+  # that retired the index - this one, since a later file's comes after its own retirement. That
+  # index is no leftover: it enforces the key until the tail builds the new index, whatever a later
+  # file does to the key.
+  defp key_dropped_later?(index, table, columns, later_ops) do
+    initial = %{index: index, table: table, columns: MapSet.new(columns)}
+
+    Enum.reduce_while(later_ops, initial, fn op, walked ->
+      case follow_key(op, walked) do
+        :dropped -> {:halt, true}
+        :kept -> {:halt, false}
+        walked -> {:cont, walked}
+      end
+    end) == true
+  end
+
+  defp follow_key(%{op: :retire_index, retired: index, table: table}, %{
+         index: index,
+         table: table
+       }),
+       do: :dropped
+
+  defp follow_key(%{op: :drop_index, index: index, table: table} = op, %{
+         index: index,
+         table: table
+       })
+       when not is_map_key(op, :columns),
+       do: :kept
+
+  defp follow_key(%{op: :drop_index, table: table, columns: columns}, %{table: table} = walked)
+       when is_list(columns) do
+    if MapSet.new(columns) == walked.columns, do: :dropped, else: walked
+  end
+
+  defp follow_key(%{op: :drop_column, table: table, column: column}, %{table: table} = walked) do
+    if MapSet.member?(walked.columns, column), do: :dropped, else: walked
+  end
+
+  defp follow_key(%{op: :drop_table, table: table}, %{table: table}), do: :dropped
+
+  defp follow_key(%{op: :rename_column, table: table} = op, %{table: table} = walked) do
+    if MapSet.member?(walked.columns, op.from) do
+      columns = MapSet.delete(walked.columns, op.from)
+
+      %{walked | columns: MapSet.put(columns, op.to)}
+    else
+      walked
+    end
+  end
+
+  defp follow_key(%{op: :rename_table, from: table, to: to}, %{table: table} = walked) do
+    %{walked | table: to}
+  end
+
+  defp follow_key(_op, walked), do: walked
 
   # A node that stopped before the end of a file's tail leaves the index the file retired (see
   # Mapper.retired_index_name/1), still refusing repeats under the key's old rules. It goes once

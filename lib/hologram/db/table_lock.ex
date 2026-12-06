@@ -53,7 +53,8 @@ defmodule Hologram.DB.TableLock do
   Returns the mode each table has to be locked in before the given schema ops run, by the name the
   table has before the first of them. The given schema is the physical schema term as it stands then
   (see `Hologram.DB.Introspection.schema/0`), and the given index names those of its invalid unique
-  indexes, which a :create_rows op may drop from its target.
+  indexes, which a :create_rows op may drop from its target, as it may a retired one (see
+  `Hologram.DB.Mapper.retired_index_name/1`).
 
   A table keeps the strongest mode any op asks for. An op names its tables, columns, indexes and
   constraints as the ops before it left them, so the names are followed through renames, drops and
@@ -283,7 +284,9 @@ defmodule Hologram.DB.TableLock do
 
   defp invalid_index_tables(schema, invalid_unique_indexes) do
     for {table, definition} <- schema.tables,
-        Enum.any?(invalid_unique_indexes, &Map.has_key?(definition.indexes, &1)),
+        Enum.any?(Map.keys(definition.indexes), fn index ->
+          index in invalid_unique_indexes or Mapper.retired_index?(index)
+        end),
         into: MapSet.new() do
       table
     end

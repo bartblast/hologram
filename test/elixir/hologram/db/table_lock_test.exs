@@ -214,6 +214,13 @@ defmodule Hologram.DB.TableLockTest do
              }
     end
 
+    test "create_rows with a target a retired unique index stands on" do
+      ops = [create_rows_op("tag", "card_id", "card", ["name", "previous_id"])]
+      schema = put_in(@schema.tables["card"].indexes, %{"card_name_$old_uidx" => @unique_index})
+
+      assert plan(ops, schema) == %{"card" => :access_exclusive, "tag" => :access_exclusive}
+    end
+
     test "create_rows with an invalid unique index on another table" do
       ops = [create_rows_op("tag", "card_id", "card", ["name"])]
 
