@@ -3,7 +3,10 @@ defmodule HologramTest do
 
   import Hologram
 
+  alias Hologram.Reflection
   alias Hologram.Test.Fixtures.PhoenixEndpoint
+
+  @build_env_key {Hologram, :build_env}
 
   describe "client_error_overlay?/0" do
     setup do
@@ -105,21 +108,42 @@ defmodule HologramTest do
 
   describe "env/0" do
     setup do
-      original = System.get_env("HOLOGRAM_ENV")
+      env_var_names = ["HOLOGRAM_ENV", "MIX_ENV", "RELEASE_NAME", "RELEASE_ROOT"]
+      original_env_vars = Map.new(env_var_names, &{&1, System.get_env(&1)})
 
-      # An override the runner happens to carry would answer for the environment the tests
-      # are asserting about, so they start from none.
-      System.delete_env("HOLOGRAM_ENV")
+      # A var the runner happens to carry would answer for the environment the tests are
+      # asserting about, so they start from none.
+      Enum.each(env_var_names, &System.delete_env/1)
+
+      build_dir = Reflection.build_dir()
+      build_dir_existed? = File.dir?(build_dir)
+      build_env_path = Path.join(build_dir, Reflection.build_env_file_name())
+      original_build_env = File.read(build_env_path)
+
+      # The library doesn't run Hologram's compiler on itself, so its build dir may not exist.
+      File.mkdir_p!(build_dir)
+
+      :persistent_term.erase(@build_env_key)
 
       on_exit(fn ->
-        if original do
-          System.put_env("HOLOGRAM_ENV", original)
-        else
-          System.delete_env("HOLOGRAM_ENV")
+        Enum.each(original_env_vars, fn
+          {name, nil} -> System.delete_env(name)
+          {name, value} -> System.put_env(name, value)
+        end)
+
+        case original_build_env do
+          {:ok, content} -> File.write!(build_env_path, content)
+          {:error, _reason} -> File.rm(build_env_path)
         end
+
+        if not build_dir_existed? do
+          File.rm_rf!(build_dir)
+        end
+
+        :persistent_term.erase(@build_env_key)
       end)
 
-      :ok
+      [build_env_path: build_env_path]
     end
 
     test "returns the current environment" do
@@ -135,6 +159,223 @@ defmodule HologramTest do
       System.put_env("HOLOGRAM_ENV", env_name)
 
       assert Atom.to_string(env()) == env_name
+    end
+
+    test "returns Mix's env in a Mix project with no env var set and ExUnit not running" do
+      ex_unit_server = Process.whereis(ExUnit.Server)
+      Process.unregister(ExUnit.Server)
+
+      try do
+        assert env() == Mix.env()
+      after
+        Process.register(ex_unit_server, ExUnit.Server)
+      end
+    end
+
+    test "returns MIX_ENV in a Mix project with HOLOGRAM_ENV unset" do
+      System.put_env("MIX_ENV", "prod")
+
+      assert env() == :prod
+    end
+
+    test "returns HOLOGRAM_ENV over MIX_ENV in a Mix project" do
+      System.put_env("HOLOGRAM_ENV", "prod")
+      System.put_env("MIX_ENV", "dev")
+
+      assert env() == :prod
+    end
+
+    test "returns the build env in a release with no env var set", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.write!(build_env_path, "prod")
+
+      assert env() == :prod
+    end
+
+    test "ignores MIX_ENV in a release", %{build_env_path: build_env_path} do
+      put_release_env_vars()
+      File.write!(build_env_path, "prod")
+      System.put_env("MIX_ENV", "dev")
+
+      assert env() == :prod
+    end
+
+    test "returns HOLOGRAM_ENV in a release built as prod", %{build_env_path: build_env_path} do
+      put_release_env_vars()
+      File.write!(build_env_path, "prod")
+
+      env_name = "holo_env_#{System.unique_integer([:positive])}"
+      System.put_env("HOLOGRAM_ENV", env_name)
+
+      assert Atom.to_string(env()) == env_name
+    end
+
+    test "raises on HOLOGRAM_ENV naming dev in a release built as prod", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.write!(build_env_path, "prod")
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      error = assert_raise RuntimeError, fn -> env() end
+
+      assert error.message =~ "built in the prod env, which can't run as dev"
+      assert error.message =~ "build it with MIX_ENV=dev and run it with HOLOGRAM_ENV=dev"
+    end
+
+    test "raises on HOLOGRAM_ENV naming test in a release built as prod", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.write!(build_env_path, "prod")
+      System.put_env("HOLOGRAM_ENV", "test")
+
+      error = assert_raise RuntimeError, fn -> env() end
+
+      assert error.message =~ "built in the prod env, which can't run as test"
+      assert error.message =~ "build it with MIX_ENV=test and run it with HOLOGRAM_ENV=test"
+    end
+
+    test "raises in a release built as dev with no env var set", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.write!(build_env_path, "dev")
+
+      assert_raise RuntimeError, ~r/built in the dev env, which runs only with/, fn -> env() end
+    end
+
+    test "raises in a release built as dev with HOLOGRAM_ENV naming another env", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.write!(build_env_path, "dev")
+      System.put_env("HOLOGRAM_ENV", "prod")
+
+      assert_raise RuntimeError, ~r/built in the dev env, which runs only with/, fn -> env() end
+    end
+
+    test "returns dev in a release built as dev with HOLOGRAM_ENV naming dev", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.write!(build_env_path, "dev")
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      assert env() == :dev
+    end
+
+    test "raises in a release whose build env was never recorded", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.rm(build_env_path)
+
+      assert_raise RuntimeError, ~r/could not read the env the app was built in/, fn -> env() end
+    end
+
+    test "raises in a release whose build env was never recorded, even with HOLOGRAM_ENV set", %{
+      build_env_path: build_env_path
+    } do
+      put_release_env_vars()
+      File.rm(build_env_path)
+      System.put_env("HOLOGRAM_ENV", "staging")
+
+      error = assert_raise RuntimeError, fn -> env() end
+
+      assert error.message =~ "could not read the env the app was built in"
+      assert error.message =~ "Build the release with Hologram's compiler"
+      refute error.message =~ "Set the HOLOGRAM_ENV"
+    end
+
+    test "RELEASE_NAME without RELEASE_ROOT is not a release", %{build_env_path: build_env_path} do
+      System.put_env("RELEASE_NAME", "my_app")
+      File.write!(build_env_path, "prod")
+
+      assert env() == :test
+    end
+
+    test "returns the build env on a node started without Mix or the release script, ignoring MIX_ENV",
+         %{build_env_path: build_env_path} do
+      File.write!(build_env_path, "prod")
+
+      assert call_on_peer_without_mix([{~c"MIX_ENV", ~c"dev"}]) == {:ok, :prod}
+    end
+
+    test "raises on a node started without Mix or the release script when the app was built as test",
+         %{build_env_path: build_env_path} do
+      File.write!(build_env_path, "test")
+
+      assert {:raised, message} = call_on_peer_without_mix([])
+      assert message =~ "built in the test env, which runs only with"
+    end
+
+    test "raises on a node started without Mix or the release script when the build env was never recorded",
+         %{build_env_path: build_env_path} do
+      File.rm(build_env_path)
+
+      assert {:raised, message} = call_on_peer_without_mix([])
+      assert message =~ "could not read the env the app was built in"
+      assert message =~ "Set the HOLOGRAM_ENV environment variable"
+    end
+
+    test "returns HOLOGRAM_ENV on a node started without Mix or the release script", %{
+      build_env_path: build_env_path
+    } do
+      File.write!(build_env_path, "test")
+
+      assert call_on_peer_without_mix([{~c"HOLOGRAM_ENV", ~c"prod"}]) == {:ok, :prod}
+    end
+
+    test "raises on a node started without Mix or the release script when Hologram's priv dir can't be found" do
+      hologram_ebin_dir = module_ebin_dir(Hologram)
+
+      # The code server places an app's priv dir by its ebin's parent dir name, which a link to
+      # the same ebin from a dir of another name doesn't give.
+      link_parent_dir =
+        Path.join(System.tmp_dir!(), "hologram_env_test_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(link_parent_dir)
+      link_ebin_dir = Path.join(link_parent_dir, "ebin")
+      File.ln_s!(hologram_ebin_dir, link_ebin_dir)
+
+      try do
+        replace_ebin_dir = fn code_path ->
+          Enum.map(code_path, fn dir ->
+            if to_string(dir) == hologram_ebin_dir,
+              do: String.to_charlist(link_ebin_dir),
+              else: dir
+          end)
+        end
+
+        assert {:raised, message} = call_on_peer_without_mix([], replace_ebin_dir)
+        assert message =~ "could not find its priv dir (:bad_name)"
+        assert message =~ "Set the HOLOGRAM_ENV environment variable"
+      after
+        File.rm_rf!(link_parent_dir)
+      end
+    end
+  end
+
+  describe "mix_project?/0" do
+    test "is true in a Mix project" do
+      assert mix_project?()
+    end
+
+    test "is false when Mix runs with no project" do
+      project = Mix.Project.pop()
+
+      try do
+        refute mix_project?()
+      after
+        Mix.ProjectStack.push(project.name, project.config, project.file)
+      end
+    end
+
+    test "is false on a node started without Mix" do
+      assert call_on_peer_without_mix([], &Function.identity/1, :mix_project?) == {:ok, false}
     end
   end
 
@@ -175,5 +416,47 @@ defmodule HologramTest do
         secret_key_base()
       end
     end
+  end
+
+  # Calls the given Hologram function (env/0 by default) on a fresh node with this node's code
+  # path minus Mix's, the way a :peer node or a bare `erl` boot runs, with the given OS env vars
+  # set and the code path passed through map_code_path.
+  defp call_on_peer_without_mix(env_vars, map_code_path \\ &Function.identity/1, fun \\ :env) do
+    mix_ebin_dir = module_ebin_dir(Mix)
+
+    code_path =
+      :code.get_path()
+      |> Enum.reject(&(to_string(&1) == mix_ebin_dir))
+      |> map_code_path.()
+
+    {:ok, peer, _node} =
+      :peer.start_link(%{
+        args: Enum.flat_map(code_path, &[~c"-pa", &1]),
+        connection: :standard_io,
+        env: env_vars,
+        wait_boot: 45_000
+      })
+
+    try do
+      false = :peer.call(peer, Code, :ensure_loaded?, [Mix])
+
+      {:ok, :peer.call(peer, Hologram, fun, [])}
+    rescue
+      error in RuntimeError -> {:raised, error.message}
+    after
+      :peer.stop(peer)
+    end
+  end
+
+  defp module_ebin_dir(module) do
+    module
+    |> :code.which()
+    |> to_string()
+    |> Path.dirname()
+  end
+
+  defp put_release_env_vars do
+    System.put_env("RELEASE_NAME", "my_app")
+    System.put_env("RELEASE_ROOT", "/opt/my_app")
   end
 end

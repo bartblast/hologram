@@ -90,9 +90,12 @@ defmodule Hologram.DB.Mapper do
   name), :pk_constraint (the derived `<table>_$pk` constraint name), :columns (as returned
   by columns/1), :indexes (index name to %{columns:, nulls_distinct:, unique:} - a
   `<table>_<attribute>_$uidx` entry per `unique: true` attribute, a `<table>_<column>_$uidx`
-  entry per `unique: true` to-one over its reference column, a `<table>_<columns>_$uidx` entry
-  per key declared with unique over its fields' columns in declared order, plus the role grant
-  store's framework-owned one - the other indexes come from `Hologram.DB.IndexPlan`), and
+  entry per `unique: true` to-one over its reference column, both keeping nulls distinct, a
+  `<table>_<columns>_$uidx` entry per key declared with unique over its fields' columns in
+  declared order, comparing nulls as values (a key whose index leaves rows out also carries
+  :not_null, the columns its WHERE asks IS NOT NULL of, in index column order), plus the role
+  grant store's framework-owned one -
+  the other indexes come from `Hologram.DB.IndexPlan`), and
   :join_tables (as returned by join_tables/1).
   """
   @spec derive!(list(module), list(module)) :: %{module => %{atom => any}}
@@ -442,20 +445,41 @@ defmodule Hologram.DB.Mapper do
   end
 
   # One entry per key declared with unique, over its fields' columns in the order the declaration
-  # names them - an attribute's own column, a to-one's reference column. Nulls stay distinct, as
-  # for a unique attribute: a row holding nil in a field of the key repeats no other row. A to-one
-  # leading a key needs no plain index of its own, since this one serves a lookup by the
-  # reference, and the index plan counts it (see Hologram.DB.IndexPlan.select/2).
+  # names them - an attribute's own column, a to-one's reference column. Nulls compare as values,
+  # unlike for a unique attribute: two rows holding nil in the same field of the key, and equal
+  # values in the others, repeat it. A key with a condition covers only the rows holding a value
+  # in each field it checks: its :not_null lists their columns, in the key's column order, for
+  # the index's WHERE. A to-one leading a key without a condition needs no plain index of its
+  # own, since this one serves a lookup by the reference. One leading a key with a condition does
+  # unless the condition checks only the to-one, since the rows outside the condition are missing
+  # from the index. The index plan counts both (see Hologram.DB.IndexPlan.select/2).
   defp key_entries(entity_type, entry, segments) do
     relationship_names = Enum.map(entry.relationships, fn {name, _type, _opts} -> name end)
 
-    Enum.map(entry.uniques, fn fields ->
+    Enum.map(entry.uniques, fn {fields, opts} ->
       columns = Enum.map(fields, &key_column(&1, relationship_names))
 
       {fit_identifier(segments, columns, "$uidx"),
-       %{columns: columns, nulls_distinct: true, unique: true},
+       key_definition(columns, fields, opts, relationship_names),
        "unique #{QueryExpression.source_names(fields)} in #{inspect(entity_type)}"}
     end)
+  end
+
+  defp key_definition(columns, fields, opts, relationship_names) do
+    definition = %{columns: columns, nulls_distinct: false, unique: true}
+
+    case Keyword.get(opts, :when, []) do
+      [] ->
+        definition
+
+      conditions ->
+        checked = Enum.map(conditions, fn {field, {:!=, nil}} -> field end)
+
+        not_null =
+          for field <- fields, field in checked, do: key_column(field, relationship_names)
+
+        Map.put(definition, :not_null, not_null)
+    end
   end
 
   # One step at a time, re-measuring after each, so a name only loses what it has to.

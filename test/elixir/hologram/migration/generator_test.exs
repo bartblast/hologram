@@ -13,6 +13,8 @@ defmodule Hologram.Migration.GeneratorTest do
   alias Hologram.Migration.Loader
   alias Hologram.Reflection
   alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Entity.Module1
+  alias Hologram.Test.Fixtures.Entity.Module68
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
@@ -135,7 +137,7 @@ defmodule Hologram.Migration.GeneratorTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}],
-            uniques: [[:slug, :kind]]
+            uniques: [{[:slug, :kind], []}]
           }
         })
 
@@ -183,7 +185,7 @@ defmodule Hologram.Migration.GeneratorTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:title, :string, []}],
-            uniques: [[:kind, :title]]
+            uniques: [{[:kind, :title], []}]
           }
         })
 
@@ -3501,7 +3503,7 @@ defmodule Hologram.Migration.GeneratorTest do
           },
           %{op: :rename_role, entity_type: MyApp.Task, from: :moderator, to: :maintainer},
           %{op: :delete_role, entity_type: MyApp.Task, name: :viewer},
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug]},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug], opts: []},
           %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
           %{
             op: :add_enum_value,
@@ -3552,6 +3554,73 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a key's condition as the entity type writes it" do
+      plan = %{
+        ops: [
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:workspace, :number],
+            opts: [when: [number: {:!=, nil}]]
+          },
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:workspace, :team, :number],
+            opts: [when: [team: {:!=, nil}, number: {:!=, nil}]]
+          }
+        ],
+        questions: []
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_unique [:workspace, :number], when: number != nil
+        add_unique [:workspace, :team, :number], when: team != nil and number != nil
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+
+      ops = compile_rendered(plan)
+
+      assert Enum.map(ops, &Map.delete(&1, :line)) == plan.ops
+    end
+
+    test "renders a file that replays to the model holding a key's condition" do
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:number, :integer, [optional: true]},
+              {:team, :string, [optional: true]}
+            ],
+            relationships: [{:workspace, MyApp.User, []}],
+            uniques: [
+              {[:workspace, :team, :number], [when: [team: {:!=, nil}, number: {:!=, nil}]]}
+            ]
+          }
+        })
+
+      plan = Diff.diff(Model.empty(), current)
+
+      assert plan.questions == []
+      assert Model.fold(Model.empty(), compile_rendered(plan)) == current
+    end
+
+    test "renders a file that replays to the model an entity type declaring a key's condition " <>
+           "gives" do
+      current = Model.from_modules([Module1, Module68])
+      plan = Diff.diff(Model.empty(), current)
+
+      assert current.entity_types[Module68].uniques == [
+               {[:workspace, :number], [when: [number: {:!=, nil}]]}
+             ]
+
+      assert plan.questions == []
+      assert Model.fold(Model.empty(), compile_rendered(plan)) == current
     end
 
     # A reorder reads as a refactor and is not one - the declared order is what ordering by the
@@ -3645,7 +3714,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
     test "says what each answer does to the keys withheld with the question" do
       plan = %{
-        ops: [%{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title]}],
+        ops: [%{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title], opts: []}],
         questions: [
           %{
             kind: :attributes,
@@ -3663,7 +3732,7 @@ defmodule Hologram.Migration.GeneratorTest do
                 opts: []
               },
               %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
-              %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title]}
+              %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title], opts: []}
             ]
           }
         ]
@@ -3685,6 +3754,41 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "names a withheld key with its condition" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Task,
+            deleted: [:name],
+            added: [:title],
+            hints: [{:rename, :name, :title}],
+            withheld_ops: [
+              %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :name]},
+              %{
+                op: :add_attribute,
+                entity_type: MyApp.Task,
+                name: :title,
+                type: :string,
+                opts: [optional: true]
+              },
+              %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
+              %{
+                op: :add_unique,
+                entity_type: MyApp.Task,
+                fields: [:kind, :title],
+                opts: [when: [title: {:!=, nil}]]
+              }
+            ]
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# Key [:kind, :title], when: title != nil names what appeared - the next generated file adds it if the answer leaves it out\n"
     end
 
     test "warns when the ops below a question take a field from a key withheld with it" do
@@ -3736,7 +3840,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [
           %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]},
           %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner},
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug]}
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], opts: []}
         ],
         questions: [
           %{
@@ -3787,7 +3891,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Task => %{
             attributes: [{:slug, :string, []}],
             relationships: [{:owner, MyApp.User, []}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           }
         })
 
@@ -3799,7 +3903,7 @@ defmodule Hologram.Migration.GeneratorTest do
                attributes: [{:owner, :string, []}, {:slug, :string, []}],
                relationships: [],
                roles: [],
-               uniques: [[:owner, :slug]]
+               uniques: [{[:owner, :slug], []}]
              }
     end
 
@@ -4145,7 +4249,7 @@ defmodule Hologram.Migration.GeneratorTest do
         %{op: :create_entity_type, entity_type: MyApp.Comment},
         %{op: :add_attribute, entity_type: MyApp.Comment, name: :body, type: :string, opts: []},
         %{op: :add_attribute, entity_type: MyApp.Comment, name: :kind, type: :string, opts: []},
-        %{op: :add_unique, entity_type: MyApp.Comment, fields: [:kind, :body]},
+        %{op: :add_unique, entity_type: MyApp.Comment, fields: [:kind, :body], opts: []},
         %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
         %{
           op: :add_enum_value,
