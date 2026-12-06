@@ -1618,6 +1618,52 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
+    test "names the reset in dev for Hologram schemas without a marker on a local host" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
+
+      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
+        @context
+        |> Map.merge(%{env: "dev", local_host?: true})
+        |> ensure_managed!()
+      end
+    end
+
+    test "doesn't name the reset in dev for Hologram schemas without a marker on a remote host" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
+
+      assert_error RuntimeError, @not_managed_msg, fn ->
+        @context
+        |> Map.merge(%{env: "dev", local_host?: false})
+        |> ensure_managed!()
+      end
+    end
+
+    test "doesn't name the reset in dev for a lone Hologram schema without a marker on a remote host" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
+
+      assert_error RuntimeError, @not_managed_msg, fn ->
+        @context
+        |> Map.merge(%{env: "dev", local_host?: false})
+        |> ensure_managed!()
+      end
+    end
+
+    test "names the reset in dev for a lone system schema whose marker matches on a remote host" do
+      drop_hologram_schemas()
+      dev_context = Map.merge(@context, %{env: "dev", local_host?: false})
+      ensure_managed!(dev_context)
+      {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
+
+      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
+        ensure_managed!(dev_context)
+      end
+    end
+
     test "raises when only one Hologram schema exists" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
