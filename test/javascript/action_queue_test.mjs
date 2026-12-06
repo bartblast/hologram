@@ -25,14 +25,14 @@ describe("ActionQueue", () => {
       ActionQueue.enqueue(action1, 3, 1);
 
       ActionQueue.append([
-        {action: action2, epoch: 4, actorKeyChanges: 1},
-        {action: action3, epoch: 5, actorKeyChanges: 1},
+        {action: action2, epoch: 4, actorKeyChanges: 1, isPushed: false},
+        {action: action3, epoch: 5, actorKeyChanges: 1, isPushed: false},
       ]);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: 3, actorKeyChanges: 1},
-        {action: action2, epoch: 4, actorKeyChanges: 1},
-        {action: action3, epoch: 5, actorKeyChanges: 1},
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: false},
+        {action: action2, epoch: 4, actorKeyChanges: 1, isPushed: false},
+        {action: action3, epoch: 5, actorKeyChanges: 1, isPushed: false},
       ]);
     });
 
@@ -42,7 +42,7 @@ describe("ActionQueue", () => {
       ActionQueue.append([]);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: 3, actorKeyChanges: 1},
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: false},
       ]);
     });
   });
@@ -53,8 +53,8 @@ describe("ActionQueue", () => {
       ActionQueue.enqueue(action2, 4, 1);
 
       assert.deepStrictEqual(ActionQueue.drain(), [
-        {action: action1, epoch: 3, actorKeyChanges: 1},
-        {action: action2, epoch: 4, actorKeyChanges: 1},
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: false},
+        {action: action2, epoch: 4, actorKeyChanges: 1, isPushed: false},
       ]);
 
       assert.deepStrictEqual(ActionQueue.entries, []);
@@ -71,7 +71,15 @@ describe("ActionQueue", () => {
       ActionQueue.enqueue(action1, 3, 1);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: 3, actorKeyChanges: 1},
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: false},
+      ]);
+    });
+
+    it("marks an entry the server pushed", () => {
+      ActionQueue.enqueue(action1, 3, 1, true);
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: true},
       ]);
     });
 
@@ -80,8 +88,8 @@ describe("ActionQueue", () => {
       ActionQueue.enqueue(action2, 4, 1);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: 3, actorKeyChanges: 1},
-        {action: action2, epoch: 4, actorKeyChanges: 1},
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: false},
+        {action: action2, epoch: 4, actorKeyChanges: 1, isPushed: false},
       ]);
     });
   });
@@ -96,11 +104,12 @@ describe("ActionQueue", () => {
         action: action2,
         epoch: 4,
         actorKeyChanges: 1,
+        isPushed: false,
       });
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: 3, actorKeyChanges: 1},
-        {action: action3, epoch: 5, actorKeyChanges: 1},
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: false},
+        {action: action3, epoch: 5, actorKeyChanges: 1, isPushed: false},
       ]);
     });
 
@@ -109,7 +118,7 @@ describe("ActionQueue", () => {
 
       assert.isUndefined(ActionQueue.removeAt(1));
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: 3, actorKeyChanges: 1},
+        {action: action1, epoch: 3, actorKeyChanges: 1, isPushed: false},
       ]);
     });
   });

@@ -222,7 +222,8 @@ export default class Hologram {
   // user when that epoch began and the count once the mount took in its data. What that page's own
   // scripts dispatched during the transition was stamped before the count moved, by the mount or by
   // the tab taking up the page's user while its code loaded, and still runs (see #isOfCurrentUser).
-  // Null when the user didn't change since the epoch began.
+  // A pushed action isn't the page's own and isn't kept. Null when the user didn't change since the
+  // epoch began.
   static #mountedUserChange = null;
 
   // True while #runActions walks the queue. A running action can enqueue another one synchronously
@@ -395,13 +396,15 @@ export default class Hologram {
   // directly, through enqueueActionAfterDelay, since they run it themselves once they are done. An
   // action carries the epoch of the page it was reasoning about when it was created, and how many
   // times the logged-in user had changed by then, and #runActions compares both against where the
-  // client has got to by the time the action reaches the head of the queue.
+  // client has got to by the time the action reaches the head of the queue. A pushed action is
+  // marked as such (see schedulePushedAction).
   static enqueueAction(
     action,
     epoch = $.registryEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
+    isPushed = false,
   ) {
-    ActionQueue.enqueue(action, epoch, actorKeyChanges);
+    ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
     Hologram.#runActions();
   }
 
@@ -1635,11 +1638,13 @@ export default class Hologram {
   // default does: a DOM dispatch passes the displayed page's epoch, a next action its parent's,
   // and a pushed action the page it was sent to (see schedulePushedAction). The count of changes of
   // the logged-in user is read when the action is scheduled, not when the timer fires, so an action
-  // whose user changed during the delay is dropped rather than run as the new one.
+  // whose user changed during the delay is dropped rather than run as the new one. A pushed action
+  // stays marked as such on the queue (see schedulePushedAction).
   static scheduleAction(
     action,
     epoch = $.registryEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
+    isPushed = false,
   ) {
     const delay = Erlang_Maps["get/3"](
       Type.atom("delay"),
@@ -1648,7 +1653,7 @@ export default class Hologram {
     );
 
     setTimeout(() => {
-      Hologram.enqueueAction(action, epoch, actorKeyChanges);
+      Hologram.enqueueAction(action, epoch, actorKeyChanges, isPushed);
     }, Number(delay.value));
   }
 
@@ -1672,6 +1677,11 @@ export default class Hologram {
   // count of changes of the logged-in user is read on arrival too - for a command reply after the
   // reply's user has been taken up, so a sign-in's own action runs - and a change of user while the
   // chunks are fetched drops it the same way.
+  //
+  // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
+  // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
+  // page's own scripts dispatched (see #isOfCurrentUser), even when it arrived with the page's
+  // epoch, in the window a popstate opens before the mount.
   // Deps: [:maps.get/2]
   static schedulePushedAction(
     action,
@@ -1682,12 +1692,12 @@ export default class Hologram {
     $.requestChunks(chunkDigests);
 
     if (ScriptRegistry.isLoaded(chunkDigests)) {
-      $.scheduleAction(action, epoch, actorKeyChanges);
+      $.scheduleAction(action, epoch, actorKeyChanges, true);
       return;
     }
 
     ScriptRegistry.whenLoaded(chunkDigests).then(
-      () => $.scheduleAction(action, epoch, actorKeyChanges),
+      () => $.scheduleAction(action, epoch, actorKeyChanges, true),
       (digest) => {
         console.warn(
           "Hologram: dropped a pushed action whose chunk failed to load:",
@@ -2858,9 +2868,12 @@ export default class Hologram {
 
   // Whether an action stamped with the given epoch and count of changes of the logged-in user was
   // dispatched for the user the tab follows now. It was when no user change happened since, and when
-  // the only change since is the tab taking up the user of the page it was dispatched for, during
-  // that page's transition (see #mountedUserChange).
-  static #isOfCurrentUser(epoch, actorKeyChanges) {
+  // the only changes since are the tab taking up the user of the page it was dispatched for, during
+  // that page's transition (see #mountedUserChange) - however many times the count moved on the
+  // way, since all the page's scripts dispatched then was for the page's user. A pushed action was
+  // sent for the user the tab followed when it arrived, not for the page, so it counts only when no
+  // user change happened since.
+  static #isOfCurrentUser(epoch, actorKeyChanges, isPushed = false) {
     const current = $.#actorKeyChanges();
 
     if (actorKeyChanges === current) {
@@ -2869,10 +2882,12 @@ export default class Hologram {
 
     const change = $.#mountedUserChange;
 
+    // A stamp never exceeds the current count, so one from the change's start on is within it.
     return (
+      !isPushed &&
       change !== null &&
       change.epoch === epoch &&
-      change.before === actorKeyChanges &&
+      actorKeyChanges >= change.before &&
       change.after === current
     );
   }
@@ -4161,7 +4176,8 @@ export default class Hologram {
       let index = 0;
 
       while (index < ActionQueue.entries.length) {
-        const {action, epoch, actorKeyChanges} = ActionQueue.entries[index];
+        const {action, epoch, actorKeyChanges, isPushed} =
+          ActionQueue.entries[index];
 
         // Dropped whatever the page is doing: a stale entry has nothing to wait for.
         if ($.#hasPageBeenLeft(epoch)) {
@@ -4178,7 +4194,7 @@ export default class Hologram {
         }
 
         // Dropped while its component is blocked too: it has nothing to wait for either.
-        if (!$.#isOfCurrentUser(epoch, actorKeyChanges)) {
+        if (!$.#isOfCurrentUser(epoch, actorKeyChanges, isPushed)) {
           ActionQueue.removeAt(index);
 
           console.warn(

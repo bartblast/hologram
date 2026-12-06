@@ -532,7 +532,7 @@ describe("Hologram", () => {
       ]);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action2, epoch: 0, actorKeyChanges: 0},
+        {action: action2, epoch: 0, actorKeyChanges: 0, isPushed: false},
       ]);
     });
 
@@ -769,7 +769,7 @@ describe("Hologram", () => {
         Hologram.enqueueAction(action1, 0);
 
         assert.deepStrictEqual(ActionQueue.entries, [
-          {action: action1, epoch: 0, actorKeyChanges: 0},
+          {action: action1, epoch: 0, actorKeyChanges: 0, isPushed: false},
         ]);
 
         Hologram.isRendering = false;
@@ -818,7 +818,7 @@ describe("Hologram", () => {
       Hologram.enqueueActionAfterDelay(action, 3);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action, epoch: 3, actorKeyChanges: 0},
+        {action: action, epoch: 3, actorKeyChanges: 0, isPushed: false},
       ]);
       sinon.assert.notCalled(scheduleActionStub);
     });
@@ -1847,7 +1847,12 @@ describe("Hologram", () => {
         Hologram.executeAction(actionFor(cid1), 7);
 
         assert.deepStrictEqual(ActionQueue.entries, [
-          {action: nextActionStruct, epoch: 7, actorKeyChanges: 0},
+          {
+            action: nextActionStruct,
+            epoch: 7,
+            actorKeyChanges: 0,
+            isPushed: false,
+          },
         ]);
       });
 
@@ -5066,6 +5071,91 @@ describe("Hologram", () => {
         // Another change of user after the mount drops what the page dispatched before it.
         actorKeyChanges = 2;
         Hologram.enqueueAction(actionNamed("last_page_action"), epoch, 0);
+
+        sinon.assert.calledTwice(executeActionStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+          ":last_page_action",
+        );
+      });
+      // A push that lands in the window a popstate opens before the mount takes the page's epoch,
+      // but was sent for the user the tab followed when it arrived.
+      it("drops what the server pushed with the page's epoch before a mount that takes up another user", async () => {
+        await Hologram.loadNewPage("/target", {
+          ...payloadFor("user-change-pushed"),
+          pageModule: serialized(pageModule),
+        });
+
+        runFrames();
+
+        const epoch = Hologram.domEpoch;
+        Hologram.enqueueAction(actionNamed("pushed_action"), epoch, 0, true);
+        Hologram.enqueueAction(actionNamed("page_action"), epoch, 0);
+
+        ScriptRegistry.statuses.set("user-change-pushed", "loaded");
+        MountGate.settle();
+        runFrames();
+
+        assert.equal(actorKeyChanges, 1);
+
+        sinon.assert.calledOnceWithExactly(
+          executeActionStub,
+          actionNamed("page_action"),
+          epoch,
+          0,
+        );
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+          ":pushed_action",
+        );
+      });
+
+      it("runs what the page dispatched between two changes of user during its transition", async () => {
+        await Hologram.loadNewPage("/target", {
+          ...payloadFor("user-change-twice"),
+          pageModule: serialized(pageModule),
+        });
+
+        runFrames();
+
+        const epoch = Hologram.domEpoch;
+        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+
+        // The tab takes up one user while the page's code loads, then the mount takes up another.
+        actorKeyChanges = 1;
+        Hologram.enqueueAction(actionNamed("later_page_action"), epoch);
+
+        ScriptRegistry.statuses.set("user-change-twice", "loaded");
+        MountGate.settle();
+        runFrames();
+
+        assert.equal(actorKeyChanges, 2);
+
+        sinon.assert.calledTwice(executeActionStub);
+
+        sinon.assert.calledWithExactly(
+          executeActionStub.firstCall,
+          actionNamed("page_action"),
+          epoch,
+          0,
+        );
+
+        sinon.assert.calledWithExactly(
+          executeActionStub.secondCall,
+          actionNamed("later_page_action"),
+          epoch,
+          1,
+        );
+
+        sinon.assert.notCalled(warnStub);
+
+        // Another change of user after the mount drops what the page dispatched before it.
+        actorKeyChanges = 3;
+        Hologram.enqueueAction(actionNamed("last_page_action"), epoch, 1);
 
         sinon.assert.calledTwice(executeActionStub);
 
@@ -13127,8 +13217,18 @@ describe("Hologram", () => {
       Hologram.queueSelfEchoes(Type.list([action1, action2]));
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: Hologram.registryEpoch, actorKeyChanges: 0},
-        {action: action2, epoch: Hologram.registryEpoch, actorKeyChanges: 0},
+        {
+          action: action1,
+          epoch: Hologram.registryEpoch,
+          actorKeyChanges: 0,
+          isPushed: false,
+        },
+        {
+          action: action2,
+          epoch: Hologram.registryEpoch,
+          actorKeyChanges: 0,
+          isPushed: false,
+        },
       ]);
     });
 
@@ -13153,7 +13253,12 @@ describe("Hologram", () => {
         );
 
         assert.deepStrictEqual(ActionQueue.entries, [
-          {action: action1, epoch: Hologram.registryEpoch, actorKeyChanges: 0},
+          {
+            action: action1,
+            epoch: Hologram.registryEpoch,
+            actorKeyChanges: 0,
+            isPushed: false,
+          },
         ]);
       } finally {
         scheduleActionStub.restore();
@@ -14587,16 +14692,35 @@ describe("Hologram", () => {
         announce("AAAAAAAA");
         await flushPromises();
 
-        sinon.assert.calledOnceWithExactly(scheduleActionStub, action, 3, 0);
+        sinon.assert.calledOnceWithExactly(
+          scheduleActionStub,
+          action,
+          3,
+          0,
+          true,
+        );
       } finally {
         Hologram.dataLayer = null;
       }
     });
 
+    // A mount that takes up another user keeps what the page dispatched, not what the server pushed.
+    it("schedules the action marked as pushed", () => {
+      Hologram.schedulePushedAction(action, []);
+
+      assert.isTrue(scheduleActionStub.firstCall.args[3]);
+    });
+
     it("schedules the action at once when it needs no chunk", () => {
       Hologram.schedulePushedAction(action, []);
 
-      sinon.assert.calledOnceWithExactly(scheduleActionStub, action, 3, 0);
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
     });
 
     it("schedules the action at once when the tab has its chunks", () => {
@@ -14604,7 +14728,13 @@ describe("Hologram", () => {
 
       Hologram.schedulePushedAction(action, ["AAAAAAAA"]);
 
-      sinon.assert.calledOnceWithExactly(scheduleActionStub, action, 3, 0);
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
       assert.deepStrictEqual(chunkScripts(), []);
     });
 
@@ -14622,7 +14752,13 @@ describe("Hologram", () => {
       announce("BBBBBBBB");
       await flushPromises();
 
-      sinon.assert.calledOnceWithExactly(scheduleActionStub, action, 3, 0);
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
     });
 
     // A command reply names the page the command was sent from, which the registry may have
@@ -14630,7 +14766,13 @@ describe("Hologram", () => {
     it("schedules the action with the epoch it is given", () => {
       Hologram.schedulePushedAction(action, [], 7);
 
-      sinon.assert.calledOnceWithExactly(scheduleActionStub, action, 7, 0);
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        7,
+        0,
+        true,
+      );
     });
 
     it("schedules the action once its chunks have loaded, stamped with the epoch it is given", async () => {
@@ -14640,7 +14782,13 @@ describe("Hologram", () => {
       announce("AAAAAAAA");
       await flushPromises();
 
-      sinon.assert.calledOnceWithExactly(scheduleActionStub, action, 7, 0);
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        7,
+        0,
+        true,
+      );
     });
 
     it("drops the action, and says so, when one of its chunks fails to load", async () => {
