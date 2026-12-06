@@ -1,8 +1,24 @@
 defmodule Hologram.Runtime.DeserializerTest do
   use Hologram.Test.BasicCase, async: true
+  import Hologram.Query, only: [put_attribute: 3]
   import Hologram.Runtime.Deserializer
 
+  alias Hologram.Entity.Metadata
+  alias Hologram.Runtime.Serializer
+  alias Hologram.Test.Fixtures.Policy.Module1
+
   @delimiter delimiter()
+
+  # Far past anything a node's clock would answer.
+  @stamp 4_000_000_000_000_000
+
+  # An entity carrying a recorded change, a trust claim and a stamp, the way a forged one would.
+  defp claiming_entity do
+    %{priority: 5}
+    |> Module1.new()
+    |> put_attribute(:priority, 7)
+    |> Map.update!(:__meta__, &%{&1 | claim: :trust, stamp: @stamp})
+  end
 
   defp regex_struct_entries(client_re_pattern, source_hex, opts_data) do
     [
@@ -80,6 +96,30 @@ defmodule Hologram.Runtime.DeserializerTest do
       json = ~s'[4,{"t":"m","d":[["a__struct__","aElixir.Hologram.File"],["apath","sa.txt"]]}]'
 
       assert deserialize_stored(json) == %{__struct__: Hologram.File, path: "a.txt"}
+    end
+
+    test "Hologram.Query struct" do
+      query = %Hologram.Query{entity: Module1, trust: true}
+
+      assert [query]
+             |> Serializer.serialize_for_storage!()
+             |> deserialize_stored() == [query]
+    end
+
+    test "Hologram.Template.TrustedHTML struct" do
+      html = %Hologram.Template.TrustedHTML{html: "<b>x</b>"}
+
+      assert [html]
+             |> Serializer.serialize_for_storage!()
+             |> deserialize_stored() == [html]
+    end
+
+    test "keeps the claim and the stamp of an entity" do
+      entity = claiming_entity()
+
+      assert [entity]
+             |> Serializer.serialize_for_storage!()
+             |> deserialize_stored() == [entity]
     end
 
     test "capture of a function of a module that doesn't exist" do
@@ -254,9 +294,75 @@ defmodule Hologram.Runtime.DeserializerTest do
                    fn -> deserialize(4, data) end
     end
 
+    test "map, Hologram.Query struct" do
+      data =
+        %Hologram.Query{entity: Module1, trust: true}
+        |> Serializer.serialize!()
+        |> Jason.decode!()
+        |> Enum.at(1)
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(4, data) end
+    end
+
+    test "map, Hologram.Query struct inside an entity in a list" do
+      query = %Hologram.Query{entity: Module1, trust: true}
+
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> Map.put(:priority, query)
+
+      json = Serializer.serialize!([entity])
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(json) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct" do
+      data =
+        %Hologram.Template.TrustedHTML{html: "<b>x</b>"}
+        |> Serializer.serialize!()
+        |> Jason.decode!()
+        |> Enum.at(1)
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> deserialize(4, data) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct inside an entity in a list" do
+      html = %Hologram.Template.TrustedHTML{html: "<b>x</b>"}
+
+      entity =
+        %{priority: 5}
+        |> Module1.new()
+        |> Map.put(:priority, html)
+
+      json = Serializer.serialize!([entity])
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> deserialize(json) end
+    end
+
     test "map, with a path key" do
       data = %{"t" => "m", "d" => [["apath", "s/etc/passwd"]]}
       assert deserialize(4, data) == %{path: "/etc/passwd"}
+    end
+
+    test "map, entity metadata inside an entity in a list, drops the claim and the stamp" do
+      entity = claiming_entity()
+
+      assert [result] =
+               [entity]
+               |> Serializer.serialize!()
+               |> deserialize()
+
+      assert result.__meta__ == %Metadata{attribute_ops: %{priority: {:put, 7}}}
+      assert %{result | __meta__: entity.__meta__} == entity
     end
 
     test "pid" do
@@ -598,6 +704,111 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert_error Hologram.MisuseError,
                    "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
                    fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Query struct" do
+      data = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Query"],
+          ["__atom__:trust", "__atom__:true"]
+        ]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Query struct inside another term" do
+      query = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Query"],
+          ["__atom__:trust", "__atom__:true"]
+        ]
+      }
+
+      data = %{"type" => "list", "data" => [%{"type" => "tuple", "data" => [query]}]}
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct" do
+      data = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Template.TrustedHTML"],
+          ["__atom__:html", "__binary__:<b>x</b>"]
+        ]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, Hologram.Template.TrustedHTML struct inside another term" do
+      html = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Template.TrustedHTML"],
+          ["__atom__:html", "__binary__:<b>x</b>"]
+        ]
+      }
+
+      data = %{"type" => "list", "data" => [%{"type" => "tuple", "data" => [html]}]}
+
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> deserialize(1, data) end
+    end
+
+    test "map, entity metadata inside an entity in a list, drops the claim and the stamp" do
+      metadata = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Entity.Metadata"],
+          [
+            "__atom__:attribute_ops",
+            %{
+              "type" => "map",
+              "data" => [
+                [
+                  "__atom__:priority",
+                  %{"type" => "tuple", "data" => ["__atom__:put", "__integer__:7"]}
+                ]
+              ]
+            }
+          ],
+          ["__atom__:claim", "__atom__:trust"],
+          ["__atom__:relationship_ops", %{"type" => "map", "data" => []}],
+          ["__atom__:revisions", %{"type" => "map", "data" => []}],
+          ["__atom__:stamp", "__integer__:#{@stamp}"],
+          ["__atom__:waiting", %{"type" => "map", "data" => []}]
+        ]
+      }
+
+      entity = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.Hologram.Test.Fixtures.Policy.Module1"],
+          ["__atom__:__meta__", metadata],
+          ["__atom__:priority", "__integer__:7"]
+        ]
+      }
+
+      data = %{"type" => "list", "data" => [entity]}
+
+      assert deserialize(1, data) == [
+               %{
+                 __struct__: Module1,
+                 __meta__: %Metadata{attribute_ops: %{priority: {:put, 7}}},
+                 priority: 7
+               }
+             ]
     end
 
     test "pid" do

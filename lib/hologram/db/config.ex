@@ -28,6 +28,8 @@ defmodule Hologram.DB.Config do
 
   @first_statement_timeout_ms :timer.seconds(150)
 
+  @isolation_statement "SELECT set_config('default_transaction_isolation', 'read committed', false)"
+
   @keepalive_statement """
   SELECT
     set_config('tcp_keepalives_idle', '30', false),
@@ -202,6 +204,22 @@ defmodule Hologram.DB.Config do
 
     opts
   end
+
+  @doc """
+  Returns the statement that sets read committed as the isolation level of every transaction the
+  session it runs in opens from then on, and of every statement it runs outside one.
+
+  The data layer's writes take a lock, wait for the writes holding it, then read what those writes
+  left: a write resting on a set of rows reads the rows that entered it while it waited (see
+  Hologram.DB.SetLock), and a second write to one row updates what the first one wrote. A stricter
+  level reads from a snapshot taken before the wait, so it misses those rows, or fails with a
+  serialization error. The setting wins over what the role, the database or the server sets, and a
+  transaction that sets its own level keeps it (see Hologram.DB.Connection.snapshot/1).
+
+  Run as a statement rather than sent as a startup parameter, as conversion_statement/0 says.
+  """
+  @spec isolation_statement() :: String.t()
+  def isolation_statement, do: @isolation_statement
 
   @doc """
   Returns the statement that sets the server keepalives and user timeout of the session it runs
@@ -386,6 +404,21 @@ defmodule Hologram.DB.Config do
     Logger.warning(
       "the database refused the session's conversion settings, dates, datetimes and floats the server converts follow its own time zone, date style and float digits: #{Exception.message(error)}"
     )
+  end
+
+  @doc """
+  Raises DBConnection.ConnectionError, saying the database refused the isolation setting (see
+  isolation_statement/0) with the given error.
+
+  What a pool connection does, so that the pool closes it and opens another: a transaction under a
+  stricter level than read committed can let a write past an access rule resting on a set of rows.
+  Every PostgreSQL takes the setting, so a refusal is one that passes, like a statement cancelled
+  twice.
+  """
+  @spec raise_isolation_refused!(Exception.t()) :: no_return
+  def raise_isolation_refused!(error) do
+    raise DBConnection.ConnectionError,
+          "the database refused the session's isolation setting, so the connection is closed and another one opened - a transaction under a stricter level than read committed can let a write past an access rule resting on a set of rows: #{Exception.message(error)}"
   end
 
   @doc """

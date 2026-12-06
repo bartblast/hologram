@@ -816,6 +816,8 @@ defmodule Hologram.Migration.Value.CheckTest do
           {"length in code points", :string, [length: 2], "e\u0301"},
           {"min_length in code points", :string, [min_length: 2], "e\u0301"},
           {"max_length", :string, [max_length: 2], "éé"},
+          {"empty text with min_length: 0", :string, [min_length: 0], ""},
+          {"whitespace-only text", :string, [], " "},
           {"format", :string, [format: ~r/^a/i], "Abc"},
           {"enum", :enum, [values: [:a, :b]], :b},
           {"the largest integer", :integer, [], 9_223_372_036_854_775_807},
@@ -833,6 +835,24 @@ defmodule Hologram.Migration.Value.CheckTest do
 
         assert check(op) == :ok
       end
+    end
+
+    test "refuses empty text into a string setting no length rule" do
+      assert refusal(add_attribute(:string, backfill: "")) ==
+               ~s|the backfill of :value on MyApp.Task (line 7) holds "", which as a | <>
+                 ":string must be at least 1 character - text needs at least 1 character " <>
+                 "unless the attribute sets min_length: 0"
+    end
+
+    test "refuses an empty default for a string setting no length rule" do
+      assert refusal(add_attribute(:string, default: "")) ==
+               ~s|the default of :value on MyApp.Task (line 7) holds "", which as a :string | <>
+                 "must be at least 1 character - text needs at least 1 character unless the " <>
+                 "attribute sets min_length: 0 - state a default: that fits in this op, or default: nil"
+    end
+
+    test "keeps accepting an empty default with min_length: 0" do
+      assert check(add_attribute(:string, default: "", min_length: 0)) == :ok
     end
 
     test "keeps accepting the latest date" do
@@ -978,7 +998,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "reads the rules as the op's own changes leave them" do
       op = update(:update_attribute, :code, optional: false, max_length: 1, backfill: "ab")
 
-      assert refusal(op) =~ "must be at most 1 characters"
+      assert refusal(op) =~ ~r/must be at most 1 character\b/
     end
 
     test "refuses a string past a unique index's byte bound" do

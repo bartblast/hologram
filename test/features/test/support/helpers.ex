@@ -50,6 +50,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Pantry
   alias HologramFeatureTests.Entities.Parcel
   alias HologramFeatureTests.Entities.Permit
+  alias HologramFeatureTests.Entities.Placard
   alias HologramFeatureTests.Entities.Post
   alias HologramFeatureTests.Entities.Product
   alias HologramFeatureTests.Entities.Project
@@ -2061,6 +2062,7 @@ defmodule HologramFeatureTests.Helpers do
         Pantry,
         Parcel,
         Permit,
+        Placard,
         Post,
         Product,
         Project,

@@ -1,9 +1,10 @@
 defmodule Hologram.Migration.Value.FillCheck do
   @moduledoc false
 
-  # Checks the values a computed fill wrote against the rules its member declares. Done in Elixir,
-  # over the rows, because a format is a Regex and a length counts code points as the validator
-  # does, and a value the validator refuses in a write mustn't arrive through a migration.
+  # Checks the values a computed fill wrote against its member's rules, those it declares and the
+  # 1 character a string needs by default. Done in Elixir, over the rows, because a format is a
+  # Regex and a length counts code points as the validator does, and a value the validator refuses
+  # in a write mustn't arrive through a migration.
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -52,8 +53,8 @@ defmodule Hologram.Migration.Value.FillCheck do
   Validates the values the given `fill_column` op, or column of a `create_rows` op, left in its
   column, in pages of the given size, and returns :ok. One with `nulls_only: true` has only the
   rows whose ids are kept read. The options are `:page_size` and `:on_page`, a function each page's
-  rows go to as [id, value] lists. With no function, a member declaring no rule and no byte bound
-  isn't read back.
+  rows go to as [id, value] lists. With no function, a member with no rule and no byte bound isn't
+  read back. A string member always has one, since it needs at least 1 character by default.
 
   Raises naming each broken rule and how many rows break it.
   """
@@ -61,7 +62,7 @@ defmodule Hologram.Migration.Value.FillCheck do
   def check!(op, opts \\ []) do
     page_size = Keyword.get(opts, :page_size, @page_size)
     on_page = Keyword.get(opts, :on_page)
-    rules = Keyword.take(op.rules, @rule_keys)
+    rules = Validator.effective_opts(op.type, Keyword.take(op.rules, @rule_keys))
     bounded_op = %{op | max_bytes: string_bound(op)}
 
     if rules != [] or not is_nil(bounded_op.max_bytes) or not is_nil(on_page) do
@@ -207,9 +208,13 @@ defmodule Hologram.Migration.Value.FillCheck do
       |> Enum.sort()
       |> Enum.join(", ")
 
+    hint =
+      Enum.map_join(broken, fn {reason, _count} ->
+        Validator.default_min_length_hint(reason, op.rules)
+      end)
+
     raise ~s(the backfill of column "#{op.column}" on table "#{op.table}" writes values ) <>
-            "breaking the attribute's declared rules: #{rules} - change the expression or " <>
-            "the rule"
+            "breaking the attribute's rules: #{rules}#{hint} - change the expression or the rule"
   end
 
   defp byte_reasons(value, max_bytes)

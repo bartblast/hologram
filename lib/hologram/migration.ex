@@ -210,7 +210,7 @@ defmodule Hologram.Migration do
       Anything else not given is nil, so `k: nil` is refused
     * a given value that comes out nil stays nil. In a required member it refuses with the count
       of rows
-    * a value breaking the target's declared rules is refused, and so are an id no row holds and
+    * a value breaking the target's rules is refused, and so are an id no row holds and
       a unique key that would repeat, among the rows made or with the target's own
 
   A required to-one makes a row for every row it fills. An optional one makes none where every given
@@ -296,7 +296,7 @@ defmodule Hologram.Migration do
   Every backfill reads the rows as the ops above it left them, so deleting a field it reads
   goes below it. Types are strict: the expression's type must be the member's. A required
   member an expression leaves nil refuses with the count of rows, the filled values are
-  checked against the member's declared rules, and a `default:` never fills what a backfill
+  checked against the member's rules, and a `default:` never fills what a backfill
   left nil. A fill leaves `updated_at` and `server_updated_at` alone, other than what a `create`
   writes.
 
