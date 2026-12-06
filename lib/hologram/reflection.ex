@@ -48,6 +48,8 @@ defmodule Hologram.Reflection do
     {Hologram.Realtime, :broadcast_action_except, 4}
   ]
 
+  @build_env_file_name "build_env.txt"
+
   @call_graph_dump_file_name "call_graph.bin"
 
   @chunk_registry_plt_dump_file_name "chunk_registry.plt"
@@ -302,6 +304,14 @@ defmodule Hologram.Reflection do
     :hologram
     |> :code.priv_dir()
     |> to_string()
+  end
+
+  @doc """
+  Returns the name of the file in the build dir that records the Mix env the app was built in.
+  """
+  @spec build_env_file_name() :: String.t()
+  def build_env_file_name do
+    @build_env_file_name
   end
 
   @doc """

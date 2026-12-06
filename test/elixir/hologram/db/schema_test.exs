@@ -36,6 +36,19 @@ defmodule Hologram.DB.SchemaTest do
     |> Map.drop([Hologram.Auth.RoleGrant])
   end
 
+  defp not_null_diff(actual_index, target_index) do
+    term = fn index ->
+      %{
+        tables: %{
+          "task" => %{@task_table | indexes: %{"task_project_id_name_$uidx" => index}}
+        },
+        enum_types: %{}
+      }
+    end
+
+    diff(term.(actual_index), term.(target_index))
+  end
+
   defp table(entity_type, table_name) do
     [entity_type]
     |> Mapper.derive!([])
@@ -492,6 +505,72 @@ defmodule Hologram.DB.SchemaTest do
                  unique: false
                }
              ]
+    end
+
+    test "emits drop plus create for a unique index that gains a not-null condition" do
+      plain = %{columns: ["project_id", "name"], nulls_distinct: false, unique: true}
+      conditional = Map.put(plain, :not_null, ["name"])
+
+      assert not_null_diff(plain, conditional) == [
+               %{op: :drop_index, index: "task_project_id_name_$uidx"},
+               %{
+                 op: :create_index,
+                 table: "task",
+                 index: "task_project_id_name_$uidx",
+                 columns: ["project_id", "name"],
+                 not_null: ["name"],
+                 nulls_distinct: false,
+                 unique: true
+               }
+             ]
+    end
+
+    test "emits drop plus create for a unique index that loses its not-null condition" do
+      plain = %{columns: ["project_id", "name"], nulls_distinct: false, unique: true}
+      conditional = Map.put(plain, :not_null, ["name"])
+
+      assert not_null_diff(conditional, plain) == [
+               %{op: :drop_index, index: "task_project_id_name_$uidx"},
+               %{
+                 op: :create_index,
+                 table: "task",
+                 index: "task_project_id_name_$uidx",
+                 columns: ["project_id", "name"],
+                 nulls_distinct: false,
+                 unique: true
+               }
+             ]
+    end
+
+    test "emits drop plus create for a unique index whose not-null condition changed" do
+      plain = %{columns: ["project_id", "name"], nulls_distinct: false, unique: true}
+
+      assert not_null_diff(
+               Map.put(plain, :not_null, ["name"]),
+               Map.put(plain, :not_null, ["project_id", "name"])
+             ) == [
+               %{op: :drop_index, index: "task_project_id_name_$uidx"},
+               %{
+                 op: :create_index,
+                 table: "task",
+                 index: "task_project_id_name_$uidx",
+                 columns: ["project_id", "name"],
+                 not_null: ["project_id", "name"],
+                 nulls_distinct: false,
+                 unique: true
+               }
+             ]
+    end
+
+    test "emits nothing for a unique index with an equal not-null condition" do
+      index = %{
+        columns: ["project_id", "name"],
+        not_null: ["name"],
+        nulls_distinct: false,
+        unique: true
+      }
+
+      assert not_null_diff(index, index) == []
     end
 
     test "emits create_index carrying unique for a target-only unique index" do

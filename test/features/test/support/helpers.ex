@@ -17,6 +17,7 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Session
   alias HologramFeatureTests.Entities.Account
+  alias HologramFeatureTests.Entities.Badge
   alias HologramFeatureTests.Entities.Bench
   alias HologramFeatureTests.Entities.Binder
   alias HologramFeatureTests.Entities.Booking
@@ -2026,6 +2027,7 @@ defmodule HologramFeatureTests.Helpers do
     tables =
       [
         Account,
+        Badge,
         Bench,
         Binder,
         Booking,

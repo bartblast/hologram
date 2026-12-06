@@ -17,6 +17,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Session
   alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Frame
   alias Hologram.Test.Fixtures.Controller.Module109
   alias Hologram.Test.Fixtures.Entity.Module14
 
@@ -131,6 +132,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(@anonymous_session)
       })
 
@@ -158,6 +160,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(session)
       })
 
@@ -178,6 +181,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
       FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
         execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
           data_model_digest: Model.digest(),
+          protocol_version: Frame.protocol_version(),
           identity_tag: tag_of(@anonymous_session)
         })
       end)
@@ -192,6 +196,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(@anonymous_session)
       })
 
@@ -209,6 +214,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_out, %{}, session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(session)
       })
 
@@ -226,6 +232,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_changing_nothing, %{}, session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(session)
       })
 
@@ -240,6 +247,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_changing_nothing, %{}, session_of(user.id), %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(@anonymous_session)
       })
 
@@ -256,7 +264,8 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
-        data_model_digest: Model.digest()
+        data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version()
       })
 
     reply = reply(conn)
@@ -271,6 +280,41 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         data_model_digest: "a3f9c2",
+        protocol_version: Frame.protocol_version(),
+        identity_tag: tag_of(@anonymous_session)
+      })
+
+    identity = reply(conn)["identity"]
+
+    assert identity["actorEntityId"] == user.id
+    refute Map.has_key?(identity, "syncTokensDigest")
+    refute Map.has_key?(identity, "userRow")
+  end
+
+  # Its bundle's sync code files the row, which another protocol's can't be trusted to.
+  test "names no row to a tab of another protocol version" do
+    user = create_user("command_identity_14@example.com")
+
+    conn =
+      execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
+        data_model_digest: Model.digest(),
+        identity_tag: tag_of(@anonymous_session),
+        protocol_version: Frame.protocol_version() + 1
+      })
+
+    identity = reply(conn)["identity"]
+
+    assert identity["actorEntityId"] == user.id
+    refute Map.has_key?(identity, "syncTokensDigest")
+    refute Map.has_key?(identity, "userRow")
+  end
+
+  test "names no row to a tab that sends no protocol version" do
+    user = create_user("command_identity_15@example.com")
+
+    conn =
+      execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
+        data_model_digest: Model.digest(),
         identity_tag: tag_of(@anonymous_session)
       })
 
@@ -302,6 +346,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user_id}, @anonymous_session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(@anonymous_session)
       })
 
@@ -316,6 +361,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: 7}, @anonymous_session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(@anonymous_session)
       })
 
@@ -330,6 +376,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: "legacy-7"}, @anonymous_session, %{
         data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(@anonymous_session)
       })
 
@@ -352,6 +399,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
             data_model_digest: data_model_digest,
+            protocol_version: Frame.protocol_version(),
             identity_tag: tag_of(@anonymous_session)
           })
 
@@ -382,6 +430,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
         conn =
           execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
             data_model_digest: data_model_digest,
+            protocol_version: Frame.protocol_version(),
             identity_tag: tag_of(@anonymous_session)
           })
 

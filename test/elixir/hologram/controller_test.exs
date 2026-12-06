@@ -13,6 +13,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
   alias Hologram.DB.QueryCache
+  alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
   alias Hologram.Realtime
@@ -30,6 +31,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
   alias Hologram.Server
+  alias Hologram.Sync.Frame
   alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
   alias Hologram.Test.Fixtures.Controller.Module1
@@ -44,6 +46,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module107
   alias Hologram.Test.Fixtures.Controller.Module108
   alias Hologram.Test.Fixtures.Controller.Module11
+  alias Hologram.Test.Fixtures.Controller.Module110
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -624,20 +627,29 @@ defmodule Hologram.ControllerTest do
     )
   end
 
-  defp page_request_body(instance_id \\ "test-instance-id", client_claimed_sub_keys \\ []) do
+  # The build is the tab's data model digest and protocol version, which a tab with no data layer
+  # doesn't send.
+  defp page_request_body(instance_id, client_claimed_sub_keys, build \\ []) do
     serialized_keys =
       Enum.map(client_claimed_sub_keys, fn {channel, cid} ->
         %{"t" => "t", "d" => ["a#{channel}", "b0#{binary_to_hex(cid)}"]}
+      end)
+
+    serialized_build =
+      Enum.map(build, fn
+        {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
+        {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
       end)
 
     [
       2,
       %{
         "t" => "m",
-        "d" => [
-          ["aclient_claimed_sub_keys", %{"t" => "l", "d" => serialized_keys}],
-          ["ainstance_id", "b0#{binary_to_hex(instance_id)}"]
-        ]
+        "d" =>
+          [
+            ["aclient_claimed_sub_keys", %{"t" => "l", "d" => serialized_keys}],
+            ["ainstance_id", "b0#{binary_to_hex(instance_id)}"]
+          ] ++ serialized_build
       }
     ]
   end
@@ -844,11 +856,11 @@ defmodule Hologram.ControllerTest do
     stub_page_module_resolver([], %{404 => ErrorPage1, 500 => ErrorPage7})
   end
 
-  defp subsequent_page_request_conn(path, session_data \\ %{}) do
+  defp subsequent_page_request_conn(path, session_data \\ %{}, build \\ []) do
     :post
     |> Plug.Test.conn(path, "")
     |> Plug.Test.init_test_session(session_data)
-    |> Map.put(:body_params, %{"_json" => page_request_body()})
+    |> Map.put(:body_params, %{"_json" => page_request_body("test-instance-id", [], build)})
   end
 
   # Gives the resolver a search tree holding just the given pages, and the given error pages by the
@@ -7071,6 +7083,81 @@ defmodule Hologram.ControllerTest do
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 build check" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module110, :dummy_module_110_digest)
+
+      stub_page_module_resolver([Module110])
+    end
+
+    defp request_page_from_build(build) do
+      "/hologram/page/Hologram.Test.Fixtures.Controller.Module110"
+      |> subsequent_page_request_conn(%{}, build)
+      |> handle_subsequent_page_request(Module110)
+    end
+
+    defp assert_refused(conn) do
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 409
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    defp assert_page(conn) do
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+    end
+
+    test "refuses a tab of another data model, before the page runs" do
+      conn =
+        request_page_from_build(
+          data_model_digest: "a3f9c2",
+          protocol_version: Frame.protocol_version()
+        )
+
+      assert_refused(conn)
+      refute_received :page_init_ran
+    end
+
+    test "refuses a tab of another protocol version, before the page runs" do
+      conn =
+        request_page_from_build(
+          data_model_digest: Model.digest(),
+          protocol_version: Frame.protocol_version() + 1
+        )
+
+      assert_refused(conn)
+      refute_received :page_init_ran
+    end
+
+    test "refuses a tab that names its data model but no protocol version" do
+      conn = request_page_from_build(data_model_digest: Model.digest())
+
+      assert_refused(conn)
+      refute_received :page_init_ran
+    end
+
+    test "answers a tab of the server's build with the page" do
+      conn =
+        request_page_from_build(
+          data_model_digest: Model.digest(),
+          protocol_version: Frame.protocol_version()
+        )
+
+      assert_page(conn)
+      assert_received :page_init_ran
+    end
+
+    test "answers a tab with no data layer with the page" do
+      conn = request_page_from_build([])
+
+      assert_page(conn)
+      assert_received :page_init_ran
     end
   end
 

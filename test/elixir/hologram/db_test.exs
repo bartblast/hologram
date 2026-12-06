@@ -512,6 +512,23 @@ defmodule Hologram.DBTest do
       assert context.env == "test"
       assert context.hologram_version == Mix.Project.config()[:version]
     end
+
+    test "says the host of the configured database is local" do
+      assert reconciliation_context().local_host? == true
+    end
+
+    test "says the host of the configured database is remote" do
+      database_config = Application.get_env(:hologram, :database, [])
+
+      Application.put_env(:hologram, :database,
+        url: "postgres://user:secret@db.example.com/app_test",
+        ssl: false
+      )
+
+      on_exit(fn -> Application.put_env(:hologram, :database, database_config) end)
+
+      assert reconciliation_context().local_host? == false
+    end
   end
 
   describe "apply_session_settings/1" do
@@ -1021,7 +1038,7 @@ defmodule Hologram.DBTest do
     end
 
     test "raises a write error naming a taken key once, with the values given" do
-      create!(Module53.new(a: "bang_key_a", b: "bang_key_b"))
+      create!(keyed(Module53, a: "bang_key_a", b: "bang_key_b"))
 
       expected_msg =
         normalize_newlines("""
@@ -1030,7 +1047,7 @@ defmodule Hologram.DBTest do
         """)
 
       assert_error Hologram.WriteError, expected_msg, fn ->
-        create!(Module53.new(a: "bang_key_a", b: "bang_key_b"))
+        create!(keyed(Module53, a: "bang_key_a", b: "bang_key_b"))
       end
     end
 
@@ -2278,8 +2295,8 @@ defmodule Hologram.DBTest do
     # An update gives only its changes, so the key's line spells out the changed field and
     # names the rest by the key.
     test "raises naming a taken key with the changed values" do
-      create!(Module53.new(a: "update_key_a", b: "update_key_b"))
-      entity = create!(Module53.new(a: "update_key_a", b: "update_key_free"))
+      create!(keyed(Module53, a: "update_key_a", b: "update_key_b"))
+      entity = create!(keyed(Module53, a: "update_key_a", b: "update_key_free"))
 
       expected_msg =
         "cannot update Hologram.Test.Fixtures.Entity.Module53 #{inspect(entity.id)}:\n" <>
@@ -2294,8 +2311,8 @@ defmodule Hologram.DBTest do
 
     # A move names no value, so the key's line gives none.
     test "raises naming a key a counter's move repeats" do
-      create!(Module54.new(count: 3, name: "moved_bang"))
-      entity = create!(Module54.new(count: 4, name: "moved_bang"))
+      create!(keyed(Module54, count: 3, name: "moved_bang"))
+      entity = create!(keyed(Module54, count: 4, name: "moved_bang"))
 
       expected_msg =
         "cannot update Hologram.Test.Fixtures.Entity.Module54 #{inspect(entity.id)}:\n" <>

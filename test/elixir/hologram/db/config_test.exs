@@ -140,6 +140,56 @@ defmodule Hologram.DB.ConfigTest do
     end
   end
 
+  describe "local_host?/1" do
+    test "localhost" do
+      assert local_host?("localhost")
+    end
+
+    test "localhost in another case" do
+      assert local_host?("LocalHost")
+    end
+
+    test "127.0.0.1" do
+      assert local_host?("127.0.0.1")
+    end
+
+    test "::1" do
+      assert local_host?("::1")
+    end
+
+    test "charlist localhost" do
+      assert local_host?(~c"localhost")
+    end
+
+    test "Docker Compose service name" do
+      refute local_host?("db")
+    end
+
+    test "remote host name" do
+      refute local_host?("db.example.com")
+    end
+
+    test "loopback address that isn't in the list" do
+      refute local_host?("127.0.0.2")
+    end
+
+    test "short form of 127.0.0.1" do
+      refute local_host?("127.1")
+    end
+
+    test "nil" do
+      refute local_host?(nil)
+    end
+
+    test "list that isn't a charlist" do
+      refute local_host?([:a])
+    end
+
+    test "list with an invalid code point" do
+      refute local_host?([0xD800])
+    end
+  end
+
   describe "postgrex_opts/1" do
     @resolved [
       database: "my_db",

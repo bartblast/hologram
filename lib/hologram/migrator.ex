@@ -130,6 +130,9 @@ defmodule Hologram.Migrator do
   Index builds that cannot run inside a transaction follow after the commit, under that same
   held lock.
 
+  A file PostgreSQL stops as the victim of a deadlock runs again from its start, with a warning in
+  the log.
+
   Every file is rendered before the first one applies, each from the model the one before it
   leaves: a change that meets an unbuilt unique index over rows repeating its key needs to
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
@@ -635,9 +638,17 @@ defmodule Hologram.Migrator do
   # READ COMMITTED whatever the database's default: the locks only help while each statement after
   # them reads what committed before it, and a stronger level reads from the transaction's first
   # snapshot, which is older than they are.
+  #
+  # A file PostgreSQL stops as the victim of a deadlock runs again from its start, which is safe:
+  # the file rolls back as a whole, and the other transaction in the cycle holds what the file
+  # waited for, so it commits. The rerun re-reads applied_versions/0 inside its own transaction,
+  # takes its table locks again, and its fills read the rows as they stand then, while the tail
+  # runs only after the commit, so it runs once. Nothing in the transaction leaves state outside
+  # the database for a rerun to trip over: temp tables drop on commit, lock_timeout is set
+  # locally, the session's migration lock survives a rollback, and fill functions are pure.
   defp apply_migration(migration, render, later_ops, context) do
     {:ok, status} =
-      Connection.transaction(fn ->
+      transaction_rerun_on_deadlock(migration, fn ->
         execute_statements(["SET TRANSACTION ISOLATION LEVEL READ COMMITTED"])
 
         if migration.version in applied_versions() do
@@ -1289,6 +1300,10 @@ defmodule Hologram.Migrator do
     end)
   end
 
+  defp deadlock?(%Postgrex.Error{postgres: %{code: :deadlock_detected}}), do: true
+
+  defp deadlock?(_error), do: false
+
   defp execute_statements(statements) do
     Enum.each(statements, fn statement ->
       {:ok, _result} = Connection.query(statement)
@@ -1620,6 +1635,21 @@ defmodule Hologram.Migrator do
 
   defp put_grant_id_page_size(op, _page_size), do: op
 
+  # A statement of the file's transaction matches {:ok, _} on its result, so a deadlock reaches the
+  # transaction as a MatchError. Raised as the PostgreSQL error, it reaches rerun_on_deadlock/2.
+  defp raise_deadlock_match_errors(fun) do
+    fun.()
+  rescue
+    error in MatchError ->
+      case error.term do
+        {:error, %Postgrex.Error{postgres: %{code: :deadlock_detected}} = deadlock} ->
+          reraise deadlock, __STACKTRACE__
+
+        _other ->
+          reraise error, __STACKTRACE__
+      end
+  end
+
   defp raise_not_managed! do
     raise "the configured database contains Hologram schemas but no managed-database " <>
             "marker - it is not managed by migrations - drop the " <>
@@ -1748,6 +1778,23 @@ defmodule Hologram.Migrator do
     if managed_at_running_layout?(context), do: log_changed_files(migrations, context)
   end
 
+  # The deadlock comes as a Postgrex.Error, raised by a statement or by
+  # raise_deadlock_match_errors/1 from the MatchError holding it.
+  defp rerun_on_deadlock(migration, fun) do
+    Connection.transaction(fun)
+  rescue
+    error in Postgrex.Error ->
+      if deadlock?(error) do
+        Logger.warning(
+          "Hologram: migration #{migration.version} was stopped by a deadlock, running it again"
+        )
+
+        rerun_on_deadlock(migration, fun)
+      else
+        reraise error, __STACKTRACE__
+      end
+  end
+
   defp run_context do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
@@ -1860,6 +1907,20 @@ defmodule Hologram.Migrator do
       Connection.query("SELECT pg_try_advisory_lock_shared($1)", [@boot_lock_key])
 
     :ok
+  end
+
+  # Only a transaction this call opens is rerun, by the rule of Connection.retry_on_deadlock/1: inside
+  # an enclosing transaction, the test sandbox's included, the rollback reaches the savepoint alone,
+  # and a cycle through a lock the enclosing one took before would be found again on every rerun.
+  # Not that function itself, since it has no place for the log line.
+  defp transaction_rerun_on_deadlock(migration, fun) do
+    transaction_fun = fn -> raise_deadlock_match_errors(fun) end
+
+    if Connection.in_transaction?() or Connection.sandboxed?() do
+      Connection.transaction(transaction_fun)
+    else
+      rerun_on_deadlock(migration, transaction_fun)
+    end
   end
 
   defp try_migration_lock? do

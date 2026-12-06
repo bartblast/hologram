@@ -772,9 +772,9 @@ defmodule Hologram.Migration.Generator do
       end
 
     add_lines =
-      for %{op: :add_unique, fields: fields} <- question.withheld_ops do
-        "Key #{inspect(fields)} names what appeared - the next generated file adds it " <>
-          "if the answer leaves it out"
+      for %{op: :add_unique, fields: fields, opts: opts} <- question.withheld_ops do
+        "Key #{inspect(fields)}#{render_key_condition(opts)} names what appeared - the next " <>
+          "generated file adds it if the answer leaves it out"
       end
 
     delete_lines ++ add_lines
@@ -1225,7 +1225,7 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp render_op(%{op: :add_unique} = op) do
-    render_call("add_unique", [op.fields], [])
+    render_call("add_unique", [op.fields], []) <> render_key_condition(op.opts)
   end
 
   defp render_op(%{op: :create_entity_type} = op) do
@@ -1331,6 +1331,14 @@ defmodule Hologram.Migration.Generator do
     |> Enum.concat([render_op(op)])
     |> Enum.join("\n")
   end
+
+  # A key's condition is written as the entity type writes it, its names bare: only a name that
+  # can be written bare can be in one.
+  defp render_key_condition(when: checks) do
+    ", when: " <> Enum.map_join(checks, " and ", fn {name, {:!=, nil}} -> "#{name} != nil" end)
+  end
+
+  defp render_key_condition([]), do: ""
 
   defp render_opts([]), do: ""
 

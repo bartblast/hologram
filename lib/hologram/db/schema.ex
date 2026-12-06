@@ -121,7 +121,9 @@ defmodule Hologram.DB.Schema do
   reconciliation comparison share. :tables maps each table name (entity tables and
   join tables alike) to its definition: :columns (column name to %{type:, collation:,
   null:}), :primary_key (%{columns:, constraint:}), :foreign_keys (owning column name
-  to %{references:, on_delete:, constraint:}), and :indexes (index name to %{columns:, nulls_distinct:, unique:}).
+  to %{references:, on_delete:, constraint:}), and :indexes (index name to %{columns:, nulls_distinct:, unique:},
+  plus :not_null on a unique index whose WHERE asks IS NOT NULL of those columns, in index column
+  order).
   :enum_types maps each derived enum type name to its values in declaration order.
   Join table columns are fixed: source_id/target_id uuid NOT NULL with a composite
   primary key, and both columns FK ON DELETE RESTRICT. Entity table foreign keys are ON DELETE RESTRICT, except the
@@ -441,7 +443,7 @@ defmodule Hologram.DB.Schema do
     end)
     |> Enum.map(fn {name, target_index} ->
       target_index
-      |> Map.take([:columns, :nulls_distinct, :nulls_first, :unique])
+      |> Map.take([:columns, :not_null, :nulls_distinct, :nulls_first, :unique])
       |> Map.merge(%{op: :create_index, table: table, index: name})
     end)
   end

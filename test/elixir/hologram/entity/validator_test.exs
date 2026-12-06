@@ -479,13 +479,13 @@ defmodule Hologram.Entity.ValidatorTest do
     test "splits a key between its strings" do
       attributes = [{:a, :string, []}, {:b, :string, []}, {:n, :integer, []}]
 
-      assert unique_string_max_bytes(attributes, [[:a, :b, :n]]) == %{a: 1331, b: 1331}
+      assert unique_string_max_bytes(attributes, [{[:a, :b, :n], []}]) == %{a: 1331, b: 1331}
     end
 
     test "takes the smallest of a string's bounds" do
       attributes = [{:a, :string, [unique: true]}, {:b, :string, []}]
 
-      assert %{a: bound} = unique_string_max_bytes(attributes, [[:a, :b]])
+      assert %{a: bound} = unique_string_max_bytes(attributes, [{[:a, :b], []}])
       assert bound < 2692
     end
 
@@ -4183,8 +4183,8 @@ defmodule Hologram.Entity.ValidatorTest do
       end
 
       assert InlineEntityFixture175.__uniques__() == [
-               [:workspace, :position],
-               [:workspace, :slug]
+               {[:workspace, :position], []},
+               {[:workspace, :slug], []}
              ]
     end
 
@@ -4198,7 +4198,7 @@ defmodule Hologram.Entity.ValidatorTest do
         unique [source, external_id]
       end
 
-      assert InlineEntityFixture188.__uniques__() == [[:source, :external_id]]
+      assert InlineEntityFixture188.__uniques__() == [{[:source, :external_id], []}]
     end
 
     test "rejects a pinned improper list" do
@@ -4418,7 +4418,7 @@ defmodule Hologram.Entity.ValidatorTest do
         unique ^@fields
       end
 
-      assert [fields] = InlineEntityFixture197.__uniques__()
+      assert [{fields, []}] = InlineEntityFixture197.__uniques__()
       assert length(fields) == 32
     end
 
@@ -4604,7 +4604,102 @@ defmodule Hologram.Entity.ValidatorTest do
         unique [big, count]
       end
 
-      assert InlineEntityFixture195.__uniques__() == [[:big, :count]]
+      assert InlineEntityFixture195.__uniques__() == [{[:big, :count], []}]
+    end
+
+    test "rejects a pinned key whose condition names a field outside it" do
+      line = __ENV__.line + 12
+
+      expected_msg =
+        "#{location(line)}invalid unique [workspace, slug] in Hologram.Entity.ValidatorTest.InlineEntityFixture216 - its condition names :title, which is not a field of the key - a key's condition takes only != nil checks on the key's own fields"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture216 do
+          use Hologram.Entity
+
+          attribute :slug, :string
+          attribute :title, :string
+
+          unique ^[:workspace, :slug], when: title != nil
+
+          relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+        end
+      end
+    end
+
+    test "rejects a condition naming a to-one by its reference field when an element is pinned" do
+      line = __ENV__.line + 11
+
+      expected_msg =
+        "#{location(line)}invalid unique [workspace, slug] in Hologram.Entity.ValidatorTest.InlineEntityFixture217 - its condition names :workspace_id, which is not a field of the key - a key's condition takes only != nil checks on the key's own fields - a condition names a to-one as the key does: write workspace != nil"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture217 do
+          use Hologram.Entity
+
+          attribute :slug, :string
+
+          unique [^:workspace, slug], when: workspace_id != nil
+
+          relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+        end
+      end
+    end
+
+    test "accepts a pinned key whose condition names its own fields" do
+      defmodule InlineEntityFixture218 do
+        use Hologram.Entity
+
+        @key [:workspace, :slug]
+
+        attribute :slug, :string, optional: true
+
+        unique ^@key, when: slug != nil
+
+        relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+      end
+
+      assert InlineEntityFixture218.__uniques__() == [
+               {[:workspace, :slug], [when: [slug: {:!=, nil}]]}
+             ]
+    end
+
+    # A condition's name is always one of the key's fields, so the field check refuses it first.
+    test "rejects a key with a condition naming no field of the entity type as a field of the key" do
+      line = __ENV__.line + 11
+
+      expected_msg =
+        "#{location(line)}invalid unique [slug, title] in Hologram.Entity.ValidatorTest.InlineEntityFixture219 - :title is not an attribute or a to-one relationship of Hologram.Entity.ValidatorTest.InlineEntityFixture219"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture219 do
+          use Hologram.Entity
+
+          attribute :slug, :string
+
+          unique [slug, title], when: title != nil
+        end
+      end
+    end
+
+    test "rejects a key repeating an earlier one's fields with another condition" do
+      line = __ENV__.line + 14
+
+      expected_msg =
+        "#{location(line)}invalid unique [workspace, slug] in Hologram.Entity.ValidatorTest.InlineEntityFixture220 - unique [workspace, slug] already covers these fields"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture220 do
+          use Hologram.Entity
+
+          attribute :slug, :string, optional: true
+
+          relationship :workspace, Hologram.Test.Fixtures.Entity.Module1
+
+          unique [workspace, slug]
+          unique [workspace, slug], when: slug != nil
+        end
+      end
     end
   end
 

@@ -42,9 +42,15 @@ defmodule Hologram.DB.IndexPlan do
   # order. One matching a set of values (`= ANY`, `IS NULL`, or both ORed) narrows the scan as well,
   # but returns the rows of each value apart, so nothing after it is in order. A range narrows the
   # scan only in the last position.
-  # A string's IS NULL is a set of its own kind (`:null`), since it reads the raw column alone.
+  # An IS NULL is a set of its own kind (`:is_nil`), since it doesn't prove its column holds a
+  # value, which a unique index with a condition needs. A string's is `:null`, since it reads the
+  # raw column alone.
   @typep conjunct ::
-           {:eq, String.t()} | {:set, String.t()} | {:null, String.t()} | {:range, String.t()}
+           {:eq, String.t()}
+           | {:set, String.t()}
+           | {:is_nil, String.t()}
+           | {:null, String.t()}
+           | {:range, String.t()}
 
   @type need :: %{
           table: String.t(),
@@ -52,7 +58,8 @@ defmodule Hologram.DB.IndexPlan do
           range: String.t() | nil,
           range_sorted: boolean,
           order: list(String.t()),
-          nulls_first: MapSet.t(String.t())
+          nulls_first: MapSet.t(String.t()),
+          null_checked: MapSet.t(String.t())
         }
 
   @doc """
@@ -89,7 +96,8 @@ defmodule Hologram.DB.IndexPlan do
               range: nil,
               range_sorted: false,
               order: [],
-              nulls_first: MapSet.new()
+              nulls_first: MapSet.new(),
+              null_checked: MapSet.new()
             }
 
       reverse_needs =
@@ -100,7 +108,8 @@ defmodule Hologram.DB.IndexPlan do
             range: nil,
             range_sorted: false,
             order: ["source_id"],
-            nulls_first: MapSet.new()
+            nulls_first: MapSet.new(),
+            null_checked: MapSet.new()
           }
         end)
 
@@ -122,8 +131,9 @@ defmodule Hologram.DB.IndexPlan do
   @doc """
   Returns the access needs in the index needs dump at the given path, or none when there is no
   dump, as for an app the Hologram compile never ran in. A need dumped before needs carried
-  :nulls_first reads with none marked, and one dumped before they carried :range_sorted reads its
-  range column as sorted, so only an index holding it as the need does serves it.
+  :nulls_first reads with none marked, one dumped before they carried :range_sorted reads its
+  range column as sorted, so only an index holding it as the need does serves it, and one dumped
+  before they carried :null_checked reads with none checked.
   """
   @spec dumped_needs(String.t()) :: list(need)
   def dumped_needs(path \\ dump_path()) do
@@ -136,6 +146,7 @@ defmodule Hologram.DB.IndexPlan do
         need
         |> Map.put_new(:nulls_first, MapSet.new())
         |> Map.put_new(:range_sorted, need.range != nil)
+        |> Map.put_new(:null_checked, MapSet.new())
       end)
     else
       []
@@ -179,8 +190,10 @@ defmodule Hologram.DB.IndexPlan do
   against the given mapping - each a map with :table, :eq (the columns an equality or a
   membership narrows to given values, in any order), :range (the one column a range narrows, or
   nil), :range_sorted (whether the statement's ordering reads the range column, which it then
-  leads with), :order (the columns the statement's ordering reads after those, in order) and
-  :nulls_first (the range and order columns an index must hold NULLS FIRST to serve the ordering).
+  leads with), :order (the columns the statement's ordering reads after those, in order),
+  :nulls_first (the range and order columns an index must hold NULLS FIRST to serve the ordering)
+  and :null_checked (the equality columns only an `IS NULL` narrows, which nothing else in the need
+  proves hold a value).
 
   A condition is served by an index when it compares a column of the queried row with a value:
   `==`, `in` and the four orderings, and `IS NULL` for a missing value. A string is served by its
@@ -223,7 +236,9 @@ defmodule Hologram.DB.IndexPlan do
   one not, since no index serves both.
 
   A need the primary key serves is left out, and so is one whose equalities fix every column of a
-  unique index, which serves it, a need with no column and a repeat.
+  unique index, which serves it, a need with no column and a repeat. A string's `IS NULL` is served
+  only by a unique index without a condition, since one with a condition can't hold the rows a
+  lookup by nil finds.
 
   The related tables the statement's subqueries read give needs of their own, by the same rules,
   at every depth: a quantifier's set, the rows or the count of a derived field the statement reads,
@@ -269,11 +284,15 @@ defmodule Hologram.DB.IndexPlan do
   followed by its range column, then by its order columns, each of those the need sorts by NULLS
   FIRST exactly when the need marks it in :nulls_first - a range it doesn't sort by either way. The
   primary key and the model's unique indexes count, holding no column NULLS FIRST, so a need they
-  serve adds nothing. The others are merged into as few indexes as serve them all, greedily: taken
-  from the fewest equality columns up, a sorted range before an unsorted one, a need extends an
-  index whose columns are all among its equality columns, with the rest of them sorted by name,
-  then its range and order columns, NULLS FIRST where it marks them - the largest such index, the
-  first created among equals - and otherwise starts one of its own. An index whose columns lead
+  serve adds nothing - a unique index with a condition (:not_null) only when each column it asks a
+  value of is the need's range column or one of its equality columns the need doesn't mark in
+  :null_checked, since Postgres uses a partial index only for a statement proving its condition. An
+  order column proves nothing: the rows with nil would be missing from the index. The others are
+  merged into as few indexes as serve them all, greedily: taken from the fewest equality columns
+  up, a sorted range before an unsorted one, a need extends an index whose columns are all among
+  its equality columns, with the rest of them sorted by name, then its range and order columns,
+  NULLS FIRST where it marks them - the largest such index, the first created among equals - and
+  otherwise starts one of its own. An index whose columns lead
   another's, holding those columns NULLS FIRST as the longer one does, is dropped, the longer one
   serving all it does. A need naming a table or a column the mapping doesn't hold is left out,
   since a live reload reconciles the model before the build writes fresh needs, and so is one
@@ -412,15 +431,19 @@ defmodule Hologram.DB.IndexPlan do
   end
 
   # The tables of the mapping by name: each entity table and join table, with the segments its
-  # names are fitted from, its columns, the column lists of the indexes the model gives it - its
-  # primary key and its unique indexes - and what a collision report names it by.
+  # names are fitted from, its columns, the indexes the model gives it - its primary key and its
+  # unique indexes, each its columns and the ones its condition asks a value of - and what a
+  # collision report names it by.
   defp table_directory(mapping) do
     Enum.reduce(mapping, %{}, fn {entity_type, entity_mapping}, acc ->
       segments = Mapper.table_segments(entity_type)
 
       keys = [
-        ["id"]
-        | for({_name, %{unique: true, columns: columns}} <- entity_mapping.indexes, do: columns)
+        %{columns: ["id"], not_null: []}
+        | for(
+            {_name, %{unique: true, columns: columns} = index} <- entity_mapping.indexes,
+            do: %{columns: columns, not_null: not_null(index)}
+          )
       ]
 
       raw_strings =
@@ -453,7 +476,7 @@ defmodule Hologram.DB.IndexPlan do
       columns: MapSet.new(["source_id", "target_id"]),
       raw_strings: MapSet.new(),
       declaration: "relationship #{inspect(join_table.relationship)} in #{inspect(entity_type)}",
-      keys: [["source_id", "target_id"]],
+      keys: [%{columns: ["source_id", "target_id"], not_null: []}],
       segments: Enum.concat(segments, ["#{join_table.relationship}_$join"])
     }
   end
@@ -482,16 +505,15 @@ defmodule Hologram.DB.IndexPlan do
   # on the needs' order.
   defp need_rank(need) do
     {MapSet.size(need.eq), Enum.sort(need.eq), need.range || "", not need.range_sorted,
-     need.order, Enum.sort(need.nulls_first)}
+     need.order, Enum.sort(need.nulls_first), Enum.sort(need.null_checked)}
   end
 
   # Places a need into the indexes chosen so far, newest first: served by a key or a chosen index,
   # extending the largest chosen index it can, or as an index of its own. A key holds no column
-  # NULLS FIRST.
+  # NULLS FIRST, and one with a condition serves only a need proving it.
   defp place_need(need, chosen, keys) do
     cond do
-      Enum.any?(keys, &serves?(%{columns: &1, nulls_first: MapSet.new()}, need)) or
-          Enum.any?(chosen, &serves?(&1, need)) ->
+      Enum.any?(keys, &key_serves?(&1, need)) or Enum.any?(chosen, &serves?(&1, need)) ->
         chosen
 
       extended = extension_target(need, chosen) ->
@@ -569,6 +591,17 @@ defmodule Hologram.DB.IndexPlan do
       )
   end
 
+  # Postgres uses a partial index only for a statement proving its WHERE: an equality, a membership
+  # or a range proves its column holds a value, an IS NULL doesn't, and an ordering reads rows the
+  # index leaves out.
+  defp key_serves?(key, need) do
+    serves?(%{columns: key.columns, nulls_first: MapSet.new()}, need) and
+      Enum.all?(key.not_null, fn column ->
+        column == need.range or
+          (MapSet.member?(need.eq, column) and not MapSet.member?(need.null_checked, column))
+      end)
+  end
+
   defp sorted_columns(%{range_sorted: true} = need), do: [need.range | need.order]
 
   defp sorted_columns(need), do: need.order
@@ -592,7 +625,8 @@ defmodule Hologram.DB.IndexPlan do
         range: nil,
         range_sorted: false,
         order: ["entity_id", "role"],
-        nulls_first: MapSet.new()
+        nulls_first: MapSet.new(),
+        null_checked: MapSet.new()
       }
     ]
   end
@@ -618,7 +652,8 @@ defmodule Hologram.DB.IndexPlan do
           range: "scheduled_at",
           range_sorted: true,
           order: [],
-          nulls_first: MapSet.new()
+          nulls_first: MapSet.new(),
+          null_checked: MapSet.new()
         }
       ]
     else
@@ -979,18 +1014,19 @@ defmodule Hologram.DB.IndexPlan do
   # A path the primary key or a unique index serves needs no index of its own - it has counted for
   # its OR already, since what serves it serves that arm.
   defp key_served?(path, entity_mapping) do
-    Enum.any?(path, &match?({kind, "id"} when kind in [:eq, :set], &1)) or
+    Enum.any?(path, &match?({kind, "id"} when kind in [:eq, :set, :is_nil], &1)) or
       single_row?(fixed_columns(path), entity_mapping)
   end
 
   # How many needs the given paths give, leaving out the ones a key serves and counting a repeat
-  # once, however its conditions are spelled.
+  # once, however its conditions are spelled - an IS NULL and an equality on one column need the
+  # same index.
   defp need_count(paths, scope) do
     paths
     |> Enum.reject(&key_served?(&1, scope.entity_mapping))
     |> Enum.map(&path_need(&1, {[], []}, scope))
     |> Enum.reject(&empty_need?/1)
-    |> Enum.uniq()
+    |> Enum.uniq_by(&%{&1 | null_checked: MapSet.new()})
     |> length()
   end
 
@@ -1078,7 +1114,7 @@ defmodule Hologram.DB.IndexPlan do
     # A membership or an IS NULL returns the rows of each value apart, so nothing after it is in
     # order.
     ordered_order =
-      if Enum.any?(path, &match?({kind, _column} when kind in [:null, :set], &1)),
+      if Enum.any?(path, &match?({kind, _column} when kind in [:null, :set, :is_nil], &1)),
         do: [],
         else: order
 
@@ -1097,12 +1133,32 @@ defmodule Hologram.DB.IndexPlan do
       range: range,
       range_sorted: range_sorted,
       order: need_order,
-      nulls_first: nulls_first
+      nulls_first: nulls_first,
+      null_checked: null_checked(held_path)
     }
   end
 
+  # The columns only an IS NULL narrows: one another condition beside it narrows to a value proves
+  # it holds one, whatever the IS NULL says.
+  defp null_checked(path) do
+    {checks, others} =
+      Enum.split_with(path, &match?({kind, _column} when kind in [:null, :is_nil], &1))
+
+    valued = MapSet.new(others, &elem(&1, 1))
+
+    for {_kind, column} <- checks,
+        not MapSet.member?(valued, column),
+        into: MapSet.new(),
+        do: column
+  end
+
   defp need_shape(path, order) do
-    eq = for {kind, column} <- path, kind in [:eq, :set, :null], into: MapSet.new(), do: column
+    eq =
+      for {kind, column} <- path,
+          kind in [:eq, :set, :is_nil, :null],
+          into: MapSet.new(),
+          do: column
+
     ranges = for {:range, column} <- path, not MapSet.member?(eq, column), uniq: true, do: column
     range = path_range(ranges, order)
 
@@ -1118,11 +1174,11 @@ defmodule Hologram.DB.IndexPlan do
 
   # A unique index holds a string raw, bounded to what fits that index alone, so the raw column
   # never joins other columns in an index of the plan's: a long value would fail to be written.
-  # A need that is exactly a unique index's leading columns keeps it, since that index serves it -
-  # leaving out a raw IS NULL if it has to, which the rows that index finds are then checked for.
-  # Any other compares the sort key beside the raw value, as the compiler does, and drops the
-  # IS NULL, which no other column answers. An IS NULL is only ever on a column leading a unique
-  # index, so dropping it leaves its OR's arm served by that index.
+  # A need that is exactly a unique index's leading columns, proving its condition, keeps it, since
+  # that index serves it - leaving out a raw IS NULL if it has to, which the rows that index finds
+  # are then checked for. Any other compares the sort key beside the raw value, as the compiler
+  # does, and drops the IS NULL, which no other column answers. An IS NULL is only ever on a column
+  # leading a unique index, so dropping it leaves its OR's arm served by that index.
   defp hold_raw_strings(path, order, scope) do
     raw? = Enum.any?(path, fn {_kind, column} -> Map.has_key?(scope.raw_keys, column) end)
     without_null = Enum.reject(path, &match?({:null, _column}, &1))
@@ -1144,14 +1200,18 @@ defmodule Hologram.DB.IndexPlan do
     end
   end
 
+  # A unique index with a condition serves the path only when it fixes each column the condition
+  # asks a value of, with an equality or a membership - an IS NULL proves nothing.
   defp unique_prefix?(path, entity_mapping) do
     columns = for {kind, column} <- path, kind != :range, into: MapSet.new(), do: column
     ranged? = Enum.any?(path, &match?({:range, _column}, &1))
+    valued = for {kind, column} <- path, kind in [:eq, :set], into: MapSet.new(), do: column
 
     not ranged? and
       Enum.any?(entity_mapping.indexes, fn {_name, index} ->
         index.unique and
-          MapSet.new(Enum.take(index.columns, MapSet.size(columns))) == columns
+          MapSet.new(Enum.take(index.columns, MapSet.size(columns))) == columns and
+          Enum.all?(not_null(index), &MapSet.member?(valued, &1))
       end)
   end
 
@@ -1214,12 +1274,13 @@ defmodule Hologram.DB.IndexPlan do
   defp column_conjunct(_column, _operator, {:attribute, _other}, _scope), do: nil
 
   # A string's IS NULL reads its raw column, which only a unique index holds, and which that index
-  # finds only when it leads with the column.
+  # finds only when it leads with the column and has no condition, which would leave the rows with
+  # nil out.
   defp column_conjunct(%{type: :string} = column, :==, nil, scope) do
     if MapSet.member?(scope.leading_unique_columns, column.name), do: {:null, column.name}
   end
 
-  defp column_conjunct(column, :==, nil, _scope), do: {:set, column.name}
+  defp column_conjunct(column, :==, nil, _scope), do: {:is_nil, column.name}
 
   defp column_conjunct(column, :==, _value, scope), do: {:eq, equality_column(column, scope)}
 
@@ -1338,11 +1399,16 @@ defmodule Hologram.DB.IndexPlan do
         do: {name, ordering_column(column, entity_mapping)}
   end
 
+  # The columns the unique indexes without a condition lead with.
   defp leading_unique_columns(entity_mapping) do
-    for {_name, %{unique: true, columns: [column | _rest]}} <- entity_mapping.indexes,
+    for {_name, %{unique: true, columns: [column | _rest]} = index} <- entity_mapping.indexes,
+        not_null(index) == [],
         into: MapSet.new(),
         do: column
   end
+
+  # The columns a unique index's condition asks a value of - none for one without a condition.
+  defp not_null(index), do: Map.get(index, :not_null, [])
 
   defp unique_columns(entity_mapping) do
     for {_name, %{unique: true, columns: columns}} <- entity_mapping.indexes,
