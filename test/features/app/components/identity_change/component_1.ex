@@ -1,10 +1,13 @@
 defmodule HologramFeatureTests.Components.IdentityChange.Component1 do
   use Hologram.Component
   use Hologram.DB
+  use Hologram.JS
 
   alias HologramFeatureTests.Entities.Memo
   alias HologramFeatureTests.Entities.Note
   alias HologramFeatureTests.Entities.User
+
+  js_import from: "./helpers.mjs", as: :helpers
 
   prop :current_user, User, from_context: {Hologram, :user}
 
@@ -20,6 +23,8 @@ defmodule HologramFeatureTests.Components.IdentityChange.Component1 do
     ~HOLO"""
     <p>
       <button $click="write_note"> Write note </button>
+      <button $click={action: :write_note, delay: 3_000}> Delayed note </button>
+      <button $click="hold"> Hold </button>
     </p>
     <p>
       Session user: <strong id="session_user"><code>{session_user_email(@current_user)}</code></strong>
@@ -31,6 +36,15 @@ defmodule HologramFeatureTests.Components.IdentityChange.Component1 do
       Memos: <strong id="memos"><code>{Enum.map_join(@memos, ",", & &1.body)}</code></strong>
     </p>
     """
+  end
+
+  # Awaits until the test lets it go, so the component's later actions wait behind it.
+  def action(:hold, _params, component) do
+    :helpers
+    |> JS.call(:hold, [])
+    |> Task.await()
+
+    component
   end
 
   # Pushed by a command's reply. Keeps who the tab takes the session user to be as it runs, and

@@ -171,6 +171,23 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     """)
   end
 
+  # Counts the warnings of actions the tab dropped because the user changed while they waited to
+  # run.
+  defp record_dropped_waiting_actions(session) do
+    execute_script(session, """
+    globalThis.__droppedWaitingActions = 0;
+    const warn = console.warn;
+
+    console.warn = (...args) => {
+      if (String(args[0]).startsWith("Hologram: dropped an action that was waiting to run")) {
+        globalThis.__droppedWaitingActions += 1;
+      }
+
+      warn(...args);
+    };
+    """)
+  end
+
   # Every stream the server runs, the held ones included, as far as it knows.
   defp live_stream_pids do
     for {pid, _value} <- Registry.lookup(Hologram.PubSub, "hologram_live_reload"), do: pid
@@ -213,6 +230,37 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     session
     |> assert_text(css("#session_user"), "anonymous")
     |> assert_text(css("#memos"), ~r/\A\z/)
+  end
+
+  # The action has either been dropped, or written its note as Bob, which the server takes, so a
+  # run without the fix fails fast.
+  defp assert_dropped_waiting_action(session) do
+    await_dropped_waiting_action_or_note(session)
+
+    session
+    |> assert_script_result("return globalThis.__droppedWaitingActions;", 1)
+    |> assert_serves_bob()
+    |> assert_same_page_load()
+
+    assert DB.read(Note) == []
+
+    session
+  end
+
+  defp await_dropped_waiting_action_or_note(session, attempts_left \\ 100) do
+    dropped? = script_result(session, "return globalThis.__droppedWaitingActions > 0;")
+
+    cond do
+      dropped? or DB.read(Note) != [] ->
+        session
+
+      attempts_left > 0 ->
+        Process.sleep(50)
+        await_dropped_waiting_action_or_note(session, attempts_left - 1)
+
+      true ->
+        flunk("the tab neither dropped the action nor wrote its note")
+    end
   end
 
   # The pushed action ran once, as the given user: it read them as the session user, and the note it
@@ -627,5 +675,36 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> assert_page(IdentityChangeDestinationPage)
     |> assert_has(css("#destination_title"))
     |> assert_same_page_load()
+  end
+
+  # The login lands within the action's delay, so its timer fires once the tab has moved to Bob. A
+  # run slow enough for the login to land after it fails, it can't pass falsely.
+  feature "drops a delayed action dispatched for the previous user", %{session: session} do
+    session
+    |> log_in_as_ann()
+    |> await_local_fill()
+    |> record_dropped_waiting_actions()
+    |> click(button("Delayed note"))
+    |> click(button("Log in as Bob"))
+    |> assert_serves_bob()
+    |> assert_dropped_waiting_action()
+  end
+
+  # The action waits behind the awaiting one of its component until the test lets that one go,
+  # once the tab has moved to Bob. The tab drops it before then, and without the fix the release is
+  # what lets it run as Bob.
+  feature "drops an action queued behind an awaiting one for the previous user", %{
+    session: session
+  } do
+    session
+    |> log_in_as_ann()
+    |> await_local_fill()
+    |> record_dropped_waiting_actions()
+    |> click(button("Hold"))
+    |> click(button("Write note"))
+    |> click(button("Log in as Bob"))
+    |> assert_serves_bob()
+    |> execute_script("globalThis.__releaseHold();")
+    |> assert_dropped_waiting_action()
   end
 end
