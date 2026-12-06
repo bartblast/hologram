@@ -30,6 +30,8 @@ defineRuntimeGlobals();
 // Mirrors what test/elixir/hologram/db_test.exs asks of read/1 and read/2, against the client's
 // own database rather than Postgres. The refusals are the server's, word for word.
 describe("Elixir_Hologram_DB", () => {
+  let originalSync;
+
   const DOC = "MyApp.Doc";
   const ITEM = "MyApp.Item";
   const NOTE = "MyApp.Note";
@@ -110,6 +112,8 @@ describe("Elixir_Hologram_DB", () => {
   });
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         // A type carrying a server-only attribute, which the WRITE refuses by name rather than
@@ -269,6 +273,8 @@ describe("Elixir_Hologram_DB", () => {
 
   afterEach(() => {
     Batches.reset();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   describe("create/1", () => {

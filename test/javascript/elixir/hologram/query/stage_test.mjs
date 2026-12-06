@@ -20,6 +20,8 @@ defineRuntimeGlobals();
 // and with the same raise messages. What differs is the term: these stages build the plain term
 // the client's kernel evaluates, where the Elixir ones build a boxed map keyed by atoms.
 describe("Elixir_Hologram_Query_Stage", () => {
+  let originalSync;
+
   const BINDER = "MyApp.Binder";
   const BOARD = "MyApp.Board";
   const BOOKING = "MyApp.Booking";
@@ -158,6 +160,8 @@ describe("Elixir_Hologram_Query_Stage", () => {
     );
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         // The pairs an attribute comparison is checked over, a type of its own rather than more
@@ -467,6 +471,10 @@ describe("Elixir_Hologram_Query_Stage", () => {
     // stages see if the entries another suite left behind go first - and the suites share these
     // type names while spelling them differently.
     Model.reset();
+  });
+
+  afterEach(() => {
+    globalThis.Hologram.sync = originalSync;
   });
 
   describe("add_relationship/3", () => {

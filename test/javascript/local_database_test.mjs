@@ -12,7 +12,11 @@ import Overlay from "../../assets/js/overlay.mjs";
 defineRuntimeGlobals();
 
 describe("LocalDatabase", () => {
+  let originalSync;
+
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     LocalDatabase.reset();
     Overlay.reset();
   });
@@ -23,6 +27,8 @@ describe("LocalDatabase", () => {
   // a bug: the ordering decides, not the code.
   afterEach(() => {
     Overlay.reset();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   // A delete is the one write that folds without asking the model anything, which is what makes it

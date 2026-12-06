@@ -35,6 +35,8 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("Batches", () => {
+  let originalSync;
+
   const TAG = "MyApp.Tag";
   const TODO = "MyApp.Todo";
 
@@ -66,6 +68,8 @@ describe("Batches", () => {
   };
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     Batches.reset();
   });
 
@@ -89,6 +93,8 @@ describe("Batches", () => {
 
     Replica.reset();
     sinon.restore();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   const wrote = (id) => {
