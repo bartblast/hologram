@@ -229,6 +229,17 @@ defmodule Hologram.Migration.LogEntriesTest do
     rows
   end
 
+  defp table_columns(table) do
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        "SELECT column_name FROM information_schema.columns " <>
+          "WHERE table_schema = 'hologram_data' AND table_name = $1",
+        [table]
+      )
+
+    List.flatten(rows)
+  end
+
   defp tighten(entity, name, backfill) do
     %{
       op: :update_attribute,
@@ -497,6 +508,69 @@ defmodule Hologram.Migration.LogEntriesTest do
                  {"delete_relationship", "MyApp.Trip", ^trip_id, _pair},
                  {"delete", "MyApp.User", ^user_id, %{"nick" => "a"}}
                ] = entries()
+      end)
+    end
+  end
+
+  # Beside the entries, the recreated type starts empty: the rows of the type the file deleted
+  # don't carry over into the one it creates under the same name.
+  describe "run/3, an entity type deleted and created again" do
+    test "leaves the recreated entity type with no rows", %{scratch: scratch} = context do
+      ops = [
+        delete_entity_type(MyApp.Trip),
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 14},
+        attribute(MyApp.Trip, :fare, :integer, optional: true)
+      ]
+
+      route(scratch, fn ->
+        insert_row("my_app_trip", code: "a")
+        insert_row("my_app_trip", code: "b")
+
+        assert apply_file(context, ops) == :ok
+
+        assert row_numbers("my_app_trip") == []
+
+        columns = table_columns("my_app_trip")
+
+        assert "fare" in columns
+        refute "code" in columns
+      end)
+    end
+
+    test "adds a required attribute to the recreated entity type without a value for the old rows",
+         %{scratch: scratch} = context do
+      ops = [
+        delete_entity_type(MyApp.Trip),
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 14},
+        attribute(MyApp.Trip, :fare, :integer, [])
+      ]
+
+      route(scratch, fn ->
+        insert_row("my_app_trip", code: "a")
+        insert_row("my_app_trip", code: "b")
+
+        assert apply_file(context, ops) == :ok
+
+        assert row_numbers("my_app_trip") == []
+      end)
+    end
+
+    test "leaves no rows with a rename between the delete and the create",
+         %{scratch: scratch} = context do
+      ops = [
+        delete_entity_type(MyApp.Trip),
+        %{op: :rename_entity_type, from: MyApp.User, to: MyApp.Rider, line: 13},
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 14},
+        attribute(MyApp.Trip, :fare, :integer, [])
+      ]
+
+      route(scratch, fn ->
+        insert_row("my_app_trip", code: "a")
+        insert_row("my_app_trip", code: "b")
+
+        assert apply_file(context, ops) == :ok
+
+        assert row_numbers("my_app_trip") == []
       end)
     end
   end
