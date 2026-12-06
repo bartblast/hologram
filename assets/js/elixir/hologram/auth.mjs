@@ -273,12 +273,16 @@ function alternativesHold(
   return result;
 }
 
-// A clause is a triple, a disjunction, a quantifier, or the marker the build sends for a predicate
-// reading a server-only attribute, which is UNKNOWN: no client holds the value it compares, and the
-// server's verdict on the operation answers the rule (see operationHolds/6).
+// A clause is a triple, a disjunction, a quantifier, logged_in(), or the marker the build sends for
+// a predicate reading a server-only attribute, which is UNKNOWN: no client holds the value it
+// compares, and the server's verdict on the operation answers the rule (see operationHolds/6).
 function clauseHolds(entityType, entity, clause, actorUserId, outer) {
   if (Array.isArray(clause)) {
     return predicateHolds(entityType, entity, clause, actorUserId, outer);
+  }
+
+  if (Object.hasOwn(clause, "loggedIn")) {
+    return actorUserId !== null;
   }
 
   if (Object.hasOwn(clause, "or")) {
@@ -634,11 +638,15 @@ function rowUnderChange(type, id, change) {
 }
 
 // Whether the given clauses name the acting user anywhere - inside a disjunction's alternatives
-// and a quantifier's condition included.
+// and a quantifier's condition included. logged_in() names it as user_id() does.
 function namesActor(clauses) {
   return clauses.some((clause) => {
     if (Array.isArray(clause)) {
       return isActorValue(clause[2]);
+    }
+
+    if (Object.hasOwn(clause, "loggedIn")) {
+      return true;
     }
 
     if (Object.hasOwn(clause, "or")) {
@@ -731,7 +739,7 @@ function operandValue(entityType, entity, value, actorUserId, outer) {
 }
 
 // A clause is a triple array, a disjunction object holding alternatives that are clause lists
-// themselves, a quantifier object, or a server-only marker (see clauseHolds/5) - every clause has
+// themselves, a quantifier object, logged_in(), or a server-only marker (see clauseHolds/5) - every clause has
 // to hold, a disjunction holds when one of its alternatives does. False when a clause does not
 // hold, UNKNOWN when none fails but one may, true when all hold. The outer rows are the rows above
 // the entity inside a quantifier, nearest first, each with its type - none at the top of a rule.
@@ -2026,7 +2034,7 @@ const Elixir_Hologram_Auth = {
     const actorUserId = LocalDatabase.actorEntityId;
 
     if (actorUserId === null) {
-      raiseAccessDenied(signedInWriteMessage("granted"));
+      raiseAccessDenied(loggedInWriteMessage("granted"));
     }
 
     const gateResource = Type.struct(entityType, [
@@ -2140,7 +2148,7 @@ const Elixir_Hologram_Auth = {
     const actorUserId = LocalDatabase.actorEntityId;
 
     if (actorUserId === null) {
-      raiseAccessDenied(signedInWriteMessage("revoked"));
+      raiseAccessDenied(loggedInWriteMessage("revoked"));
     }
 
     if (actorUserId !== userId) {
@@ -2375,7 +2383,7 @@ export function grantId(userId, entityType, entityId, roleName) {
 
 // IMPORTANT!
 // The three builders below are hand ports of Hologram.Auth's refusal sentences -
-// unqualified_role_message/5, signed_in_write_message/1 and trusted_write_message/2 - and the
+// unqualified_role_message/5, logged_in_write_message/1 and trusted_write_message/2 - and the
 // tests in test/javascript/elixir/hologram/auth_test.mjs mirror test/elixir/hologram/auth_test.exs
 // string for string. Always update both together: a grant refused in the browser reads the same
 // as one refused by the server, so a developer sees one sentence wherever the gate fires.
@@ -2418,8 +2426,8 @@ export function unqualifiedRoleMessage(
 
 // A role is granted (or revoked) only by a signed-in user: what the server's verb reads as trusted
 // code, a batch reads as an anonymous session, and so does the browser.
-export function signedInWriteMessage(verb) {
-  return `a role is ${verb} only by a signed-in user - nobody is signed in`;
+export function loggedInWriteMessage(verb) {
+  return `a role is ${verb} only by a logged-in user - nobody is logged in`;
 }
 
 // The two grant shapes trusted code writes - type-wide and global - which a browser never may.

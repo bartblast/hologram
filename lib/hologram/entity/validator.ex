@@ -728,7 +728,7 @@ defmodule Hologram.Entity.Validator do
   """
   @spec user_delete_explanation() :: String.t()
   def user_delete_explanation do
-    "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+    "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and log out each of their sessions with delete_user_id"
   end
 
   @doc """
@@ -2606,8 +2606,12 @@ defmodule Hologram.Entity.Validator do
 
   # A predicate names an attribute with an atom, or a related row's attribute with a path of two or
   # more atoms. On an update line either can be wrapped to read the row after the change.
+  # logged_in() stands as an entry of its own on any line.
   defp when_value_valid?(condition, operation) when is_list(condition) do
     Enum.all?(condition, fn
+      {:logged_in} ->
+        true
+
       {{:outer, 1, name}, _value} when operation == :update ->
         when_name_valid?(name)
 

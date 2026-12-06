@@ -3,7 +3,7 @@ defmodule Hologram.DB.ConfigTest do
 
   import Hologram.DB.Config
 
-  @url "postgres://alice:secret@db.example.com/my_db"
+  @url "postgres://alice:secret@localhost/my_db"
 
   describe "connection_opts/1" do
     test "returns the configured database as Postgrex options" do
@@ -24,6 +24,74 @@ defmodule Hologram.DB.ConfigTest do
 
     test "carries the configured ssl" do
       assert Keyword.fetch(connection_opts(), :ssl) == {:ok, false}
+    end
+  end
+
+  describe "explain_connect_error/1" do
+    test "names ssl: false and ?sslmode=disable when the server offers no encryption" do
+      error = %Postgrex.Error{message: "ssl not available", postgres: nil}
+
+      assert %Postgrex.Error{postgres: nil} = result = explain_connect_error(error)
+
+      message = Exception.message(result)
+
+      assert message =~ ~r/^ssl not available - the server doesn't offer encryption/
+      assert message =~ "set ssl: false"
+      assert message =~ "add ?sslmode=disable"
+    end
+
+    test "names ca_cert_path when the client refused the server's certificate" do
+      error =
+        tls_alert_error(
+          "ssl connect: ",
+          "TLS client: In state wait_cert_cr at ssl_handshake.erl:2252 generated CLIENT ALERT: Fatal - Unknown CA\n",
+          :unknown_ca
+        )
+
+      assert %DBConnection.ConnectionError{} = result = explain_connect_error(error)
+
+      message = Exception.message(result)
+
+      assert String.starts_with?(message, error.message <> " - ")
+      assert message =~ "set ssl entry :ca_cert_path"
+      assert message =~ "sslrootcert"
+    end
+
+    test "returns a server-generated alert unchanged" do
+      error =
+        tls_alert_error(
+          "ssl recv (idle): ",
+          "TLS client: In state connection received SERVER ALERT: Fatal - Unknown CA\n",
+          :unknown_ca
+        )
+
+      assert explain_connect_error(error) == error
+    end
+
+    test "returns refused TLS options unchanged" do
+      error = %DBConnection.ConnectionError{
+        message:
+          "ssl connect: Invalid TLS option: {cacertfile,\"/tmp/none.pem\"} - {:options, {:cacertfile, ~c\"/tmp/none.pem\", {:error, :enoent}}}"
+      }
+
+      assert explain_connect_error(error) == error
+    end
+
+    test "returns a tcp error unchanged" do
+      error = %DBConnection.ConnectionError{
+        message: "tcp connect (localhost:59999): connection refused - :econnrefused"
+      }
+
+      assert explain_connect_error(error) == error
+    end
+
+    test "returns an error the server answered with unchanged" do
+      error = %Postgrex.Error{
+        message: nil,
+        postgres: %{code: :invalid_password, message: "password authentication failed"}
+      }
+
+      assert explain_connect_error(error) == error
     end
   end
 
@@ -230,7 +298,7 @@ defmodule Hologram.DB.ConfigTest do
                password: "secret",
                pool_size: 25,
                port: 6432,
-               ssl: false,
+               ssl: [mode: :verify_full],
                user: "alice"
              ]
     end
@@ -247,7 +315,7 @@ defmodule Hologram.DB.ConfigTest do
                password: "secret",
                pool_size: 10,
                port: 6543,
-               ssl: false,
+               ssl: [mode: :verify_full],
                user: "alice"
              ]
     end
@@ -261,7 +329,7 @@ defmodule Hologram.DB.ConfigTest do
                password: "p@ss:w+ord+1",
                pool_size: 10,
                port: 5432,
-               ssl: false,
+               ssl: [mode: :verify_full],
                user: "alice:admin"
              ]
     end
@@ -302,7 +370,7 @@ defmodule Hologram.DB.ConfigTest do
                password: "postgres",
                pool_size: 10,
                port: 5432,
-               ssl: false,
+               ssl: [mode: :verify_full],
                user: "postgres"
              ]
     end
@@ -321,7 +389,7 @@ defmodule Hologram.DB.ConfigTest do
                password: "secret",
                pool_size: 10,
                port: 5432,
-               ssl: false,
+               ssl: [mode: :verify_full],
                user: "alice"
              ]
     end
@@ -335,9 +403,64 @@ defmodule Hologram.DB.ConfigTest do
                password: "secret",
                pool_size: 10,
                port: 6543,
-               ssl: false,
+               ssl: [mode: :verify_full],
                user: "alice"
              ]
+    end
+
+    test "defaults ssl to off for a host on this machine" do
+      for host <- ["localhost", "LocalHost", "127.0.0.1", "::1", ~c"localhost"],
+          env <- [:dev, :test, :prod] do
+        assert resolve!(identity_config(host: host), env)[:ssl] == false
+      end
+    end
+
+    test "defaults ssl to the verify_full mode for any other host" do
+      for host <- ["db", "db.example.com", "10.0.0.5", "127.0.0.2", ~c"db.example.com"],
+          env <- [:dev, :test, :prod] do
+        assert resolve!(identity_config(host: host), env)[:ssl] == [mode: :verify_full]
+      end
+    end
+
+    test "defaults ssl by the url's host" do
+      assert resolve!([url: "postgres://u:p@db.example.com/db"], :dev)[:ssl] == [
+               mode: :verify_full
+             ]
+
+      assert resolve!([url: "postgres://u:p@[::1]/db"], :dev)[:ssl] == false
+
+      assert resolve!([host: "db.example.com", url: "postgres://u:p@localhost/db"], :dev)[:ssl] ==
+               false
+
+      assert resolve!([host: "localhost", url: "postgres://u:p@db.example.com/db"], :dev)[:ssl] ==
+               [mode: :verify_full]
+    end
+
+    test "lets an explicit ssl override the default for the host" do
+      assert resolve!([host: "db.example.com", ssl: false], :dev)[:ssl] == false
+      assert resolve!([host: "localhost", ssl: true], :dev)[:ssl] == [mode: :verify_full]
+    end
+
+    test "lets the url's sslmode override the default for the host" do
+      url = "postgres://u:p@db.example.com/db"
+
+      assert resolve!([url: "#{url}?sslmode=disable"], :dev)[:ssl] == false
+      assert resolve!([url: "#{url}?sslmode=require"], :dev)[:ssl] == [mode: :require]
+    end
+
+    test "merges the url's certificate parameters into the default ssl of a remote host" do
+      config = [url: "postgres://u:p@db.example.com/db?sslrootcert=/certs/ca.pem"]
+
+      assert resolve!(config, :dev)[:ssl] == [ca_cert_path: "/certs/ca.pem", mode: :verify_full]
+    end
+
+    test "raises on a missing host before the default ssl checks the system's CAs" do
+      expected_msg =
+        "missing database configuration for :prod - set config :hologram, :database with discrete keys or url:, missing: host"
+
+      assert_error ArgumentError, expected_msg, fn ->
+        resolve!([database: "my_db", password: "p", user: "u"], :prod)
+      end
     end
 
     test "keeps ssl off when set to false" do
@@ -793,6 +916,14 @@ defmodule Hologram.DB.ConfigTest do
       assert resolve_ssl.(mode: :require) == [mode: :require]
       assert resolve_ssl.(false) == false
 
+      expected_default_msg =
+        "the connection to the database in config :hologram, :database is encrypted by default for any host but localhost, 127.0.0.1 and ::1, and checks the server's certificate against the system's CAs, which failed to load (:enoent) - set ssl entry :ca_cert_path to the CA to trust, or if the network to the database is private, set ssl: false, or add ?sslmode=disable to its url"
+
+      assert_error ArgumentError, expected_default_msg, fn ->
+        config = [database: "my_db", host: "db.example.com", password: "p", user: "u"]
+        :peer.call(peer, Hologram.DB.Config, :resolve!, [config, :prod])
+      end
+
       :peer.stop(peer)
     end
 
@@ -808,6 +939,18 @@ defmodule Hologram.DB.ConfigTest do
 
   defp assert_url_error(query, config \\ [], expected_msg) do
     assert_error ArgumentError, expected_msg, fn -> resolve_url!(query, config) end
+  end
+
+  # Every identity key, so that the config resolves under :prod, which has no defaults.
+  # Shaped like Postgrex's: "ssl <action>: <formatted reason> - <inspected reason>".
+  defp tls_alert_error(prefix, text, alert) do
+    reason = {:tls_alert, {alert, String.to_charlist(text)}}
+
+    %DBConnection.ConnectionError{message: "#{prefix}#{text} - #{inspect(reason)}"}
+  end
+
+  defp identity_config(overrides) do
+    Keyword.merge([database: "my_db", password: "p", user: "u"], overrides)
   end
 
   defp resolve_url!(query, config \\ []) do

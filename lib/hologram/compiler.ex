@@ -768,7 +768,7 @@ defmodule Hologram.Compiler do
       costs writes where missing one would cost a scan. A shape the stages refuse when replayed,
       or one on a type the mapping doesn't hold, gives nothing.
 
-  Policied is under the read rules of a signed-in session and of an anonymous one. The read rules
+  Policied is under the read rules of a logged-in session and of an anonymous one. The read rules
   give the needs a policied read of any shape shares, so a query the code writes - raw, policied
   as `DB.read/1` reads it, or as a derived field's render reads it - needs no more than its raw
   needs and its type's bare ones. A query built at run time, which records no shape, has its
@@ -6323,6 +6323,9 @@ defmodule Hologram.Compiler do
 
     render_json_object([{"hasRole", "[#{Enum.join(members, ",")}]"}])
   end
+
+  # Whether the rule is checked for a user - an object like a disjunction, which reads no row.
+  defp render_policy_clause(_types, {:logged_in}), do: render_json_object([{"loggedIn", "true"}])
 
   # An operation asked of the row the row after the change leads to, spelled as a delegation is.
   defp render_policy_clause(_types, {:can, {operation, chain}}) do

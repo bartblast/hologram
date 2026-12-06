@@ -13,7 +13,7 @@ import Elixir_Hologram_Auth, {
   grantEntry,
   grantId,
   refuseDeniedChange,
-  signedInWriteMessage,
+  loggedInWriteMessage,
   trustedWriteMessage,
   unqualifiedRoleMessage,
 } from "../../../../assets/js/elixir/hologram/auth.mjs";
@@ -1487,6 +1487,60 @@ describe("Elixir_Hologram_Auth", () => {
       assert.deepStrictEqual(reads(rules, entity), Type.boolean(false));
     });
 
+    it("grants logged_in() to a user and denies it to a visitor", () => {
+      const rules = [rule({predicates: [{loggedIn: true}]})];
+
+      assert.deepStrictEqual(
+        reads(rules, document(), Type.bitstring(ALICE)),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(reads(rules, document()), Type.boolean(false));
+    });
+
+    // The rule is asked for the given user, not the session's.
+    it("grants logged_in() asked about another user", () => {
+      LocalDatabase.actorKey = ALICE;
+      LocalDatabase.actorEntityId = ALICE;
+
+      try {
+        assert.deepStrictEqual(
+          reads(
+            [rule({predicates: [{loggedIn: true}]})],
+            document(),
+            Type.bitstring(BOB),
+          ),
+          Type.boolean(true),
+        );
+      } finally {
+        LocalDatabase.actorKey = null;
+        LocalDatabase.actorEntityId = null;
+      }
+    });
+
+    it("passes a visitor to the alternative beside logged_in()", () => {
+      const rules = [
+        rule({
+          predicates: [{or: [[["public", "==", true]], [{loggedIn: true}]]}],
+        }),
+      ];
+
+      assert.deepStrictEqual(
+        reads(rules, document({public: true})),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(
+        reads(rules, document({public: false})),
+        Type.boolean(false),
+      );
+
+      assert.deepStrictEqual(
+        reads(rules, document({public: false}), Type.bitstring(ALICE)),
+        Type.boolean(true),
+      );
+    });
+
     it("grants when one of the rule's grant references is held", () => {
       const rules = [
         rule({
@@ -2283,6 +2337,25 @@ describe("Elixir_Hologram_Auth", () => {
       putDocument({public: true});
 
       assert.deepStrictEqual(folderReads([all]), Type.boolean(false));
+    });
+
+    // logged_in() is false for every document a visitor's none asks about, but the none names the
+    // actor, so it grants a visitor nothing.
+    it("grants a visitor nothing on a none holding logged_in()", () => {
+      const none = {
+        filter: [{loggedIn: true}],
+        quantifier: "none",
+        source: ["documents"],
+      };
+
+      putDocument({});
+
+      assert.deepStrictEqual(folderReads([none]), Type.boolean(false));
+
+      assert.deepStrictEqual(
+        folderReads([none], Type.bitstring(ALICE)),
+        Type.boolean(false),
+      );
     });
 
     // The none grants nothing, so the alternative decides.
@@ -7044,11 +7117,11 @@ describe("unqualifiedRoleMessage()", () => {
   });
 });
 
-describe("signedInWriteMessage()", () => {
+describe("loggedInWriteMessage()", () => {
   it("spells the verb into the sentence", () => {
     assert.equal(
-      signedInWriteMessage("granted"),
-      "a role is granted only by a signed-in user - nobody is signed in",
+      loggedInWriteMessage("granted"),
+      "a role is granted only by a logged-in user - nobody is logged in",
     );
   });
 });
@@ -7258,14 +7331,14 @@ describe("grant_role/3", () => {
     );
   });
 
-  it("raises when nobody is signed in", () => {
+  it("raises when nobody is logged in", () => {
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
       () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is granted only by a signed-in user - nobody is signed in",
+      "a role is granted only by a logged-in user - nobody is logged in",
     );
   });
 
@@ -7277,7 +7350,7 @@ describe("grant_role/3", () => {
     assertBoxedError(
       () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is granted only by a signed-in user - nobody is signed in",
+      "a role is granted only by a logged-in user - nobody is logged in",
     );
 
     assert.deepStrictEqual(Batches.current().writes, []);
@@ -7329,7 +7402,7 @@ describe("grant_role/3", () => {
     assertBoxedError(
       () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.MisuseError",
-      "grant_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
+      "grant_role was called after the logged-in user changed while this action was suspended - writes made for the new user belong in a new action",
     );
   });
 
@@ -7707,14 +7780,14 @@ describe("revoke_role/3", () => {
     );
   });
 
-  it("raises when nobody is signed in", () => {
+  it("raises when nobody is logged in", () => {
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     assertBoxedError(
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is revoked only by a signed-in user - nobody is signed in",
+      "a role is revoked only by a logged-in user - nobody is logged in",
     );
   });
 
@@ -7725,7 +7798,7 @@ describe("revoke_role/3", () => {
     assertBoxedError(
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.AccessDeniedError",
-      "a role is revoked only by a signed-in user - nobody is signed in",
+      "a role is revoked only by a logged-in user - nobody is logged in",
     );
   });
 
@@ -7745,7 +7818,7 @@ describe("revoke_role/3", () => {
     assertBoxedError(
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.MisuseError",
-      "revoke_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
+      "revoke_role was called after the logged-in user changed while this action was suspended - writes made for the new user belong in a new action",
     );
   });
 
