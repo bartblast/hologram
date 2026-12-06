@@ -11,6 +11,8 @@ defineRuntimeGlobals();
 // Mirrors the server_only_refusal/1 cases of
 // test/elixir/hologram/component/derived/query_check_test.exs.
 describe("QueryCheck", () => {
+  let originalSync;
+
   const DEAD = "MyApp.Dead";
   const OWNER = "MyApp.Owner";
   const SECRET = "MyApp.Secret";
@@ -40,6 +42,8 @@ describe("QueryCheck", () => {
   });
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [DEAD]: entry({policy: {}}),
@@ -63,6 +67,8 @@ describe("QueryCheck", () => {
 
   afterEach(() => {
     Model.reset();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   describe("unsyncedRefusal()", () => {

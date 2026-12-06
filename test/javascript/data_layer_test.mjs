@@ -58,11 +58,19 @@ const clearHandshakeWake = () => {
 };
 
 describe("DataLayer", () => {
+  let originalSync;
+
+  beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+  });
+
   afterEach(() => {
     // Any test that follows another user sets it, and renders nothing that would clear it.
     DataLayer.isRenderedForPreviousUser = false;
 
     sinon.restore();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   describe("answerDerivedQuery()", () => {

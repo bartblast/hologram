@@ -688,8 +688,8 @@ describe("Client", () => {
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
 
-      // The request names the tab's build, read from here: a test file before this one can leave
-      // it set to settings without one.
+      // The request names the tab's build, read from here. These tests pin a build that has no
+      // data model, so there are no sync settings.
       originalSync = globalThis.Hologram.sync;
       globalThis.Hologram.sync = null;
 

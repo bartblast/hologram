@@ -14,10 +14,14 @@ import Overlay from "../../assets/js/overlay.mjs";
 defineRuntimeGlobals();
 
 describe("Deltas", () => {
+  let originalSync;
+
   const PROJECT = "MyApp.Project";
   const TASK = "MyApp.Task";
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [PROJECT]: {
@@ -60,6 +64,8 @@ describe("Deltas", () => {
 
   afterEach(() => {
     Overlay.reset();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   describe("apply() - put_entity", () => {

@@ -20,6 +20,8 @@ defineRuntimeGlobals();
 // client that built them any other way would answer one way for a synced row and another for a
 // rendered one.
 describe("Model", () => {
+  let originalSync;
+
   const NOTIFY = "MyApp.Jobs.Notify";
   const PROJECT = "MyApp.Project";
   const TASK = "MyApp.Task";
@@ -78,6 +80,8 @@ describe("Model", () => {
   // The to-one's target does have one, because boxResult() boxes the rows behind an include, and
   // a query that included a relationship would have put its type in the model by including it.
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [PROJECT]: {
@@ -242,6 +246,10 @@ describe("Model", () => {
     };
 
     Model.reset();
+  });
+
+  afterEach(() => {
+    globalThis.Hologram.sync = originalSync;
   });
 
   const row = (overrides = {}) =>
