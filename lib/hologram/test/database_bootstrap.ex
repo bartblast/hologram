@@ -225,16 +225,13 @@ defmodule Hologram.Test.DatabaseBootstrap do
   prints the error with what to check and halts: a usable server is a hard requirement of
   any suite calling this, and every later failure would be noise.
 
-  Refuses to run outside the test environment. When neither HOLOGRAM_ENV nor MIX_ENV is set,
-  environment detection recognizes the test env by the running ExUnit server, so the call
-  belongs after ExUnit.start().
+  Refuses to run outside the test environment.
   """
   @spec run!(list(String.t())) :: %{String.t() => String.t()}
   def run!(extra_databases \\ []) do
     refuse_outside_test!(
       "Hologram.Test.DatabaseBootstrap.run!/1 creates and drops databases and points the " <>
-        "database config at them",
-      "run!/1"
+        "database config at them"
     )
 
     database_opts =
@@ -330,8 +327,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
       true ->
         refuse_outside_test!(
           "Hologram.Test.setup/0 gives an app with entities a database of its own for the test " <>
-            "run, which it creates and points the database config at",
-          "setup/0"
+            "run, which it creates and points the database config at"
         )
 
         run!()
@@ -622,15 +618,12 @@ defmodule Hologram.Test.DatabaseBootstrap do
   # Config.resolve!/2 supplies defaults only, so the app's real config wins, and the run's
   # databases would be created on whatever server it names, with the running app's config
   # repointed at them and the marked databases nobody is connected to dropped. A release with
-  # no HOLOGRAM_ENV reports :dev, so it refuses. Named after the function the caller called, so a
-  # test helper calling setup/0 too early is told to move that call.
-  defp refuse_outside_test!(action, function) do
+  # no HOLOGRAM_ENV reports the env it was built in, so a prod build refuses.
+  defp refuse_outside_test!(action) do
     env = Hologram.env()
 
     if env != :test do
-      raise "#{action}, so it runs in the test env only - the current env is #{inspect(env)}. " <>
-              "When neither HOLOGRAM_ENV nor MIX_ENV is set, the test env is recognized by the " <>
-              "running ExUnit server, so call #{function} after ExUnit.start()."
+      raise "#{action}, so it runs in the test env only - the current env is #{inspect(env)}."
     end
   end
 

@@ -1641,6 +1641,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  describe "build env file" do
+    setup do
+      on_exit(fn -> System.put_env("HOLOGRAM_START", "1") end)
+    end
+
+    test "records the build env, even when compilation is skipped", %{opts: opts} do
+      System.delete_env("HOLOGRAM_START")
+
+      path = Path.join(opts[:build_dir], Reflection.build_env_file_name())
+      File.rm!(path)
+
+      assert run(opts) == :noop
+
+      assert File.read!(path) == Atom.to_string(Mix.env())
+    end
+
+    test "replaces a build env another build recorded", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.build_env_file_name())
+      File.write!(path, "prod")
+
+      assert run(opts) == :ok
+
+      assert File.read!(path) == Atom.to_string(Mix.env())
+    end
+
+    test "records nothing for language server builds", %{opts: opts} do
+      ls_opts = Keyword.put(opts, :build_dir, Path.join(opts[:build_dir], ".expert"))
+
+      assert run(ls_opts) == :noop
+
+      refute ls_opts[:build_dir]
+             |> Path.join(Reflection.build_env_file_name())
+             |> File.exists?()
+    end
+  end
+
   describe "compiler skipping" do
     setup do
       # A validation with Hologram off fills the model caches from the beams.

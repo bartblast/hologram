@@ -49,7 +49,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   ## Build dir
 
-  A compile leaves nine files in the build dir, so that the first compile in the next VM (the next
+  A compile leaves ten files in the build dir, so that the first compile in the next VM (the next
   `mix` command, say) reuses what this one built, and the running app reads what it derived:
 
     * the call graph dump and the module info dump - the before picture: the graph of what the
@@ -77,6 +77,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     * the index needs dump - the access needs of the statements the server runs, which the database
       converges its indexes to (see `Hologram.DB.IndexPlan.plan/2`).
+
+    * the build env file - the name of the Mix env the app was built in, which `Hologram.env/0`
+      reads where Mix can't tell it, like in a release. Every invocation but a language server's
+      writes it, one that compiles nothing too.
 
   The bundles go to the build dir too, to its static dir (see `Hologram.Reflection.bundles_dir/0`),
   which `Hologram.Router` serves them from. Each build env has a build dir of its own, so a compile
@@ -165,6 +169,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       Loader.validate_migrations_compiled!(opts[:app_dir])
       # credo:disable-for-next-line Credo.Check.Warning.MixEnv
       Loader.validate_project_resolved!(Mix.env())
+
+      write_build_env_file(opts[:build_dir])
     end
 
     result =
@@ -3059,6 +3065,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       Logger.info("Hologram: compiler already running, waiting...")
       :timer.sleep(1_000)
       with_lock(lock_path, fun)
+    end
+  end
+
+  # Mix compiles a dep in the :prod env whatever the app's env is, so Hologram can't record its own
+  # build env when it is compiled: only the app's compile, which runs this task, knows it.
+  defp write_build_env_file(build_dir) do
+    # credo:disable-for-next-line Credo.Check.Warning.MixEnv
+    build_env = Atom.to_string(Mix.env())
+    path = Path.join(build_dir, Reflection.build_env_file_name())
+
+    if File.read(path) != {:ok, build_env} do
+      File.mkdir_p!(build_dir)
+      File.write!(path, build_env)
     end
   end
 end
