@@ -1328,6 +1328,106 @@ defmodule Hologram.Migrator do
     end)
   end
 
+  # A node that stopped before the end of a file's tail leaves the index the file retired (see
+  # Mapper.retired_index_name/1), still refusing repeats under the key's old rules. It goes once
+  # the index replacing it is built: a unique index the mapping derives over the same columns
+  # stands valid on its table, with the definition the mapping gives it. So does one the mapping
+  # no longer replaces with any unique index over those columns, which nothing needs kept. One
+  # whose replacement is absent, invalid or defined otherwise stays - until the repair builds it,
+  # or for the drift check to report. A repair or drift check refusing leaves the key enforced
+  # under the old rules, rather than not at all, so the boot drops leftovers after both.
+  #
+  # Dropped concurrently, like the tail's own drop, so a node stopping partway leaves it invalid
+  # under its name, which the next boot drops the same way.
+  defp drop_retired_indexes(mapping) do
+    case retired_indexes() do
+      [] -> :ok
+      retired -> drop_retired_indexes(retired, mapping)
+    end
+  end
+
+  defp drop_retired_indexes(retired, mapping) do
+    derived = Schema.from_mapping(mapping).tables
+    actual = actual_schema().tables
+    invalid = MapSet.new(invalid_indexes())
+
+    Enum.each(retired, fn %{index: index, table: table, columns: columns} ->
+      replacing =
+        for {name, %{unique: true} = definition} <- get_in(derived, [table, :indexes]) || %{},
+            MapSet.new(definition.columns) == MapSet.new(columns),
+            do: {name, definition}
+
+      cond do
+        replacing == [] ->
+          drop_retired_index(index, table, "no unique key over its columns needs it")
+
+        Enum.any?(replacing, fn {name, definition} ->
+          get_in(actual, [table, :indexes, name]) == definition and
+              not MapSet.member?(invalid, name)
+        end) ->
+          drop_retired_index(index, table, "the index replacing it is built")
+
+        true ->
+          :ok
+      end
+    end)
+  end
+
+  defp drop_retired_index(index, table, reason) do
+    Logger.info(
+      ~s(Hologram: dropping retired unique index "#{index}" on table "#{table}" - #{reason})
+    )
+
+    %{op: :drop_index, index: index, concurrently: true, if_exists: true}
+    |> DDL.statements()
+    |> execute_statements()
+  end
+
+  # The data schema's retired indexes, valid or not, with their tables and columns.
+  defp retired_indexes do
+    for {table, definition} <- Introspection.schema().tables,
+        {index, %{columns: columns}} <- definition.indexes,
+        Mapper.retired_index?(index) do
+      %{index: index, table: table, columns: columns}
+    end
+  end
+
+  # A replacement a build left invalid, beside the retired index it was to replace: kept as it is,
+  # the retired index would check the pending files' writes under the key's old rules, and refuse
+  # a fill the new rules allow on every boot, since the repair that builds the replacement runs
+  # only after the files. So it is built again first, and the retired index then goes before the
+  # files (drop_retired_indexes/1).
+  #
+  # Only over rows that repeat no key of it, counted first. Over repeats it is left invalid, and
+  # the retired index keeps the key enforced under the old rules, for the repair after the files
+  # to refuse - a pending file may be what fixes the rows. A repeat written between the count and
+  # the build fails the build the same way, leaving the replacement invalid under its name.
+  defp rebuild_awaited_replacements(mapping) do
+    case retired_indexes() do
+      [] -> :ok
+      retired -> rebuild_awaited_replacements(retired, mapping)
+    end
+  end
+
+  defp rebuild_awaited_replacements(retired, mapping) do
+    retired_keys = MapSet.new(retired, &{&1.table, MapSet.new(&1.columns)})
+
+    mapping
+    |> invalid_derived_indexes()
+    |> Enum.filter(fn op ->
+      op.unique and MapSet.member?(retired_keys, {op.table, MapSet.new(op.columns)})
+    end)
+    |> Enum.each(fn op ->
+      if Preflight.duplicate_key_count(op) == 0 do
+        execute_statements(
+          DDL.statements(%{op: :drop_index, index: op.index, concurrently: true})
+        )
+
+        build_index(Map.put(op, :concurrently, true))
+      end
+    end)
+  end
+
   defp retire_index(op) do
     if index_table(op.retired) in [nil, op.table] do
       execute_statements(DDL.statements(%{op: :drop_index, index: op.retired, if_exists: true}))
@@ -1446,6 +1546,7 @@ defmodule Hologram.Migrator do
   defp converge_for_unknown_chain(mapping) do
     check_drift!(mapping)
     repair_indexes(mapping)
+    drop_retired_indexes(mapping)
   end
 
   # Every filled row takes the one value, so its companions take one key each, set in the
@@ -1873,6 +1974,16 @@ defmodule Hologram.Migrator do
 
     create_applied_indexes(migrations, applied, pending, pre_model)
 
+    # A leftover whose replacement is valid goes before the pending files, so their writes meet
+    # only the key's current rules - see rebuild_awaited_replacements/1 for one whose replacement
+    # a build left invalid.
+    if pending != [] and history_known? do
+      pre_mapping = Mapper.derive_from_model!(pre_model)
+
+      rebuild_awaited_replacements(pre_mapping)
+      drop_retired_indexes(pre_mapping)
+    end
+
     apply_pending(pending, pre_model, context)
 
     # The files add the types they leave. This is for a type renamed by editing a file that's already
@@ -1885,6 +1996,7 @@ defmodule Hologram.Migrator do
     if history_known? do
       repair_indexes(mapping)
       check_drift!(mapping)
+      drop_retired_indexes(mapping)
     else
       converge_for_unknown_chain(mapping)
     end
@@ -1892,12 +2004,13 @@ defmodule Hologram.Migrator do
 
   # Whether the database is claimed for this app and env with its system tables at the running layout
   # (see managed_at_running_layout?/1), has every migration of the chain applied, no model index
-  # missing or invalid, no entity type missing from the oplog's enum, and no drift - what the locked
-  # procedure would end with, so the boot skips it, and a node never waits for the lock behind another
-  # node's index builds (see Hologram.DB.IndexBuilder). Read-only, so taking no lock is safe: a node
-  # seeing a state another node is changing at that moment finds something to do, or finds it already
-  # done. Anything it can't read - a virgin database, another app's, a newer layout - is something to
-  # do, which the locked procedure claims or refuses.
+  # missing or invalid, no entity type missing from the oplog's enum, no drift and no retired index
+  # left (see drop_retired_indexes/1) - what the locked procedure would end with, so the boot skips
+  # it, and a node never waits for the lock behind another node's index builds (see
+  # Hologram.DB.IndexBuilder). Read-only, so taking no lock is safe: a node seeing a state another
+  # node is changing at that moment finds something to do, or finds it already done. Anything it
+  # can't read - a virgin database, another app's, a newer layout - is something to do, which the
+  # locked procedure claims or refuses.
   #
   # The invalid indexes are read last: a build in flight lists its index as present, invalid, from
   # its first moment, and an index only goes from invalid to valid, so one the reads before found
@@ -1906,7 +2019,8 @@ defmodule Hologram.Migrator do
     managed_at_running_layout?(context) and
       pending(migrations, applied_versions()) == [] and
       missing_oplog_entity_types(mapping) == [] and
-      missing_indexes(mapping) == [] and drift_ops(mapping) == [] and invalid_indexes() == []
+      missing_indexes(mapping) == [] and drift_ops(mapping) == [] and retired_indexes() == [] and
+      invalid_indexes() == []
   rescue
     _error -> false
   end

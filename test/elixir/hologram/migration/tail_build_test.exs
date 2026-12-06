@@ -572,6 +572,7 @@ defmodule Hologram.Migration.TailBuildTest do
 
     # A leftover of a table renamed since, whose retired name another table's index holds: the
     # retirement drops the key's index rather than renaming it, and the tail leaves the leftover.
+    # The boot drops it after the files, as a retired index no key of the model replaces.
     test "leaves another table's index under the retired name of a replaced key", %{
       observer: observer,
       scratch: scratch
@@ -606,12 +607,28 @@ defmodule Hologram.Migration.TailBuildTest do
           []
         )
 
-        :ok = run([create, keyed, note, reordered], full_model, @context)
+        # The suite runs at :warning, and the line is an info one. The module is async: false,
+        # so raising the level for one run touches no other test.
+        level = Logger.level()
+        Logger.configure(level: :info)
+
+        log =
+          try do
+            ExUnit.CaptureLog.capture_log([level: :info], fn ->
+              :ok = run([create, keyed, note, reordered], full_model, @context)
+            end)
+          after
+            Logger.configure(level: level)
+          end
+
+        assert log =~
+                 ~s(dropping retired unique index "my_app_task_slug_kind_$old_uidx" on table ) <>
+                   ~s("my_app_note" - no unique key over its columns needs it)
       end)
 
       assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
       assert index_flags(observer, "my_app_task_slug_kind_$uidx") == :absent
-      assert retired_indexes(observer) == ["my_app_task_slug_kind_$old_uidx"]
+      assert retired_indexes(observer) == []
     end
 
     # The issue's case: a node on the release before writes while the tail builds. The build is held

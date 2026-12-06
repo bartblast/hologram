@@ -286,9 +286,18 @@ defmodule Hologram.DB.Preflight do
   """
   @spec check_unique_index!(%{atom => any}) :: :ok
   def check_unique_index!(op) do
-    statement = DDL.duplicate_check_statement(op.table, op.columns, DDL.not_null_columns(op))
+    raise_duplicate_keys!(op, duplicate_key_count(op))
+  end
 
-    raise_duplicate_keys!(op, count_result(statement))
+  @doc """
+  Returns how many keys of the given unique index op the rows its table holds at this moment
+  repeat - the count check_unique_index!/1 refuses on, for a caller that decides for itself.
+  """
+  @spec duplicate_key_count(%{atom => any}) :: non_neg_integer
+  def duplicate_key_count(op) do
+    op.table
+    |> DDL.duplicate_check_statement(op.columns, DDL.not_null_columns(op))
+    |> count_result()
   end
 
   @doc """
