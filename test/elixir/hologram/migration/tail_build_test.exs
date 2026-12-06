@@ -51,6 +51,11 @@ defmodule Hologram.Migration.TailBuildTest do
   VALUES (gen_random_uuid(), $1, $2, now(), now(), 0, now(), 0, now(), '{}')
   """
 
+  @insert_coded_task """
+  INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "code", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+  VALUES (gen_random_uuid(), $1, $2, now(), now(), 0, now(), 0, now(), '{}')
+  """
+
   @insert_note """
   INSERT INTO "hologram_data"."my_app_note" ("id", "slug", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
   VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')
@@ -575,13 +580,12 @@ defmodule Hologram.Migration.TailBuildTest do
       assert retired_indexes(observer) == []
     end
 
-    # A leftover of a table renamed since, whose retired name another table's index holds: the
-    # retirement drops the key's index rather than renaming it, and the tail leaves the leftover.
-    # The boot keeps the leftover through the pending files, since the note's key over its column
-    # has an index a build left invalid over repeats, so the name is still taken when the file
-    # retires the task's key. The repair after the files then refuses the note's repeats. The
-    # leftover is a plain index here, so the rows can repeat its column.
-    test "leaves another table's index under the retired name of a replaced key", %{
+    # A leftover of a table renamed since, whose retired name another table's index holds. The boot
+    # keeps it through the pending files, since the note's key over its column has an index a build
+    # left invalid over repeats, so the name is still taken when the file retires the task's key.
+    # Neither index can go, so the file refuses, and the task's key keeps its index. The leftover is
+    # a plain index here, so the rows can repeat its column.
+    test "refuses to replace a key whose retired name another table's index holds", %{
       observer: observer,
       scratch: scratch
     } do
@@ -629,17 +633,19 @@ defmodule Hologram.Migration.TailBuildTest do
         end
 
         expected_msg =
-          ~s{found 1 duplicate key in "my_app_note" over ("slug") - } <>
-            "a unique index cannot be built while rows repeat a key - " <>
-            "update the rows or drop the unique declaration"
+          ~s{cannot replace the unique index "my_app_task_slug_kind_$uidx" on table "my_app_task" - } <>
+            ~s{the name it would keep enforcing under, "my_app_task_slug_kind_$old_uidx", is held } <>
+            ~s{by an index on table "my_app_note" over ("slug") that a deploy that stopped } <>
+            "partway left enforcing another unique key until its new index is built - " <>
+            "fix any rows that repeat that key, then boot again"
 
         assert_error RuntimeError, expected_msg, fn ->
           run([create, keyed, note, reordered], full_model, @context)
         end
       end)
 
-      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
-      assert index_flags(observer, "my_app_task_slug_kind_$uidx") == :absent
+      assert index_flags(observer, "my_app_task_slug_kind_$uidx") == %{unique: true, valid: true}
+      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == :absent
 
       assert index_flags(observer, "my_app_task_slug_kind_$old_uidx") == %{
                unique: false,
@@ -647,6 +653,77 @@ defmodule Hologram.Migration.TailBuildTest do
              }
 
       assert retired_indexes(observer) == ["my_app_task_slug_kind_$old_uidx"]
+    end
+
+    # A leftover of a column renamed since, whose retired name an index over another column of the
+    # table holds. The boot keeps it through the pending files, since the task's key over that
+    # column has an index a build left invalid over repeats. Neither index can go, so the file
+    # refuses, and the replaced key keeps its index.
+    test "refuses to replace a key whose retired name an index over other columns holds", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+
+      coded =
+        migration("20260813143000000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true, unique: true],
+            line: 3
+          }
+        ])
+
+      reordered = reordered_key_file()
+
+      coded_model = Model.fold(Model.empty(), create.ops ++ keyed.ops ++ coded.ops)
+      full_model = Model.fold(coded_model, reordered.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, keyed, coded], coded_model, @context)
+
+        Postgrex.query!(
+          observer,
+          ~s{CREATE INDEX "my_app_task_slug_kind_$old_uidx" ON "hologram_data"."my_app_task" ("code")},
+          []
+        )
+
+        Postgrex.query!(
+          observer,
+          """
+          UPDATE pg_catalog.pg_index SET "indisvalid" = false, "indisready" = false
+          WHERE "indexrelid" = '"hologram_data"."my_app_task_code_$uidx"'::regclass
+          """,
+          []
+        )
+
+        for slug <- ["alpha", "beta"] do
+          Postgrex.query!(observer, @insert_coded_task, [slug, "taken"])
+        end
+
+        expected_msg =
+          ~s{cannot replace the unique index "my_app_task_slug_kind_$uidx" on table "my_app_task" - } <>
+            ~s{the name it would keep enforcing under, "my_app_task_slug_kind_$old_uidx", is held } <>
+            ~s{by an index on table "my_app_task" over ("code") that a deploy that stopped } <>
+            "partway left enforcing another unique key until its new index is built - " <>
+            "fix any rows that repeat that key, then boot again"
+
+        assert_error RuntimeError, expected_msg, fn ->
+          run([create, keyed, coded, reordered], full_model, @context)
+        end
+      end)
+
+      assert index_flags(observer, "my_app_task_slug_kind_$uidx") == %{unique: true, valid: true}
+      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == :absent
+
+      assert index_flags(observer, "my_app_task_slug_kind_$old_uidx") == %{
+               unique: false,
+               valid: true
+             }
     end
 
     # The issue's case: a node on the release before writes while the tail builds. The build is held

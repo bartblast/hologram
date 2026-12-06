@@ -896,11 +896,8 @@ defmodule Hologram.Migrator do
   # Decided by the catalog right before it applies. An index the boot dropped ahead of its change
   # (see drop_removed_indexes/3) has nothing to retire. An invalid one is dropped as before: it is
   # the leftover of a deploy that stopped partway, so the key was not properly enforced anyway, and
-  # kept it would check the file's later writes against rows it never validated. So is a valid one
-  # whose retired name another table's index holds - a leftover of a table renamed since, whose
-  # name a new table took - since dropping that leftover would lock a table the file's lock plan
-  # leaves alone. A leftover under the retired name on the index's own table, which the file holds
-  # from its start, gives way to it.
+  # kept it would check the file's later writes against rows it never validated. A valid one takes
+  # its retired name - see retire_index/1.
   defp apply_op(%{op: :retire_index} = op, _later_ops) do
     cond do
       count_result(DDL.built_index_check_statement(op.index)) > 0 ->
@@ -1577,14 +1574,42 @@ defmodule Hologram.Migrator do
     end)
   end
 
+  # A leftover under the retired name, over the key's columns on its table, is the key's own, which
+  # a node that stopped left (see drop_retired_indexes/1): it gives way to the index retiring now.
+  # A leftover of another key holds the name only while that key's new index is yet to be built -
+  # a table or a column renamed since, whose name a new one took. Neither index can go, since each
+  # is all that enforces its key, so the file refuses until the leftover goes: on a boot that knows
+  # the history, once that key's new index is built, which the boot does before the files when no
+  # rows repeat its key.
   defp retire_index(op) do
-    if index_table(op.retired) in [nil, op.table] do
-      execute_statements(DDL.statements(%{op: :drop_index, index: op.retired, if_exists: true}))
-      execute_statements(DDL.statements(op))
-    else
-      execute_statements(DDL.statements(%{op: :drop_index, index: op.index}))
+    tables = Introspection.schema().tables
+
+    holder = index_table(op.retired)
+    held_columns = get_in(tables, [holder, :indexes, op.retired, :columns])
+    columns = tables[op.table].indexes[op.index].columns
+
+    cond do
+      holder == nil ->
+        execute_statements(DDL.statements(op))
+
+      holder == op.table and is_list(held_columns) and
+          MapSet.new(held_columns) == MapSet.new(columns) ->
+        execute_statements(DDL.statements(%{op: :drop_index, index: op.retired}))
+        execute_statements(DDL.statements(op))
+
+      true ->
+        raise ~s(cannot replace the unique index "#{op.index}" on table "#{op.table}" - ) <>
+                ~s(the name it would keep enforcing under, "#{op.retired}", is held by an index ) <>
+                ~s(on table "#{holder}"#{over_columns(held_columns)} that a deploy that stopped ) <>
+                "partway left enforcing another unique key until its new index is built - " <>
+                "fix any rows that repeat that key, then boot again"
     end
   end
+
+  defp over_columns(columns) when is_list(columns),
+    do: " over (" <> Enum.map_join(columns, ", ", &~s("#{&1}")) <> ")"
+
+  defp over_columns(_columns), do: ""
 
   # The retired indexes on the dropped key's table, over the same columns.
   defp retired_predecessors(%{table: table, columns: columns}) do
