@@ -178,6 +178,42 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("actorKey", () => {
+    beforeEach(() => {
+      LocalDatabase.actorKey = null;
+      LocalDatabase.isActorKeySet = false;
+      LocalDatabase.actorKeyChanges = 0;
+    });
+
+    it("doesn't count the first user set as a change", () => {
+      LocalDatabase.actorKey = "user-1";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 0);
+      assert.strictEqual(LocalDatabase.actorKey, "user-1");
+    });
+
+    it("counts a later change of user", () => {
+      LocalDatabase.actorKey = "user-1";
+      LocalDatabase.actorKey = "user-2";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 1);
+    });
+
+    it("doesn't count the same user set again", () => {
+      LocalDatabase.actorKey = "user-1";
+      LocalDatabase.actorKey = "user-1";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 0);
+    });
+
+    it("counts a user set after a first visitor once", () => {
+      LocalDatabase.actorKey = null;
+      LocalDatabase.actorKey = "user-1";
+
+      assert.strictEqual(LocalDatabase.actorKeyChanges, 1);
+    });
+  });
+
   describe("reset()", () => {
     it("leaves the pending writes alone, which are not the server's to take away", () => {
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "Draft copy"});
