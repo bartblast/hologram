@@ -72,7 +72,7 @@ defmodule Hologram.DB.Preflight do
           index.columns,
           op.column,
           op.after.type,
-          index.nulls_distinct
+          DDL.not_null_columns(index)
         )
 
       raise_cast_duplicate_keys!(op, index.columns, count_result(statement))
@@ -84,9 +84,9 @@ defmodule Hologram.DB.Preflight do
   makes no rows repeat a key of a unique index the mapping gives the table.
 
   Returns :ok, or raises naming the column, the key and how many keys would repeat. A column
-  made required takes its default in the rows that hold NULL, and NULL never repeats a key
-  while the default can - under an index that already stands the fill itself would fail, so
-  this asks before it. Only the keys the fill would make repeat are counted: rows that repeat
+  made required takes its default in the rows that hold NULL, and the default can repeat a key
+  the NULL didn't - under an index that already stands the fill itself would fail, so this asks
+  before it. Only the keys the fill would make repeat are counted: rows that repeat
   a key without it are the index build's to refuse.
   """
   @spec check_fill!(%{module => %{atom => any}}, String.t(), String.t(), any) :: :ok
@@ -195,7 +195,7 @@ defmodule Hologram.DB.Preflight do
           op.table,
           index.columns,
           op.column,
-          index.nulls_distinct,
+          DDL.not_null_columns(index),
           fragment,
           joins
         )
@@ -286,7 +286,7 @@ defmodule Hologram.DB.Preflight do
   """
   @spec check_unique_index!(%{atom => any}) :: :ok
   def check_unique_index!(op) do
-    statement = DDL.duplicate_check_statement(op.table, op.columns, op.nulls_distinct)
+    statement = DDL.duplicate_check_statement(op.table, op.columns, DDL.not_null_columns(op))
 
     raise_duplicate_keys!(op, count_result(statement))
   end
@@ -406,14 +406,13 @@ defmodule Hologram.DB.Preflight do
 
   # An index over a column the run adds is not asked about here: the column is not there to
   # query. A unique attribute declares no default, so its column arrives NULL in every row, and
-  # NULL is never a duplicate key on a declared unique index, which keeps nulls distinct - the
-  # one index comparing nulls as values, the role grant store's, is born with its table. A key
-  # declared with unique may name a column that arrives filled with its default, though - so
-  # a run asks again right before it builds the index, with the added columns filled (see
-  # check_unique_index!/1). A run filling the NULLs of a column that stands asks before that
-  # fill (see check_fill!/4).
+  # NULL is never a duplicate key on its index, which keeps nulls distinct. A key declared with
+  # unique compares nulls as values, though, and may name a column that arrives NULL or filled
+  # with its default, so its rows can repeat it - a run asks again right before it builds the
+  # index, with the added columns there and filled (see check_unique_index!/1). A run filling
+  # the NULLs of a column that stands asks before that fill (see check_fill!/4).
   defp check_op!(%{op: :create_index, unique: true} = op, actual, _mapping) do
-    statement = DDL.duplicate_check_statement(op.table, op.columns, op.nulls_distinct)
+    statement = DDL.duplicate_check_statement(op.table, op.columns, DDL.not_null_columns(op))
 
     raise_duplicate_keys!(op, count_existing(actual, op.table, op.columns, statement))
   end
@@ -466,7 +465,7 @@ defmodule Hologram.DB.Preflight do
           table,
           index.columns,
           column_name,
-          index.nulls_distinct
+          DDL.not_null_columns(index)
         )
 
       {:ok, %{rows: [[count]]}} = Connection.query(statement, [encoded_value])
@@ -581,7 +580,7 @@ defmodule Hologram.DB.Preflight do
       DDL.inserted_duplicate_check_statement(
         op.entry.table,
         index.columns,
-        index.nulls_distinct,
+        DDL.not_null_columns(index),
         rows_sql,
         given_columns(op)
       )
@@ -624,7 +623,7 @@ defmodule Hologram.DB.Preflight do
     table
     |> DDL.duplicate_check_statement(
       index.columns,
-      index.nulls_distinct,
+      DDL.not_null_columns(index),
       written_condition(change)
     )
     |> count_result(written_params(change))
@@ -649,8 +648,9 @@ defmodule Hologram.DB.Preflight do
   defp covers?(:update, _index_columns), do: false
 
   # A column the framework fills has a value only the insert knows, so a key over one can't be asked
-  # about. A member the backfill doesn't give is NULL, so its key repeats none under an index keeping
-  # nulls distinct.
+  # about. A member the backfill doesn't give is NULL, so a new row holds no key when the member's
+  # column must hold a value for the row to hold one (see DDL.not_null_columns/1), but does when its
+  # nulls compare as values, as they do in a key's index.
   defp created_key?(op, index) do
     filled_by_framework =
       for %{name: name, source: source} <- op.entry.columns,
@@ -658,7 +658,7 @@ defmodule Hologram.DB.Preflight do
           do: name
 
     not Enum.any?(index.columns, &(&1 in filled_by_framework)) and
-      (not index.nulls_distinct or index.columns -- given_columns(op) == [])
+      DDL.not_null_columns(index) -- given_columns(op) == []
   end
 
   defp entity_mapping(mapping, table) do

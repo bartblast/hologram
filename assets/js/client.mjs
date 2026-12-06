@@ -66,6 +66,7 @@ export default class Client {
           Type.atom("data_model_digest"),
           Type.bitstring(identity.dataModelDigest),
         ],
+        [Type.atom("protocol_version"), Type.integer(identity.protocolVersion)],
       );
     }
 
@@ -117,15 +118,29 @@ export default class Client {
     return queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   }
 
+  // The build values are the stream greeting's (see SyncStream.buildGreeting): a server of another
+  // build turns the page down rather than hand this tab rows it would file under its own model. A
+  // build without a data model sends neither, having no rows to file.
   static buildPageRequestPayload() {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
 
-    return Type.map([
+    const entries = [
       [Type.atom("client_claimed_sub_keys"), Type.list(clientClaimedSubKeys)],
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
-    ]);
+    ];
+
+    const sync = globalThis.Hologram.sync;
+
+    if (sync != null) {
+      entries.push(
+        [Type.atom("data_model_digest"), Type.bitstring(sync.dataModelDigest)],
+        [Type.atom("protocol_version"), Type.integer(sync.protocolVersion)],
+      );
+    }
+
+    return Type.map(entries);
   }
 
   // Checks the tab's stream against the identity a command's or a save's reply left the client
@@ -207,7 +222,8 @@ export default class Client {
   // instead, with any status it likes including a plain 200, so the marker header rather than the
   // status is what tells the two apart. Anything that is not a page goes to onNotPage, for the
   // caller to hand to the browser - which is also where an opaque redirect lands, redirects being
-  // left to the browser rather than followed here.
+  // left to the browser rather than followed here, and where a server of another build's refusal
+  // lands, the document it loads being that build's.
   static async fetchPage(toParam, onSuccess, onNotPage) {
     let pageModule, queryString;
 

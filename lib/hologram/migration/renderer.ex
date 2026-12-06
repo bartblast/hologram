@@ -439,9 +439,10 @@ defmodule Hologram.Migration.Renderer do
   end
 
   # The entity's own indexes - a unique attribute's or a unique to-one's, and the framework's -
-  # carry no source of their own, so each pairs with the index over the same columns after the
-  # rename, a renamed column counting as the column it became. PostgreSQL keeps an index on a
-  # column through a rename of the column or of its table, so only the name is left to follow.
+  # carry no source of their own, so each pairs with the index over the same columns and the same
+  # not-null condition after the rename, a renamed column counting as the column it became.
+  # PostgreSQL keeps an index on a column, and its WHERE, through a rename of the column or of its
+  # table, so only the name is left to follow.
   defp index_renames(pre_entity, post_entity, column_pairs) do
     column_names =
       Map.new(column_pairs, fn {pre_column, post_column} ->
@@ -449,9 +450,13 @@ defmodule Hologram.Migration.Renderer do
       end)
 
     Enum.flat_map(pre_entity.indexes, fn {pre_name, pre_index} ->
-      columns = Enum.map(pre_index.columns, &Map.get(column_names, &1, &1))
+      renamed = %{
+        columns: Enum.map(pre_index.columns, &Map.get(column_names, &1, &1)),
+        not_null: Enum.map(Map.get(pre_index, :not_null, []), &Map.get(column_names, &1, &1)),
+        unique: pre_index.unique
+      }
 
-      case Enum.find(post_entity.indexes, &same_index?(&1, columns, pre_index.unique)) do
+      case Enum.find(post_entity.indexes, &same_index?(&1, renamed)) do
         {post_name, _post_index} -> name_op(:rename_index, nil, pre_name, post_name)
         nil -> []
       end
@@ -464,8 +469,9 @@ defmodule Hologram.Migration.Renderer do
 
   defp paired?(_column), do: false
 
-  defp same_index?({_name, index}, columns, unique?) do
-    index.columns == columns and index.unique == unique?
+  defp same_index?({_name, index}, renamed) do
+    index.columns == renamed.columns and Map.get(index, :not_null, []) == renamed.not_null and
+      index.unique == renamed.unique
   end
 
   defp column_renames(pre_column, post_column, table) do
@@ -1384,7 +1390,12 @@ defmodule Hologram.Migration.Renderer do
     pending =
       Enum.map(walked.pending, fn
         %{table: table} = build when table == op.table ->
-          %{build | columns: Enum.map(build.columns, &if(&1 == op.from, do: op.to, else: &1))}
+          rename = &if(&1 == op.from, do: op.to, else: &1)
+          build = %{build | columns: Enum.map(build.columns, rename)}
+
+          if Map.has_key?(build, :not_null),
+            do: %{build | not_null: Enum.map(build.not_null, rename)},
+            else: build
 
         build ->
           build

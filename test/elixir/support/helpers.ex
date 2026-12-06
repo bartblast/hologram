@@ -30,6 +30,8 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Template.Parser
   alias Hologram.Template.Renderer
   alias Hologram.Template.Renderer.Env
+  alias Hologram.Test.Fixtures.Entity.Module53
+  alias Hologram.Test.Fixtures.Entity.Module54
 
   # See Hologram.Compiler.IR: `%Context{}` defaults read as concrete MapSets and won't unify
   # with the opaque `MapSet.t()` in the specs these helpers delegate to / pass into.
@@ -360,6 +362,30 @@ defmodule Hologram.Test.Helpers do
     code
     |> ir(%Context{})
     |> Encoder.encode_ir(%Context{})
+  end
+
+  @doc """
+  Returns a new entity of the Module53 or Module54 key fixture, with every field that sets one of
+  its keys apart filled with a value of its own unless the given values name it. Nil counts as a
+  value in a key, so two rows leaving those fields out would repeat every key they don't otherwise
+  tell apart - with them filled, two rows repeat only the keys a test means them to.
+  """
+  @spec keyed(module, keyword) :: struct
+  def keyed(Module53, values) do
+    unique = "k#{System.unique_integer([:positive])}"
+    held_at = DateTime.add(~U[2026-01-01 00:00:00.000000Z], System.unique_integer([:positive]))
+
+    [a: unique, b: unique, c: unique, d: unique, e: unique, held_at: held_at, slug: unique]
+    |> Keyword.merge(values)
+    |> Module53.new()
+  end
+
+  def keyed(Module54, values) do
+    unique = "k#{System.unique_integer([:positive])}"
+
+    [name: unique, s1: unique, s5: unique]
+    |> Keyword.merge(values)
+    |> Module54.new()
   end
 
   @doc """

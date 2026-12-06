@@ -274,18 +274,19 @@ defmodule Hologram.Migration.Value.SQL do
   @doc """
   Returns the statement counting the keys of the given unique index columns that would repeat once
   the NULLs of the given column, one of them, take the given rendered expression and its joins,
-  reading the row as "$r0". Only keys holding a row the fill writes count. Nulls in a key compare as values when
-  nulls_distinct is false, matching the index.
+  reading the row as "$r0". Only keys holding a row the fill writes count, and only the rows
+  holding a value in each of the given not-null columns, as `Hologram.DB.DDL.not_null_columns/1`
+  gives them for the index - the filled column read after the fill.
   """
   @spec filled_repeat_statement(
           String.t(),
           list(String.t()),
           String.t(),
-          boolean,
+          list(String.t()),
           String.t(),
           String.t()
         ) :: String.t()
-  def filled_repeat_statement(table, columns, filled_column, nulls_distinct, fragment, joins) do
+  def filled_repeat_statement(table, columns, filled_column, not_null_columns, fragment, joins) do
     keys =
       columns
       |> Enum.with_index()
@@ -293,18 +294,18 @@ defmodule Hologram.Migration.Value.SQL do
         read = ~s("$r0".#{Mapper.quote_identifier(column)})
         expression = if column == filled_column, do: "COALESCE(#{read}, #{fragment})", else: read
 
-        {expression, ~s("$k#{index}")}
+        {column, expression, ~s("$k#{index}")}
       end)
 
-    selected = Enum.map_join(keys, ", ", fn {expression, key} -> "#{expression} AS #{key}" end)
-    grouped = Enum.map_join(keys, ", ", &elem(&1, 1))
+    selected =
+      Enum.map_join(keys, ", ", fn {_column, expression, key} -> "#{expression} AS #{key}" end)
+
+    grouped = Enum.map_join(keys, ", ", &elem(&1, 2))
 
     not_null =
-      if nulls_distinct do
-        " WHERE " <>
-          Enum.map_join(keys, " AND ", fn {_expression, key} -> "#{key} IS NOT NULL" end)
-      else
-        ""
+      case for {column, _expression, key} <- keys, column in not_null_columns, do: key do
+        [] -> ""
+        not_null_keys -> " WHERE " <> Enum.map_join(not_null_keys, " AND ", &"#{&1} IS NOT NULL")
       end
 
     filled = ~s("$r0".#{Mapper.quote_identifier(filled_column)} IS NULL)

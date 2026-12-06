@@ -28,6 +28,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module52
+  alias Hologram.Test.Fixtures.Entity.Module68
   alias Hologram.Test.Fixtures.Role
 
   @context %{
@@ -347,23 +348,29 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     |> update_mapping_indexes(Module2, fn indexes ->
       Map.put(indexes, "test_fixtures_entity_module2_c_z_$uidx", %{
         columns: ["c", "z"],
-        nulls_distinct: true,
+        nulls_distinct: false,
         unique: true
       })
     end)
   end
 
   # Module2's mapping with a key over ("b", "c").
-  defp key_over_b_c_context(entity_types) do
+  defp key_over_b_c_context(entity_types, nulls_distinct \\ true) do
     entity_types
     |> reconcile_context()
     |> update_mapping_indexes(Module2, fn indexes ->
       Map.put(indexes, "test_fixtures_entity_module2_b_c_$uidx", %{
         columns: ["b", "c"],
-        nulls_distinct: true,
+        nulls_distinct: nulls_distinct,
         unique: true
       })
     end)
+  end
+
+  defp duplicate_c_z_key_msg do
+    ~s{found 1 duplicate key in "test_fixtures_entity_module2" over ("c", "z") - } <>
+      "a unique index cannot be built while rows repeat a key - " <>
+      "update the rows or drop the unique declaration"
   end
 
   defp filled_duplicate_key_msg do
@@ -2069,7 +2076,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         range: nil,
         range_sorted: false,
         order: [],
-        nulls_first: MapSet.new()
+        nulls_first: MapSet.new(),
+        null_checked: MapSet.new()
       }
 
       plan_with_wide =
@@ -2109,7 +2117,69 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert Introspection.schema().tables["test_fixtures_entity_module52"].indexes[
                "test_fixtures_entity_module52_workspace_id_slug_$uidx"
-             ] == %{columns: ["workspace_id", "slug"], nulls_distinct: true, unique: true}
+             ] == %{columns: ["workspace_id", "slug"], nulls_distinct: false, unique: true}
+    end
+
+    test "converges the partial index of a key declared with a condition, and finds nothing to " <>
+           "do on a second run" do
+      context = reconcile_context([Module1, Module68])
+
+      reconcile(context)
+
+      assert Introspection.schema() == expected_schema(context)
+
+      assert Introspection.schema().tables["test_fixtures_entity_module68"].indexes[
+               "test_fixtures_entity_module68_workspace_id_number_$uidx"
+             ] == %{
+               columns: ["workspace_id", "number"],
+               not_null: ["number"],
+               nulls_distinct: false,
+               unique: true
+             }
+
+      assert reconcile(context).ops == []
+    end
+
+    test "replaces the index of a key that gains a condition" do
+      name = "test_fixtures_entity_module68_workspace_id_number_$uidx"
+
+      [Module1, Module68]
+      |> reconcile_context()
+      |> update_mapping_indexes(
+        Module68,
+        &Map.update!(&1, name, fn index -> Map.delete(index, :not_null) end)
+      )
+      |> reconcile()
+
+      refute Map.has_key?(
+               Introspection.schema().tables["test_fixtures_entity_module68"].indexes[name],
+               :not_null
+             )
+
+      context = reconcile_context([Module1, Module68])
+      reconcile(context)
+
+      assert Introspection.schema() == expected_schema(context)
+    end
+
+    test "replaces the index of a key whose condition changed" do
+      name = "test_fixtures_entity_module68_workspace_id_number_$uidx"
+
+      [Module1, Module68]
+      |> reconcile_context()
+      |> update_mapping_indexes(
+        Module68,
+        &Map.update!(&1, name, fn index -> %{index | not_null: ["workspace_id", "number"]} end)
+      )
+      |> reconcile()
+
+      assert Introspection.schema().tables["test_fixtures_entity_module68"].indexes[name].not_null ==
+               ["workspace_id", "number"]
+
+      context = reconcile_context([Module1, Module68])
+      reconcile(context)
+
+      assert Introspection.schema() == expected_schema(context)
     end
 
     test "renames an index standing under an old name instead of rebuilding it" do
@@ -3391,12 +3461,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       reconcile(reconcile_context([Module2]))
       insert_module2_rows(["abc", "abc"])
 
-      expected_msg =
-        ~s{found 1 duplicate key in "test_fixtures_entity_module2" over ("c", "z") - } <>
-          "a unique index cannot be built while rows repeat a key - " <>
-          "update the rows or drop the unique declaration"
-
-      assert_error RuntimeError, expected_msg, fn ->
+      assert_error RuntimeError, duplicate_c_z_key_msg(), fn ->
         reconcile(key_over_added_column_context("en", false))
       end
     end
@@ -3411,25 +3476,64 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert Introspection.schema() == expected_schema(context)
     end
 
-    test "builds a key over a column added without a default over rows repeating the rest" do
+    test "raises when a key over a column added without a default meets rows repeating the rest" do
       reconcile(reconcile_context([Module2]))
       insert_module2_rows(["abc", "abc"])
 
-      context = key_over_added_column_context(nil, true)
+      assert_error RuntimeError, duplicate_c_z_key_msg(), fn ->
+        reconcile(key_over_added_column_context(nil, true))
+      end
+    end
+
+    # An optional column's default fills no existing row, so the rows hold NULL in it.
+    test "raises when a key over an optional column added with a default meets rows repeating " <>
+           "the rest" do
+      reconcile(reconcile_context([Module2]))
+      insert_module2_rows(["abc", "abc"])
+
+      assert_error RuntimeError, duplicate_c_z_key_msg(), fn ->
+        reconcile(key_over_added_column_context("en", true))
+      end
+    end
+
+    test "raises when adding a key over rows that repeat it through nil" do
+      reconcile(reconcile_context([Module2]))
+      insert_module2_rows(["abc", "abc"])
+
+      expected_msg =
+        ~s{found 1 duplicate key in "test_fixtures_entity_module2" over ("b", "c") - } <>
+          "a unique index cannot be built while rows repeat a key - " <>
+          "update the rows or drop the unique declaration"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        reconcile(key_over_b_c_context([Module2], false))
+      end
+    end
+
+    test "replaces a key's index that keeps nulls distinct" do
+      reconcile(key_over_b_c_context([Module2]))
+      insert_module2_rows(["abc", "abd"])
+
+      context = key_over_b_c_context([Module2], false)
       reconcile(context)
 
       assert Introspection.schema() == expected_schema(context)
     end
 
-    # An optional column's default fills no existing row, so the rows hold NULL in it.
-    test "builds a key over an optional column added with a default over rows repeating the rest" do
-      reconcile(reconcile_context([Module2]))
+    test "leaves a key's index that keeps nulls distinct over rows that repeat it through nil" do
+      reconcile(key_over_b_c_context([Module2]))
       insert_module2_rows(["abc", "abc"])
 
-      context = key_over_added_column_context("en", true)
-      reconcile(context)
+      expected_msg =
+        ~s{found 1 duplicate key in "test_fixtures_entity_module2" over ("b", "c") - } <>
+          "a unique index cannot be built while rows repeat a key - " <>
+          "update the rows or drop the unique declaration"
 
-      assert Introspection.schema() == expected_schema(context)
+      assert_error RuntimeError, expected_msg, fn ->
+        reconcile(key_over_b_c_context([Module2], false))
+      end
+
+      assert Introspection.schema() == expected_schema(key_over_b_c_context([Module2]))
     end
 
     test "raises when a key meets rows that repeat it once a tightened column is filled" do
@@ -3481,6 +3585,31 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert_error RuntimeError, filled_duplicate_key_msg(), fn ->
         reconcile(context)
       end
+    end
+
+    # The key compares nulls as values, so the rows can't repeat it before the fill: one holds
+    # the default and one a NULL the fill turns into it.
+    test "raises when a filled row would repeat the key of a row holding the default under a " <>
+           "key comparing nulls as values" do
+      reconcile(key_over_b_c_context([Module2], false))
+      insert_module2_rows(["abc", "abd"])
+
+      {:ok, _result} =
+        Connection.query("""
+        UPDATE "hologram_data"."test_fixtures_entity_module2" SET "b" = 7, "c" = 'abc'
+        WHERE "id" = '00000000-0000-0000-0000-000000000002'
+        """)
+
+      context =
+        [Module2]
+        |> key_over_b_c_context(false)
+        |> update_mapping_column(Module2, "b", &%{&1 | default: 7, null: false})
+
+      assert_error RuntimeError, filled_duplicate_key_msg(), fn ->
+        reconcile(context)
+      end
+
+      assert Introspection.schema() == expected_schema(key_over_b_c_context([Module2], false))
     end
 
     # The fill touches no row here, so the refusal is the index build's.

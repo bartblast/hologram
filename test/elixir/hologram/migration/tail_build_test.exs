@@ -91,13 +91,51 @@ defmodule Hologram.Migration.TailBuildTest do
     end
   end
 
+  defp index_definition(session, index) do
+    statement = """
+    SELECT "indexdef" FROM pg_catalog.pg_indexes
+    WHERE "schemaname" = 'hologram_data' AND "indexname" = $1
+    """
+
+    %{rows: [[indexdef]]} = Postgrex.query!(session, statement, [index])
+
+    indexdef
+  end
+
   defp insert_task(slug) do
+    {:ok, _result} = try_insert_task(slug)
+  end
+
+  # A task with an optional kind and slug, each of its own file's key tests.
+  defp kind_and_slug_file do
+    migration("20260813091522000", [
+      %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :kind,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      },
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :slug,
+        type: :string,
+        opts: [optional: true],
+        line: 5
+      }
+    ])
+  end
+
+  defp try_insert_task(slug) do
     statement = """
     INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
     VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')
     """
 
-    {:ok, _result} = Connection.query(statement, [slug])
+    Connection.query(statement, [slug])
   end
 
   defp migration(version, ops) do
@@ -272,7 +310,7 @@ defmodule Hologram.Migration.TailBuildTest do
 
       unique =
         migration("20260813142237000", [
-          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 3},
           %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 4}
         ])
 
@@ -299,6 +337,88 @@ defmodule Hologram.Migration.TailBuildTest do
 
       assert %{rows: [[indexdef]]} = Postgrex.query!(observer, statement, [index])
       assert indexdef =~ ~s{(kind, handle)}
+    end
+
+    test "builds a key with a condition over rows holding nil in its field", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+
+      keyed =
+        migration("20260813142237000", [
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [kind: {:!=, nil}]],
+            line: 3
+          }
+        ])
+
+      first_model = Model.fold(Model.empty(), create.ops)
+      full_model = Model.fold(first_model, keyed.ops)
+
+      route(scratch, fn ->
+        :ok = run([create], first_model, @context)
+
+        insert_task("alpha")
+        insert_task("alpha")
+        insert_task("alpha")
+
+        :ok = run([create, keyed], full_model, @context)
+      end)
+
+      index = "my_app_task_slug_kind_$uidx"
+
+      assert index_flags(observer, index) == %{unique: true, valid: true}
+      assert index_definition(observer, index) =~ "NULLS NOT DISTINCT WHERE (kind IS NOT NULL)"
+    end
+
+    test "replaces the index of a key gaining a condition", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+
+      keyed =
+        migration("20260813142237000", [
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 3}
+        ])
+
+      conditioned =
+        migration("20260813150000000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [kind: {:!=, nil}]],
+            line: 4
+          }
+        ])
+
+      keyed_model = Model.fold(Model.empty(), create.ops ++ keyed.ops)
+      full_model = Model.fold(keyed_model, conditioned.ops)
+
+      index = "my_app_task_slug_kind_$uidx"
+
+      route(scratch, fn ->
+        :ok = run([create, keyed], keyed_model, @context)
+
+        insert_task("alpha")
+        insert_task("beta")
+
+        assert {:error, %Postgrex.Error{postgres: %{code: :unique_violation}}} =
+                 try_insert_task("alpha")
+
+        :ok = run([create, keyed, conditioned], full_model, @context)
+
+        insert_task("alpha")
+      end)
+
+      assert index_flags(observer, index) == %{unique: true, valid: true}
+      assert index_definition(observer, index) =~ "WHERE (kind IS NOT NULL)"
     end
 
     test "waits for the migration lock before applying anything", %{

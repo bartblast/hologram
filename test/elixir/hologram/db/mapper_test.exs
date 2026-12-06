@@ -850,7 +850,7 @@ defmodule Hologram.DB.MapperTest do
              }
     end
 
-    test "derives a unique index per key, over its fields' columns in declared order" do
+    test "derives a unique index per key comparing nulls as values, over its fields' columns in declared order" do
       model = %{
         Model.empty()
         | entity_types: %{
@@ -858,7 +858,7 @@ defmodule Hologram.DB.MapperTest do
               attributes: [{:name, :string, []}, {:rank, :integer, [optional: true]}],
               relationships: [{:owner, Nonexistent.Ghost, [optional: true]}],
               roles: [],
-              uniques: [[:owner, :name], [:rank, :owner]]
+              uniques: [{[:owner, :name], []}, {[:rank, :owner], []}]
             }
           },
           roles: [],
@@ -870,12 +870,52 @@ defmodule Hologram.DB.MapperTest do
       assert mapping[Nonexistent.Ghost].indexes == %{
                "nonexistent_ghost_owner_id_name_$uidx" => %{
                  columns: ["owner_id", "name"],
-                 nulls_distinct: true,
+                 nulls_distinct: false,
                  unique: true
                },
                "nonexistent_ghost_rank_owner_id_$uidx" => %{
                  columns: ["rank", "owner_id"],
-                 nulls_distinct: true,
+                 nulls_distinct: false,
+                 unique: true
+               }
+             }
+    end
+
+    test "derives the not-null columns of a key with a condition, in the key's column order" do
+      model = %{
+        Model.empty()
+        | entity_types: %{
+            Nonexistent.Ghost => %{
+              attributes: [
+                {:name, :string, []},
+                {:rank, :integer, [optional: true]},
+                {:size, :integer, [optional: true]}
+              ],
+              relationships: [{:owner, Nonexistent.Ghost, [optional: true]}],
+              roles: [],
+              uniques: [
+                {[:rank, :name, :owner], [when: [rank: {:!=, nil}, owner: {:!=, nil}]]},
+                {[:owner, :size], [when: [size: {:!=, nil}]]}
+              ]
+            }
+          },
+          roles: [],
+          user_entity_type: nil
+      }
+
+      mapping = derive_from_model!(model)
+
+      assert mapping[Nonexistent.Ghost].indexes == %{
+               "nonexistent_ghost_rank_name_owner_id_$uidx" => %{
+                 columns: ["rank", "name", "owner_id"],
+                 not_null: ["rank", "owner_id"],
+                 nulls_distinct: false,
+                 unique: true
+               },
+               "nonexistent_ghost_owner_id_size_$uidx" => %{
+                 columns: ["owner_id", "size"],
+                 not_null: ["size"],
+                 nulls_distinct: false,
                  unique: true
                }
              }
@@ -892,7 +932,7 @@ defmodule Hologram.DB.MapperTest do
               attributes: [{long_field, :string, []}, {:name, :string, []}],
               relationships: [],
               roles: [],
-              uniques: [[long_field, :name]]
+              uniques: [{[long_field, :name], []}]
             }
           },
           roles: [],
@@ -915,7 +955,7 @@ defmodule Hologram.DB.MapperTest do
               attributes: [{:name, :string, []}, {:tag, :string, []}],
               relationships: [],
               roles: [],
-              uniques: [[:name, :tag]]
+              uniques: [{[:name, :tag], []}]
             },
             Nonexistent.GhostName => %{
               attributes: [{:tag, :string, [unique: true]}],
