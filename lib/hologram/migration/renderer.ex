@@ -61,8 +61,9 @@ defmodule Hologram.Migration.Renderer do
   to their source rows once the file widens that link and the :target_table holding them,
   each nil when the file leaves none. :removals names each column and table the file drops that
   stood before it, under the table and column names it had then, for the log entries of the values
-  it held - all but a widened to-one's column, whose values move to the join table. A dropped
-  table's removal takes the place of its columns' the file dropped before it.
+  it held - all but a widened to-one's column, whose values move to the join table - and the role
+  grant store when the file empties it. A dropped table's removal takes the place of its columns'
+  and its rows' the file removed before it.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -1339,6 +1340,17 @@ defmodule Hologram.Migration.Renderer do
     %{names | new_columns: MapSet.put(names.new_columns, {op.table, op.column})}
   end
 
+  # Emptying a table removes its rows the way dropping it does, unless the file made the table.
+  defp track_names(%{op: :delete_role_grants} = op, names) do
+    if MapSet.member?(names.new_tables, op.table) do
+      names
+    else
+      removal = %{op: :delete_rows, table: Map.get(names.tables, op.table, op.table)}
+
+      %{names | removals: [removal | names.removals]}
+    end
+  end
+
   defp track_names(%{op: :create_table} = op, names) do
     %{names | new_tables: MapSet.put(names.new_tables, op.table)}
   end
@@ -1372,7 +1384,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   # The table's removal stands for every value its rows held, so it takes the place of the removals
-  # of its columns the file dropped earlier.
+  # of its columns, and of its rows, the file took earlier.
   defp track_names(%{op: :drop_table} = op, names) do
     on_table? = fn {table, _column} -> table == op.table end
 
@@ -1381,7 +1393,12 @@ defmodule Hologram.Migration.Renderer do
         names.removals
       else
         origin = Map.get(names.tables, op.table, op.table)
-        kept = Enum.reject(names.removals, &(&1.op == :drop_column and &1.table == origin))
+
+        kept =
+          Enum.reject(
+            names.removals,
+            &(&1.op in [:delete_rows, :drop_column] and &1.table == origin)
+          )
 
         [%{op: :drop_table, table: origin} | kept]
       end

@@ -4952,5 +4952,30 @@ defmodule Hologram.Migration.RendererTest do
                %{op: :drop_table, table: "my_app_task_places_$join"}
              ]
     end
+
+    test "names the role grant store emptied on a user entity type change" do
+      pre_model = model(%{UserEntity => %{}, MyApp.Member => %{}})
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :delete_rows, table: "hologram_role_grant"}]
+    end
+
+    test "names the role grant store dropped with the user entity type once" do
+      pre_model = model(%{UserEntity => %{}, MyApp.Member => %{}})
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :delete_entity_type, entity_type: UserEntity, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_table, table: "hologram_role_grant"},
+               %{op: :drop_table, table: Mapper.table_name(UserEntity)}
+             ]
+    end
   end
 end

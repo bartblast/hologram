@@ -19,10 +19,12 @@ defmodule Hologram.Migration.Value.RemovalLog do
   @doc """
   Writes the log entries of the given removals of a rendered file (its `:removals`), given the
   mapping of the model before the file and that data model's digest, and returns :ok. Call it in the
-  file's transaction before its ops run. The entries go in three parts: the updates of the dropped
+  file's transaction before its ops run. The entries go in four parts: the updates of the dropped
   fields, all of a table's where its first one comes in the removals, then the pairs of the join
-  tables dropped on their own, then the rows of the deleted entity types. Of two deleted types, the
-  one pointing at the other goes first, as app code would have to delete them.
+  tables dropped on their own, then the rows of the emptied role grant store, then the rows of the
+  deleted entity types. Every grant points at a user row, and a file changing the user entity type
+  may delete the old one, so the grants go ahead of the types. Of two deleted types, the one
+  pointing at the other goes first, as app code would have to delete them.
 
   A row holding a value in a field the file drops gets one `update` for all its dropped fields, with
   an empty new_data and the values the fields held in old_data, each field that held nil left out.
@@ -31,13 +33,20 @@ defmodule Hologram.Migration.Value.RemovalLog do
 
   A row of an entity type the file deletes gets what an app delete of it logs: a
   `delete_relationship` for each pair it holds in a to-many, then a `delete`. A join table the file
-  drops while the entity type holding the to-many stays gets a `delete_relationship` per pair.
+  drops while the entity type holding the to-many stays gets a `delete_relationship` per pair. A
+  grant the file deletes, emptying the store on a user entity type change, gets the `delete` a
+  revoke logs.
   """
   @spec log!(list(map), %{module => map}, String.t()) :: :ok
   def log!(removals, mapping, data_model_digest) do
     written_at = DateTime.from_unix!(Clock.stamp(), :microsecond)
 
-    {dropped_columns, dropped_tables} = Enum.split_with(removals, &(&1.op == :drop_column))
+    %{drop_column: dropped_columns, drop_table: dropped_tables, delete_rows: emptied} =
+      Map.merge(
+        %{delete_rows: [], drop_column: [], drop_table: []},
+        Enum.group_by(removals, & &1.op)
+      )
+
     columns = Enum.group_by(dropped_columns, & &1.table, & &1.column)
     tables = Enum.map(dropped_tables, & &1.table)
     dropped = Enum.map(tables, &{&1, dropped_table(mapping, &1)})
@@ -58,6 +67,11 @@ defmodule Hologram.Migration.Value.RemovalLog do
     for {_table, {:join_table, entity_type, join_table}} <- dropped,
         join_table.source_table not in tables do
       log_pairs!(entity_type, join_table, written_at, data_model_digest)
+    end
+
+    for %{table: table} <- emptied,
+        {entity_type, entry} <- [LogRows.table_entry(mapping, table)] do
+      log_entity_deletes!(table, entity_type, entry, written_at, data_model_digest)
     end
 
     entities =

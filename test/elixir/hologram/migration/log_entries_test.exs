@@ -571,7 +571,8 @@ defmodule Hologram.Migration.LogEntriesTest do
       end)
     end
 
-    # "acme_user" sorts before "hologram_role_grant", the order the tables drop in.
+    # "acme_user" sorts before "hologram_role_grant", the order the tables drop in. The store's drop
+    # stands for its emptying too, so each grant logs one delete.
     test "log the grant store ahead of the user entity type it points at",
          %{scratch: scratch} = context do
       ops = [
@@ -657,6 +658,108 @@ defmodule Hologram.Migration.LogEntriesTest do
 
         assert entries() ==
                  for(trip_id <- trip_ids, user_id <- user_ids, do: pair_removal(trip_id, user_id))
+      end)
+    end
+  end
+
+  describe "run/3, a user entity type change" do
+    setup do
+      ops = [
+        %{op: :create_entity_type, entity_type: Acme.User, line: 2},
+        %{op: :add_role, entity_type: MyApp.Trip, name: :editor, opts: [], line: 3},
+        %{op: :set_user_entity_type, entity_type: Acme.User, line: 4}
+      ]
+
+      [user_ops: ops]
+    end
+
+    defp insert_grant(user_id) do
+      insert_row("hologram_role_grant",
+        user_id: user_id,
+        role: "editor",
+        entity_type: "MyApp.Trip"
+      )
+    end
+
+    test "logs what a revoke of each grant logs", %{scratch: scratch, user_ops: ops} = context do
+      later_ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 4}
+      ]
+
+      route(scratch, fn ->
+        grants =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              Enum.sort(
+                for _index <- 1..2 do
+                  user_id = insert_row("acme_user", [])
+
+                  {insert_grant(user_id), user_id}
+                end
+              )
+            end,
+            later_ops
+          )
+
+        assert entries() ==
+                 Enum.map(grants, fn {grant_id, user_id} ->
+                   old_data =
+                     Map.merge(old_times(), %{
+                       "entity_id" => nil,
+                       "entity_type" => "MyApp.Trip",
+                       "granted_by_id" => nil,
+                       "role" => "editor",
+                       "user_id" => id_text(user_id)
+                     })
+
+                   {"delete", "Hologram.Auth.RoleGrant", grant_id, old_data}
+                 end)
+
+        assert Enum.all?(log(), &(&1.new_data == nil and &1.authority == "migration"))
+      end)
+    end
+
+    test "logs nothing without grants", %{scratch: scratch, user_ops: ops} = context do
+      later_ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 4}
+      ]
+
+      route(scratch, fn ->
+        apply_files(context, ops, fn -> insert_row("acme_user", []) end, later_ops)
+
+        assert log() == []
+      end)
+    end
+
+    test "logs the grants ahead of the old user entity type it deletes",
+         %{scratch: scratch, user_ops: ops} = context do
+      later_ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 4},
+        delete_entity_type(Acme.User)
+      ]
+
+      route(scratch, fn ->
+        {user_id, grant_id} =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              user_id = insert_row("acme_user", [])
+
+              {user_id, insert_grant(user_id)}
+            end,
+            later_ops
+          )
+
+        assert [
+                 {"delete", "Hologram.Auth.RoleGrant", ^grant_id, _grant_data},
+                 {"delete", "Acme.User", ^user_id, _user_data}
+               ] = entries()
       end)
     end
   end
