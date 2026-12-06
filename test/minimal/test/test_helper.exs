@@ -1,4 +1,4 @@
 ExUnit.start()
 
-# After ExUnit.start, so the env is recognized as test even when MIX_ENV is unset.
+# Under mix test, Hologram.env() is :test whether or not MIX_ENV is set.
 Hologram.Test.setup()
