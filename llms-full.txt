@@ -5066,7 +5066,7 @@ config :hologram, content_security_policy: [img_src: [:self, "data:"]]
 
 A few things are read from the environment rather than from config, because they are needed before the application environment is available or because they differ per machine:
 
-- `HOLOGRAM_ENV` - the environment Hologram runs as, falling back to `MIX_ENV`. It decides which defaults apply, e.g. `client_stacktraces` is enabled in `dev` and `test`, and disabled elsewhere.
+- `HOLOGRAM_ENV` - the environment Hologram runs as. Without it, Hologram uses `MIX_ENV`, then `test` while tests run, then the environment the app was built in. A release ignores `MIX_ENV` at runtime and runs as the environment it was built in. A release built as `dev` or `test` refuses to boot unless `HOLOGRAM_ENV` names that environment. A release built as any other environment refuses to boot when `HOLOGRAM_ENV` names `dev` or `test`. The environment decides which defaults apply, e.g. `client_stacktraces` is enabled in `dev` and `test`, and disabled elsewhere.
 - `HOLOGRAM_START` - set it to `1` to start Hologram in `dev` and `test`, which is exactly what `mix holo` does. Outside those environments Hologram always starts.
 - `SECRET_KEY_BASE` - the secret Hologram signs with, required in every environment. In **embedded mode** (Hologram inside your Phoenix endpoint), `dev` and `test` fall back to the endpoint's configured `:secret_key_base`.
 
