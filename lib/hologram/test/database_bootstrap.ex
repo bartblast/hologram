@@ -600,7 +600,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
     Postgres is required to run this test suite, but no connection could be established \
     to #{database_opts[:host]}:#{database_opts[:port]} as user "#{database_opts[:user]}":
 
-      #{Exception.format_banner(:error, reason)}
+      #{Exception.format_banner(:error, Config.explain_connect_error(reason))}
 
     The usual causes are:
 
@@ -609,8 +609,10 @@ defmodule Hologram.Test.DatabaseBootstrap do
           Linux (systemd): sudo systemctl start postgresql
           Docker: docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres
       * the credentials are refused - check the user and password
-      * TLS failed - with ssl set, the server may not offer TLS, or may present a \
-    certificate the configured CA or host name doesn't match
+      * TLS failed - TLS is on by default for any host but localhost, 127.0.0.1 and ::1, \
+    so the server may not offer it (set ssl: false, or add ?sslmode=disable to the url), \
+    or may present a certificate the configured CA or host name doesn't match \
+    (set ssl entry :ca_cert_path)
       * the "postgres" maintenance database is missing - this bootstrap connects to it \
     to create the test databases
 
