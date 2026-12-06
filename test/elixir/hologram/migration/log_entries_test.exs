@@ -1131,6 +1131,130 @@ defmodule Hologram.Migration.LogEntriesTest do
     end
   end
 
+  describe "run/3, a widened to-one" do
+    defp pairs do
+      for entry <- log(), entry.op == "add_relationship" do
+        {entry.entity_type, entry.entity_id, entry.new_data}
+      end
+    end
+
+    defp widen_owner do
+      %{
+        op: :update_relationship,
+        entity_type: MyApp.Trip,
+        name: :owner,
+        changes: [type: [MyApp.User]],
+        line: 8
+      }
+    end
+
+    test "logs a pair per row that held a target, under the model after the file",
+         %{scratch: scratch} = context do
+      ops = [widen_owner()]
+      post_model = Model.fold(context.first_model, ops)
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+        trip_id = insert_row("my_app_trip", owner_id: user_id)
+        insert_row("my_app_trip", owner_id: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        assert [
+                 %{
+                   actor_id: nil,
+                   authority: "migration",
+                   entity_id: ^trip_id,
+                   entity_type: "MyApp.Trip",
+                   job_id: nil,
+                   new_data: new_data,
+                   old_data: nil,
+                   op: "add_relationship",
+                   replica_id: nil,
+                   server_written_at: written_at,
+                   write_batch_seq: nil,
+                   written_at: written_at
+                 } = entry
+               ] = log()
+
+        assert new_data == %{"relationship" => "owner", "target_id" => id_text(user_id)}
+        assert entry.data_model_digest == Model.digest(post_model)
+      end)
+    end
+
+    test "logs each pair once when a create of the file links the same to-one",
+         %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: %Value{term: {:create, [nick: {:name, [:code]}]}}],
+          line: 7
+        },
+        widen_owner()
+      ]
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+        held_id = insert_row("my_app_trip", code: "a", owner_id: user_id)
+        linked_id = insert_row("my_app_trip", code: "b", owner_id: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        {:ok, %{rows: [[made_id]]}} =
+          Connection.query(~s|SELECT "id" FROM "hologram_data"."my_app_user" WHERE "nick" = 'b'|)
+
+        assert Enum.sort(pairs()) ==
+                 Enum.sort([
+                   {"MyApp.Trip", held_id,
+                    %{"relationship" => "owner", "target_id" => id_text(user_id)}},
+                   {"MyApp.Trip", linked_id,
+                    %{"relationship" => "owner", "target_id" => id_text(made_id)}}
+                 ])
+      end)
+    end
+
+    test "logs no pair and the removal of the to-one when the file drops the join table",
+         %{scratch: scratch} = context do
+      ops = [widen_owner(), delete_relationship(MyApp.Trip, :owner)]
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+        trip_id = insert_row("my_app_trip", owner_id: user_id)
+        insert_row("my_app_trip", owner_id: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        assert entries() == [{"update", "MyApp.Trip", trip_id, %{"owner_id" => id_text(user_id)}}]
+      end)
+    end
+
+    test "logs the removal of the to-one ahead of the deletes of the type it pointed at",
+         %{scratch: scratch} = context do
+      ops = [
+        widen_owner(),
+        delete_relationship(MyApp.Trip, :owner),
+        delete_relationship(MyApp.Trip, :riders),
+        delete_entity_type(MyApp.User)
+      ]
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+        trip_id = insert_row("my_app_trip", owner_id: user_id)
+
+        assert apply_file(context, ops) == :ok
+
+        assert [
+                 {"update", "MyApp.Trip", ^trip_id, %{"owner_id" => owner_id}},
+                 {"delete", "MyApp.User", ^user_id, _old_data}
+               ] = entries()
+
+        assert owner_id == id_text(user_id)
+      end)
+    end
+  end
+
   describe "run/3, a file removing nothing" do
     # The setup's file is one, applied to an empty database.
     test "records no model before it", %{scratch: scratch} do

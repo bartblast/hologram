@@ -5136,4 +5136,88 @@ defmodule Hologram.Migration.RendererTest do
       assert [%{fill_number: 2}] = Enum.filter(rendered.transactional, &Map.has_key?(&1, :fill))
     end
   end
+
+  describe "render/2, the widened to-ones" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{relationships: [{:place, MyApp.Place, [optional: true]}]}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp widened(ops, pre_model), do: render(ops, pre_model).widened
+
+    defp widened_place(line) do
+      %{
+        op: :update_relationship,
+        entity_type: MyApp.Task,
+        name: :place,
+        changes: [type: [MyApp.Place]],
+        line: line
+      }
+    end
+
+    test "names the join table a widening fills", %{pre_model: pre_model} do
+      assert widened([widened_place(3)], pre_model) == [
+               %{join_table: "my_app_task_place_$join", link_numbers: []}
+             ]
+    end
+
+    test "names the join table by the name the file leaves", %{pre_model: pre_model} do
+      ops = [
+        widened_place(3),
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :place, to: :spots, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5}
+      ]
+
+      assert widened(ops, pre_model) == [
+               %{join_table: "my_app_job_spots_$join", link_numbers: []}
+             ]
+    end
+
+    test "names the creates whose link the widening moves", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Task,
+          name: :place,
+          changes: [optional: false, backfill: %Value{term: {:create, []}}],
+          line: 3
+        },
+        widened_place(4)
+      ]
+
+      assert widened(ops, pre_model) == [
+               %{join_table: "my_app_task_place_$join", link_numbers: [1]}
+             ]
+    end
+
+    test "names the column of a widened to-one whose join table the file drops as removed", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        widened_place(3),
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :place, line: 4}
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.widened == []
+      assert rendered.removals == [%{op: :drop_column, table: "my_app_task", column: "place_id"}]
+    end
+
+    test "names only the table of a widened to-one whose table the file drops", %{
+      pre_model: pre_model
+    } do
+      ops = [widened_place(3), %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.widened == []
+      assert rendered.removals == [%{op: :drop_table, table: "my_app_task"}]
+    end
+  end
 end

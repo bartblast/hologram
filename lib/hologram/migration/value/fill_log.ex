@@ -1,10 +1,11 @@
 defmodule Hologram.Migration.Value.FillLog do
   @moduledoc false
 
-  # Writes the log entries of the rows a migration file's fills and type changes wrote, read at the
-  # file's end, once every op has run, so each entry holds what the row holds as the file leaves it,
-  # named as the model the file leaves names it. The entries take serials of their own: the rows
-  # keep their numbers, since a fill isn't a write their revisions record.
+  # Writes the log entries of the rows a migration file's fills and type changes wrote, and of the
+  # pairs its widenings of a to-one to a to-many made, read at the file's end, once every op has
+  # run, so each entry holds what the row holds as the file leaves it, named as the model the file
+  # leaves names it. The entries take serials of their own: the rows keep their numbers, since a
+  # fill isn't a write their revisions record.
 
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
@@ -26,7 +27,7 @@ defmodule Hologram.Migration.Value.FillLog do
 
   @doc """
   Creates the temporary table that keeps the rows the fill steps of the rows holding nil wrote, for
-  the current transaction at most, unless it exists already, and returns :ok. log!/3 drops it.
+  the current transaction at most, unless it exists already, and returns :ok. log!/4 drops it.
 
   Raises naming the grant when the role may not create temporary tables, which turning a column
   required with a value over rows holding nil needs, as any fill of the rows holding nil does.
@@ -64,10 +65,10 @@ defmodule Hologram.Migration.Value.FillLog do
   end
 
   @doc """
-  Writes the log entries of the given fill steps of a rendered file (its `:filled`), given the
-  mapping of the model the file leaves and that data model's digest, and returns :ok. Call it in the
-  file's transaction once its ops have run and that model is recorded, before RowCreate.log!/3,
-  which drops what tells the rows the file's creates made.
+  Writes the log entries of the given fill steps and widenings of a rendered file (its `:filled` and
+  `:widened`), given the mapping of the model the file leaves and that data model's digest, and
+  returns :ok. Call it in the file's transaction once its ops have run and that model is recorded,
+  before RowCreate.log!/3, which drops what tells the rows the file's creates made.
 
   Each row a step wrote gets one `update` holding every field the file wrote on it, with the value
   it holds now. A step writes every row, for a type change every row holding a value, or for a fill
@@ -77,12 +78,15 @@ defmodule Hologram.Migration.Value.FillLog do
   and is nil when there are none: the value that another to-one held is gone by now. A row a create
   of the file made gets none, its `create` holds the values already. Only the fields the app
   declared count.
+
+  Each pair a widening's join table holds gets an `add_relationship`, except the pairs of the rows
+  the file's creates made and those of a create's link the file widened, which RowCreate logs.
   """
-  @spec log!(list(map), %{module => map}, String.t()) :: :ok
-  def log!(filled, mapping, data_model_digest) do
+  @spec log!(list(map), list(map), %{module => map}, String.t()) :: :ok
+  def log!(filled, widened, mapping, data_model_digest) do
     kept_filled = exists?(@filled)
 
-    if filled != [] do
+    if filled != [] or widened != [] do
       written_at = DateTime.from_unix!(Clock.stamp(), :microsecond)
       skip_created = exists?(@logged)
 
@@ -101,6 +105,8 @@ defmodule Hologram.Migration.Value.FillLog do
           data_model_digest
         )
       end)
+
+      Enum.each(widened, &log_pairs!(&1, mapping, skip_created, written_at, data_model_digest))
     end
 
     if kept_filled, do: {:ok, _result} = Connection.query("DROP TABLE #{@filled}")
@@ -185,6 +191,60 @@ defmodule Hologram.Migration.Value.FillLog do
     end
 
     :ok
+  end
+
+  # A widening puts one pair in its join table for each row whose to-one held a target, and no other
+  # step of a file puts pairs in one, so paging by the row reads all of them.
+  defp log_pairs!(widened, mapping, skip_created, written_at, data_model_digest) do
+    {entity_type, join_table} =
+      Enum.find_value(mapping, fn {entity_type, entry} ->
+        join_table = Enum.find(entry.join_tables, &(&1.name == widened.join_table))
+
+        join_table && {entity_type, join_table}
+      end)
+
+    not_created = if skip_created, do: not_created_pair(widened.link_numbers), else: ""
+
+    sql =
+      ~s|SELECT "$j"."source_id", "$j"."target_id" | <>
+        ~s|FROM #{LogRows.qualified(join_table.name)} AS "$j" | <>
+        ~s|WHERE ($1::uuid IS NULL OR "$j"."source_id" > $1)#{not_created} | <>
+        ~s|ORDER BY "$j"."source_id" LIMIT $2|
+
+    LogRows.append_pages!(
+      sql,
+      [],
+      fn rows ->
+        Enum.map(rows, &pair_effect(&1, entity_type, join_table.relationship, written_at))
+      end,
+      data_model_digest
+    )
+  end
+
+  # The pairs of a row a create made, and the ones a create's widened link moved, which RowCreate
+  # logs - see RowCreate.log!/3.
+  defp not_created_pair(link_numbers) do
+    linked =
+      if link_numbers == [],
+        do: "",
+        else:
+          ~s| AND NOT EXISTS (SELECT 1 FROM #{@logged} AS "$l" | <>
+            ~s|WHERE "$l"."number" IN (#{Enum.join(link_numbers, ", ")}) | <>
+            ~s|AND "$l"."source_id" = "$j"."source_id" AND "$l"."id" = "$j"."target_id")|
+
+    ~s| AND NOT EXISTS (SELECT 1 FROM #{@logged} AS "$l" WHERE "$l"."id" = "$j"."source_id")| <>
+      linked
+  end
+
+  defp pair_effect([owner_id, target_id], entity_type, relationship, written_at) do
+    %{
+      op: :add_relationship,
+      entity_type: entity_type,
+      entity_id: Codec.decode(owner_id, :id),
+      new_data: %{relationship: relationship, target_id: Codec.decode(target_id, :id)},
+      server_written_at: written_at,
+      written_at: written_at
+    }
   end
 
   # Each page asks whether its rows are among the ones the creates made, by id, which RowCreate's

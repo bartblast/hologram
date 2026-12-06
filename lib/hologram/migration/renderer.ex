@@ -24,7 +24,8 @@ defmodule Hologram.Migration.Renderer do
     new_tables: MapSet.new(),
     removals: [],
     tables: %{},
-    widened: MapSet.new()
+    widened: MapSet.new(),
+    widenings: []
   }
 
   # A name-keyed diff cannot express a rename - it sees a name gone and a name new - so
@@ -65,14 +66,18 @@ defmodule Hologram.Migration.Renderer do
   stood before it, under the table and column names it had then, for the log entries of the values
   it held - all but a widened to-one's column, whose values move to the join table - and the role
   grant store when the file empties it. A dropped table's removal takes the place of its columns'
-  and its rows' the file removed before it. :filled names each step that writes a column's values,
-  numbered in the order they apply, under the names the file leaves, for the log entries of the rows it
-  wrote: the :scope of rows it writes, :all for a constant or computed fill of every row,
-  :non_null for a type change and :ids for a fill of the rows holding nil, whose op carries the
-  step's number as its :fill_number, for the migrator to keep the ids of the rows it filled under,
-  and :old_nil, whether every row it writes held nil before it, because the file added the column
-  or the step fills only the rows holding nil. A column or table the file drops again takes its
-  steps with it.
+  and its rows' the file removed before it. A widened to-one whose join table the file drops again
+  is removed as its column, since its values go with the join table. :filled names each step that
+  writes a column's values, numbered in the order they apply, under the names the file leaves, for
+  the log entries of the rows it wrote: the :scope of rows it writes, :all for a constant or
+  computed fill of every row, :non_null for a type change and :ids for a fill of the rows holding
+  nil, whose op carries the step's number as its :fill_number, for the migrator to keep the ids of
+  the rows it filled under, and :old_nil, whether every row it writes held nil before it, because
+  the file added the column or the step fills only the rows holding nil. A column or table the
+  file drops again takes its steps with it. :widened names the join table of each to-one the file
+  widens to a to-many, as the file leaves it, for the log entries of the pairs the widening put in
+  it, with the numbers of the create backfills whose link it is as its :link_numbers, whose own
+  entries hold those pairs. A join table the file drops again isn't named.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -1335,6 +1340,7 @@ defmodule Hologram.Migration.Renderer do
       filled: Enum.reverse(walked.names.filled),
       removals: Enum.reverse(walked.names.removals),
       tail: tail,
+      widened: widened(walked.names.widenings, walked.created),
       transactional:
         walked.transactional
         |> Enum.reverse()
@@ -1417,13 +1423,23 @@ defmodule Hologram.Migration.Renderer do
   end
 
   # The table's removal stands for every value its rows held, so it takes the place of the removals
-  # of its columns, and of its rows, the file took earlier.
+  # of its columns, and of its rows, the file took earlier. A widening's join table, which the file
+  # made, holds the values its to-one's column held before the file, so they're removed with it.
+  # Dropping the widened table takes them along with its rows instead.
   defp track_names(%{op: :drop_table} = op, names) do
     on_table? = fn {table, _column} -> table == op.table end
 
+    {dropped_widenings, widenings} =
+      Enum.split_with(names.widenings, &(op.table in [&1.join_table, &1.table]))
+
+    widened_removals =
+      for %{join_table: join_table, origin: %{} = origin} <- dropped_widenings,
+          join_table == op.table,
+          do: origin
+
     removals =
       if MapSet.member?(names.new_tables, op.table) do
-        names.removals
+        widened_removals ++ names.removals
       else
         origin = Map.get(names.tables, op.table, op.table)
 
@@ -1444,7 +1460,8 @@ defmodule Hologram.Migration.Renderer do
         new_tables: MapSet.delete(names.new_tables, op.table),
         removals: removals,
         tables: Map.delete(names.tables, op.table),
-        widened: MapSet.reject(names.widened, on_table?)
+        widened: MapSet.reject(names.widened, on_table?),
+        widenings: widenings
     }
   end
 
@@ -1485,15 +1502,61 @@ defmodule Hologram.Migration.Renderer do
         new_columns: MapSet.new(names.new_columns, rename),
         new_tables: new_tables,
         tables: Map.put(tables, op.to, origin),
-        widened: MapSet.new(names.widened, rename)
+        widened: MapSet.new(names.widened, rename),
+        widenings: Enum.map(names.widenings, &rename_widening(&1, op.from, op.to))
     }
   end
 
+  # The column's values move to the join table, so they're removed with it if the file drops it. A
+  # column the file made held none before it.
   defp track_names(%{op: :widen_to_many} = op, names) do
-    %{names | widened: MapSet.put(names.widened, {op.table, op.column})}
+    column = {op.table, op.column}
+
+    made? =
+      MapSet.member?(names.new_tables, op.table) or MapSet.member?(names.new_columns, column)
+
+    origin =
+      if not made? do
+        %{
+          op: :drop_column,
+          table: Map.get(names.tables, op.table, op.table),
+          column: Map.get(names.columns, column, op.column)
+        }
+      end
+
+    widening = %{join_table: op.join_table, origin: origin, table: op.table}
+
+    %{
+      names
+      | widened: MapSet.put(names.widened, column),
+        widenings: [widening | names.widenings]
+    }
   end
 
   defp track_names(_op, names), do: names
+
+  defp rename_widening(widening, from, to) do
+    rename = &if(&1 == from, do: to, else: &1)
+
+    %{widening | join_table: rename.(widening.join_table), table: rename.(widening.table)}
+  end
+
+  # A create backfill's link widened has its pairs on the create, see walk_op/2.
+  defp widened(widenings, created_rows) do
+    widenings
+    |> Enum.reverse()
+    |> Enum.map(fn widening ->
+      %{
+        join_table: widening.join_table,
+        link_numbers:
+          for(
+            %{number: number, pairs_table: pairs_table} <- created_rows,
+            pairs_table == widening.join_table,
+            do: number
+          )
+      }
+    end)
+  end
 
   # A step writing the given scope of a column's rows: :all of them, the :non_null ones a type
   # change converts, or the :ids the migrator keeps of the ones holding nil it fills. The old value
