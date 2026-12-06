@@ -41,6 +41,11 @@ defmodule Hologram.Migration.TailBuildTest do
   # file, which is what sends this build to the tail rather than into the transaction.
   @index "my_app_task_slug_$uidx"
 
+  @insert_task """
+  INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+  VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')
+  """
+
   # The value of Hologram.Migrator's @advisory_lock_key, hardcoded for the same reason as in
   # the contention suite: the key is frozen, so a test that followed a change to it would
   # hide what it exists to catch.
@@ -91,6 +96,17 @@ defmodule Hologram.Migration.TailBuildTest do
     end
   end
 
+  defp retired_indexes(session) do
+    statement = """
+    SELECT "indexname" FROM pg_catalog.pg_indexes
+    WHERE "schemaname" = 'hologram_data' AND "indexname" LIKE '%$old_uidx'
+    """
+
+    %{rows: rows} = Postgrex.query!(session, statement, [])
+
+    Enum.map(rows, fn [index] -> index end)
+  end
+
   defp index_definition(session, index) do
     statement = """
     SELECT "indexdef" FROM pg_catalog.pg_indexes
@@ -129,13 +145,21 @@ defmodule Hologram.Migration.TailBuildTest do
     ])
   end
 
-  defp try_insert_task(slug) do
-    statement = """
-    INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
-    VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')
-    """
+  defp reordered_key_file do
+    migration("20260813150000000", [
+      %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+      %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 4}
+    ])
+  end
 
-    Connection.query(statement, [slug])
+  defp slug_kind_key_file do
+    migration("20260813142237000", [
+      %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 3}
+    ])
+  end
+
+  defp try_insert_task(slug) do
+    Connection.query(@insert_task, [slug])
   end
 
   defp migration(version, ops) do
@@ -419,6 +443,151 @@ defmodule Hologram.Migration.TailBuildTest do
 
       assert index_flags(observer, index) == %{unique: true, valid: true}
       assert index_definition(observer, index) =~ "WHERE (kind IS NOT NULL)"
+      assert retired_indexes(observer) == []
+    end
+
+    test "replaces the index of a key whose field order changed", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+      reordered = reordered_key_file()
+
+      keyed_model = Model.fold(Model.empty(), create.ops ++ keyed.ops)
+      full_model = Model.fold(keyed_model, reordered.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, keyed], keyed_model, @context)
+
+        insert_task("alpha")
+        insert_task("beta")
+
+        :ok = run([create, keyed, reordered], full_model, @context)
+
+        assert {:error, %Postgrex.Error{postgres: %{code: :unique_violation}}} =
+                 try_insert_task("alpha")
+      end)
+
+      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
+      assert index_flags(observer, "my_app_task_slug_kind_$uidx") == :absent
+      assert retired_indexes(observer) == []
+    end
+
+    # A leftover of a table renamed since, whose retired name another table's index holds: the
+    # retirement drops the key's index rather than renaming it, and the tail leaves the leftover.
+    test "leaves another table's index under the retired name of a replaced key", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+
+      note =
+        migration("20260813143000000", [
+          %{op: :create_entity_type, entity_type: MyApp.Note, line: 3},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Note,
+            name: :slug,
+            type: :string,
+            opts: [],
+            line: 4
+          }
+        ])
+
+      reordered = reordered_key_file()
+
+      noted_model = Model.fold(Model.empty(), create.ops ++ keyed.ops ++ note.ops)
+      full_model = Model.fold(noted_model, reordered.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, keyed, note], noted_model, @context)
+
+        Postgrex.query!(
+          observer,
+          ~s{CREATE UNIQUE INDEX "my_app_task_slug_kind_$old_uidx" ON "hologram_data"."my_app_note" ("slug")},
+          []
+        )
+
+        :ok = run([create, keyed, note, reordered], full_model, @context)
+      end)
+
+      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
+      assert index_flags(observer, "my_app_task_slug_kind_$uidx") == :absent
+      assert retired_indexes(observer) == ["my_app_task_slug_kind_$old_uidx"]
+    end
+
+    # The issue's case: a node on the release before writes while the tail builds. The build is held
+    # in its first wait, before the new index refuses anything: a session queued for the table
+    # behind the file's transaction is granted once it commits, and the build waits for it.
+    test "keeps a replaced key refusing repeats while its new index is built", %{
+      observer: observer,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+      reordered = reordered_key_file()
+
+      keyed_model = Model.fold(Model.empty(), create.ops ++ keyed.ops)
+      full_model = Model.fold(keyed_model, reordered.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, keyed], keyed_model, @context)
+
+        insert_task("alpha")
+        insert_task("beta")
+      end)
+
+      writer =
+        hold_in_transaction(scratch_opts, String.replace(@insert_task, "$1", "'gamma'"))
+
+      assert_receive {:holding, writer_pid} when writer_pid == writer.pid, 5_000
+
+      applier =
+        Task.async(fn ->
+          {:ok, session} = Postgrex.start_link(scratch_opts)
+
+          route(session, fn -> run([create, keyed, reordered], full_model, @context) end)
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      locker =
+        hold_in_transaction(
+          scratch_opts,
+          ~s(LOCK TABLE "hologram_data"."my_app_task" IN ROW EXCLUSIVE MODE)
+        )
+
+      wait_for_blocked_sessions(scratch_opts, 2)
+
+      send(writer.pid, :release)
+      assert {:ok, :ok} = Task.await(writer)
+
+      assert_receive {:holding, locker_pid} when locker_pid == locker.pid, 5_000
+
+      wait_until(fn ->
+        index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: false}
+      end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      assert {:error,
+              %Postgrex.Error{
+                postgres: %{
+                  code: :unique_violation,
+                  constraint: "my_app_task_slug_kind_$old_uidx"
+                }
+              }} = Postgrex.query(observer, @insert_task, ["alpha"])
+
+      send(locker.pid, :release)
+      assert {:ok, :ok} = Task.await(locker)
+
+      assert Task.await(applier, 30_000) == :ok
+
+      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
+      assert retired_indexes(observer) == []
     end
 
     test "waits for the migration lock before applying anything", %{

@@ -2848,7 +2848,7 @@ defmodule Hologram.Migration.RendererTest do
       assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}] = result.transactional
     end
 
-    test "renders a key whose field order changed as its index dropped and built again" do
+    test "retires the index of a key whose field order changed until its new index is built" do
       pre =
         model(%{
           MyApp.Task => %{
@@ -2864,16 +2864,196 @@ defmodule Hologram.Migration.RendererTest do
 
       result = render(ops, pre)
 
-      assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}] = result.transactional
+      assert result.transactional == [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx"
+               }
+             ]
 
       assert [
                %{
                  op: :create_index,
                  index: "my_app_task_slug_kind_$uidx",
-                 columns: ["slug", "kind"]
+                 columns: ["slug", "kind"],
+                 concurrently: true
+               },
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$old_uidx",
+                 concurrently: true,
+                 if_exists: true
                }
-             ] =
-               result.tail
+             ] = result.tail
+    end
+
+    test "retires the index of a key whose condition changed, freeing its name for the new index" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, [optional: true]}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 4
+        }
+      ]
+
+      result = render(ops, pre)
+
+      assert result.transactional == [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx"
+               }
+             ]
+
+      assert [
+               %{op: :create_index, index: "my_app_task_kind_slug_$uidx", not_null: ["slug"]},
+               %{op: :drop_index, table: "my_app_task", index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "drops the index of a key replaced by one over other fields" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:size, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:size, :slug], opts: [], line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert result.transactional == [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}]
+      assert [%{op: :create_index, index: "my_app_task_size_slug_$uidx"}] = result.tail
+    end
+
+    test "drops the index of a key replaced on a table born in the file" do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :kind,
+          type: :string,
+          opts: [],
+          line: 4
+        },
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :slug,
+          type: :string,
+          opts: [],
+          line: 5
+        },
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 6},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 7},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :handle], line: 8},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:handle, :kind], opts: [], line: 9}
+      ]
+
+      result = render(ops, Model.empty())
+
+      assert result.tail == []
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert %{op: :drop_index} = Enum.find(result.transactional, &(&1.op == :drop_index))
+
+      assert %{op: :create_index} =
+               Enum.find(result.transactional, &(&1[:index] == "my_app_task_handle_kind_$uidx"))
+    end
+
+    test "retires the index of a key replaced before its entity type is renamed" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 5}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx"
+               }
+               | _renames
+             ] = result.transactional
+
+      refute Enum.any?(result.transactional, &(&1.op == :drop_index))
+
+      assert [
+               %{
+                 op: :create_index,
+                 table: "my_app_chore",
+                 index: "my_app_chore_slug_kind_$uidx"
+               },
+               %{op: :drop_index, table: "my_app_chore", index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "drops the index of a replaced key whose field's column the file drops after it" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :kind, line: 4},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :kind,
+          type: :string,
+          opts: [optional: true],
+          line: 5
+        },
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 6}
+      ]
+
+      result = render(ops, pre)
+
+      assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"} | _rest] =
+               result.transactional
+
+      assert %{op: :drop_column, column: "kind"} =
+               Enum.find(result.transactional, &(&1.op == :drop_column))
+
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert [%{op: :create_index, index: "my_app_task_slug_kind_$uidx"}] = result.tail
     end
 
     test "builds a unique reference index of a table born in the file inside the transaction" do

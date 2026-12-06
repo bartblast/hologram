@@ -666,6 +666,24 @@ defmodule Hologram.Migrator do
     apply_migrations(rest, context)
   end
 
+  # The database's schema without its retired indexes, for the comparisons with what a model
+  # derives: a node that stopped before the end of a file's tail leaves one, which no model
+  # derives and the drift check must not refuse. The plans of the file's own ops read the full
+  # schema, since a retired index still checks writes.
+  defp actual_schema do
+    schema = Introspection.schema()
+
+    tables =
+      Map.new(schema.tables, fn {table, definition} ->
+        indexes =
+          Map.reject(definition.indexes, fn {name, _index} -> Mapper.retired_index?(name) end)
+
+        {table, %{definition | indexes: indexes}}
+      end)
+
+    %{schema | tables: tables}
+  end
+
   # Acquired by polling, never by queuing - see @advisory_lock_key. The work behind the lock
   # is ours to do, so there is no done-by-someone-else exit: the loop ends by winning it.
   defp acquire_migration_lock(poll_interval_ms \\ @migration_lock_poll_interval_ms) do
@@ -840,6 +858,27 @@ defmodule Hologram.Migrator do
     |> execute_statements()
   end
 
+  # Decided by the catalog right before it applies. An index the boot dropped ahead of its change
+  # (see drop_removed_indexes/3) has nothing to retire. An invalid one is dropped as before: it is
+  # the leftover of a deploy that stopped partway, so the key was not properly enforced anyway, and
+  # kept it would check the file's later writes against rows it never validated. So is a valid one
+  # whose retired name another table's index holds - a leftover of a table renamed since, whose
+  # name a new table took - since dropping that leftover would lock a table the file's lock plan
+  # leaves alone. A leftover under the retired name on the index's own table, which the file holds
+  # from its start, gives way to it.
+  defp apply_op(%{op: :retire_index} = op, _later_ops) do
+    cond do
+      count_result(DDL.built_index_check_statement(op.index)) > 0 ->
+        retire_index(op)
+
+      count_result(DDL.invalid_index_check_statement(op.index)) > 0 ->
+        execute_statements(DDL.statements(%{op: :drop_index, index: op.index}))
+
+      true ->
+        :ok
+    end
+  end
+
   # A grant's id is derived from its labels, so the grants a rename relabeled take the ids their
   # new labels derive - the id the browser and the server's batches look a grant up by. Grants
   # repeating one another's four identity columns would derive one id, so they are refused
@@ -967,7 +1006,7 @@ defmodule Hologram.Migrator do
       |> Mapper.derive_from_model!()
       |> Schema.from_mapping()
 
-    actual = Introspection.schema()
+    actual = actual_schema()
 
     renames =
       actual
@@ -1234,7 +1273,7 @@ defmodule Hologram.Migrator do
   # What differs between the database and what the given mapping derives, leaving out the index
   # plan's indexes (see check_drift!/1).
   defp drift_ops(mapping) do
-    actual = Introspection.schema()
+    actual = actual_schema()
     plan_names = IndexPlan.owned_index_names(actual)
 
     actual
@@ -1289,6 +1328,21 @@ defmodule Hologram.Migrator do
     end)
   end
 
+  defp retire_index(op) do
+    if index_table(op.retired) in [nil, op.table] do
+      execute_statements(DDL.statements(%{op: :drop_index, index: op.retired, if_exists: true}))
+      execute_statements(DDL.statements(op))
+    else
+      execute_statements(DDL.statements(%{op: :drop_index, index: op.index}))
+    end
+  end
+
+  defp index_table(index) do
+    Enum.find_value(Introspection.schema().tables, fn {table, definition} ->
+      Map.has_key?(definition.indexes, index) and table
+    end)
+  end
+
   defp execute_statements(statements) do
     Enum.each(statements, fn statement ->
       {:ok, _result} = Connection.query(statement)
@@ -1316,6 +1370,17 @@ defmodule Hologram.Migrator do
 
     if count_result(DDL.built_index_check_statement(op.index)) == 0 do
       build_index!(op)
+    end
+  end
+
+  # A retired index, which the renderer puts after every build of the tail: a build that raised
+  # stops the tail first, leaving the retired index enforcing the key under the old rules. Dropped
+  # only from the table the file leaves it on: when the retirement found the name held on another
+  # table, it dropped the index rather than renaming it, and that other table's leftover is not
+  # this file's to drop.
+  defp execute_tail_op(%{op: :drop_index, table: table} = op) do
+    if index_table(op.index) == table do
+      execute_statements(DDL.statements(op))
     end
   end
 
@@ -1474,7 +1539,9 @@ defmodule Hologram.Migrator do
     {:cont, %{walked | written?: true}}
   end
 
-  defp follow_index(%{op: :drop_index, index: index}, %{index: index, removed?: false} = walked) do
+  # A retirement drops an invalid index rather than renaming it - see its apply_op/2 clause.
+  defp follow_index(%{op: kind, index: index}, %{index: index, removed?: false} = walked)
+       when kind in [:drop_index, :retire_index] do
     {:cont, %{walked | removed?: true}}
   end
 
@@ -1528,7 +1595,7 @@ defmodule Hologram.Migrator do
   defp invalid_derived_indexes(mapping) do
     case invalid_indexes() do
       [] -> []
-      invalid -> invalid_derived_indexes(invalid, Introspection.schema(), mapping)
+      invalid -> invalid_derived_indexes(invalid, actual_schema(), mapping)
     end
   end
 
@@ -1638,7 +1705,7 @@ defmodule Hologram.Migrator do
   # already holds, whatever its definition, and an index the diff recognises as renamed:
   # building the derived one beside it would leave two, and the drift check names both.
   defp missing_indexes(mapping) do
-    actual = Introspection.schema()
+    actual = actual_schema()
 
     held_names =
       actual.tables

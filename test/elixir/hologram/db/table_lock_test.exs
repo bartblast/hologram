@@ -270,6 +270,12 @@ defmodule Hologram.DB.TableLockTest do
              }
     end
 
+    test "retire_index" do
+      op = %{op: :retire_index, table: "card", index: "card_name_index", retired: "retired"}
+
+      assert plan([op], @schema) == %{"card" => :access_exclusive}
+    end
+
     test "drop_table" do
       assert plan([%{op: :drop_table, table: "card"}], @schema) == %{
                "card" => :access_exclusive,
@@ -758,6 +764,16 @@ defmodule Hologram.DB.TableLockTest do
       ops = [
         %{op: :rename_index, from: "card_name_index", to: "renamed"},
         %{op: :drop_index, index: "renamed"}
+      ]
+
+      assert plan(ops, @schema) == %{"card" => :access_exclusive}
+    end
+
+    test "an index retired after its table's and its own rename" do
+      ops = [
+        %{op: :rename_table, from: "card", to: "note"},
+        %{op: :rename_index, from: "card_name_index", to: "note_name_index"},
+        %{op: :retire_index, table: "note", index: "note_name_index", retired: "retired"}
       ]
 
       assert plan(ops, @schema) == %{"card" => :access_exclusive}

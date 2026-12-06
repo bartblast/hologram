@@ -687,6 +687,91 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       end)
     end
 
+    # An invalid index enforces its key only partly, if at all, so a file replacing it drops it as
+    # before rather than keeping it under its retired name, where it would check the file's later
+    # writes against rows it never validated. Seen while the new index builds, held in its first
+    # wait by a session queued for the table behind the file's transaction.
+    test "drops an invalid index a file replaces rather than retiring it", %{
+      chain: chain,
+      model: model,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      keyed =
+        migration("20260813091523000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          },
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :code], opts: [], line: 5}
+        ])
+
+      reordered =
+        migration("20260813091524000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :code], line: 3},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :kind], opts: [], line: 4}
+        ])
+
+      keyed_chain = Enum.concat(chain, [keyed])
+      keyed_model = Model.fold(model, keyed.ops)
+      full_chain = Enum.concat(keyed_chain, [reordered])
+      full_model = Model.fold(keyed_model, reordered.ops)
+
+      route(scratch, fn ->
+        :ok = run(keyed_chain, keyed_model, @context)
+        insert_kind_and_code("a", "1")
+        set_index_ready("my_app_task_kind_code_$uidx", false)
+      end)
+
+      lock_statement = ~s(LOCK TABLE "hologram_data"."my_app_task" IN ROW EXCLUSIVE MODE)
+
+      writer = hold_in_transaction(scratch_opts, lock_statement)
+      assert_receive {:holding, writer_pid} when writer_pid == writer.pid, 5_000
+
+      boot =
+        Task.async(fn ->
+          {:ok, session} = Postgrex.start_link(scratch_opts)
+
+          route(session, fn -> run(full_chain, full_model, @context) end)
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      locker = hold_in_transaction(scratch_opts, lock_statement)
+      wait_for_blocked_sessions(scratch_opts, 2)
+
+      send(writer.pid, :release)
+      assert {:ok, :ok} = Task.await(writer)
+      assert_receive {:holding, locker_pid} when locker_pid == locker.pid, 5_000
+
+      route(scratch, fn ->
+        wait_until(fn -> index_validity("my_app_task_code_kind_$uidx") == false end)
+
+        assert index_names("my_app_task") == ["my_app_task_code_kind_$uidx"]
+      end)
+
+      send(locker.pid, :release)
+      assert {:ok, :ok} = Task.await(locker)
+      assert Task.await(boot, 30_000) == :ok
+
+      route(scratch, fn ->
+        assert index_names("my_app_task") == ["my_app_task_code_kind_$uidx"]
+        assert index_validity("my_app_task_code_kind_$uidx") == true
+      end)
+    end
+
     # The file's check counts the rows before it commits, and nothing enforces the key until
     # its tail's build finishes, so a running node can write a repeat in between. A write left
     # open across the check lands exactly there: the build waits for it to end.

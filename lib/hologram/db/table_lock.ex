@@ -188,6 +188,10 @@ defmodule Hologram.DB.TableLock do
     %{walked | indexes: rename_key(walked.indexes, op.from, op.to)}
   end
 
+  defp follow(walked, %{op: :retire_index} = op) do
+    %{walked | indexes: rename_key(walked.indexes, op.index, op.retired)}
+  end
+
   defp follow(walked, %{op: :rename_table} = op) do
     %{walked | tables: rename_key(walked.tables, op.from, op.to)}
   end
@@ -343,7 +347,8 @@ defmodule Hologram.DB.TableLock do
     |> put_start_locks(references, :access_exclusive)
   end
 
-  defp lock_for(walked, %{op: :drop_index} = op) do
+  # A retired index stays, but its rename locks the table like a drop.
+  defp lock_for(walked, %{op: kind} = op) when kind in [:drop_index, :retire_index] do
     put_start_lock(walked, walked.indexes[op.index], :access_exclusive)
   end
 
