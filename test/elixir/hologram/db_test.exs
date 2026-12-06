@@ -515,14 +515,20 @@ defmodule Hologram.DBTest do
   end
 
   describe "apply_session_settings/1" do
-    # A server that lacks a setting would otherwise leave the pool without a connection it could
-    # use - each one raising on connect, then trying again.
-    test "warns rather than raising when the server refuses the settings" do
+    # A server that lacks a keepalive or a conversion setting would otherwise leave the pool without
+    # a connection it could use - each one raising on connect, then trying again. The isolation level
+    # is what the writes need, and every PostgreSQL takes it, so its refusal raises.
+    test "warns about the keepalives and the conversions and raises for the isolation when the server refuses them" do
       connection = start_supervised!({Postgrex, Config.connection_opts(pool_size: 1)})
       Postgrex.query!(connection, "BEGIN", [])
       {:error, _error} = Postgrex.query(connection, "SELECT 1 / 0", [])
 
-      log = capture_log(fn -> assert apply_session_settings(connection) == :ok end)
+      log =
+        capture_log(fn ->
+          assert_raise DBConnection.ConnectionError,
+                       ~r/^the database refused the session's isolation setting/,
+                       fn -> apply_session_settings(connection) end
+        end)
 
       assert log =~ "the database refused the session's keepalive settings"
       assert log =~ "the database refused the session's conversion settings"

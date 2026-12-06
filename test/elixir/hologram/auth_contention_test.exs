@@ -40,7 +40,9 @@ defmodule Hologram.AuthContentionTest do
   # the set waits for it. Such a resting write runs inside a transaction of the test's own, held
   # open until the test lets it commit - so it parks past its write, and a deadlock it ran into
   # fails the test rather than being run again. What an entering write waits on, the set or a row,
-  # is asserted in Postgres too.
+  # is asserted in Postgres too. A resting write that waited for an entering one reads the row it
+  # left, even in a database whose transactions are repeatable read by default, since every pool
+  # connection runs them under read committed (see Hologram.DB.apply_session_settings/1).
   #
   # async: false - the tier's modules run one at a time, since each opens raw sessions beside its
   # scratch connection.
@@ -55,6 +57,7 @@ defmodule Hologram.AuthContentionTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.DB.Mapper
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SetLock
   alias Hologram.Entity
@@ -260,6 +263,20 @@ defmodule Hologram.AuthContentionTest do
     fun.()
   rescue
     error in Hologram.AccessDeniedError -> error
+  end
+
+  # Has the sessions started from here on run their transactions under repeatable read, unless they
+  # set their own level, and returns the session options that set the pool's session settings.
+  defp repeatable_read_by_default(scratch, scratch_opts) do
+    database = Mapper.quote_identifier(scratch_opts[:database])
+
+    Postgrex.query!(
+      scratch,
+      "ALTER DATABASE #{database} SET default_transaction_isolation = 'repeatable read'",
+      []
+    )
+
+    Keyword.put(scratch_opts, :after_connect, {DB, :apply_session_settings, []})
   end
 
   # A browser's revocation of the given user's role on the resource, as the wire carries it: based
@@ -1127,6 +1144,45 @@ defmodule Hologram.AuthContentionTest do
     assert {:ok, %Module27{flagged: true}} = Task.await(entering)
 
     assert route(scratch, fn -> DB.read(Module28, ticket.id) end).subject == "renamed"
+  end
+
+  test "a write resting on a set reads a row that entered it while it waited, in a database that is repeatable read by default",
+       %{alice: alice, scratch: scratch, scratch_opts: scratch_opts} do
+    space = create_space(scratch)
+    ticket = create_ticket(scratch, space)
+    opts = repeatable_read_by_default(scratch, scratch_opts)
+
+    # Trusted code enters a flagged comment into the ticket's space and holds its commit back, so
+    # Module28's :update, which holds while no comment in the space is flagged, waits on the set.
+    entering = fn ->
+      %{flagged: true, space_id: space.id}
+      |> Module27.new()
+      |> DB.create!()
+    end
+
+    holder = start_holder(opts, entering, self())
+    assert_receive :holding, 5_000
+
+    update = fn ->
+      refusal_or_result(fn ->
+        ticket
+        |> put_attribute(:subject, "renamed")
+        |> DB.update()
+      end)
+    end
+
+    gated = start_gated_write(opts, alice, update)
+    wait_for_lock_waits(opts, ["advisory"])
+
+    send(holder.pid, :release)
+    assert Task.await(holder) == {:ok, :ok}
+
+    assert Task.await(gated) == %Hologram.AccessDeniedError{
+             message:
+               "not allowed to update Hologram.Test.Fixtures.Policy.Module28 #{inspect(ticket.id)} - no allow line that holds covers :subject"
+           }
+
+    assert route(scratch, fn -> DB.read(Module28, ticket.id) end).subject == "open"
   end
 
   test "a create entering a set whose owner a resting delete holds waits on the owner row, holding no lock on the set",

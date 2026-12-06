@@ -3369,7 +3369,7 @@ defmodule Hologram.Migration.GeneratorTest do
             attributes: [:city, :zip],
             members: [
               {:add_attribute, :city, :string, [optional: true]},
-              {:add_attribute, :zip, :string, [default: ""]}
+              {:add_attribute, :zip, :string, [default: "", min_length: 0]}
             ],
             moves: [move.(:city), move.(:zip)],
             withheld_ops: [],
@@ -3385,8 +3385,8 @@ defmodule Hologram.Migration.GeneratorTest do
         # Write one op for each member, with one of its lines here, then delete the resolve! line. API:
         #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows receive it, once, read through :address, which is deleted below
         #   add_attribute :city, :string, optional: true  - existing rows stay empty
-        #   add_attribute :zip, :string, default: "", backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
-        #   add_attribute :zip, :string, default: ""  - existing rows receive the default
+        #   add_attribute :zip, :string, default: "", min_length: 0, backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
+        #   add_attribute :zip, :string, default: "", min_length: 0  - existing rows receive the default
         resolve! :fill, attributes: [:city, :zip]
       end
       """
