@@ -202,9 +202,9 @@ export default class DataLayer {
   // What the data layer needs before the page mounts: the replica identity, the durable store and
   // the group of tabs sharing it, and the two read-only windows onto what it holds.
   //
-  // The identity is {replica: {id, token}, readActorUserId}, the second a function: the actor is
+  // The identity is {replica: {id, token}, readActorKey}, the second a function: the actor is
   // read from the page's mount data only when the group has to be named by it.
-  static async boot({replica, readActorUserId}) {
+  static async boot({replica, readActorKey}) {
     // The pair this page was minted, handed over before the store is read: what is found there
     // wins, and this is what the client falls back to when the server refuses it.
     Replica.offer(replica);
@@ -238,7 +238,7 @@ export default class DataLayer {
     // Nothing to join where there is no store: the tabs of such a browser share nothing, so each
     // is a replica of its own, exactly as every tab was before any of this.
     if (Durability.mode === "indexeddb") {
-      await Tabs.join(Durability.groupName(readActorUserId() ?? null), {});
+      await Tabs.join(Durability.groupName(readActorKey() ?? null), {});
     }
 
     // Awaited HERE, before the mount, which is what lets the restore that follows the mount be
@@ -818,7 +818,7 @@ export default class DataLayer {
       // change between a page arriving and its mount.
       const period = mountData.identityPeriod ?? IdentityTracker.period;
 
-      if ($.holdsOtherUser(mountData.actorUserId)) {
+      if ($.holdsOtherUser(mountData.actorKey)) {
         $.#followMountedIdentity(mountData);
       }
 
@@ -827,13 +827,13 @@ export default class DataLayer {
       // tags no responses, where the period never moves.
       if (
         period !== LocalDatabase.syncCountsPeriod ||
-        (mountData.actorUserId ?? null) !== (LocalDatabase.actorUserId ?? null)
+        (mountData.actorKey ?? null) !== (LocalDatabase.actorKey ?? null)
       ) {
         LocalDatabase.dropCounts();
       }
 
       LocalDatabase.syncCountsPeriod = period;
-      LocalDatabase.actorUserId = mountData.actorUserId;
+      LocalDatabase.actorKey = mountData.actorKey;
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
 
       const syncTokensDigest = mountData.syncTokensDigest ?? null;
@@ -906,10 +906,10 @@ export default class DataLayer {
   // Whether a page for the given user is for somebody else than this tab holds. Only once this
   // document has read its store: its first mount is what says who it is for, and the store it read
   // is held to that (see Durability.restore).
-  static holdsOtherUser(actorUserId) {
+  static holdsOtherUser(actorKey) {
     return (
       $.isStoreRestored &&
-      (actorUserId ?? null) !== (LocalDatabase.actorUserId ?? null)
+      (actorKey ?? null) !== (LocalDatabase.actorKey ?? null)
     );
   }
 
@@ -934,7 +934,7 @@ export default class DataLayer {
   //
   // Answers whether the tab moved to another user.
   static followIdentity(
-    {actorEntityId, actorUserId, identityTag, syncTokensDigest = null, userRow},
+    {actorEntityId, actorKey, identityTag, syncTokensDigest = null, userRow},
     {heldSync = SyncStream.heldSync} = {},
   ) {
     // This stream's server side has moved to an identity this tab can't take for the latest, so
@@ -956,8 +956,8 @@ export default class DataLayer {
       return false;
     }
 
-    const owner = actorUserId ?? null;
-    const previous = LocalDatabase.actorUserId ?? null;
+    const owner = actorKey ?? null;
+    const previous = LocalDatabase.actorKey ?? null;
     const isSameUser = owner === previous;
 
     IdentityTracker.observe(identityTag);
@@ -972,7 +972,7 @@ export default class DataLayer {
 
       LocalDatabase.reset();
 
-      LocalDatabase.actorUserId = owner;
+      LocalDatabase.actorKey = owner;
       LocalDatabase.actorEntityId = actorEntityId ?? null;
 
       // The user row is read outside any render, so no page's point vouches for it, a page's that
@@ -1054,7 +1054,7 @@ export default class DataLayer {
   // group too. The handshake presents the receipts the reply added, so they go in first. The new
   // stream closes any sync session the old one held.
   static followReplyIdentity(identity) {
-    if (!$.holdsOtherUser(identity.actorUserId)) {
+    if (!$.holdsOtherUser(identity.actorKey)) {
       return;
     }
 
@@ -1090,7 +1090,7 @@ export default class DataLayer {
   // down and hands it to the group, or one in no group. A tab following its group takes the group's
   // pair, and a lead taken up while it settles reads the store's, which is why it's left alone then
   // too: its next handshake comes once it has settled.
-  static takeHandshake({actorEntityId, actorUserId, identityTag, replica}) {
+  static takeHandshake({actorEntityId, actorKey, identityTag, replica}) {
     const named = identityTag !== null && identityTag !== undefined;
 
     // A handshake that names who the stream serves answers any catch-up, followed or not: an older
@@ -1111,7 +1111,7 @@ export default class DataLayer {
       // The stream about to open replaces the one the tab is leaving, which closes any sync session
       // that one held.
       $.followIdentity(
-        {actorEntityId, actorUserId, identityTag},
+        {actorEntityId, actorKey, identityTag},
         {heldSync: false},
       );
     }
@@ -1132,7 +1132,7 @@ export default class DataLayer {
       const leadsForItself =
         Tabs.leader &&
         !Tabs.takingLead &&
-        Replica.owner === (LocalDatabase.actorUserId ?? null);
+        Replica.owner === (LocalDatabase.actorKey ?? null);
 
       // The server minted it for this tab alone, so a tab in no group counts its batches under it
       // as under a pair it asked for (see Replica.requestMint).
@@ -1277,7 +1277,7 @@ export default class DataLayer {
   static #followMountedIdentity(mountData) {
     $.followIdentity({
       actorEntityId: mountData.actorEntityId,
-      actorUserId: mountData.actorUserId,
+      actorKey: mountData.actorKey,
       identityTag: IdentityTracker.tag,
     });
 

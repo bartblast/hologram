@@ -27,7 +27,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module26, as: Channel
   alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
-  alias Hologram.Test.Fixtures.Entity.Module64, as: Note
+  alias Hologram.Test.Fixtures.Entity.Module67, as: Note
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Mutation.Module10, as: Trip
@@ -181,9 +181,9 @@ defmodule Hologram.Mutation.OldModelTest do
   defp rejected(index, reason) do
     {:ok,
      %{
-       "reason" => Serializer.serialize!(reason),
-       "status" => "rejected",
-       "write" => index
+       "rejection_reason" => Serializer.serialize!(reason),
+       "rejection_write_index" => index,
+       "status" => "rejected"
      }}
   end
 
@@ -191,13 +191,14 @@ defmodule Hologram.Mutation.OldModelTest do
   # and the id those labels derive.
   defp old_grant(op, user_id, resource, role, stamp \\ System.os_time(:microsecond)) do
     entity_type = Codec.encode_enum_value(@old_shared)
+    grant_part = if op == "delete", do: "old_data", else: "new_data"
     role = Atom.to_string(role)
 
     %{
       "op" => op,
-      "type" => inspect(RoleGrant),
-      "id" => RoleGrant.derive_id_from_labels(user_id, entity_type, resource.id, role),
-      "data" => %{
+      "entity_type" => inspect(RoleGrant),
+      "entity_id" => RoleGrant.derive_id_from_labels(user_id, entity_type, resource.id, role),
+      grant_part => %{
         "entity_id" => resource.id,
         "entity_type" => entity_type,
         "role" => role,
@@ -218,15 +219,15 @@ defmodule Hologram.Mutation.OldModelTest do
     max(System.os_time(:microsecond), highest + 1)
   end
 
-  defp update_write(row, data, opts \\ []) do
+  defp update_write(row, new_data, opts \\ []) do
     %{
       "op" => "update",
-      "type" => inspect(Task),
-      "id" => row.id,
-      "data" => data,
-      "based_on" => Keyword.get(opts, :based_on),
+      "entity_type" => inspect(Task),
+      "entity_id" => row.id,
+      "new_data" => new_data,
+      "base_revisions" => Keyword.get(opts, :base_revisions),
       "stamp" => Keyword.get(opts, :stamp, stamp_above(row)),
-      "was" => Keyword.get(opts, :was)
+      "old_data" => Keyword.get(opts, :old_data)
     }
   end
 
@@ -234,7 +235,8 @@ defmodule Hologram.Mutation.OldModelTest do
     task = create_task()
 
     assert run(envelope([update_write(task, %{"stage" => "review"})]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Task, task.id).phase == "review"
   end
@@ -245,8 +247,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
     edge = %{
       "op" => "add_relationship",
-      "type" => inspect(Task),
-      "id" => task.id,
+      "entity_type" => inspect(Task),
+      "entity_id" => task.id,
       "relationship" => "tags",
       "stamp" => System.os_time(:microsecond),
       "target_id" => label.id
@@ -270,10 +272,14 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Task, task.id, %{"phase" => newer})
 
     write =
-      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => newer}, stamp: newer + 1)
+      update_write(task, %{"stage" => "review"},
+        base_revisions: %{"stage" => newer},
+        stamp: newer + 1
+      )
 
     assert run(envelope([write]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     row = EntityOperations.get(Task, task.id)
 
@@ -289,9 +295,12 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Task, task.id, %{"phase" => newer})
 
     write =
-      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => newer}, stamp: newer - 1)
+      update_write(task, %{"stage" => "review"},
+        base_revisions: %{"stage" => newer},
+        stamp: newer - 1
+      )
 
-    assert run(envelope([write]), server()) == rejected(0, :clock)
+    assert run(envelope([write]), server()) == rejected(0, :invalid_stamp)
   end
 
   # Settled 1: what stands goes back through the lens the old tab is served by.
@@ -303,14 +312,17 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Task, task.id, %{"phase" => newer})
 
     write =
-      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => seen}, stamp: newer - 1)
+      update_write(task, %{"stage" => "review"},
+        base_revisions: %{"stage" => seen},
+        stamp: newer - 1
+      )
 
     assert {:ok, answer} = run(envelope([write]), server())
 
-    assert answer["dropped"] == %{"0" => %{"stage" => "review"}}
-    assert answer["kept"]["0"]["stage"] == "draft"
-    assert answer["kept"]["0"]["$revisions"] == %{"stage" => newer}
-    refute Map.has_key?(answer["kept"]["0"], "phase")
+    assert answer["overridden_values"] == %{"0" => %{"stage" => "review"}}
+    assert answer["replacement_values"]["0"]["stage"] == "draft"
+    assert answer["replacement_values"]["0"]["$revisions"] == %{"stage" => newer}
+    refute Map.has_key?(answer["replacement_values"]["0"], "phase")
 
     assert EntityOperations.get(Task, task.id).phase == "draft"
   end
@@ -320,14 +332,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "create",
-      "type" => inspect(@old_note),
-      "id" => id,
-      "data" => %{"kind" => "ex", "title" => "old"},
+      "entity_type" => inspect(@old_note),
+      "entity_id" => id,
+      "new_data" => %{"kind" => "ex", "title" => "old"},
       "stamp" => System.os_time(:microsecond)
     }
 
     assert run(envelope([write]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert %Note{kind: :x, title: "old"} = EntityOperations.get(Note, id)
   end
@@ -338,14 +351,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "create",
-      "type" => inspect(@old_job),
-      "id" => id,
-      "data" => %{},
+      "entity_type" => inspect(@old_job),
+      "entity_id" => id,
+      "new_data" => %{},
       "stamp" => System.os_time(:microsecond)
     }
 
     assert run(envelope([write]), server(user.id)) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert %Job{status: :queued, actor_id: actor_id} = EntityOperations.get(Job, id)
     assert actor_id == user.id
@@ -383,16 +397,16 @@ defmodule Hologram.Mutation.OldModelTest do
 
     writes = [
       update_write(task, %{"stage" => "review"}),
-      %{"op" => "cancel", "type" => inspect(@old_export), "id" => job.id}
+      %{"op" => "cancel", "entity_type" => inspect(@old_export), "entity_id" => job.id}
     ]
 
-    assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+    assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
              run(envelope(writes), server(user.id))
 
     assert %{status: :cancelled, __meta__: %{revisions: revisions}} =
              row = EntityOperations.get(Export, job.id)
 
-    assert kept == %{
+    assert replacement_values == %{
              "1" => %{
                "$revisions" => %{"ended_at" => revisions.ended_at, "status" => revisions.status},
                "ended_at" => Codec.encode_wire(row.ended_at, :datetime),
@@ -411,11 +425,12 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_grant("create", user.id, resource, :associate)
 
     assert run(envelope([write]), server(member.id)) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
 
-    assert id != write["id"]
+    assert id != write["entity_id"]
     assert %RoleGrant{role: :member, user_id: user_id} = EntityOperations.get(RoleGrant, id)
     assert user_id == user.id
   end
@@ -439,6 +454,26 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(RoleGrant, id) == nil
   end
 
+  test "answers what a stale old revocation lost under the labels it sent" do
+    member = create_user("old-stale-revoke-member@example.com")
+    user = create_user("old-stale-revoke-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+
+    write = old_grant("delete", user.id, resource, :associate, 1)
+
+    assert {:ok, %{"status" => "confirmed", "overridden_values" => %{"0" => lost}}} =
+             run(envelope([write]), server(member.id))
+
+    assert Map.take(lost, Map.keys(write["old_data"])) == write["old_data"]
+
+    assert %RoleGrant{} = EntityOperations.get(RoleGrant, id)
+  end
+
   test "lands an old call of a renamed type whole" do
     ticket =
       [status: "open"]
@@ -453,15 +488,15 @@ defmodule Hologram.Mutation.OldModelTest do
     writes = [
       %{
         "op" => "update",
-        "type" => inspect(@old_ticket),
-        "id" => ticket.id,
-        "data" => %{"status" => "closed"},
+        "entity_type" => inspect(@old_ticket),
+        "entity_id" => ticket.id,
+        "new_data" => %{"status" => "closed"},
         "stamp" => stamp_above(ticket)
       },
       %{
         "op" => "add_relationship",
-        "type" => inspect(@old_ticket),
-        "id" => ticket.id,
+        "entity_type" => inspect(@old_ticket),
+        "entity_id" => ticket.id,
         "relationship" => "tags",
         "stamp" => stamp_above(ticket),
         "target_id" => tag.id,
@@ -470,7 +505,8 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     assert run(envelope(writes), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Ticket, ticket.id).status == "closed"
 
@@ -495,9 +531,9 @@ defmodule Hologram.Mutation.OldModelTest do
                  {:ok,
                   %{
                     "status" => "confirmed",
-                    "dropped" => %{"0" => %{"memo" => "private words"}},
-                    "kept" => %{},
-                    "left_out" => %{"0" => %{"memo" => "private words"}}
+                    "overridden_values" => %{"0" => %{"memo" => "private words"}},
+                    "replacement_values" => %{},
+                    "untranslated_values" => %{"0" => %{"memo" => "private words"}}
                   }}
       end)
 
@@ -507,7 +543,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Task, task.id).phase == "review"
 
     # The record keeps what was left out with the answer.
-    assert Record.find(raw["replica_id"], 1, raw["batch_id"]).result["left_out"] == %{
+    assert Record.find(raw["replica_id"], 1, raw["batch_id"]).result["untranslated_values"] == %{
              "0" => %{"memo" => "private words"}
            }
   end
@@ -523,15 +559,22 @@ defmodule Hologram.Mutation.OldModelTest do
 
     writes = [
       update_write(task, %{"memo" => "x"}),
-      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => seen}, stamp: newer - 1)
+      update_write(task, %{"stage" => "review"},
+        base_revisions: %{"stage" => seen},
+        stamp: newer - 1
+      )
     ]
 
     {{:ok, answer}, _log} = with_log(fn -> run(envelope(writes), server()) end)
 
-    assert answer["dropped"] == %{"0" => %{"memo" => "x"}, "1" => %{"stage" => "review"}}
+    assert answer["overridden_values"] == %{
+             "0" => %{"memo" => "x"},
+             "1" => %{"stage" => "review"}
+           }
+
     # No lens serves a model a delete has passed, so what stands is left out.
-    assert answer["kept"] == %{}
-    assert answer["left_out"] == %{"0" => %{"memo" => "x"}}
+    assert answer["replacement_values"] == %{}
+    assert answer["untranslated_values"] == %{"0" => %{"memo" => "x"}}
   end
 
   test "drops an old value left out beside one the same write lost" do
@@ -545,13 +588,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write =
       update_write(task, %{"memo" => "x", "stage" => "review"},
-        based_on: %{"stage" => seen},
+        base_revisions: %{"stage" => seen},
         stamp: newer - 1
       )
 
     {{:ok, answer}, _log} = with_log(fn -> run(envelope([write]), server()) end)
 
-    assert answer["dropped"] == %{"0" => %{"memo" => "x", "stage" => "review"}}
+    assert answer["overridden_values"] == %{"0" => %{"memo" => "x", "stage" => "review"}}
   end
 
   test "drops no left out value of an old create" do
@@ -571,9 +614,9 @@ defmodule Hologram.Mutation.OldModelTest do
              {:ok,
               %{
                 "status" => "confirmed",
-                "dropped" => %{},
-                "kept" => %{},
-                "left_out" => %{"0" => %{"memo" => "private words"}}
+                "overridden_values" => %{},
+                "replacement_values" => %{},
+                "untranslated_values" => %{"0" => %{"memo" => "private words"}}
               }}
   end
 
@@ -598,21 +641,25 @@ defmodule Hologram.Mutation.OldModelTest do
     amount =
       task
       |> update_write(%{"stage" => "review"})
-      |> Map.put("deltas", %{"score" => 2})
+      |> Map.put("attribute_ops", %{"score" => %{"increment" => 2}})
 
     edge = %{
       "op" => "add_relationship",
-      "type" => inspect(Task),
-      "id" => task.id,
+      "entity_type" => inspect(Task),
+      "entity_id" => task.id,
       "relationship" => "watchers",
       "target_id" => target_id
     }
 
     raw = envelope([amount, edge, %{edge | "op" => "delete_relationship"}])
-    left_out = %{"0" => %{"$deltas" => %{"score" => 2}}, "1" => %{"watchers" => target_id}}
+
+    untranslated_values = %{
+      "0" => %{"$attribute_ops" => %{"score" => %{"increment" => 2}}},
+      "1" => %{"watchers" => target_id}
+    }
 
     # A removal loses no value, so it's dropped without being left out.
-    dropped = Map.put(left_out, "2", %{"watchers" => target_id})
+    overridden_values = Map.put(untranslated_values, "2", %{"watchers" => target_id})
 
     {answer, _log} = with_log(fn -> run(raw, server()) end)
 
@@ -620,9 +667,9 @@ defmodule Hologram.Mutation.OldModelTest do
              {:ok,
               %{
                 "status" => "confirmed",
-                "dropped" => dropped,
-                "kept" => %{},
-                "left_out" => left_out
+                "overridden_values" => overridden_values,
+                "replacement_values" => %{},
+                "untranslated_values" => untranslated_values
               }}
 
     assert EntityOperations.get(Task, task.id).phase == "review"
@@ -639,15 +686,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # The record can't hold a NUL.
     for {answer, memo} <- Enum.zip(answers, ["a\0b", "a\uFFFDb"]) do
-      left_out = %{"0" => %{"memo" => memo}}
+      untranslated_values = %{"0" => %{"memo" => memo}}
 
       assert answer ==
                {:ok,
                 %{
                   "status" => "confirmed",
-                  "dropped" => left_out,
-                  "kept" => %{},
-                  "left_out" => left_out
+                  "overridden_values" => untranslated_values,
+                  "replacement_values" => %{},
+                  "untranslated_values" => untranslated_values
                 }}
     end
 
@@ -667,8 +714,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
     removal = %{
       "op" => "delete_relationship",
-      "type" => inspect(Task),
-      "id" => task.id,
+      "entity_type" => inspect(Task),
+      "entity_id" => task.id,
       "relationship" => "watchers",
       "target_id" => "a\0b"
     }
@@ -681,8 +728,8 @@ defmodule Hologram.Mutation.OldModelTest do
                {:ok,
                 %{
                   "status" => "confirmed",
-                  "dropped" => %{"1" => %{"watchers" => target_id}},
-                  "kept" => %{}
+                  "overridden_values" => %{"1" => %{"watchers" => target_id}},
+                  "replacement_values" => %{}
                 }}
     end
 
@@ -697,20 +744,20 @@ defmodule Hologram.Mutation.OldModelTest do
 
     create = %{
       "op" => "create",
-      "type" => inspect(@old_gone),
-      "id" => Entity.generate_id(),
-      "data" => %{},
+      "entity_type" => inspect(@old_gone),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{},
       "stamp" => System.os_time(:microsecond)
     }
 
     raw = envelope([update_write(task, %{"stage" => "review"}), create])
 
-    assert run(raw, server(user.id)) == rejected(1, :deleted_type)
+    assert run(raw, server(user.id)) == rejected(1, :deleted_entity_type)
     assert recorded_writes(raw["replica_id"]) == raw["writes"]
     assert EntityOperations.get(Task, task.id).phase == "draft"
 
     # Answered the same from the record.
-    assert run(raw, server(user.id)) == rejected(1, :deleted_type)
+    assert run(raw, server(user.id)) == rejected(1, :deleted_entity_type)
   end
 
   test "answers an old batch with a bad header as a bad request before refusing a deleted type" do
@@ -718,9 +765,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     create = %{
       "op" => "create",
-      "type" => inspect(@old_gone),
-      "id" => Entity.generate_id(),
-      "data" => %{},
+      "entity_type" => inspect(@old_gone),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{},
       "stamp" => System.os_time(:microsecond)
     }
 
@@ -742,13 +789,14 @@ defmodule Hologram.Mutation.OldModelTest do
 
     delete = %{
       "op" => "delete",
-      "type" => inspect(@old_gone),
-      "id" => Entity.generate_id(),
+      "entity_type" => inspect(@old_gone),
+      "entity_id" => Entity.generate_id(),
       "stamp" => System.os_time(:microsecond)
     }
 
     assert run(envelope([delete, update_write(task, %{"stage" => "review"})]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Task, task.id).phase == "review"
   end
@@ -757,10 +805,16 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_deletes()
 
     task = create_task()
-    cancel = %{"op" => "cancel", "type" => inspect(@old_gone), "id" => Entity.generate_id()}
+
+    cancel = %{
+      "op" => "cancel",
+      "entity_type" => inspect(@old_gone),
+      "entity_id" => Entity.generate_id()
+    }
 
     assert run(envelope([cancel, update_write(task, %{"stage" => "review"})]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Task, task.id).phase == "review"
   end
@@ -769,15 +823,15 @@ defmodule Hologram.Mutation.OldModelTest do
     [
       %{
         "op" => "update",
-        "type" => inspect(@old_ticket),
-        "id" => ticket.id,
-        "data" => %{"memo" => "x"},
+        "entity_type" => inspect(@old_ticket),
+        "entity_id" => ticket.id,
+        "new_data" => %{"memo" => "x"},
         "stamp" => stamp_above(ticket)
       },
       %{
         "op" => "add_relationship",
-        "type" => inspect(@old_ticket),
-        "id" => ticket.id,
+        "entity_type" => inspect(@old_ticket),
+        "entity_id" => ticket.id,
         "relationship" => "tags",
         "stamp" => stamp_above(ticket),
         "target_id" => tag.id,
@@ -811,9 +865,9 @@ defmodule Hologram.Mutation.OldModelTest do
              {:ok,
               %{
                 "status" => "confirmed",
-                "dropped" => %{"0" => %{"memo" => "x"}},
-                "kept" => %{},
-                "left_out" => %{"0" => %{"memo" => "x"}}
+                "overridden_values" => %{"0" => %{"memo" => "x"}},
+                "replacement_values" => %{},
+                "untranslated_values" => %{"0" => %{"memo" => "x"}}
               }}
 
     statement =
@@ -835,7 +889,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     {result, _log} = with_log(fn -> run(envelope(writes), server()) end)
 
-    assert {:ok, %{"status" => "rejected", "write" => 1}} = result
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} = result
     assert EntityOperations.get(Task, task.id).phase == "draft"
   end
 
@@ -895,9 +949,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "update",
-      "type" => inspect(@old_ticket),
-      "id" => ticket.id,
-      "data" => %{"status" => "shut"},
+      "entity_type" => inspect(@old_ticket),
+      "entity_id" => ticket.id,
+      "new_data" => %{"status" => "shut"},
       "stamp" => stamp_above(ticket)
     }
 
@@ -950,9 +1004,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "create",
-      "type" => inspect(Topic),
-      "id" => id,
-      "data" => %{"channel_id" => channel.id},
+      "entity_type" => inspect(Topic),
+      "entity_id" => id,
+      "new_data" => %{"channel_id" => channel.id},
       "stamp" => System.os_time(:microsecond)
     }
 
@@ -998,15 +1052,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "update",
-      "type" => inspect(@old_note),
-      "id" => note.id,
-      "data" => %{"first" => "Ada"},
+      "entity_type" => inspect(@old_note),
+      "entity_id" => note.id,
+      "new_data" => %{"first" => "Ada"},
       "stamp" => stamp_above(note)
     }
 
     assert {:ok, answer} = run(envelope([write]), server())
     assert answer["status"] == "confirmed"
-    refute Map.has_key?(answer, "left_out")
+    refute Map.has_key?(answer, "untranslated_values")
     assert EntityOperations.get(Note, note.id).title == "Ada Lovelace"
   end
 
@@ -1044,9 +1098,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "update",
-      "type" => inspect(@old_note),
-      "id" => note.id,
-      "data" => %{"first" => "Ada"},
+      "entity_type" => inspect(@old_note),
+      "entity_id" => note.id,
+      "new_data" => %{"first" => "Ada"},
       "stamp" => stamp_above(note)
     }
 
@@ -1094,13 +1148,14 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "create",
-      "type" => inspect(Topic),
-      "id" => Entity.generate_id(),
-      "data" => %{"channel_id" => "x-y"},
+      "entity_type" => inspect(Topic),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"channel_id" => "x-y"},
       "stamp" => System.os_time(:microsecond)
     }
 
-    assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
+             run(envelope([write]), server())
   end
 
   # The batch's point has a note's `channel` to-one, and the file after it fills the note's `title`
@@ -1158,22 +1213,22 @@ defmodule Hologram.Mutation.OldModelTest do
     |> DB.create!()
   end
 
-  defp old_note_create(data, id \\ Entity.generate_id()) do
+  defp old_note_create(new_data, id \\ Entity.generate_id()) do
     %{
       "op" => "create",
-      "type" => inspect(@old_note),
-      "id" => id,
-      "data" => data,
+      "entity_type" => inspect(@old_note),
+      "entity_id" => id,
+      "new_data" => new_data,
       "stamp" => System.os_time(:microsecond)
     }
   end
 
-  defp old_note_update(note, data) do
+  defp old_note_update(note, new_data) do
     %{
       "op" => "update",
-      "type" => inspect(@old_note),
-      "id" => note.id,
-      "data" => data,
+      "entity_type" => inspect(@old_note),
+      "entity_id" => note.id,
+      "new_data" => new_data,
       "stamp" => stamp_above(note)
     }
   end
@@ -1184,8 +1239,8 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_note_create(%{"channel_id" => create_channel("general").id})
 
     assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
-    refute Map.has_key?(answer, "left_out")
-    assert EntityOperations.get(Note, write["id"]).title == "general"
+    refute Map.has_key?(answer, "untranslated_values")
+    assert EntityOperations.get(Note, write["entity_id"]).title == "general"
   end
 
   test "fills an old update from the row a reference deleted since, which it carries, pointed at" do
@@ -1195,7 +1250,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_note_update(note, %{"channel_id" => create_channel("general").id})
 
     assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
-    refute Map.has_key?(answer, "left_out")
+    refute Map.has_key?(answer, "untranslated_values")
     assert EntityOperations.get(Note, note.id).title == "general"
   end
 
@@ -1207,7 +1262,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     capture_log(fn ->
       assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
-      assert answer["left_out"] == %{"0" => %{"first" => "Ada"}}
+      assert answer["untranslated_values"] == %{"0" => %{"first" => "Ada"}}
     end)
 
     assert EntityOperations.get(Note, note.id).title == "old"
@@ -1221,10 +1276,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
     capture_log(fn ->
       assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
-      assert answer["left_out"] == %{"0" => %{"channel_id" => channel_id, "first" => "Ada"}}
+
+      assert answer["untranslated_values"] == %{
+               "0" => %{"channel_id" => channel_id, "first" => "Ada"}
+             }
     end)
 
-    assert EntityOperations.get(Note, write["id"]).title == nil
+    assert EntityOperations.get(Note, write["entity_id"]).title == nil
   end
 
   test "fills an old create from the type its reference pointed at, retargeted since" do
@@ -1238,7 +1296,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_note_create(%{"channel_id" => create_channel("general").id})
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
-    assert EntityOperations.get(Note, write["id"]).title == "general"
+    assert EntityOperations.get(Note, write["entity_id"]).title == "general"
   end
 
   test "fills an old create from the type its reference points at after a retarget before the fill" do
@@ -1257,7 +1315,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_note_create(%{"channel_id" => topic.id})
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
-    assert EntityOperations.get(Note, write["id"]).title == "news"
+    assert EntityOperations.get(Note, write["entity_id"]).title == "news"
   end
 
   # The batch's point has a topic without the `summary` the file after it fills from the name of the
@@ -1326,19 +1384,19 @@ defmodule Hologram.Mutation.OldModelTest do
     |> DB.create!()
   end
 
-  defp typed_write(op, entity_type, id, data, opts \\ []) do
+  defp typed_write(op, entity_type, id, new_data, opts \\ []) do
     %{
       "op" => op,
-      "type" => inspect(entity_type),
-      "id" => id,
-      "data" => data,
-      "based_on" => Keyword.get(opts, :based_on, %{}),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
+      "new_data" => new_data,
+      "base_revisions" => Keyword.get(opts, :base_revisions, %{}),
       "stamp" => Keyword.get_lazy(opts, :stamp, fn -> System.os_time(:microsecond) end)
     }
   end
 
-  defp channel_update(channel, data) do
-    typed_write("update", Channel, channel.id, data, stamp: stamp_above(channel))
+  defp channel_update(channel, new_data) do
+    typed_write("update", Channel, channel.id, new_data, stamp: stamp_above(channel))
   end
 
   test "refuses an old create whose fill reads a field gone since of a row at rest, not of the batch" do
@@ -1351,17 +1409,17 @@ defmodule Hologram.Mutation.OldModelTest do
       typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => id})
     end
 
-    assert translated([create_topic.(stored.id)]) == {:rejected, 0, :unfillable}
+    assert translated([create_topic.(stored.id)]) == {:rejected, 0, :backfill_failed}
 
-    assert {:ok, [created, _channel], _left_out} =
+    assert {:ok, [created, _channel], _untranslated_values} =
              translated([
                create_topic.(channel_id),
                typed_write("create", Channel, channel_id, %{"spare" => "kept"})
              ])
 
-    assert created["data"]["summary"] == "kept"
+    assert created["new_data"]["summary"] == "kept"
 
-    assert {:ok, [changed], _left_out} =
+    assert {:ok, [changed], _untranslated_values} =
              translated([
                create_topic.(stored.id),
                typed_write("update", Channel, stored.id, %{"spare" => "set"},
@@ -1369,7 +1427,7 @@ defmodule Hologram.Mutation.OldModelTest do
                )
              ])
 
-    assert changed["data"]["summary"] == "set"
+    assert changed["new_data"]["summary"] == "set"
   end
 
   test "fills an old create from a row at rest the batch changes, where the change wins its merge" do
@@ -1385,9 +1443,9 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     summary = fn writes ->
-      {:ok, [created | _updates], _left_out} = translated([topic | writes])
+      {:ok, [created | _updates], _untranslated_values} = translated([topic | writes])
 
-      created["data"]["summary"]
+      created["new_data"]["summary"]
     end
 
     newer = [stamp: revision + 1]
@@ -1395,7 +1453,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert summary.([rename.("new", newer)]) == "new"
     assert summary.([rename.("new", older)]) == "general"
-    assert summary.([rename.("new", [{:based_on, %{"name" => revision}} | older])]) == "new"
+    assert summary.([rename.("new", [{:base_revisions, %{"name" => revision}} | older])]) == "new"
 
     # The first update leaves the revision its stamp, which the second's isn't above.
     assert summary.([rename.("new", newer), rename.("last", newer)]) == "new"
@@ -1411,18 +1469,18 @@ defmodule Hologram.Mutation.OldModelTest do
       typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id}),
       channel
       |> channel_update(%{})
-      |> Map.put("deltas", %{"spare" => 1})
+      |> Map.put("attribute_ops", %{"spare" => %{"increment" => 1}})
     ]
 
-    assert translated(writes) == {:rejected, 0, :unfillable}
+    assert translated(writes) == {:rejected, 0, :backfill_failed}
 
     set = %{
       channel_update(channel, %{"spare" => "set"})
       | "stamp" => stamp_above(channel) + 1_000
     }
 
-    assert {:ok, [created], _left_out} = translated(Enum.concat(writes, [set]))
-    assert created["data"]["summary"] == "set"
+    assert {:ok, [created], _untranslated_values} = translated(Enum.concat(writes, [set]))
+    assert created["new_data"]["summary"] == "set"
   end
 
   test "fills an old create from the row a batch moves a row at rest to point at" do
@@ -1467,9 +1525,9 @@ defmodule Hologram.Mutation.OldModelTest do
     note = old_note_create(%{"topic_id" => topic.id})
 
     title = fn writes ->
-      assert {:ok, [filled | _writes], _left_out} = translated([note | writes])
+      assert {:ok, [filled | _writes], _untranslated_values} = translated([note | writes])
 
-      filled["data"]["title"]
+      filled["new_data"]["title"]
     end
 
     move =
@@ -1493,8 +1551,8 @@ defmodule Hologram.Mutation.OldModelTest do
       typed_write("update", Channel, channel.id, %{"name" => "new"}, stamp: "now")
     ]
 
-    assert {:ok, [created, _update], _left_out} = translated(writes)
-    refute Map.has_key?(created["data"], "summary")
+    assert {:ok, [created, _update], _untranslated_values} = translated(writes)
+    refute Map.has_key?(created["new_data"], "summary")
   end
 
   test "fills an old create the batch deletes from a row at rest it changes, then deletes" do
@@ -1504,7 +1562,12 @@ defmodule Hologram.Mutation.OldModelTest do
     topic_id = Entity.generate_id()
 
     delete = fn type, id ->
-      %{"op" => "delete", "type" => inspect(type), "id" => id, "stamp" => stamp_above(channel)}
+      %{
+        "op" => "delete",
+        "entity_type" => inspect(type),
+        "entity_id" => id,
+        "stamp" => stamp_above(channel)
+      }
     end
 
     writes = [
@@ -1514,8 +1577,8 @@ defmodule Hologram.Mutation.OldModelTest do
       delete.(Topic, topic_id)
     ]
 
-    assert {:ok, [created | _writes], _left_out} = translated(writes)
-    assert created["data"]["summary"] == "renamed"
+    assert {:ok, [created | _writes], _untranslated_values} = translated(writes)
+    assert created["new_data"]["summary"] == "renamed"
   end
 
   test "fills an old create from no row at rest the batch deletes" do
@@ -1527,13 +1590,13 @@ defmodule Hologram.Mutation.OldModelTest do
       typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id}),
       %{
         "op" => "delete",
-        "type" => inspect(Channel),
-        "id" => channel.id,
+        "entity_type" => inspect(Channel),
+        "entity_id" => channel.id,
         "stamp" => stamp_above(channel)
       }
     ]
 
-    assert translated(writes) == {:rejected, 0, :unfillable}
+    assert translated(writes) == {:rejected, 0, :backfill_failed}
   end
 
   test "counts the rows pointing at a row at rest once an old batch moved them" do
@@ -1547,9 +1610,9 @@ defmodule Hologram.Mutation.OldModelTest do
       update =
         typed_write("update", Channel, channel.id, %{"total" => nil}, stamp: stamp_above(channel))
 
-      {:ok, [filled | _writes], _left_out} = translated([update | writes])
+      {:ok, [filled | _writes], _untranslated_values} = translated([update | writes])
 
-      filled["data"]["total"]
+      filled["new_data"]["total"]
     end
 
     point = fn row, id ->
@@ -1610,8 +1673,8 @@ defmodule Hologram.Mutation.OldModelTest do
     edge = fn op, label ->
       %{
         "op" => op,
-        "type" => inspect(Task),
-        "id" => task.id,
+        "entity_type" => inspect(Task),
+        "entity_id" => task.id,
         "relationship" => "tags",
         "stamp" => System.os_time(:microsecond),
         "target_id" => label.id
@@ -1619,10 +1682,10 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     count = fn writes ->
-      {:ok, [filled | _writes], _left_out} =
+      {:ok, [filled | _writes], _untranslated_values} =
         translated([update_write(task, %{"size" => nil}) | writes])
 
-      filled["data"]["size"]
+      filled["new_data"]["size"]
     end
 
     added = edge.("add_relationship", third)
@@ -1648,9 +1711,9 @@ defmodule Hologram.Mutation.OldModelTest do
     note = old_note_create(%{"channel_id" => topic_id})
 
     assert {:ok, %{"status" => "confirmed"}} =
-             run(envelope([Map.delete(topic, "based_on"), note]), server())
+             run(envelope([Map.delete(topic, "base_revisions"), note]), server())
 
-    assert EntityOperations.get(Note, note["id"]).title == "news"
+    assert EntityOperations.get(Note, note["entity_id"]).title == "news"
   end
 
   # The batch's point has a note's `user`, `room` and `topics` the file after it deletes, once the
@@ -1734,15 +1797,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     [user, other] = [create_user("read@example.com"), create_user("other@example.com")]
     write = old_note_create(%{"user_id" => user.id})
-    left_out = %{"0" => %{"user_id" => user.id}}
+    untranslated_values = %{"0" => %{"user_id" => user.id}}
 
     assert {:ok, [filled], %{}} = translated([write], user.id)
-    assert filled["data"] == %{"title" => "read@example.com"}
+    assert filled["new_data"] == %{"title" => "read@example.com"}
 
     # Another user, and a signed-out visitor.
     for actor_id <- [other.id, nil] do
-      assert {:ok, [bare], ^left_out} = translated([write], actor_id)
-      assert bare["data"] == %{}
+      assert {:ok, [bare], ^untranslated_values} = translated([write], actor_id)
+      assert bare["new_data"] == %{}
     end
 
     # A row that is nowhere gives the same outcome.
@@ -1750,7 +1813,7 @@ defmodule Hologram.Mutation.OldModelTest do
     missing = old_note_create(%{"user_id" => missing_id})
 
     assert {:ok, [bare], %{"0" => %{"user_id" => ^missing_id}}} = translated([missing], user.id)
-    assert bare["data"] == %{}
+    assert bare["new_data"] == %{}
   end
 
   test "refuses an old create whose required value is filled from a row its sender may not read" do
@@ -1759,11 +1822,11 @@ defmodule Hologram.Mutation.OldModelTest do
     [user, other] = [create_user("read@example.com"), create_user("other@example.com")]
     write = old_note_create(%{"user_id" => user.id})
 
-    assert {:ok, [%{"data" => %{"title" => "read@example.com"}}], %{}} =
+    assert {:ok, [%{"new_data" => %{"title" => "read@example.com"}}], %{}} =
              translated([write], user.id)
 
-    assert translated([write], other.id) == {:rejected, 0, :unfillable}
-    assert translated([write]) == {:rejected, 0, :unfillable}
+    assert translated([write], other.id) == {:rejected, 0, :backfill_failed}
+    assert translated([write]) == {:rejected, 0, :backfill_failed}
   end
 
   test "lands an old create with nothing of a row its sender forged a reference deleted since to" do
@@ -1776,16 +1839,16 @@ defmodule Hologram.Mutation.OldModelTest do
 
       capture_log(fn ->
         assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), session)
-        assert answer["left_out"] == %{"0" => %{"user_id" => user.id}}
+        assert answer["untranslated_values"] == %{"0" => %{"user_id" => user.id}}
       end)
 
-      assert EntityOperations.get(Note, write["id"]).title == nil
+      assert EntityOperations.get(Note, write["entity_id"]).title == nil
     end
 
     own = old_note_create(%{"user_id" => sender.id})
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([own]), server(sender.id))
-    assert EntityOperations.get(Note, own["id"]).title == "sender@example.com"
+    assert EntityOperations.get(Note, own["entity_id"]).title == "sender@example.com"
   end
 
   test "fills an old create through no second hop its sender may not read" do
@@ -1800,11 +1863,11 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = old_note_create(%{"room_id" => room.id})
 
-    assert {:ok, [%{"data" => %{"title" => "owner@example.com"}}], %{}} =
+    assert {:ok, [%{"new_data" => %{"title" => "owner@example.com"}}], %{}} =
              translated([write], owner.id)
 
-    assert {:ok, [bare], _left_out} = translated([write], other.id)
-    assert bare["data"] == %{}
+    assert {:ok, [bare], _untranslated_values} = translated([write], other.id)
+    assert bare["new_data"] == %{}
   end
 
   test "fills an old update from no row its sender may not read" do
@@ -1813,12 +1876,12 @@ defmodule Hologram.Mutation.OldModelTest do
     [user, other] = [create_user("read@example.com"), create_user("other@example.com")]
     write = old_note_update(create_note(%{title: "old"}), %{"user_id" => user.id})
 
-    assert {:ok, [%{"data" => %{"title" => "read@example.com"}}], %{}} =
+    assert {:ok, [%{"new_data" => %{"title" => "read@example.com"}}], %{}} =
              translated([write], user.id)
 
-    left_out = %{"0" => %{"user_id" => user.id}}
+    untranslated_values = %{"0" => %{"user_id" => user.id}}
 
-    assert translated([write], other.id) == {:ok, [], left_out}
+    assert translated([write], other.id) == {:ok, [], untranslated_values}
   end
 
   test "reads no to-many target an old create's sender may not read" do
@@ -1837,17 +1900,18 @@ defmodule Hologram.Mutation.OldModelTest do
         for id <- ids do
           %{
             "op" => "add_relationship",
-            "type" => inspect(@old_note),
-            "id" => note_id,
+            "entity_type" => inspect(@old_note),
+            "entity_id" => note_id,
             "relationship" => "topics",
             "stamp" => System.os_time(:microsecond),
             "target_id" => id
           }
         end
 
-      assert {:ok, [created], _left_out} = translated([old_note_create(%{}, note_id) | edges])
+      assert {:ok, [created], _untranslated_values} =
+               translated([old_note_create(%{}, note_id) | edges])
 
-      created["data"]
+      created["new_data"]
     end
 
     assert filled.([news.id]) == %{"total" => 1, "title" => "stored"}
@@ -1867,9 +1931,10 @@ defmodule Hologram.Mutation.OldModelTest do
     topic = create_topic(%{channel_id: channel.id})
 
     total = fn ->
-      {:ok, [filled], _left_out} = translated([channel_update(channel, %{"total" => nil})])
+      {:ok, [filled], _untranslated_values} =
+        translated([channel_update(channel, %{"total" => nil})])
 
-      filled["data"]["total"]
+      filled["new_data"]["total"]
     end
 
     assert total.() == 1
@@ -1888,10 +1953,10 @@ defmodule Hologram.Mutation.OldModelTest do
     )
 
     title = fn id, writes ->
-      assert {:ok, [filled | _writes], _left_out} =
+      assert {:ok, [filled | _writes], _untranslated_values} =
                translated([old_note_create(%{"channel_id" => id}) | writes])
 
-      filled["data"]["title"]
+      filled["new_data"]["title"]
     end
 
     change = fn topic, summary ->
@@ -1940,7 +2005,7 @@ defmodule Hologram.Mutation.OldModelTest do
     hidden = create_hidden_topic()
     write = typed_write("update", Topic, hidden.id, %{"code" => nil}, stamp: stamp_above(hidden))
 
-    assert {:ok, [%{"data" => %{"code" => "hidden"}}], %{}} = translated([write])
+    assert {:ok, [%{"new_data" => %{"code" => "hidden"}}], %{}} = translated([write])
   end
 
   defp create_secret_user do
@@ -1970,15 +2035,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     link = %{
       "op" => "add_relationship",
-      "type" => inspect(@old_note),
-      "id" => write["id"],
+      "entity_type" => inspect(@old_note),
+      "entity_id" => write["entity_id"],
       "relationship" => "topics",
       "stamp" => System.os_time(:microsecond),
       "target_id" => topic.id
     }
 
-    assert {:ok, [filled], _left_out} = translated([write, link], user.id)
-    assert filled["data"] == %{"title" => "secret@example.com"}
+    assert {:ok, [filled], _untranslated_values} = translated([write, link], user.id)
+    assert filled["new_data"] == %{"title" => "secret@example.com"}
   end
 
   test "fills an old create through no server-only field of its own from one of another row" do
@@ -1992,7 +2057,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_note_create(%{"user_id" => user.id})
 
     assert {:ok, [bare], %{"0" => _user_id}} = translated([write], user.id)
-    assert bare["data"] == %{}
+    assert bare["new_data"] == %{}
   end
 
   test "refuses an old create whose required value is filled from a server-only field of another row" do
@@ -2001,7 +2066,7 @@ defmodule Hologram.Mutation.OldModelTest do
     user = create_secret_user()
     write = old_note_create(%{"user_id" => user.id})
 
-    assert translated([write], user.id) == {:rejected, 0, :unfillable}
+    assert translated([write], user.id) == {:rejected, 0, :backfill_failed}
   end
 
   test "fills an old create from a server-only field of another row as its sender set it" do
@@ -2009,13 +2074,14 @@ defmodule Hologram.Mutation.OldModelTest do
 
     user = create_secret_user()
 
-    title = fn data, stamp ->
-      update = typed_write("update", Module14, user.id, data, stamp: stamp)
+    title = fn new_data, stamp ->
+      update = typed_write("update", Module14, user.id, new_data, stamp: stamp)
       create = old_note_create(%{"user_id" => user.id})
 
-      assert {:ok, [created | _writes], _left_out} = translated([create, update], user.id)
+      assert {:ok, [created | _writes], _untranslated_values} =
+               translated([create, update], user.id)
 
-      created["data"]["title"]
+      created["new_data"]["title"]
     end
 
     above = stamp_above(user)
@@ -2030,8 +2096,8 @@ defmodule Hologram.Mutation.OldModelTest do
     created = typed_write("create", Module14, id, %{"secret" => "sent"})
     create = old_note_create(%{"user_id" => id})
 
-    assert {:ok, [filled | _writes], _left_out} = translated([create, created])
-    assert filled["data"] == %{"title" => "sent"}
+    assert {:ok, [filled | _writes], _untranslated_values} = translated([create, created])
+    assert filled["new_data"] == %{"title" => "sent"}
   end
 
   test "fills an old create from no field of another row a fill made from a server-only one" do
@@ -2066,16 +2132,16 @@ defmodule Hologram.Mutation.OldModelTest do
 
     filled_at = fn writes ->
       updates =
-        for {data, stamp} <- writes do
-          typed_write("update", Module14, user.id, data, stamp: stamp)
+        for {new_data, stamp} <- writes do
+          typed_write("update", Module14, user.id, new_data, stamp: stamp)
         end
 
       create = old_note_create(%{"user_id" => user.id})
 
-      assert {:ok, [created, updated | _writes], _left_out} =
+      assert {:ok, [created, updated | _writes], _untranslated_values} =
                translated([create | updates], user.id)
 
-      {updated["data"], created["data"]}
+      {updated["new_data"], created["new_data"]}
     end
 
     above = stamp_above(user)
@@ -2130,13 +2196,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
       writes = [
         old_note_create(%{"user_id" => user.id}),
-        Map.put(moved, "deltas", %{"secret" => 1}),
+        Map.put(moved, "attribute_ops", %{"secret" => %{"increment" => 1}}),
         typed_write("update", Module14, user.id, %{"secret" => "sent"}, stamp: above + 1),
         typed_write("update", Module14, user.id, %{"copy" => nil}, stamp: above + 2)
       ]
 
-      assert {:ok, [created | _updates], _left_out} = translated(writes, user.id)
-      assert created["data"] == %{"a" => "sent"}
+      assert {:ok, [created | _updates], _untranslated_values} = translated(writes, user.id)
+      assert created["new_data"] == %{"a" => "sent"}
     end
   end
 
@@ -2174,9 +2240,9 @@ defmodule Hologram.Mutation.OldModelTest do
       old_note_create(%{"user_id" => id})
     ]
 
-    assert {:ok, [user, note], _left_out} = translated(writes)
-    assert user["data"] == %{"email" => "a", "mark" => "1234"}
-    assert note["data"] == %{}
+    assert {:ok, [user, note], _untranslated_values} = translated(writes)
+    assert user["new_data"] == %{"email" => "a", "mark" => "1234"}
+    assert note["new_data"] == %{}
   end
 
   # The batch's point has a topic's `lead` to-one the file after it deletes, once it filled the topic's
@@ -2228,7 +2294,7 @@ defmodule Hologram.Mutation.OldModelTest do
         stamp: stamp_above(hidden)
       )
 
-    assert {:ok, [%{"data" => %{"copy" => "hidden"}}], %{}} = translated([write])
+    assert {:ok, [%{"new_data" => %{"copy" => "hidden"}}], %{}} = translated([write])
   end
 
   test "reads no row at rest an old create took the id of unless its sender may" do
@@ -2238,10 +2304,10 @@ defmodule Hologram.Mutation.OldModelTest do
       create = typed_write("create", Topic, topic.id, %{"lead_id" => topic.id})
       update = typed_write("update", Topic, topic.id, %{"code" => "a"}, stamp: stamp_above(topic))
 
-      assert {:ok, [created | _writes], _left_out} =
+      assert {:ok, [created | _writes], _untranslated_values} =
                translated([create, delete_write(Topic, topic), update])
 
-      created["data"]["copy"]
+      created["new_data"]["copy"]
     end
 
     [readable, hidden] = [create_topic(%{}), create_hidden_topic()]
@@ -2257,14 +2323,14 @@ defmodule Hologram.Mutation.OldModelTest do
       id = Entity.generate_id()
       create = typed_write("create", Topic, id, %{"lead_id" => topic.id})
 
-      assert {:ok, [created | _writes], _left_out} =
+      assert {:ok, [created | _writes], _untranslated_values} =
                translated([
                  create,
                  delete_write(Topic, topic),
-                 %{delete_write(Topic, topic) | "id" => id}
+                 %{delete_write(Topic, topic) | "entity_id" => id}
                ])
 
-      created["data"]["copy"]
+      created["new_data"]["copy"]
     end
 
     [readable, hidden] = [create_topic(%{}), create_hidden_topic()]
@@ -2284,10 +2350,10 @@ defmodule Hologram.Mutation.OldModelTest do
           stamp: stamp_above(topic)
         )
 
-      {:ok, [filled | _writes], _left_out} =
+      {:ok, [filled | _writes], _untranslated_values} =
         translated([channel_update(channel, %{"total" => nil}), move])
 
-      filled["data"]["total"]
+      filled["new_data"]["total"]
     end
 
     [readable, hidden] = [create_topic(%{}), create_hidden_topic()]
@@ -2342,7 +2408,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write =
       "create"
       |> typed_write(Topic, Entity.generate_id(), %{"code" => "a", "lead_id" => lead.id})
-      |> Map.delete("based_on")
+      |> Map.delete("base_revisions")
 
     batch = envelope([write])
 
@@ -2350,9 +2416,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     DB.update!(Topic, lead.id, %{summary: "hidden"})
 
-    assert translated([write]) == {:rejected, 0, :unfillable}
+    assert translated([write]) == {:rejected, 0, :backfill_failed}
     assert run(batch, server()) == first
-    assert EntityOperations.get(Topic, write["id"]).summary == "stored"
+    assert EntityOperations.get(Topic, write["entity_id"]).summary == "stored"
   end
 
   # The batch's point has a note's `owner` pointing at a channel, and the file after it fills the
@@ -2404,7 +2470,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
       capture_log(fn ->
         assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
-        assert answer["left_out"] == %{"0" => %{"first" => "Ada"}}
+        assert answer["untranslated_values"] == %{"0" => %{"first" => "Ada"}}
       end)
 
       assert EntityOperations.get(Note, note.id).title == "old"
@@ -2432,7 +2498,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     capture_log(fn ->
       assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope(writes), server())
-      assert answer["left_out"] == %{"1" => %{"first" => "Bob"}}
+      assert answer["untranslated_values"] == %{"1" => %{"first" => "Bob"}}
     end)
 
     assert EntityOperations.get(Note, note.id).title == "Ada 8"
@@ -2473,7 +2539,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
       {:ok, steps} = History.steps_since(@old_digest)
 
-      assert {:ok, %{"writes" => []}, %{left_out: %{"0" => %{"primary_id" => nil}}}} =
+      assert {:ok, %{"writes" => []}, %{untranslated_values: %{"0" => %{"primary_id" => nil}}}} =
                [old_note_update(note, %{"primary_id" => nil})]
                |> envelope()
                |> Translation.translate(steps, nil)
@@ -2510,9 +2576,11 @@ defmodule Hologram.Mutation.OldModelTest do
     for op <- @to_many_changes do
       stand_title_fill({:function, __MODULE__, :spelled, [:first, :crew_id]}, beside_to_many(op))
 
-      assert {:ok, [updated], left_out} = translated([old_note_update(note, %{"first" => "Ada"})])
-      assert updated["data"] == %{"title" => ~s(Ada "7")}
-      assert left_out == %{}
+      assert {:ok, [updated], untranslated_values} =
+               translated([old_note_update(note, %{"first" => "Ada"})])
+
+      assert updated["new_data"] == %{"title" => ~s(Ada "7")}
+      assert untranslated_values == %{}
     end
   end
 
@@ -2522,8 +2590,10 @@ defmodule Hologram.Mutation.OldModelTest do
     for op <- @to_many_changes do
       stand_title_fill({:function, Kernel, :inspect, [:crew_id]}, beside_to_many(op))
 
-      assert {:ok, [updated], _left_out} = translated([old_note_update(note, %{"c" => 8})])
-      assert updated["data"] == %{"c" => 8}
+      assert {:ok, [updated], _untranslated_values} =
+               translated([old_note_update(note, %{"c" => 8})])
+
+      assert updated["new_data"] == %{"c" => 8}
     end
   end
 
@@ -2565,8 +2635,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
       write = typed_write("create", Tour, Entity.generate_id(), %{"note_id" => parent.id})
 
-      assert {:ok, [created], _left_out} = translated([write])
-      assert created["data"] == %{"relationship" => "7"}
+      assert {:ok, [created], _untranslated_values} = translated([write])
+      assert created["new_data"] == %{"relationship" => "7"}
     end
   end
 
@@ -2598,10 +2668,10 @@ defmodule Hologram.Mutation.OldModelTest do
       note = create_note(%{c: "7", e: "old"})
       write = old_note_update(note, %{"c" => "many", "first" => "Ada"})
 
-      assert {:ok, [updated], left_out} = translated([write])
+      assert {:ok, [updated], untranslated_values} = translated([write])
 
-      assert updated["data"] == %{"title" => "Ada"}
-      assert left_out == %{"0" => %{"c" => "many"}}
+      assert updated["new_data"] == %{"title" => "Ada"}
+      assert untranslated_values == %{"0" => %{"c" => "many"}}
     end
   end
 
@@ -2636,10 +2706,10 @@ defmodule Hologram.Mutation.OldModelTest do
 
       note = create_note(%{a: "stored", e: "old"})
 
-      assert {:ok, [updated], _left_out} =
+      assert {:ok, [updated], _untranslated_values} =
                translated([old_note_update(note, %{"first" => "no such atom here"})])
 
-      assert updated["data"] == %{"title" => "no such atom here"}
+      assert updated["new_data"] == %{"title" => "no such atom here"}
     end
 
     # With no fill tried, the row's own value is read.
@@ -2650,8 +2720,10 @@ defmodule Hologram.Mutation.OldModelTest do
 
     note = create_note(%{a: "stored", e: "old"})
 
-    assert {:ok, [updated], _left_out} = translated([old_note_update(note, %{"first" => "Ada "})])
-    assert updated["data"] == %{"e" => "Ada stored", "title" => "Ada "}
+    assert {:ok, [updated], _untranslated_values} =
+             translated([old_note_update(note, %{"first" => "Ada "})])
+
+    assert updated["new_data"] == %{"e" => "Ada stored", "title" => "Ada "}
   end
 
   # The given writes of the given acting user rewritten along the stood history, with what is left
@@ -2663,7 +2735,7 @@ defmodule Hologram.Mutation.OldModelTest do
            writes
            |> envelope()
            |> Translation.translate(steps, actor_id) do
-      {:ok, writes, info.left_out}
+      {:ok, writes, info.untranslated_values}
     end
   end
 
@@ -2695,11 +2767,11 @@ defmodule Hologram.Mutation.OldModelTest do
 
     writes = Enum.map([renamed, added, none], &old_note_update(&1, %{"first" => "Ada"}))
 
-    assert {:ok, [renamed, none], left_out} = translated(writes)
+    assert {:ok, [renamed, none], untranslated_values} = translated(writes)
 
-    assert renamed["data"] == %{"title" => "Ada :aa"}
-    assert none["data"] == %{"title" => "Ada nil"}
-    assert left_out == %{"1" => %{"first" => "Ada"}}
+    assert renamed["new_data"] == %{"title" => "Ada :aa"}
+    assert none["new_data"] == %{"title" => "Ada nil"}
+    assert untranslated_values == %{"1" => %{"first" => "Ada"}}
   end
 
   test "fills an old update from no stored enum value added since under a label renamed since" do
@@ -2716,10 +2788,10 @@ defmodule Hologram.Mutation.OldModelTest do
     [added, renamed] = for kind <- [:x, :y], do: create_note(%{kind: kind})
     writes = Enum.map([added, renamed], &old_note_update(&1, %{"first" => "Ada"}))
 
-    assert {:ok, [renamed], left_out} = translated(writes)
+    assert {:ok, [renamed], untranslated_values} = translated(writes)
 
-    assert renamed["data"] == %{"title" => "Ada :x"}
-    assert left_out == %{"0" => %{"first" => "Ada"}}
+    assert renamed["new_data"] == %{"title" => "Ada :x"}
+    assert untranslated_values == %{"0" => %{"first" => "Ada"}}
   end
 
   test "fills an old update from no stored enum value added since under a label deleted since" do
@@ -2736,10 +2808,10 @@ defmodule Hologram.Mutation.OldModelTest do
     [kept, added] = for kind <- [:x, :y], do: create_note(%{kind: kind})
     writes = Enum.map([kept, added], &old_note_update(&1, %{"first" => "Ada"}))
 
-    assert {:ok, [kept], left_out} = translated(writes)
+    assert {:ok, [kept], untranslated_values} = translated(writes)
 
-    assert kept["data"] == %{"title" => "Ada :x"}
-    assert left_out == %{"1" => %{"first" => "Ada"}}
+    assert kept["new_data"] == %{"title" => "Ada :x"}
+    assert untranslated_values == %{"1" => %{"first" => "Ada"}}
   end
 
   test "fills an old update from a stored enum value whose label one chunk deletes and keeps" do
@@ -2757,7 +2829,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_note_update(create_note(%{kind: :y}), %{"first" => "Ada"})
 
     assert {:ok, [updated], %{}} = translated([write])
-    assert updated["data"] == %{"title" => "Ada :y"}
+    assert updated["new_data"] == %{"title" => "Ada :y"}
 
     # One turned to text in the chunk deleting it, and one the chunk adds before.
     to_text = %{op: :update_attribute, entity_type: Note, name: :a, changes: [type: :string]}
@@ -2784,9 +2856,9 @@ defmodule Hologram.Mutation.OldModelTest do
       [kept, added] = for a <- ["y", "new"], do: create_note(%{a: a})
       writes = Enum.map([kept, added], &old_note_update(&1, %{"first" => "Ada"}))
 
-      assert {:ok, [kept], left_out} = translated(writes)
-      assert kept["data"] == %{"title" => "Ada :y"}
-      assert left_out == %{"1" => %{"first" => "Ada"}}
+      assert {:ok, [kept], untranslated_values} = translated(writes)
+      assert kept["new_data"] == %{"title" => "Ada :y"}
+      assert untranslated_values == %{"1" => %{"first" => "Ada"}}
     end
   end
 
@@ -2828,8 +2900,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
       write = old_note_update(create_note(%{a: "y"}), %{"first" => "Ada"})
 
-      assert {:ok, [], left_out} = translated([write])
-      assert left_out == %{"0" => %{"first" => "Ada"}}
+      assert {:ok, [], untranslated_values} = translated([write])
+      assert untranslated_values == %{"0" => %{"first" => "Ada"}}
     end
 
     # One added again in the chunk that turned the enum to text and back without it.
@@ -2845,7 +2917,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write = old_note_update(create_note(%{kind: :y}), %{"first" => "Ada"})
 
     assert {:ok, [updated], %{}} = translated([write])
-    assert updated["data"] == %{"title" => "Ada :y"}
+    assert updated["new_data"] == %{"title" => "Ada :y"}
 
     # One that stood through text.
     rename_label = fn from, to ->
@@ -2864,7 +2936,7 @@ defmodule Hologram.Mutation.OldModelTest do
     )
 
     assert {:ok, [renamed], %{}} = translated([write])
-    assert renamed["data"] == %{"title" => "Ada :w"}
+    assert renamed["new_data"] == %{"title" => "Ada :w"}
   end
 
   test "fills an old update from a stored enum value turned to text since, as the model there spelled it" do
@@ -2888,10 +2960,10 @@ defmodule Hologram.Mutation.OldModelTest do
     notes = for a <- ["x", "y", "ex", "other", nil], do: create_note(%{a: a})
     writes = Enum.map(notes, &old_note_update(&1, %{"first" => "Ada"}))
 
-    assert {:ok, filled, left_out} = translated(writes)
+    assert {:ok, filled, untranslated_values} = translated(writes)
 
-    assert Enum.map(filled, & &1["data"]["title"]) == ["Ada :ex", "Ada :y", "Ada nil"]
-    assert left_out == %{"2" => %{"first" => "Ada"}, "3" => %{"first" => "Ada"}}
+    assert Enum.map(filled, & &1["new_data"]["title"]) == ["Ada :ex", "Ada :y", "Ada nil"]
+    assert untranslated_values == %{"2" => %{"first" => "Ada"}, "3" => %{"first" => "Ada"}}
   end
 
   test "fills an old create from a related row's enum value as the model there spelled it" do
@@ -2926,14 +2998,14 @@ defmodule Hologram.Mutation.OldModelTest do
       parent = create_note(%{kind: kind})
 
       assert {:ok, [created], %{}} = translated([old_note_create(%{"parent_id" => parent.id})])
-      assert created["data"] == %{"copy" => copy}
+      assert created["new_data"] == %{"copy" => copy}
     end
   end
 
   # What the fill by the given term, through a note's `parent` and `second` to-ones deleted since,
   # gives a create holding the given data, its `a` and `c` retyped from
   # numbers since.
-  defp filled_from_notes(term, data) do
+  defp filled_from_notes(term, new_data) do
     Lens.reset_cache()
 
     to_one = fn name ->
@@ -2967,11 +3039,11 @@ defmodule Hologram.Mutation.OldModelTest do
     {:ok, steps} = History.steps_since(@old_digest)
 
     assert {:ok, %{"writes" => [created]}, _info} =
-             [old_note_create(data)]
+             [old_note_create(new_data)]
              |> envelope()
              |> Translation.translate(steps, nil)
 
-    created["data"]["total"]
+    created["new_data"]["total"]
   end
 
   test "casts a value of a row an old create refers to back to the type it had" do
@@ -2987,9 +3059,9 @@ defmodule Hologram.Mutation.OldModelTest do
     second = create_note(%{c: "7"})
 
     term = {:coalesce, [name: [:parent, :a], name: [:second, :c]]}
-    data = %{"parent_id" => parent.id, "second_id" => second.id}
+    new_data = %{"parent_id" => parent.id, "second_id" => second.id}
 
-    assert filled_from_notes(term, data) == 5
+    assert filled_from_notes(term, new_data) == 5
   end
 
   test "leaves an old create with a malformed id whose fill reads through a to-one widened since for the parse" do
@@ -3024,13 +3096,14 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "create",
-      "type" => inspect(Task),
-      "id" => "x-y",
-      "data" => %{"tags_id" => label.id},
+      "entity_type" => inspect(Task),
+      "entity_id" => "x-y",
+      "new_data" => %{"tags_id" => label.id},
       "stamp" => System.os_time(:microsecond)
     }
 
-    assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
+             run(envelope([write]), server())
   end
 
   test "fills no old update from what a reference widened since, all it carries, points at" do
@@ -3064,9 +3137,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "update",
-      "type" => inspect(Task),
-      "id" => task.id,
-      "data" => %{"tags_id" => label.id},
+      "entity_type" => inspect(Task),
+      "entity_id" => task.id,
+      "new_data" => %{"tags_id" => label.id},
       "stamp" => stamp_above(task)
     }
 
@@ -3110,13 +3183,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "update",
-      "type" => inspect(Task),
-      "id" => task.id,
-      "data" => %{"tags_id" => Entity.generate_id()},
+      "entity_type" => inspect(Task),
+      "entity_id" => task.id,
+      "new_data" => %{"tags_id" => Entity.generate_id()},
       "stamp" => stamp_above(task)
     }
 
-    assert {:ok, [%{"op" => "add_relationship"}], _left_out} = translated([write])
+    assert {:ok, [%{"op" => "add_relationship"}], _untranslated_values} = translated([write])
   end
 
   test "refuses an old create whose required server-only field only a backfill fills" do
@@ -3142,13 +3215,14 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "create",
-      "type" => inspect(Module21),
-      "id" => Entity.generate_id(),
-      "data" => %{"label" => "a"},
+      "entity_type" => inspect(Module21),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{"label" => "a"},
       "stamp" => System.os_time(:microsecond)
     }
 
-    assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+    assert {:ok,
+            %{"status" => "rejected", "rejection_write_index" => 0, "rejection_reason" => reason}} =
              run(envelope([write]), server())
 
     assert reason == Serializer.serialize!(%{balance: [:required]})
@@ -3190,9 +3264,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     %{
       "op" => "delete",
-      "type" => inspect(Module21),
-      "id" => account.id,
-      "based_on" => %{"label" => revisions.label, "total" => revisions.balance},
+      "entity_type" => inspect(Module21),
+      "entity_id" => account.id,
+      "base_revisions" => %{"label" => revisions.label, "total" => revisions.balance},
       "stamp" => Keyword.get(opts, :stamp, stamp_above(account))
     }
   end
@@ -3207,7 +3281,8 @@ defmodule Hologram.Mutation.OldModelTest do
       typed_write("update", Module21, other.id, %{"label" => "new"}, stamp: stamp_above(other))
 
     assert run(envelope([account_delete(account), update]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Module21, account.id) == nil
     assert EntityOperations.get(Module21, other.id).label == "new"
@@ -3226,7 +3301,8 @@ defmodule Hologram.Mutation.OldModelTest do
     })
 
     assert run(envelope([account_delete(account, stamp: later + 1)]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Module21, account.id) == nil
   end
@@ -3242,7 +3318,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "label" => account.__meta__.revisions.label
     })
 
-    assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => _lost}}} =
+    assert {:ok, %{"status" => "confirmed", "overridden_values" => %{"0" => _lost}}} =
              run(envelope([delete]), server())
 
     assert EntityOperations.get(Module21, account.id).balance == 5
@@ -3288,7 +3364,8 @@ defmodule Hologram.Mutation.OldModelTest do
     write = update_write(task, %{"stage" => "review", "tags_id" => added.id})
 
     assert run(envelope([write]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Task, task.id).phase == "review"
     assert linked_label_ids(task.id) == Enum.sort([held.id, added.id])
@@ -3301,17 +3378,18 @@ defmodule Hologram.Mutation.OldModelTest do
     label = DB.create!(Label.new())
 
     assert run(envelope([update_write(task, %{"tags_id" => label.id})]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert linked_label_ids(task.id) == [label.id]
   end
 
-  defp create_write(data) do
+  defp create_write(new_data) do
     %{
       "op" => "create",
-      "type" => inspect(Task),
-      "id" => Entity.generate_id(),
-      "data" => data,
+      "entity_type" => inspect(Task),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => new_data,
       "stamp" => System.os_time(:microsecond)
     }
   end
@@ -3319,8 +3397,8 @@ defmodule Hologram.Mutation.OldModelTest do
   defp delete_write(entity_type, row) do
     %{
       "op" => "delete",
-      "type" => inspect(entity_type),
-      "id" => row.id,
+      "entity_type" => inspect(entity_type),
+      "entity_id" => row.id,
       "stamp" => stamp_above(row)
     }
   end
@@ -3338,11 +3416,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write =
       update_write(task, %{"stage" => "review", "tags_id" => target.id},
-        was: %{"tags_id" => previous.id}
+        old_data: %{"tags_id" => previous.id}
       )
 
     batch = envelope([write])
-    answer = {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    answer =
+      {:ok, %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert run(batch, server()) == answer
     assert EntityOperations.get(Task, task.id).phase == "review"
@@ -3362,10 +3442,11 @@ defmodule Hologram.Mutation.OldModelTest do
     label = DB.create!(Label.new())
     :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
 
-    write = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => label.id})
+    write = update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => label.id})
 
     assert run(envelope([write]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert linked_label_ids(task.id) == []
   end
@@ -3383,8 +3464,8 @@ defmodule Hologram.Mutation.OldModelTest do
     end
 
     writes = [
-      update_write(cleared, %{"tags_id" => nil}, was: %{"tags_id" => left.id}),
-      update_write(moved, %{"tags_id" => target.id}, was: %{"tags_id" => left.id}),
+      update_write(cleared, %{"tags_id" => nil}, old_data: %{"tags_id" => left.id}),
+      update_write(moved, %{"tags_id" => target.id}, old_data: %{"tags_id" => left.id}),
       delete_write(Label, left)
     ]
 
@@ -3402,7 +3483,7 @@ defmodule Hologram.Mutation.OldModelTest do
     label = DB.create!(Label.new())
     :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
 
-    clear = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => label.id})
+    clear = update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => label.id})
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([clear]), server())
 
@@ -3420,10 +3501,10 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # The first update sets a reference that was nil, and moves nothing.
     writes = [
-      update_write(task, %{"tags_id" => first.id}, was: %{"tags_id" => nil}),
-      update_write(task, %{"tags_id" => second.id}, was: %{"tags_id" => first.id}),
-      update_write(task, %{"tags_id" => second.id}, was: %{"tags_id" => second.id}),
-      update_write(task, %{"tags_id" => last.id}, was: %{"tags_id" => second.id})
+      update_write(task, %{"tags_id" => first.id}, old_data: %{"tags_id" => nil}),
+      update_write(task, %{"tags_id" => second.id}, old_data: %{"tags_id" => first.id}),
+      update_write(task, %{"tags_id" => second.id}, old_data: %{"tags_id" => second.id}),
+      update_write(task, %{"tags_id" => last.id}, old_data: %{"tags_id" => second.id})
     ]
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
@@ -3438,7 +3519,7 @@ defmodule Hologram.Mutation.OldModelTest do
     stale = DB.create!(Label.new())
     :ok = EntityOperations.add_relationship(Task, task.id, :labels, newer.id)
 
-    write = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => stale.id})
+    write = update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => stale.id})
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
     assert linked_label_ids(task.id) == [newer.id]
@@ -3459,8 +3540,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
     writes = [
       update_write(task, %{"stage" => "review", "tags_id" => held.id}),
-      update_write(task, %{"tags_id" => held.id}, was: %{"tags_id" => gone.id}),
-      update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => gone.id})
+      update_write(task, %{"tags_id" => held.id}, old_data: %{"tags_id" => gone.id}),
+      update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => gone.id})
     ]
 
     for {write, target_id} <- Enum.zip(writes, [held.id, held.id, nil]) do
@@ -3470,8 +3551,8 @@ defmodule Hologram.Mutation.OldModelTest do
         {:ok,
          %{
            "status" => "confirmed",
-           "dropped" => %{"0" => %{"tags_id" => target_id}},
-           "kept" => %{}
+           "overridden_values" => %{"0" => %{"tags_id" => target_id}},
+           "replacement_values" => %{}
          }}
 
       assert run(raw, server()) == answer
@@ -3494,24 +3575,34 @@ defmodule Hologram.Mutation.OldModelTest do
 
     :ok = EntityOperations.delete_relationship(Task, task.id, :labels, gone.id)
 
-    cleared = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => nil})
+    cleared = update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => nil})
 
     batches = [
       [cleared],
-      [update_write(task, %{"stage" => "review", "tags_id" => nil}, was: %{"tags_id" => nil})],
+      [
+        update_write(task, %{"stage" => "review", "tags_id" => nil},
+          old_data: %{"tags_id" => nil}
+        )
+      ],
       # The first clear changes no link either.
-      [update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => gone.id}), cleared]
+      [update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => gone.id}), cleared]
     ]
 
     for writes <- batches do
       raw = envelope(writes)
 
-      dropped =
+      overridden_values =
         for index <- 0..(length(writes) - 1),
             into: %{},
             do: {Integer.to_string(index), %{"tags_id" => nil}}
 
-      answer = {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => %{}}}
+      answer =
+        {:ok,
+         %{
+           "status" => "confirmed",
+           "overridden_values" => overridden_values,
+           "replacement_values" => %{}
+         }}
 
       assert run(raw, server()) == answer
       assert run(raw, server()) == answer
@@ -3534,16 +3625,22 @@ defmodule Hologram.Mutation.OldModelTest do
     # The labels linked after each write stand next to it.
     writes = [
       # Adds no link, but removes one.
-      {update_write(task, %{"tags_id" => held.id}, was: %{"tags_id" => previous.id}), [held.id]},
+      {update_write(task, %{"tags_id" => held.id}, old_data: %{"tags_id" => previous.id}),
+       [held.id]},
       # Removes no link, but adds one.
-      {update_write(task, %{"tags_id" => added.id}, was: %{"tags_id" => previous.id}),
+      {update_write(task, %{"tags_id" => added.id}, old_data: %{"tags_id" => previous.id}),
        Enum.sort([added.id, held.id])},
-      {update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => added.id}), [held.id]}
+      {update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => added.id}), [held.id]}
     ]
 
     for {write, label_ids} <- writes do
       assert run(envelope([write]), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert linked_label_ids(task.id) == label_ids
     end
@@ -3570,8 +3667,8 @@ defmodule Hologram.Mutation.OldModelTest do
              {:ok,
               %{
                 "status" => "confirmed",
-                "dropped" => %{"2" => %{"tags_id" => held.id}},
-                "kept" => %{}
+                "overridden_values" => %{"2" => %{"tags_id" => held.id}},
+                "replacement_values" => %{}
               }}
 
     assert linked_label_ids(moved.id) == Enum.sort([added.id, held.id, other.id])
@@ -3610,14 +3707,14 @@ defmodule Hologram.Mutation.OldModelTest do
     write =
       tour
       |> update_write(%{"places_id" => place.id, "relationship" => "places"})
-      |> Map.put("type", inspect(Tour))
+      |> Map.put("entity_type", inspect(Tour))
 
     assert run(envelope([write]), server()) ==
              {:ok,
               %{
                 "status" => "confirmed",
-                "dropped" => %{"0" => %{"places_id" => place.id}},
-                "kept" => %{}
+                "overridden_values" => %{"0" => %{"places_id" => place.id}},
+                "replacement_values" => %{}
               }}
 
     assert EntityOperations.get(Tour, tour.id).relationship == "places"
@@ -3633,8 +3730,8 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok,
             %{
               "status" => "confirmed",
-              "dropped" => %{"0" => %{"tags_id" => nil}},
-              "left_out" => %{"0" => %{"tags_id" => nil}}
+              "overridden_values" => %{"0" => %{"tags_id" => nil}},
+              "untranslated_values" => %{"0" => %{"tags_id" => nil}}
             }} = run(envelope([update_write(task, %{"tags_id" => nil})]), server())
 
     assert linked_label_ids(task.id) == [label.id]
@@ -3654,12 +3751,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write =
       update_write(task, %{"stage" => "review", "tags_id" => target.id},
-        based_on: %{"stage" => seen},
+        base_revisions: %{"stage" => seen},
         stamp: newer - 1,
-        was: %{"tags_id" => previous.id}
+        old_data: %{"tags_id" => previous.id}
       )
 
-    assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => %{"stage" => "review"}}}} =
+    assert {:ok,
+            %{"status" => "confirmed", "overridden_values" => %{"0" => %{"stage" => "review"}}}} =
              run(envelope([write]), server())
 
     assert EntityOperations.get(Task, task.id).phase == "draft"
@@ -3696,12 +3794,12 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       update_write(room, %{"owner_id" => heir.id, "tags_id" => nil},
-        was: %{"owner_id" => owner.id, "tags_id" => tag.id}
+        old_data: %{"owner_id" => owner.id, "tags_id" => tag.id}
       )
-      | "type" => inspect(Room)
+      | "entity_type" => inspect(Room)
     }
 
-    assert {:ok, %{"status" => "rejected", "write" => 0}} =
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
              run(envelope([write]), server(heir.id))
 
     assert EntityOperations.get(Room, room.id).owner_id == owner.id
@@ -3720,7 +3818,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     refute capture_log(fn ->
              assert {:ok, answer} = run(envelope([write]), server())
-             refute Map.has_key?(answer, "left_out")
+             refute Map.has_key?(answer, "untranslated_values")
            end) =~ "tags_id"
   end
 
@@ -3740,7 +3838,8 @@ defmodule Hologram.Mutation.OldModelTest do
       update_write(task, %{"stage" => "signed"})
     ]
 
-    assert {:ok, %{"status" => "rejected", "write" => 1}} = run(envelope(writes), server())
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} =
+             run(envelope(writes), server())
 
     assert EntityOperations.get(Task, task.id).phase == "draft"
     assert linked_label_ids(task.id) == []
@@ -3757,7 +3856,8 @@ defmodule Hologram.Mutation.OldModelTest do
       update_write(task, %{"signed_by" => "far too long a name"})
     ]
 
-    assert {:ok, %{"status" => "rejected", "write" => 1}} = run(envelope(writes), server())
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} =
+             run(envelope(writes), server())
   end
 
   test "refuses a malformed reference of a to-one widened since, naming the field it was set by" do
@@ -3767,7 +3867,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     writes = [
       update_write(task, %{"tags_id" => "nope"}),
-      update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => "nope"})
+      update_write(task, %{"tags_id" => nil}, old_data: %{"tags_id" => "nope"})
     ]
 
     for write <- writes do
@@ -3786,10 +3886,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     task = create_task()
 
-    for was <- [5, "nope", %{"tags_id" => 5}, %{"stage" => "x"}, %{"nope" => nil}] do
-      write = update_write(task, %{"stage" => "review", "tags_id" => nil}, was: was)
+    for old_data <- [5, "nope", %{"tags_id" => 5}, %{"stage" => "x"}, %{"nope" => nil}] do
+      write = update_write(task, %{"stage" => "review", "tags_id" => nil}, old_data: old_data)
 
-      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_reason" => reason,
+                "rejection_write_index" => 0
+              }} =
                run(envelope([write]), server())
 
       assert reason =~ "untranslatable"
@@ -3808,7 +3913,7 @@ defmodule Hologram.Mutation.OldModelTest do
         data_model_digest: "fedcba9876543210fedcba9876543210"
       )
 
-    assert run(raw, server()) == rejected(nil, :stale_build)
+    assert run(raw, server()) == rejected(nil, :unknown_data_model)
     assert Record.find(replica_id, 1, raw["batch_id"]) == nil
   end
 
@@ -3828,13 +3933,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
     create = %{
       "op" => "create",
-      "type" => inspect(@old_gone),
-      "id" => Entity.generate_id(),
-      "data" => %{},
+      "entity_type" => inspect(@old_gone),
+      "entity_id" => Entity.generate_id(),
+      "new_data" => %{},
       "stamp" => System.os_time(:microsecond)
     }
 
-    assert run(envelope([create]), server()) == rejected(0, :deleted_type)
+    assert run(envelope([create]), server()) == rejected(0, :deleted_entity_type)
 
     assert run(envelope([create], replica_id: Entity.generate_id()), server()) ==
              {:invalid, "replica_id must be a lowercase UUID"}
@@ -3860,7 +3965,7 @@ defmodule Hologram.Mutation.OldModelTest do
   test "judges an old write's permission on the write it translates to" do
     task = create_task(%{count: 0})
 
-    assert {:ok, %{"status" => "rejected", "write" => 0}} =
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
              run(envelope([update_write(task, %{"tally" => 50})]), server())
 
     assert {:ok, %{"status" => "confirmed"}} =
@@ -3877,14 +3982,17 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Task, task.id, %{"phase" => newer})
 
     write =
-      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => seen}, stamp: newer - 1)
+      update_write(task, %{"stage" => "review"},
+        base_revisions: %{"stage" => seen},
+        stamp: newer - 1
+      )
 
     batch = envelope([write])
 
-    assert {:ok, %{"dropped" => %{"0" => _lost}}} = first = run(batch, server())
+    assert {:ok, %{"overridden_values" => %{"0" => _lost}}} = first = run(batch, server())
 
     # The record keeps the answer as the rewritten writes got it.
-    assert %{"dropped" => %{"0" => %{"phase" => "review"}}} =
+    assert %{"overridden_values" => %{"0" => %{"phase" => "review"}}} =
              Record.find(batch["replica_id"], 1, batch["batch_id"]).result
 
     assert run(batch, server()) == first
@@ -3908,7 +4016,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
 
     assert run(%{batch | "batch_id" => Entity.generate_id()}, server()) ==
-             rejected(nil, :number_taken)
+             rejected(nil, :seq_taken)
   end
 
   test "refuses an old write for its clock at its place in the batch as sent" do
@@ -3916,7 +4024,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ahead = (System.os_time(:millisecond) + 1_000) * 1000
     batch = envelope([update_write(task, %{"stage" => "review"}, stamp: ahead)])
 
-    assert run(batch, server(), clock_allowance_ms: -30_000) == rejected(0, :clock)
+    assert run(batch, server(), clock_allowance_ms: -30_000) == rejected(0, :invalid_stamp)
   end
 
   # The batch's point has `first` as the text a note's and a board's title were split from, and the
@@ -3953,13 +4061,13 @@ defmodule Hologram.Mutation.OldModelTest do
   end
 
   # The answer to an old update of a row whose given fields a newer edit set, and to a resend of it.
-  defp dropped(entity_type, row, newer, data) do
+  defp overridden_values(entity_type, row, newer, new_data) do
     stamp = stamp_above(row)
 
     set_revisions(entity_type, row.id, Map.new(newer, &{&1, stamp + 1_000_000}))
 
     label = if entity_type == Note, do: @old_note, else: entity_type
-    batch = envelope([typed_write("update", label, row.id, data, stamp: stamp)])
+    batch = envelope([typed_write("update", label, row.id, new_data, stamp: stamp)])
 
     {answer, _log} =
       with_log(fn ->
@@ -3968,15 +4076,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
         record_under_earlier_model(batch["replica_id"])
 
-        assert {:ok, %{"dropped" => dropped}} = run(batch, server())
-        assert dropped == elem(answer, 1)["dropped"]
+        assert {:ok, %{"overridden_values" => overridden_values}} = run(batch, server())
+        assert overridden_values == elem(answer, 1)["overridden_values"]
 
         elem(answer, 1)
       end)
 
-    assert answer["left_out"] == nil
+    assert answer["untranslated_values"] == nil
 
-    answer["dropped"]
+    answer["overridden_values"]
   end
 
   test "answers a lost value a fill gave an old update by the value it was made from" do
@@ -3986,7 +4094,10 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_dropped_fills(Note, title: term)
     note = create_note(%{title: "newer"})
 
-    assert dropped(Note, note, ["title"], %{"first" => "old"}) == %{"0" => %{"first" => "old"}}
+    assert overridden_values(Note, note, ["title"], %{"first" => "old"}) == %{
+             "0" => %{"first" => "old"}
+           }
+
     assert EntityOperations.get(Note, note.id).title == "newer"
 
     stand_dropped_fills(Board, title: term)
@@ -3996,38 +4107,38 @@ defmodule Hologram.Mutation.OldModelTest do
       |> Board.new()
       |> DB.create!()
 
-    assert dropped(Board, board, ["title"], %{"first" => "old"}) ==
+    assert overridden_values(Board, board, ["title"], %{"first" => "old"}) ==
              %{"0" => %{"first" => "old"}}
   end
 
   test "answers no value of an old update something made from it landed of" do
     stand_dropped_fills(Note, title: {:name, [:lead]}, a: {:name, [:lead]})
 
-    data = %{"first" => "old"}
+    new_data = %{"first" => "old"}
 
     one = create_note(%{title: "newer"})
-    assert dropped(Note, one, ["title"], data) == %{}
+    assert overridden_values(Note, one, ["title"], new_data) == %{}
 
     both = create_note(%{a: "newer", title: "newer"})
-    assert dropped(Note, both, ["a", "title"], data) == %{"0" => data}
+    assert overridden_values(Note, both, ["a", "title"], new_data) == %{"0" => new_data}
 
     none = create_note(%{a: "x"})
-    assert dropped(Note, none, [], data) == %{}
+    assert overridden_values(Note, none, [], new_data) == %{}
   end
 
   test "answers a value of an old update a fill read only once the field it was sent under is lost" do
     stand_dropped_fills(Note, title: {:concat, [name: [:lead], name: [:b]]})
 
-    data = %{"first" => "old", "b" => "B"}
+    new_data = %{"first" => "old", "b" => "B"}
 
     standing = create_note(%{b: "newer", title: "newer"})
-    assert dropped(Note, standing, ["title"], data) == %{"0" => %{"first" => "old"}}
+    assert overridden_values(Note, standing, ["title"], new_data) == %{"0" => %{"first" => "old"}}
 
     lost = create_note(%{b: "newer", title: "newer"})
-    assert dropped(Note, lost, ["b", "title"], data) == %{"0" => data}
+    assert overridden_values(Note, lost, ["b", "title"], new_data) == %{"0" => new_data}
 
     landed = create_note(%{b: "newer"})
-    assert dropped(Note, landed, ["b"], data) == %{"0" => %{"b" => "B"}}
+    assert overridden_values(Note, landed, ["b"], new_data) == %{"0" => %{"b" => "B"}}
   end
 
   test "answers a value of an old update through a field filled from one filled from it" do
@@ -4036,13 +4147,13 @@ defmodule Hologram.Mutation.OldModelTest do
       a: {:concat, [name: [:title], name: [:lead]]}
     )
 
-    data = %{"first" => "old"}
+    new_data = %{"first" => "old"}
 
     note = create_note(%{a: "newer", title: "newer"})
-    assert dropped(Note, note, ["title"], data) == %{}
+    assert overridden_values(Note, note, ["title"], new_data) == %{}
 
     both = create_note(%{a: "newer", title: "newer"})
-    assert dropped(Note, both, ["a", "title"], data) == %{"0" => data}
+    assert overridden_values(Note, both, ["a", "title"], new_data) == %{"0" => new_data}
   end
 
   test "answers a resent old batch from its record after a further deploy" do
@@ -4071,15 +4182,18 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Task, task.id, %{"phase" => newer})
 
     write =
-      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => seen}, stamp: newer - 1)
+      update_write(task, %{"stage" => "review"},
+        base_revisions: %{"stage" => seen},
+        stamp: newer - 1
+      )
 
     batch = envelope([write])
 
-    assert {:ok, %{"kept" => %{"0" => _row}} = first} = run(batch, server())
+    assert {:ok, %{"replacement_values" => %{"0" => _row}} = first} = run(batch, server())
 
     record_under_earlier_model(batch["replica_id"])
 
-    assert run(batch, server()) == {:ok, %{first | "kept" => %{}}}
+    assert run(batch, server()) == {:ok, %{first | "replacement_values" => %{}}}
   end
 
   # A node on a newer model rewrote the batch and recorded its answer, and a node whose model the
@@ -4093,11 +4207,14 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Task, task.id, %{"phase" => newer})
 
     write =
-      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => seen}, stamp: newer - 1)
+      update_write(task, %{"stage" => "review"},
+        base_revisions: %{"stage" => seen},
+        stamp: newer - 1
+      )
 
     batch = envelope([write])
 
-    assert {:ok, %{"kept" => %{"0" => _row}}} = run(batch, server())
+    assert {:ok, %{"replacement_values" => %{"0" => _row}}} = run(batch, server())
 
     record_under_earlier_model(batch["replica_id"])
 
@@ -4105,12 +4222,14 @@ defmodule Hologram.Mutation.OldModelTest do
       batch
       | "data_model_digest" => Model.digest(),
         "writes" => [
-          %{write | "data" => %{"phase" => "review"}, "based_on" => %{"phase" => seen}}
+          %{write | "new_data" => %{"phase" => "review"}, "base_revisions" => %{"phase" => seen}}
         ]
     }
 
-    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(current, server())
-    assert kept == %{}
+    assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+             run(current, server())
+
+    assert replacement_values == %{}
   end
 
   test "reads a grant again for a resent old batch whose answer its own model recorded" do
@@ -4125,9 +4244,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "create",
-      "type" => inspect(RoleGrant),
-      "id" => id,
-      "data" => %{
+      "entity_type" => inspect(RoleGrant),
+      "entity_id" => id,
+      "new_data" => %{
         "entity_id" => resource.id,
         "entity_type" => inspect(Shared),
         "role" => "member",
@@ -4139,11 +4258,12 @@ defmodule Hologram.Mutation.OldModelTest do
     # Answered by a node running the model the batch was built against: the grant is held already.
     batch = envelope([write], data_model_digest: Model.digest())
 
-    assert {:ok, %{"kept" => %{"0" => %{"id" => ^id}}}} = run(batch, server(member.id))
+    assert {:ok, %{"replacement_values" => %{"0" => %{"id" => ^id}}}} =
+             run(batch, server(member.id))
 
     Auth.revoke_role(user, :member, resource)
 
-    assert {:ok, %{"kept" => %{"0" => %{"$withheld" => true}}}} =
+    assert {:ok, %{"replacement_values" => %{"0" => %{"$withheld" => true}}}} =
              run(%{batch | "data_model_digest" => @old_digest}, server(member.id))
   end
 
@@ -4160,9 +4280,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write = %{
       "op" => "delete",
-      "type" => inspect(RoleGrant),
-      "id" => id,
-      "data" => %{
+      "entity_type" => inspect(RoleGrant),
+      "entity_id" => id,
+      "old_data" => %{
         "entity_id" => resource.id,
         "entity_type" => inspect(Shared),
         "role" => "member",
@@ -4174,8 +4294,10 @@ defmodule Hologram.Mutation.OldModelTest do
     # Answered by a node running the model the batch was built against.
     batch = envelope([write], data_model_digest: Model.digest())
 
-    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
-    assert kept == %{}
+    assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+             run(batch, server(member.id))
+
+    assert replacement_values == %{}
     assert EntityOperations.get(RoleGrant, id) == nil
 
     Auth.grant_role(user, :member, resource)
@@ -4187,7 +4309,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "writes" => [old_grant("delete", user.id, resource, :associate)]
     }
 
-    assert {:ok, %{"kept" => %{"0" => row}}} = run(resend, server(member.id))
+    assert {:ok, %{"replacement_values" => %{"0" => row}}} = run(resend, server(member.id))
 
     assert row["id"] == id
     assert row["user_id"] == user.id
@@ -4203,7 +4325,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
     record_under_earlier_model(batch["replica_id"], %{"0" => %{"$withheld" => true}})
 
-    assert run(batch, server()) == {:ok, %{first | "kept" => %{"0" => %{"$withheld" => true}}}}
+    assert run(batch, server()) ==
+             {:ok, %{first | "replacement_values" => %{"0" => %{"$withheld" => true}}}}
   end
 
   test "refuses an old batch resent by another session" do
@@ -4212,7 +4335,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
 
-    assert run(batch, server(Entity.generate_id())) == rejected(nil, :forged_client)
+    assert run(batch, server(Entity.generate_id())) == rejected(nil, :taken_by_another_actor)
   end
 
   test "refuses an old write the parse refuses once translated, under the write's own place" do
@@ -4318,7 +4441,7 @@ defmodule Hologram.Mutation.OldModelTest do
     )
   end
 
-  defp trip_create(data), do: typed_write("create", Trip, Entity.generate_id(), data)
+  defp trip_create(new_data), do: typed_write("create", Trip, Entity.generate_id(), new_data)
 
   defp places, do: DB.read(Place)
 
@@ -4337,9 +4460,15 @@ defmodule Hologram.Mutation.OldModelTest do
         })
 
       assert run(envelope([write]), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
-      assert %Trip{place_id: place_id, title: "Fjords"} = EntityOperations.get(Trip, write["id"])
+      assert %Trip{place_id: place_id, title: "Fjords"} =
+               EntityOperations.get(Trip, write["entity_id"])
 
       assert %Place{city: "Oslo", street: "Main", trip_id: nil} =
                place = EntityOperations.get(Place, place_id)
@@ -4354,7 +4483,7 @@ defmodule Hologram.Mutation.OldModelTest do
     write = trip_create(%{"street" => nil, "title" => "Fjords"})
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
-    assert %Trip{place_id: nil, title: "Fjords"} = EntityOperations.get(Trip, write["id"])
+    assert %Trip{place_id: nil, title: "Fjords"} = EntityOperations.get(Trip, write["entity_id"])
     assert places() == []
   end
 
@@ -4368,11 +4497,11 @@ defmodule Hologram.Mutation.OldModelTest do
       trip_create(%{"author_id" => user.id, "street" => "Main"})
     ]
 
-    assert {:ok, %{"status" => "rejected", "write" => 1}} =
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} =
              run(envelope(writes), server(other.id))
 
     assert places() == []
-    assert EntityOperations.get(Trip, hd(writes)["id"]) == nil
+    assert EntityOperations.get(Trip, hd(writes)["entity_id"]) == nil
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server(user.id))
     assert [%Place{street: "Main"}] = places()
@@ -4395,16 +4524,16 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stand_place_move(place: [])
 
-    assert run(envelope([write]), server()) == rejected(0, :unfillable)
+    assert run(envelope([write]), server()) == rejected(0, :backfill_failed)
 
     stand_place_move()
 
     capture_log(fn ->
       assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
-      assert answer["left_out"] == %{"0" => %{"city" => "Oslo"}}
+      assert answer["untranslated_values"] == %{"0" => %{"city" => "Oslo"}}
     end)
 
-    assert %Trip{place_id: nil, title: "Fjords"} = EntityOperations.get(Trip, write["id"])
+    assert %Trip{place_id: nil, title: "Fjords"} = EntityOperations.get(Trip, write["entity_id"])
     assert places() == []
   end
 
@@ -4419,11 +4548,11 @@ defmodule Hologram.Mutation.OldModelTest do
     write = trip_create(%{"street" => "Main"})
 
     assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
-    refute Map.has_key?(answer, "left_out")
+    refute Map.has_key?(answer, "untranslated_values")
 
-    assert %Trip{place_id: nil} = EntityOperations.get(Trip, write["id"])
+    assert %Trip{place_id: nil} = EntityOperations.get(Trip, write["entity_id"])
     assert [%Place{street: "Main", trip_id: trip_id}] = places()
-    assert trip_id == write["id"]
+    assert trip_id == write["entity_id"]
   end
 
   test "makes the place and the old create naming each other, when its sender may update it" do
@@ -4432,15 +4561,18 @@ defmodule Hologram.Mutation.OldModelTest do
     write = trip_create(%{"street" => "Main", "title" => "open"})
 
     assert run(envelope([write]), server()) ==
-             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert [%Place{id: place_id, trip_id: trip_id}] = places()
-    assert trip_id == write["id"]
-    assert EntityOperations.get(Trip, write["id"]).place_id == place_id
+    assert trip_id == write["entity_id"]
+    assert EntityOperations.get(Trip, write["entity_id"]).place_id == place_id
 
     closed = trip_create(%{"street" => "Main"})
 
-    assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([closed]), server())
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
+             run(envelope([closed]), server())
+
     assert [%Place{id: ^place_id}] = places()
   end
 
@@ -4518,11 +4650,11 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_trip_change([add_trip_place({:name, [:spot]}), delete])
   end
 
-  defp place_create(data), do: typed_write("create", Place, Entity.generate_id(), data)
+  defp place_create(new_data), do: typed_write("create", Place, Entity.generate_id(), new_data)
 
   # An update stamped above the given write, as a browser stamps a later one.
-  defp trip_update(id, data, earlier),
-    do: typed_write("update", Trip, id, data, stamp: earlier["stamp"] + 1)
+  defp trip_update(id, new_data, earlier),
+    do: typed_write("update", Trip, id, new_data, stamp: earlier["stamp"] + 1)
 
   test "makes a place before the old create a backfill had name it, for a resent batch too" do
     stand_spot_move()
@@ -4535,13 +4667,14 @@ defmodule Hologram.Mutation.OldModelTest do
         trip_create(%{"title" => "Plain"}),
         trip,
         place,
-        trip_update(trip["id"], %{"spot_id" => place["id"]}, place)
+        trip_update(trip["entity_id"], %{"spot_id" => place["entity_id"]}, place)
       ])
 
-    confirmed = {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+    confirmed =
+      {:ok, %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert run(batch, server()) == confirmed
-    assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+    assert EntityOperations.get(Trip, trip["entity_id"]).place_id == place["entity_id"]
 
     assert run(batch, server()) == confirmed
     assert [%Place{street: "Main"}] = places()
@@ -4561,14 +4694,14 @@ defmodule Hologram.Mutation.OldModelTest do
       trip_create(%{"title" => "Plain"}),
       trip,
       lead,
-      trip_update(trip["id"], %{"lead_id" => lead["id"]}, lead)
+      trip_update(trip["entity_id"], %{"lead_id" => lead["entity_id"]}, lead)
     ]
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
 
     assert [place] = Enum.filter(places(), &(&1.street == "Main"))
-    assert place.trip_id == lead["id"]
-    assert EntityOperations.get(Trip, trip["id"]).place_id == place.id
+    assert place.trip_id == lead["entity_id"]
+    assert EntityOperations.get(Trip, trip["entity_id"]).place_id == place.id
   end
 
   test "refuses old writes made in another order under the places they had" do
@@ -4584,14 +4717,14 @@ defmodule Hologram.Mutation.OldModelTest do
         trip_create(%{"title" => "Plain"}),
         trip,
         place,
-        trip_update(trip["id"], %{"spot_id" => place["id"]}, place)
+        trip_update(trip["entity_id"], %{"spot_id" => place["entity_id"]}, place)
       ]
     end
 
-    assert {:ok, %{"status" => "rejected", "write" => 2}} =
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 2}} =
              run(envelope(writes.("open", %{"author_id" => user.id})), server())
 
-    assert {:ok, %{"status" => "rejected", "write" => 3}} =
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 3}} =
              run(envelope(writes.("shut", %{})), server())
 
     assert places() == []
@@ -4613,10 +4746,10 @@ defmodule Hologram.Mutation.OldModelTest do
     place = place_create(%{"street" => "Main"})
     first = trip_update(trip.id, %{"spot_id" => earlier.id}, %{"stamp" => stamp_above(trip)})
 
-    writes = [first, place, trip_update(trip.id, %{"spot_id" => place["id"]}, first)]
+    writes = [first, place, trip_update(trip.id, %{"spot_id" => place["entity_id"]}, first)]
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
-    assert EntityOperations.get(Trip, trip.id).place_id == place["id"]
+    assert EntityOperations.get(Trip, trip.id).place_id == place["entity_id"]
   end
 
   test "answers a grant made again since for a resent old batch its own model recorded in another order" do
@@ -4632,9 +4765,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     revocation = %{
       "op" => "delete",
-      "type" => inspect(RoleGrant),
-      "id" => id,
-      "data" => %{
+      "entity_type" => inspect(RoleGrant),
+      "entity_id" => id,
+      "old_data" => %{
         "entity_id" => resource.id,
         "entity_type" => inspect(Shared),
         "role" => "member",
@@ -4647,14 +4780,21 @@ defmodule Hologram.Mutation.OldModelTest do
     place = place_create(%{"street" => "Main"})
 
     writes = fn revocation, field ->
-      [trip, revocation, place, trip_update(trip["id"], %{field => place["id"]}, place)]
+      [
+        trip,
+        revocation,
+        place,
+        trip_update(trip["entity_id"], %{field => place["entity_id"]}, place)
+      ]
     end
 
     # Answered by a node running the model the batch was built against.
     batch = envelope(writes.(revocation, "place_id"), data_model_digest: Model.digest())
 
-    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
-    assert kept == %{}
+    assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+             run(batch, server(member.id))
+
+    assert replacement_values == %{}
 
     Auth.grant_role(user, :member, resource)
     stand_spot_move()
@@ -4667,7 +4807,8 @@ defmodule Hologram.Mutation.OldModelTest do
         "writes" => writes.(old_revocation, "spot_id")
     }
 
-    assert {:ok, %{"kept" => %{"1" => %{"id" => ^id}}}} = run(resend, server(member.id))
+    assert {:ok, %{"replacement_values" => %{"1" => %{"id" => ^id}}}} =
+             run(resend, server(member.id))
   end
 
   test "answers a grant made again since for a resent old batch with another write that becomes two" do
@@ -4685,9 +4826,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     revocation = %{
       "op" => "delete",
-      "type" => inspect(RoleGrant),
-      "id" => id,
-      "data" => %{
+      "entity_type" => inspect(RoleGrant),
+      "entity_id" => id,
+      "old_data" => %{
         "entity_id" => resource.id,
         "entity_type" => inspect(Shared),
         "role" => "member",
@@ -4700,8 +4841,10 @@ defmodule Hologram.Mutation.OldModelTest do
     writes = [update_write(task, %{"phase" => "review"}), revocation]
     native = envelope(writes, data_model_digest: Model.digest())
 
-    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(native, server(member.id))
-    assert kept == %{}
+    assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+             run(native, server(member.id))
+
+    assert replacement_values == %{}
 
     Auth.grant_role(user, :member, resource)
     stand_widen()
@@ -4709,7 +4852,9 @@ defmodule Hologram.Mutation.OldModelTest do
     update = update_write(task, %{"stage" => "review", "tags_id" => label.id})
     resend = %{native | "data_model_digest" => @old_digest, "writes" => [update, revocation]}
 
-    assert {:ok, %{"kept" => %{"1" => %{"id" => ^id}} = resent}} = run(resend, server(member.id))
+    assert {:ok, %{"replacement_values" => %{"1" => %{"id" => ^id}} = resent}} =
+             run(resend, server(member.id))
+
     assert map_size(resent) == 1
   end
 
@@ -4742,10 +4887,15 @@ defmodule Hologram.Mutation.OldModelTest do
 
     trip = trip_create(%{"street" => "Main", "title" => "open"})
     place = place_create(%{"street" => "Side"})
-    writes = [trip, place, trip_update(trip["id"], %{"place_id" => place["id"]}, place)]
+
+    writes = [
+      trip,
+      place,
+      trip_update(trip["entity_id"], %{"place_id" => place["entity_id"]}, place)
+    ]
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
-    assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+    assert EntityOperations.get(Trip, trip["entity_id"]).place_id == place["entity_id"]
     assert [%Place{street: "Side"}] = places()
   end
 
@@ -4756,8 +4906,8 @@ defmodule Hologram.Mutation.OldModelTest do
     |> DB.create!()
   end
 
-  defp gate_update(gate, data),
-    do: typed_write("update", Place, gate.id, data, stamp: stamp_above(gate))
+  defp gate_update(gate, new_data),
+    do: typed_write("update", Place, gate.id, new_data, stamp: stamp_above(gate))
 
   defp stand_place_naming_trip do
     given = [street: {:name, [:street]}, trip_id: {:name, [:id]}]
@@ -4778,8 +4928,8 @@ defmodule Hologram.Mutation.OldModelTest do
              run(envelope([trip, gate_update(gate, %{"city" => "shut"})]), server())
 
     assert [place] = Enum.filter(places(), &(&1.street == "Main"))
-    assert place.trip_id == trip["id"]
-    assert EntityOperations.get(Trip, trip["id"]).place_id == place.id
+    assert place.trip_id == trip["entity_id"]
+    assert EntityOperations.get(Trip, trip["entity_id"]).place_id == place.id
     assert EntityOperations.get(Place, gate.id).city == "shut"
   end
 
@@ -4790,11 +4940,15 @@ defmodule Hologram.Mutation.OldModelTest do
     trip = trip_create(%{"street" => "Main", "title" => "open"})
     guarded = trip_create(%{"gate_id" => gate.id, "street" => "Side", "title" => "open"})
 
-    writes = [trip, gate_update(gate, %{"city" => "open", "trip_id" => trip["id"]}), guarded]
+    writes = [
+      trip,
+      gate_update(gate, %{"city" => "open", "trip_id" => trip["entity_id"]}),
+      guarded
+    ]
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
-    assert EntityOperations.get(Place, gate.id).trip_id == trip["id"]
-    assert EntityOperations.get(Trip, guarded["id"]).gate_id == gate.id
+    assert EntityOperations.get(Place, gate.id).trip_id == trip["entity_id"]
+    assert EntityOperations.get(Trip, guarded["entity_id"]).gate_id == gate.id
   end
 
   test "keeps an old create pointed at a place made later before the write closing its gate" do
@@ -4808,11 +4962,11 @@ defmodule Hologram.Mutation.OldModelTest do
       trip,
       gate_update(gate, %{"city" => "shut"}),
       place,
-      trip_update(trip["id"], %{"place_id" => place["id"]}, place)
+      trip_update(trip["entity_id"], %{"place_id" => place["entity_id"]}, place)
     ]
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
-    assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+    assert EntityOperations.get(Trip, trip["entity_id"]).place_id == place["entity_id"]
     assert EntityOperations.get(Place, gate.id).city == "shut"
   end
 
@@ -4901,8 +5055,14 @@ defmodule Hologram.Mutation.OldModelTest do
     ])
   end
 
-  defp confirmed(dropped),
-    do: {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => %{}}}
+  defp confirmed(overridden_values),
+    do:
+      {:ok,
+       %{
+         "status" => "confirmed",
+         "overridden_values" => overridden_values,
+         "replacement_values" => %{}
+       }}
 
   # What the rewriting of the given writes of the given acting user takes for sent back unchanged.
   defp unchanged(writes, actor_id \\ nil) do
@@ -5052,9 +5212,11 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_merge()
 
     note = create_note(%{a: "King", title: "Ada of King"})
-    data = %{"first" => "Ada of King", "last" => "King"}
+    new_data = %{"first" => "Ada of King", "last" => "King"}
 
-    assert run(envelope([old_note_update(note, data)]), server()) == confirmed(%{"0" => data})
+    assert run(envelope([old_note_update(note, new_data)]), server()) ==
+             confirmed(%{"0" => new_data})
+
     assert EntityOperations.get(Note, note.id).title == "Ada of King"
   end
 
@@ -5064,7 +5226,7 @@ defmodule Hologram.Mutation.OldModelTest do
     note = create_note(%{a: "King", title: "Ada of King"})
     write = old_note_update(note, %{"first" => "Eve", "last" => "King"})
 
-    assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => %{"last" => "King"}}}} =
+    assert {:ok, %{"status" => "confirmed", "overridden_values" => %{"0" => %{"last" => "King"}}}} =
              run(envelope([write]), server())
 
     assert EntityOperations.get(Note, note.id).title == "Eve King"
@@ -5114,16 +5276,17 @@ defmodule Hologram.Mutation.OldModelTest do
     ])
 
     note = create_note(%{title: "Ann King", c: "Ann", d: "King"})
-    data = %{"first" => "Eve", "last" => nil}
+    new_data = %{"first" => "Eve", "last" => nil}
 
     capture_log(fn ->
-      assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"first" => "Eve"}}}} =
-               run(envelope([old_note_update(note, data)]), server())
+      assert {:ok,
+              %{"status" => "confirmed", "untranslated_values" => %{"0" => %{"first" => "Eve"}}}} =
+               run(envelope([old_note_update(note, new_data)]), server())
     end)
 
     assert EntityOperations.get(Note, note.id).title == "Ann King"
 
-    filled = old_note_update(note, Map.put(data, "extra", "King"))
+    filled = old_note_update(note, Map.put(new_data, "extra", "King"))
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([filled]), server())
     assert EntityOperations.get(Note, note.id).title == "Eve King"
@@ -5182,16 +5345,16 @@ defmodule Hologram.Mutation.OldModelTest do
     )
 
     user = create_secret_user()
-    data = %{"login" => "secret@example.com"}
+    new_data = %{"login" => "secret@example.com"}
 
     writes = [
-      typed_write("update", Module14, user.id, data, stamp: stamp_above(user)),
+      typed_write("update", Module14, user.id, new_data, stamp: stamp_above(user)),
       old_note_create(%{"user_id" => user.id})
     ]
 
     assert unchanged(writes, user.id) == %{"0" => ["login"]}
 
-    assert {:ok, [%{"data" => %{"title" => "secret@example.com"}}], _left_out} =
+    assert {:ok, [%{"new_data" => %{"title" => "secret@example.com"}}], _untranslated_values} =
              translated(writes, user.id)
   end
 
@@ -5236,7 +5399,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     note = create_note(%{title: "stored"})
 
-    for {size, data} <- [
+    for {size, new_data} <- [
           {"07", %{"a" => "Ada active", "b" => "Ada !", "title" => "Ada 7"}},
           {"n/a", %{"a" => "Ada active", "b" => "Ada !"}}
         ] do
@@ -5247,7 +5410,8 @@ defmodule Hologram.Mutation.OldModelTest do
                |> envelope()
                |> Translation.translate(steps, nil, %{"0" => ["size", "state"]})
 
-      assert translated == Map.merge(write, %{"data" => data, "type" => inspect(Note)})
+      assert translated ==
+               Map.merge(write, %{"entity_type" => inspect(Note), "new_data" => new_data})
     end
   end
 
@@ -5304,7 +5468,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     write =
       update_write(task, %{"stage" => "review", "tags_id" => label.id},
-        was: %{"tags_id" => label.id}
+        old_data: %{"tags_id" => label.id}
       )
 
     assert unchanged([write]) == %{"0" => ["tags_id"]}
@@ -5393,12 +5557,12 @@ defmodule Hologram.Mutation.OldModelTest do
 
     changed = write.("Eve")
 
-    based_on = %{"first" => changed["stamp"]}
+    base_revisions = %{"first" => changed["stamp"]}
 
     back =
       "Ada King"
       |> write.()
-      |> Map.merge(%{"based_on" => based_on, "stamp" => changed["stamp"] + 1})
+      |> Map.merge(%{"base_revisions" => base_revisions, "stamp" => changed["stamp"] + 1})
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([changed, back]), server())
 
@@ -5422,7 +5586,12 @@ defmodule Hologram.Mutation.OldModelTest do
 
       assert unchanged(writes) == %{}
 
-      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 1}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_reason" => reason,
+                "rejection_write_index" => 1
+              }} =
                run(envelope(writes), server())
 
       assert reason =~ refusal
@@ -5440,7 +5609,12 @@ defmodule Hologram.Mutation.OldModelTest do
     for entry <- malformed do
       assert unchanged([entry]) == %{}
 
-      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_reason" => reason,
+                "rejection_write_index" => 0
+              }} =
                run(envelope([entry]), server())
 
       assert reason =~ "stamp must be a positive integer"
@@ -5451,15 +5625,15 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_mapped_status()
 
     task = create_task(%{phase: "draft", status: :pending})
-    write = update_write(task, %{"status" => "rejected"}, based_on: %{"status" => 1})
+    write = update_write(task, %{"status" => "rejected"}, base_revisions: %{"status" => 1})
 
     assert unchanged([write]) == %{"0" => ["status"]}
 
-    assert unchanged([%{write | "based_on" => %{"phase" => 1, "status" => 1}}]) == %{
+    assert unchanged([%{write | "base_revisions" => %{"phase" => 1, "status" => 1}}]) == %{
              "0" => ["status"]
            }
 
-    for based_on <- [
+    for base_revisions <- [
           5,
           false,
           %{"status" => "5"},
@@ -5468,14 +5642,19 @@ defmodule Hologram.Mutation.OldModelTest do
           %{"status" => 1, "phase" => 0},
           %{"phase" => "5"}
         ] do
-      malformed = %{write | "based_on" => based_on}
+      malformed = %{write | "base_revisions" => base_revisions}
 
       assert unchanged([malformed]) == %{}
 
-      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_reason" => reason,
+                "rejection_write_index" => 0
+              }} =
                run(envelope([malformed]), server())
 
-      assert reason =~ "based_on"
+      assert reason =~ "base_revisions"
     end
   end
 
@@ -5485,7 +5664,7 @@ defmodule Hologram.Mutation.OldModelTest do
     note = create_note(%{a: "Ada", b: "King"})
     write = old_note_update(note, %{"first" => "Ada King"})
 
-    for earlier <- [old_note_create(%{}, note.id), %{write | "op" => "delete", "data" => nil}] do
+    for earlier <- [old_note_create(%{}, note.id), %{write | "op" => "delete", "new_data" => nil}] do
       assert unchanged([earlier, write]) == %{}
     end
   end
@@ -5495,12 +5674,12 @@ defmodule Hologram.Mutation.OldModelTest do
 
     note = create_note(%{a: "Ada", b: "King"})
     first = old_note_update(note, %{"c" => "x", "first" => "Ada King"})
-    based_on = %{"c" => first["stamp"], "first" => first["stamp"]}
+    base_revisions = %{"c" => first["stamp"], "first" => first["stamp"]}
 
     second =
       note
       |> old_note_update(%{"c" => "y", "first" => "Ada King"})
-      |> Map.merge(%{"based_on" => based_on, "stamp" => first["stamp"] + 1})
+      |> Map.merge(%{"base_revisions" => base_revisions, "stamp" => first["stamp"] + 1})
 
     for write <- [first, second] do
       assert run(envelope([write]), server()) == confirmed(%{"0" => %{"first" => "Ada King"}})
@@ -5518,7 +5697,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stale = old_note_update(note, %{"first" => "Ada King"})
 
-    for write <- [stale, Map.merge(stale, %{"based_on" => %{"first" => 1}, "stamp" => 2})] do
+    for write <- [stale, Map.merge(stale, %{"base_revisions" => %{"first" => 1}, "stamp" => 2})] do
       assert run(envelope([write]), server()) == confirmed(%{"0" => %{"first" => "Ada King"}})
     end
 
@@ -5534,15 +5713,20 @@ defmodule Hologram.Mutation.OldModelTest do
     older =
       note
       |> old_note_update(%{"c" => "stale"})
-      |> Map.merge(%{"based_on" => %{"c" => 1}, "stamp" => 2})
+      |> Map.merge(%{"base_revisions" => %{"c" => 1}, "stamp" => 2})
 
     raw = envelope([old_note_update(note, %{"first" => "Ada King"}), older])
 
-    assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+    assert {:ok,
+            %{
+              "status" => "confirmed",
+              "overridden_values" => overridden_values,
+              "replacement_values" => replacement_values
+            }} =
              answer = run(raw, server())
 
-    assert dropped == %{"0" => %{"first" => "Ada King"}, "1" => %{"c" => "stale"}}
-    assert Map.keys(kept) == ["1"]
+    assert overridden_values == %{"0" => %{"first" => "Ada King"}, "1" => %{"c" => "stale"}}
+    assert Map.keys(replacement_values) == ["1"]
 
     DB.update!(Note, note.id, a: "Eve")
 
@@ -5628,10 +5812,10 @@ defmodule Hologram.Mutation.OldModelTest do
     |> DB.create!()
   end
 
-  defp visit_update(visit, data, opts \\ []) do
+  defp visit_update(visit, new_data, opts \\ []) do
     opts = Keyword.put_new_lazy(opts, :stamp, fn -> stamp_above(visit) end)
 
-    typed_write("update", Visit, visit.id, data, opts)
+    typed_write("update", Visit, visit.id, new_data, opts)
   end
 
   defp stored_stop(%{id: id}), do: EntityOperations.get(Stop, id)
@@ -5639,12 +5823,12 @@ defmodule Hologram.Mutation.OldModelTest do
   defp stored_visit(%{id: id}), do: EntityOperations.get(Visit, id)
 
   # Runs the batch of an update nothing of the given data of which can land, with or without a title.
-  defp assert_left_out(visit, data, opts \\ []) do
+  defp assert_untranslated_values(visit, new_data, opts \\ []) do
     for title <- [%{}, %{"title" => Entity.generate_id()}] do
-      write = visit_update(stored_visit(visit), Map.merge(data, title), opts)
+      write = visit_update(stored_visit(visit), Map.merge(new_data, title), opts)
 
       capture_log(fn ->
-        assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => ^data}}} =
+        assert {:ok, %{"status" => "confirmed", "untranslated_values" => %{"0" => ^new_data}}} =
                  run(envelope([write]), server())
       end)
 
@@ -5659,9 +5843,9 @@ defmodule Hologram.Mutation.OldModelTest do
     stop = create_stop(%{city: "Oslo", label: "North"})
     visit = create_visit(%{stop_id: stop.id, title: "Old"})
 
-    data = %{"city" => "Bergen", "keeper_id" => user.id, "title" => "New"}
+    new_data = %{"city" => "Bergen", "keeper_id" => user.id, "title" => "New"}
 
-    assert run(envelope([visit_update(visit, data)]), server()) == confirmed(%{})
+    assert run(envelope([visit_update(visit, new_data)]), server()) == confirmed(%{})
     assert %Visit{title: "New"} = updated = stored_visit(visit)
     assert updated.stop_id == stop.id
 
@@ -5735,7 +5919,7 @@ defmodule Hologram.Mutation.OldModelTest do
     # No row is made, as nothing of the move made one.
     unset = create_visit(%{})
 
-    assert_left_out(unset, %{"city" => "Moss"})
+    assert_untranslated_values(unset, %{"city" => "Moss"})
     assert stored_visit(unset).stop_id == nil
   end
 
@@ -5805,7 +5989,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     [delete_city, delete_keeper] = delete_visit_fields()
 
-    for {added, ops, data} <- [
+    for {added, ops, new_data} <- [
           {added, delete_visit_fields(), %{"city" => "Moss", "keeper_id" => user.id}},
           {[], add_stop_fields() ++ [worked_out, delete_city], %{"city" => "Moss"}},
           # The to-one the values went through is gone, and another has its name.
@@ -5821,12 +6005,12 @@ defmodule Hologram.Mutation.OldModelTest do
       stop = create_stop(%{city: "Oslo"})
       visit = create_visit(%{stop_id: stop.id})
 
-      assert_left_out(visit, data)
+      assert_untranslated_values(visit, new_data)
       assert stored_stop(stop) == stop
 
       unset = create_visit(%{})
 
-      assert_left_out(unset, data)
+      assert_untranslated_values(unset, new_data)
       assert stored_visit(unset).stop_id == nil
     end
   end
@@ -5840,19 +6024,28 @@ defmodule Hologram.Mutation.OldModelTest do
 
     set_revisions(Stop, stop.id, %{"city" => newer})
 
-    for data <- [%{"city" => "Moss"}, %{"city" => "Moss", "title" => "New"}] do
-      batch = envelope([visit_update(stored_visit(visit), data, stamp: newer - 1)])
+    for new_data <- [%{"city" => "Moss"}, %{"city" => "Moss", "title" => "New"}] do
+      batch = envelope([visit_update(stored_visit(visit), new_data, stamp: newer - 1)])
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => overridden_values,
+                "replacement_values" => replacement_values
+              }} =
                answer = run(batch, server())
 
-      assert dropped == %{"0" => %{"city" => "Moss"}}
-      assert kept == %{"0" => %{"$revisions" => %{"city" => newer}, "city" => "Oslo"}}
+      assert overridden_values == %{"0" => %{"city" => "Moss"}}
+
+      assert replacement_values == %{
+               "0" => %{"$revisions" => %{"city" => newer}, "city" => "Oslo"}
+             }
+
       assert run(batch, server()) == answer
 
       record_under_earlier_model(batch["replica_id"])
 
-      assert {:ok, %{"dropped" => ^dropped}} = run(batch, server())
+      assert {:ok, %{"overridden_values" => ^overridden_values}} = run(batch, server())
     end
 
     assert stored_stop(stop).city == "Oslo"
@@ -5866,14 +6059,14 @@ defmodule Hologram.Mutation.OldModelTest do
     visit = create_visit(%{stop_id: stop.id, title: "Old"})
     minute = 60 * 1_000_000
     edited = stamp_above(visit) - minute
-    write = &visit_update(visit, %{"city" => &1}, based_on: %{"city" => &2}, stamp: edited)
+    write = &visit_update(visit, %{"city" => &1}, base_revisions: %{"city" => &2}, stamp: edited)
 
     # As the migration leaves them: the city has the time it had, the added to-one the visit's created_at.
     set_created_at(Visit, visit.id, DateTime.from_unix!(edited - 2 * minute, :microsecond))
     set_revisions(Visit, visit.id, %{"title" => edited - minute})
     set_revisions(Stop, stop.id, %{"city" => edited + div(minute, 2)})
 
-    assert {:ok, %{"dropped" => %{"0" => %{"city" => "Moss"}}}} =
+    assert {:ok, %{"overridden_values" => %{"0" => %{"city" => "Moss"}}}} =
              run(envelope([write.("Moss", edited - minute)]), server())
 
     assert stored_stop(stop).city == "Oslo"
@@ -5923,7 +6116,7 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Stop, stop.id, %{"area_id" => edited + 2 * minute})
 
     capture_log(fn ->
-      assert {:ok, %{"left_out" => %{"0" => %{"city" => "Bergen"}}}} =
+      assert {:ok, %{"untranslated_values" => %{"0" => %{"city" => "Bergen"}}}} =
                run(envelope([write.("Bergen")]), server())
     end)
 
@@ -5947,8 +6140,10 @@ defmodule Hologram.Mutation.OldModelTest do
     update = &typed_write("update", Trip, trip.id, &1, stamp: stamp_above(trip))
     writes = [trip_create(%{"title" => "Plain"}), update.(%{"street" => "Side"})]
 
-    assert {:ok, %{"status" => "rejected", "write" => 1}} = run(envelope(writes), server())
-    assert EntityOperations.get(Trip, hd(writes)["id"]) == nil
+    assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} =
+             run(envelope(writes), server())
+
+    assert EntityOperations.get(Trip, hd(writes)["entity_id"]) == nil
     assert EntityOperations.get(Place, place.id) == place
 
     # They may change its city.
@@ -5977,14 +6172,14 @@ defmodule Hologram.Mutation.OldModelTest do
     visit = create_visit(%{stop_id: hidden.id})
 
     # The reference isn't nil, so no row is made.
-    assert_left_out(visit, %{"city" => "Moss"})
+    assert_untranslated_values(visit, %{"city" => "Moss"})
     assert stored_stop(hidden) == hidden
     assert stored_visit(visit).stop_id == hidden.id
 
     stop = create_stop(%{city: "Oslo"})
     hidden_visits = [create_visit(%{open: false, stop_id: stop.id}), create_visit(%{open: false})]
 
-    for visit <- hidden_visits, do: assert_left_out(visit, %{"city" => "Moss"})
+    for visit <- hidden_visits, do: assert_untranslated_values(visit, %{"city" => "Moss"})
 
     assert stored_stop(stop) == stop
     assert [_stop, _hidden_stop] = DB.read(Stop)
@@ -5999,7 +6194,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     second =
       visit_update(visit, %{"city" => "Bergen", "keeper_id" => user.id},
-        based_on: %{"city" => first["stamp"]},
+        base_revisions: %{"city" => first["stamp"]},
         stamp: first["stamp"] + 1
       )
 
@@ -6034,13 +6229,14 @@ defmodule Hologram.Mutation.OldModelTest do
     write = typed_write("update", Trip, trip.id, %{"city" => "Oslo"}, stamp: stamp_above(trip))
 
     capture_log(fn ->
-      assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"city" => "Oslo"}}}} =
+      assert {:ok,
+              %{"status" => "confirmed", "untranslated_values" => %{"0" => %{"city" => "Oslo"}}}} =
                run(envelope([write]), server())
     end)
 
     assert places() == []
 
-    whole = put_in(write["data"]["street"], "Main")
+    whole = put_in(write["new_data"]["street"], "Main")
 
     assert run(envelope([whole]), server()) == confirmed(%{})
     assert [%Place{city: "Oslo", street: "Main"} = place] = places()
@@ -6055,7 +6251,7 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_visits(add_stop_with_fields(), [delete_city, needed])
 
     stop = create_stop(%{city: "Oslo", label: "North"})
-    data = %{"city" => "Moss", "stop_id" => nil, "title" => "New"}
+    new_data = %{"city" => "Moss", "stop_id" => nil, "title" => "New"}
 
     # One whose to-one another tab cleared before, and one it clears itself.
     for {visit, unwritten} <- [
@@ -6064,15 +6260,15 @@ defmodule Hologram.Mutation.OldModelTest do
         ] do
       write =
         visit
-        |> visit_update(data)
-        |> Map.put("was", %{"stop_id" => stop.id})
+        |> visit_update(new_data)
+        |> Map.put("old_data", %{"stop_id" => stop.id})
 
       capture_log(fn ->
         assert {:ok,
                 %{
-                  "dropped" => %{"0" => ^unwritten},
-                  "left_out" => %{"0" => %{"city" => "Moss"}},
-                  "status" => "confirmed"
+                  "overridden_values" => %{"0" => ^unwritten},
+                  "status" => "confirmed",
+                  "untranslated_values" => %{"0" => %{"city" => "Moss"}}
                 }} = run(envelope([write]), server())
       end)
 
@@ -6113,13 +6309,13 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # No update of a place may change its street.
     writes =
-      for {data, nth} <-
+      for {new_data, nth} <-
             Enum.with_index([
               %{"city" => "Oslo"},
               %{"street" => "Mai"},
               %{"city" => "Moss", "street" => "Main"}
             ]),
-          do: typed_write("update", Trip, trip.id, data, stamp: stamp + nth)
+          do: typed_write("update", Trip, trip.id, new_data, stamp: stamp + nth)
 
     assert run(envelope(writes), server()) == confirmed(%{})
     assert [%Place{city: "Moss", street: "Main"} = place] = places()
@@ -6140,10 +6336,15 @@ defmodule Hologram.Mutation.OldModelTest do
       for {city, nth} <- Enum.with_index(["Oslo", "Moss"]),
           do: typed_write("update", Trip, trip.id, %{"city" => city}, stamp: stamp + nth)
 
-    left_out = %{"0" => %{"city" => "Oslo"}, "1" => %{"city" => "Moss"}}
+    untranslated_values = %{"0" => %{"city" => "Oslo"}, "1" => %{"city" => "Moss"}}
 
     capture_log(fn ->
-      assert {:ok, %{"status" => "confirmed", "dropped" => ^left_out, "left_out" => ^left_out}} =
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => ^untranslated_values,
+                "untranslated_values" => ^untranslated_values
+              }} =
                run(envelope(writes), server())
     end)
 
@@ -6159,8 +6360,8 @@ defmodule Hologram.Mutation.OldModelTest do
     stamp = stamp_above(visit)
 
     writes =
-      for {data, nth} <- Enum.with_index([%{"city" => "Mo"}, %{"city" => "Moss"}, %{}]),
-          do: visit_update(visit, Map.put(data, "stop_id", nil), stamp: stamp + nth)
+      for {new_data, nth} <- Enum.with_index([%{"city" => "Mo"}, %{"city" => "Moss"}, %{}]),
+          do: visit_update(visit, Map.put(new_data, "stop_id", nil), stamp: stamp + nth)
 
     nils = Map.new(0..2, &{Integer.to_string(&1), %{"stop_id" => nil}})
 
@@ -6294,18 +6495,18 @@ defmodule Hologram.Mutation.OldModelTest do
 
     made = typed_write("create", Stop, Entity.generate_id(), %{"city" => "Bodø"})
     stamp = max(made["stamp"] + 1, stamp_above(stored_visit(visit)))
-    point = visit_update(visit, %{"stop_id" => made["id"]}, stamp: stamp)
-    change = %{point | "data" => %{"city" => "Skien"}, "stamp" => stamp + 1}
+    point = visit_update(visit, %{"stop_id" => made["entity_id"]}, stamp: stamp)
+    change = %{point | "new_data" => %{"city" => "Skien"}, "stamp" => stamp + 1}
 
     assert run(envelope([made, point, change]), server()) == confirmed(%{})
-    assert stored_stop(%{id: made["id"]}).city == "Skien"
+    assert stored_stop(%{id: made["entity_id"]}).city == "Skien"
 
     # A later write points it at nothing the value was typed for.
-    back = %{point | "data" => %{"stop_id" => stop.id}, "stamp" => stamp + 3}
-    last = %{change | "data" => %{"city" => "Hamar"}, "stamp" => stamp + 2}
+    back = %{point | "new_data" => %{"stop_id" => stop.id}, "stamp" => stamp + 3}
+    last = %{change | "new_data" => %{"city" => "Hamar"}, "stamp" => stamp + 2}
 
     assert run(envelope([last, back]), server()) == confirmed(%{})
-    assert stored_stop(%{id: made["id"]}).city == "Hamar"
+    assert stored_stop(%{id: made["entity_id"]}).city == "Hamar"
     assert stored_stop(stop) == stop
     assert stored_visit(visit).stop_id == stop.id
   end
@@ -6319,7 +6520,7 @@ defmodule Hologram.Mutation.OldModelTest do
       stamp = stamp_above(visit)
       set_revisions(Visit, visit.id, %{"stop_id" => stamp + 1})
 
-      assert_left_out(visit, %{"city" => "Moss"}, stamp: stamp)
+      assert_untranslated_values(visit, %{"city" => "Moss"}, stamp: stamp)
       assert stored_visit(visit).stop_id == visit.stop_id
     end
 
@@ -6358,7 +6559,7 @@ defmodule Hologram.Mutation.OldModelTest do
     user = create_user("unchanged@example.com")
     visit = create_visit(%{})
     {older, newer} = older_and_newer(visit, user)
-    form = put_in(newer["data"]["city"], nil)
+    form = put_in(newer["new_data"]["city"], nil)
 
     assert run(envelope([form]), server()) == confirmed(%{"0" => %{"city" => nil}})
 
@@ -6479,7 +6680,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert run(envelope([newer]), server()) == confirmed(%{})
 
-    assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => %{"city" => "Moss"}}}} =
+    assert {:ok, %{"status" => "confirmed", "overridden_values" => %{"0" => %{"city" => "Moss"}}}} =
              run(envelope([older]), server())
 
     assert stored_stop(%{id: stored_visit(visit).stop_id}).city == "Bergen"
@@ -6504,7 +6705,8 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stop.__meta__.revisions[:keeper_id] == newer["stamp"]
 
     capture_log(fn ->
-      assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => %{"city" => "Moss"}}}} =
+      assert {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{"0" => %{"city" => "Moss"}}}} =
                run(envelope([older]), server())
     end)
 
@@ -6523,10 +6725,10 @@ defmodule Hologram.Mutation.OldModelTest do
 
     log =
       capture_log(fn ->
-        assert {:ok, %{"left_out" => left_out, "status" => "confirmed"}} =
+        assert {:ok, %{"untranslated_values" => untranslated_values, "status" => "confirmed"}} =
                  run(envelope([older, newer]), server())
 
-        assert left_out == %{"0" => %{"city" => "Moss"}}
+        assert untranslated_values == %{"0" => %{"city" => "Moss"}}
       end)
 
     assert log =~ "left out city"
@@ -6585,7 +6787,8 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stop.__meta__.revisions[:city] == stamp + 4
 
     capture_log(fn ->
-      assert {:ok, %{"dropped" => %{"0" => %{"city" => "Bergen"}}, "status" => "confirmed"}} =
+      assert {:ok,
+              %{"overridden_values" => %{"0" => %{"city" => "Bergen"}}, "status" => "confirmed"}} =
                run(envelope([between]), server())
     end)
 
@@ -6607,7 +6810,7 @@ defmodule Hologram.Mutation.OldModelTest do
     ]
 
     assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope(writes), server())
-    refute Map.has_key?(answer, "left_out")
+    refute Map.has_key?(answer, "untranslated_values")
 
     assert %Stop{city: "Moss"} = made = stored_stop(%{id: stored_visit(visit).stop_id})
     assert made.id != stop.id
@@ -6632,7 +6835,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stop = stored_stop(%{id: stored_visit(visit).stop_id})
 
-    assert {:ok, %{"dropped" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+    assert {:ok, %{"overridden_values" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
              run(envelope([between]), server())
 
     assert %Stop{city: "Bergen"} = stored_stop(stop)
@@ -6651,11 +6854,11 @@ defmodule Hologram.Mutation.OldModelTest do
         ] do
       visit = create_visit(%{})
       stamp = stamp_above(visit) + 1_000_000
-      based_on = Map.new(seen, fn {name, seen_offset} -> {name, stamp + seen_offset} end)
+      base_revisions = Map.new(seen, fn {name, seen_offset} -> {name, stamp + seen_offset} end)
 
       writes = [
         visit_update(visit, %{"keeper_id" => user.id}, stamp: stamp),
-        visit_update(visit, %{"city" => "Moss"}, based_on: based_on, stamp: stamp + 2)
+        visit_update(visit, %{"city" => "Moss"}, base_revisions: base_revisions, stamp: stamp + 2)
       ]
 
       assert run(envelope(writes), server()) == confirmed(%{})
@@ -6682,7 +6885,7 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Visit, visit.id, %{"stop_id" => newer["stamp"] + 5_000_000})
     point_visit(visit, stop.id)
 
-    assert_left_out(visit, %{"city" => "Moss"}, stamp: older["stamp"])
+    assert_untranslated_values(visit, %{"city" => "Moss"}, stamp: older["stamp"])
     assert stored_stop(stop) == stop
     assert stored_stop(made) == made
   end
@@ -6704,7 +6907,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     stop = stored_stop(%{id: id})
 
-    assert_left_out(visit, %{"city" => "Moss"}, stamp: stamp)
+    assert_untranslated_values(visit, %{"city" => "Moss"}, stamp: stamp)
     assert stored_stop(stop) == stop
   end
 
@@ -6747,7 +6950,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stored_stop(stop).city == "Voss"
   end
 
-  defp record_under_earlier_model(replica_id, kept \\ nil) do
+  defp record_under_earlier_model(replica_id, replacement_values \\ nil) do
     statement = """
     UPDATE "hologram_system"."write_batch"
     SET
@@ -6757,7 +6960,7 @@ defmodule Hologram.Mutation.OldModelTest do
     """
 
     {:ok, %Postgrex.Result{num_rows: 1}} =
-      Connection.query(statement, [Codec.encode(replica_id, :uuid), kept])
+      Connection.query(statement, [Codec.encode(replica_id, :uuid), replacement_values])
   end
 
   defp recorded_writes(replica_id) do

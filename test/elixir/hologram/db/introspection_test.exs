@@ -105,6 +105,9 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_entity_module63",
                "test_fixtures_entity_module64",
                "test_fixtures_entity_module65",
+               "test_fixtures_entity_module66",
+               "test_fixtures_entity_module67",
+               "test_fixtures_entity_module68",
                "test_fixtures_entity_module6_a_$join",
                "test_fixtures_entity_module7",
                "test_fixtures_entity_module8",
@@ -208,6 +211,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_policy_module64",
                "test_fixtures_policy_module65",
                "test_fixtures_policy_module66",
+               "test_fixtures_policy_module67",
                "test_fixtures_policy_module7",
                "test_fixtures_policy_module8",
                "test_fixtures_policy_module9",
@@ -840,6 +844,9 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Entity.Module63",
                  "Hologram.Test.Fixtures.Entity.Module64",
                  "Hologram.Test.Fixtures.Entity.Module65",
+                 "Hologram.Test.Fixtures.Entity.Module66",
+                 "Hologram.Test.Fixtures.Entity.Module67",
+                 "Hologram.Test.Fixtures.Entity.Module68",
                  "Hologram.Test.Fixtures.Entity.Module7",
                  "Hologram.Test.Fixtures.Entity.Module8",
                  "Hologram.Test.Fixtures.Entity.Module9",
@@ -927,6 +934,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Policy.Module64",
                  "Hologram.Test.Fixtures.Policy.Module65",
                  "Hologram.Test.Fixtures.Policy.Module66",
+                 "Hologram.Test.Fixtures.Policy.Module67",
                  "Hologram.Test.Fixtures.Policy.Module7",
                  "Hologram.Test.Fixtures.Policy.Module8",
                  "Hologram.Test.Fixtures.Policy.Module9",
@@ -981,6 +989,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "viewer"
                ],
                "test_fixtures_policy_module59_status_$enum" => ["pending", "approved", "rejected"],
+               "test_fixtures_policy_module67_status_$enum" => ["draft", "paid", "sent"],
                "test_fixtures_entity_module17_priority_$enum" => ["low", "medium", "high"],
                "test_fixtures_entity_module24_level_$enum" => ["low", "medium", "high"],
                "test_fixtures_entity_module24_priority_$enum" => ["low", "medium", "high"],
@@ -989,6 +998,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_entity_module31_tier_$enum" => ["low", "high"],
                "test_fixtures_entity_module39_kind_$enum" => ["guest", "staff"],
                "test_fixtures_entity_module63_status_$enum" => ["draft", "paid", "sent"],
+               "test_fixtures_entity_module65_status_$enum" => ["draft", "paid", "sent"],
                "test_fixtures_job_module1_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module1_status_$enum" => [
                  "queued",
@@ -1009,6 +1019,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "cancelled_error",
                  "cancelled_ok",
                  "create_allowed_row",
+                 "create_granting_row",
                  "create_next",
                  "create_row",
                  "delete_self",
@@ -1071,7 +1082,7 @@ defmodule Hologram.DB.IntrospectionTest do
                ],
                "test_fixtures_entity_module4_c_$enum" => ["x", "y"],
                "test_fixtures_entity_module53_kind_$enum" => ["x", "y"],
-               "test_fixtures_entity_module64_kind_$enum" => ["x", "y"]
+               "test_fixtures_entity_module67_kind_$enum" => ["x", "y"]
              }
     end
 

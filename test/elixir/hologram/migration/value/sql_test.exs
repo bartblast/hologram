@@ -453,7 +453,7 @@ defmodule Hologram.Migration.Value.SQLTest do
 
       assert statement ==
                ~s|WITH "$new" AS MATERIALIZED (SELECT "source_id", "id", | <>
-                 ~s|"hologram_system"."next_seq"() AS "n" | <>
+                 ~s|"hologram_system"."next_oplog_seq"() AS "n" | <>
                  ~s|FROM (SELECT "source_id", "id" FROM pg_temp."$created" | <>
                  ~s|ORDER BY "source_id" OFFSET 0) AS "$sorted") | <>
                  ~s|INSERT INTO "hologram_data"."my_app_address" ("id", "street", "owner_id", | <>

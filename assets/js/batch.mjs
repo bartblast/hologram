@@ -17,12 +17,12 @@ export default class Batch {
   // the server applies a batch under the user of the session that SENDS it, so a batch taken up
   // by a page somebody else has since signed in on would be written in their name. Alice's note
   // would become Bob's.
-  actorUserId = null;
+  actorKey = null;
 
   // How many times the signed-in user had changed when the action opened this batch (see
-  // LocalDatabase.actorUserChanges). Not part of `record()`: only the action that opened the batch
+  // LocalDatabase.actorKeyChanges). Not part of `record()`: only the action that opened the batch
   // asks.
-  actorUserChanges = 0;
+  actorKeyChanges = 0;
 
   // Whether the store holds this batch: null while the filing is in flight, true once it is stored
   // and for a batch read back from it, false when it never got there. A batch the store doesn't
@@ -37,40 +37,16 @@ export default class Batch {
   // only proof that a resend is theirs.
   id = Utils.randomId();
 
-  // The writes the server has already settled, by their position in `writes`. A frame naming this
-  // batch's number is what usually puts one here: the server applied it, resolved it against
-  // whatever else had moved, and sent back the row it left - so folding the write on top again
-  // would be applying the same change twice, which for a moved counter means counting it twice.
-  // A fill's marker can put one here too: the fill read this batch and left out the row a write
-  // created, so the row is gone or its user may not read it, and neither the fold nor the answer
-  // may bring it back (see Batches.landUnsent).
-  //
-  // The wire object itself is untouched, so a batch that has to be sent again ships exactly what
-  // it always would. And the batch goes on NAMING the row until the answer arrives: it is still
-  // pending, still the user's unanswered work, and only the fold passes over it.
-  landed = new Set();
-
   // The digest of the data model the writes are spelled under, where it isn't this bundle's: set on
   // a refused batch an older bundle queued (see OldDatabases), whose names this bundle may not
   // know. Not part of `record()`: the database a batch is kept in is named for its model.
   dataModelDigest = null;
-
-  // The id of the replica its number was last found taken under, or null. The marks made under that
-  // one can be another page load's (see Batches.flush).
-  numberTakenUnder = null;
 
   // Whether the server confirmed this batch and its writes moved into the base rows, the ones the
   // answer let this client keep. What tells it apart from one the overlay let go of for another
   // reason, whose writes no longer fold (see LocalDatabase.queryOwnIds). Not part of `record()`: a
   // batch that was kept is one nothing has answered.
   promoted = false;
-
-  // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
-  // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
-  // navigated away arrives when the component's page bundle is not even loaded, so the channel
-  // that can always reach app code is a handler in the runtime bundle, and that is step 10's to
-  // build beside the durable queue that makes it meaningful.
-  reason = null;
 
   // The write that put this batch's number down, which the sender waits on before shipping it. A
   // number is spent only once it is STORED: handed out and not written, the next page load hands
@@ -80,9 +56,24 @@ export default class Batch {
   // storage nothing at all.
   recorded = Promise.resolve();
 
+  // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
+  // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
+  // navigated away arrives when the component's page bundle is not even loaded, so the channel
+  // that can always reach app code is a handler in the runtime bundle, and that is step 10's to
+  // build beside the durable queue that makes it meaningful.
+  rejectionReason = null;
+
+  // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
+  // batch, which is what one taken by another actor or a 413 gets.
+  rejectionWriteIndex = null;
+
   // Taken at seal rather than at open: a number is spent in the order batches SHIP, and an action
   // that writes nothing never spends one.
   seq = null;
+
+  // The id of the replica its number was last found taken under, or null. The marks made under that
+  // one can be another page load's (see Batches.flush).
+  seqTakenUnder = null;
 
   // "open" while its action runs, "pending" once sealed, "sending" while in flight, "rejected"
   // once refused. There is no "confirmed": a confirmed batch is promoted into the base rows and
@@ -95,13 +86,22 @@ export default class Batch {
   // (see Batches.flush).
   switchedPair = false;
 
+  // The writes the server has already settled, by their position in `writes`. A frame naming this
+  // batch's number is what usually puts one here: the server applied it, resolved it against
+  // whatever else had moved, and sent back the row it left - so folding the write on top again
+  // would be applying the same change twice, which for a moved counter means counting it twice.
+  // A fill's marker can put one here too: the fill read this batch and left out the row a write
+  // created, so the row is gone or its user may not read it, and neither the fold nor the answer
+  // may bring it back (see Batches.landUnsent).
+  //
+  // The wire object itself is untouched, so a batch that has to be sent again ships exactly what
+  // it always would. And the batch goes on NAMING the row until the answer arrives: it is still
+  // pending, still the user's unanswered work, and only the fold passes over it.
+  syncedWriteIndexes = new Set();
+
   // The cid of the component whose action opened it, so what the server says about these writes
   // can be delivered where they were made.
   target = null;
-
-  // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
-  // batch, which is what a forged client or a 413 gets.
-  write = null;
 
   writes = [];
 
@@ -162,10 +162,10 @@ export default class Batch {
   static fromRecord(record) {
     const batch = new Batch(null);
 
-    batch.actorUserId = record.actorUserId;
+    batch.actorKey = record.actorKey;
     batch.filed = true;
     batch.id = record.id;
-    batch.landed = new Set(record.landed);
+    batch.syncedWriteIndexes = new Set(record.syncedWriteIndexes);
     batch.writes = record.writes;
 
     batch.seal(record.seq);
@@ -174,7 +174,7 @@ export default class Batch {
   }
 
   isLanded(index) {
-    return this.landed.has(index);
+    return this.syncedWriteIndexes.has(index);
   }
 
   // Marks every write naming one of the given rows as already in the base. Called with what a
@@ -186,15 +186,15 @@ export default class Batch {
   // pending batch has anything to say about, and a mark that did not move is not worth writing
   // down.
   land(rowKeys) {
-    const marked = this.landed.size;
+    const marked = this.syncedWriteIndexes.size;
 
     this.writes.forEach((write, index) => {
-      if (rowKeys.has(`${write.type} ${write.id}`)) {
-        this.landed.add(index);
+      if (rowKeys.has(`${write.entity_type} ${write.entity_id}`)) {
+        this.syncedWriteIndexes.add(index);
       }
     });
 
-    return this.landed.size > marked;
+    return this.syncedWriteIndexes.size > marked;
   }
 
   mark(state) {
@@ -221,10 +221,12 @@ export default class Batch {
   // user may not read is filed.
   record() {
     return {
-      actorUserId: this.actorUserId,
+      actorKey: this.actorKey,
       id: this.id,
-      landed: Array.from(this.landed).sort((left, right) => left - right),
       seq: this.seq,
+      syncedWriteIndexes: Array.from(this.syncedWriteIndexes).sort(
+        (left, right) => left - right,
+      ),
       writes: this.writes,
     };
   }
@@ -234,7 +236,9 @@ export default class Batch {
   // entity type's name nor an id can contain one. An edge names its SOURCE row, which is the row
   // whose relationships changed.
   rowKeys() {
-    return new Set(this.writes.map((write) => `${write.type} ${write.id}`));
+    return new Set(
+      this.writes.map((write) => `${write.entity_type} ${write.entity_id}`),
+    );
   }
 
   seal(seq) {

@@ -82,7 +82,7 @@ function currentBatch(verb) {
   // write built from that would go into the previous user's batch, and be sent as theirs. Counted
   // rather than compared, since the previous user may be back by now, after the action read
   // somebody else's rows.
-  if (batch.actorUserChanges !== LocalDatabase.actorUserChanges) {
+  if (batch.actorKeyChanges !== LocalDatabase.actorKeyChanges) {
     Interpreter.raiseMisuseError(
       `${verb} was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action`,
     );
@@ -120,9 +120,9 @@ function entityTypeOf(entity, verb) {
 }
 
 // The revisions the client last saw for the fields this write sets - what the server compares
-// against to decide whether the column moved under it. A moved counter is deliberately absent: a
-// delta is never merged, so there is nothing for it to be based on.
-function basedOn(held, changes) {
+// against to decide whether the column moved under it. A moved counter is deliberately absent: an
+// increment is never merged, so there is nothing for it to be based on.
+function baseRevisions(held, changes) {
   const revisions = held["$revisions"] ?? {};
 
   return Object.fromEntries(
@@ -142,11 +142,11 @@ function edgeEntries(entity, entityType, relationshipOps) {
       validateId(key.data[1]);
 
       return {
-        id: Bitstring.toText(structField(entity, "id")),
+        entity_id: Bitstring.toText(structField(entity, "id")),
+        entity_type: entityType,
         op: `${op.value}_relationship`,
         relationship: key.data[0].value,
         target_id: Bitstring.toText(key.data[1]),
-        type: entityType,
       };
     })
     .sort((left, right) =>
@@ -256,23 +256,44 @@ function splitAttributeOps(attributeOps) {
   return {changes, deltas};
 }
 
-// The row a write names, or a refusal, because a client answers only for the rows it holds.
+// What a write answers for a row this client doesn't hold: a client writes only the rows it holds.
 //
-// The server answers :ok for a row that is not there, and that answer does not carry: ITS absent
-// means the row is gone, where THIS one means "I do not have it" - which on a partial replica is
-// also what a row never synced looks like, and what a row this user may not see looks like.
-// Answering :ok would silently drop a delete of a row that is alive on the server, so the verbs
-// share one rule instead: a client writes the rows it holds, and says so where they are not.
-function heldRow(entityType, id, verb) {
-  const held = LocalDatabase.getRow(entityType, id);
+// The server answers a delete of a row that is not there with :ok, and that answer does not carry:
+// ITS absent means the row is gone, where THIS one means "I do not have it" - which on a partial
+// replica is also what a row never synced looks like, and what a row this user may not see looks
+// like. Answering :ok would silently drop a delete of a row that is alive on the server.
+function entityNotFound() {
+  return Type.tuple([Type.atom("error"), Type.atom("entity_not_found")]);
+}
 
-  if (held === null) {
+function isEntityNotFound(result) {
+  return (
+    Type.isTuple(result) &&
+    Type.isAtom(result.data[1]) &&
+    result.data[1].value === "entity_not_found"
+  );
+}
+
+// Whether the build's model carries the type. A type it doesn't carry is one this client never
+// holds rows of, so a write naming it is refused rather than answered as a missing row.
+function modelCarries(entityType) {
+  return Object.hasOwn(globalThis.Hologram.sync?.model ?? {}, entityType);
+}
+
+// A row this client doesn't hold, of a type the bundle lists among the ones sync sends no rows of
+// (Hologram.sync.syncedTypes), is one it never will hold, so the write is refused rather than
+// answered as a missing row, which it would be on every call. A bundle without the list, like one
+// built before it, checks nothing.
+//
+// WARNING: worded like QueryCheck.unsyncedRefusal.
+function refuseUnsynced(verb, entityType) {
+  const synced = globalThis.Hologram.sync?.syncedTypes;
+
+  if (Array.isArray(synced) && !synced.includes(entityType)) {
     Interpreter.raiseMisuseError(
-      `cannot ${verb} ${entityType} - no entity with id "${id}"`,
+      `cannot ${verb} ${entityType} - browser code never names it, so sync never sends its rows - name the entity type as written in browser code, or ${verb} it in a command`,
     );
   }
-
-  return held;
 }
 
 // One bulleted line per violated declaration, sorted the way the server's are - by field, then by
@@ -331,7 +352,7 @@ function requirementDescription(reason) {
       return `must be in ${spelled}`;
 
     case "length":
-      return `must be exactly ${value.value} characters`;
+      return `must be exactly ${characters(value.value)}`;
 
     case "max":
       return `must be at most ${spelled}`;
@@ -340,13 +361,13 @@ function requirementDescription(reason) {
       return `must hold at most ${value.value} bytes (the most its unique index can carry)`;
 
     case "max_length":
-      return `must be at most ${value.value} characters`;
+      return `must be at most ${characters(value.value)}`;
 
     case "min":
       return `must be at least ${spelled}`;
 
     case "min_length":
-      return `must be at least ${value.value} characters`;
+      return `must be at least ${characters(value.value)}`;
 
     case "type":
       return `must be of type ${spelled}`;
@@ -354,6 +375,11 @@ function requirementDescription(reason) {
     default:
       return `must be one of ${spelled}`;
   }
+}
+
+// A length a requirement names, spelled out with its unit.
+function characters(count) {
+  return count === 1n ? "1 character" : `${count} characters`;
 }
 
 // A to-one relationship's reference field, which a violation describes as a reference rather than
@@ -415,7 +441,10 @@ export function createEntity(entity, entityType) {
   const stamp = Clock.stamp();
   const entry = writeEntry(entity, entityType, stamp);
 
-  appendWrites(batch, [entry, ...creatorGrantEntries(entityType, entry.id)]);
+  appendWrites(batch, [
+    entry,
+    ...creatorGrantEntries(entityType, entry.entity_id),
+  ]);
 
   return Type.tuple([Type.atom("ok"), storedEntity(entity, entityType, stamp)]);
 }
@@ -461,12 +490,14 @@ export function writeRefusal(entityType, violations, values) {
 export {
   appendWrites,
   currentBatch,
-  heldRow,
+  entityNotFound,
   isServerOnlySentinel,
   raiseWriteError,
+  refuseUnsynced,
   structField,
   structValues,
   validateChangeNames,
+  validateId,
 };
 
 function raiseWriteError(message, reason) {
@@ -476,6 +507,15 @@ function raiseWriteError(message, reason) {
       [Type.atom("message"), Type.bitstring(message)],
       [Type.atom("reason"), reason],
     ]),
+  );
+}
+
+// WARNING: the update message must match raise_entity_not_found!/2 in Hologram.DB. The server
+// has no delete one, since its delete of a row that isn't there answers :ok.
+function raiseEntityNotFound(verb, entityType, inspectedId) {
+  raiseWriteError(
+    `cannot ${verb} ${entityType} ${inspectedId} - no entity with that id`,
+    Type.atom("entity_not_found"),
   );
 }
 
@@ -595,11 +635,11 @@ function settableFieldNames(entityType) {
 // unsent writes included. It's for a deploy that turns the reference into a to-many while the write
 // is queued: the write becomes edges then, and nothing else names the edge to take out. A field the
 // row has no value for says nothing, since null would say it was unset.
-function previousTargets(entityType, held, data) {
+function previousTargets(entityType, held, newData) {
   return Object.fromEntries(
     referenceFieldNames(entityType)
       .filter(
-        (field) => Object.hasOwn(data, field) && held[field] !== undefined,
+        (field) => Object.hasOwn(newData, field) && held[field] !== undefined,
       )
       .map((field) => [field, held[field]]),
   );
@@ -662,30 +702,30 @@ function validateEntityType(query) {
 
 // One entry for the columns an update sets and moves - the values it puts, the amounts it moves,
 // the revisions it saw for what it puts, and the targets the references it puts had before.
-function updateEntry(entity, entityType, id, held, data, deltas, stamp) {
+function updateEntry(entity, entityType, id, held, newData, deltas, stamp) {
   const entry = {
-    id,
+    entity_id: id,
+    entity_type: entityType,
     op: "update",
     stamp,
-    type: entityType,
   };
 
-  if (Object.keys(data).length > 0) {
-    entry.based_on = basedOn(held, data);
-    entry.data = data;
+  if (Object.keys(newData).length > 0) {
+    entry.base_revisions = baseRevisions(held, newData);
+    entry.new_data = newData;
 
-    const was = previousTargets(entityType, held, data);
+    const oldData = previousTargets(entityType, held, newData);
 
-    if (Object.keys(was).length > 0) {
-      entry.was = was;
+    if (Object.keys(oldData).length > 0) {
+      entry.old_data = oldData;
     }
   }
 
   if (Object.keys(deltas).length > 0) {
-    entry.deltas = Object.fromEntries(
+    entry.attribute_ops = Object.fromEntries(
       Object.entries(deltas).map(([name, amount]) => [
         name,
-        Model.unbox(amount, "integer"),
+        {increment: Model.unbox(amount, "integer")},
       ]),
     );
   }
@@ -695,7 +735,7 @@ function updateEntry(entity, entityType, id, held, data, deltas, stamp) {
 
 // The held row's revisions less those of the fields the framework sets on a job, which is none of
 // them on any other type.
-function deleteBasedOn(entityType, held) {
+function deleteBaseRevisions(entityType, held) {
   const frameworkFields = Model.entry(entityType).frameworkFields;
 
   return Object.fromEntries(
@@ -723,16 +763,31 @@ function deleteRow(entityType, id) {
     );
   }
 
+  validateId(id);
+
   const rowId = Bitstring.toText(id);
-  const held = heldRow(entityType, rowId, "delete");
   const batch = currentBatch("delete");
+  const held = LocalDatabase.getRow(entityType, rowId);
+
+  if (held === null) {
+    // A type the build's model doesn't carry isn't an entity type at all here (#1842).
+    if (!modelCarries(entityType)) {
+      Interpreter.raiseMisuseError(
+        `cannot delete ${entityType} - no entity with id "${rowId}"`,
+      );
+    }
+
+    refuseUnsynced("delete", entityType);
+
+    return entityNotFound();
+  }
 
   appendWrites(batch, {
-    based_on: deleteBasedOn(entityType, held),
-    id: rowId,
+    base_revisions: deleteBaseRevisions(entityType, held),
+    entity_id: rowId,
+    entity_type: entityType,
     op: "delete",
     stamp: Clock.stamp(),
-    type: entityType,
   });
 
   return Type.atom("ok");
@@ -743,11 +798,13 @@ function deleteRow(entityType, id) {
 // stores are the same instant derived from one number.
 function writeEntry(entity, entityType, stamp) {
   return {
-    data: Model.unboxRow(entityType, entity),
-    id: Bitstring.toText(entity.data[Type.encodeMapKey(Type.atom("id"))][1]),
+    entity_id: Bitstring.toText(
+      entity.data[Type.encodeMapKey(Type.atom("id"))][1],
+    ),
+    entity_type: entityType,
+    new_data: Model.unboxRow(entityType, entity),
     op: "create",
     stamp,
-    type: entityType,
   };
 }
 
@@ -829,10 +886,34 @@ const Elixir_Hologram_DB = {
     return createEntity(entity, entityType);
   },
 
-  "delete!/1": (entity) => Elixir_Hologram_DB["delete/1"](entity),
+  // The struct is read only once delete/1 has accepted it, so anything else gets its refusal.
+  "delete!/1": (entity) => {
+    const result = Elixir_Hologram_DB["delete/1"](entity);
 
-  "delete!/2": (entityType, id) =>
-    Elixir_Hologram_DB["delete/2"](entityType, id),
+    if (isEntityNotFound(result)) {
+      raiseEntityNotFound(
+        "delete",
+        Model.structTypeName(entity),
+        Interpreter.inspect(structField(entity, "id")),
+      );
+    }
+
+    return result;
+  },
+
+  "delete!/2": (entityType, id) => {
+    const result = Elixir_Hologram_DB["delete/2"](entityType, id);
+
+    if (isEntityNotFound(result)) {
+      raiseEntityNotFound(
+        "delete",
+        aliasName(entityType),
+        Interpreter.inspect(id),
+      );
+    }
+
+    return result;
+  },
 
   "delete/1": (entity) => {
     const entityType = entityTypeOf(entity, "delete");
@@ -842,9 +923,9 @@ const Elixir_Hologram_DB = {
 
   "delete/2": (entityType, id) => deleteRow(aliasName(entityType), id),
 
-  // A delete answers :ok or raises here, and never {:error, ...}: the server's refusal names the
-  // row that still references this one, which is a question about rows this client does not have.
-  // It arrives as the batch's rejection instead, so there is no error branch to write.
+  // A delete answers :ok, or {:error, :entity_not_found} for a row this client doesn't hold. The
+  // server's refusals, like a row that still references this one, are questions about rows this
+  // client does not have, so they arrive as the batch's rejection.
 
   "read/1": (query) => {
     const term = Elixir_Hologram_Query_Stage["normalize/1"](query);
@@ -946,12 +1027,16 @@ const Elixir_Hologram_DB = {
   "update!/1": (entity) => {
     const result = Elixir_Hologram_DB["update/1"](entity);
 
-    if (Type.isAtom(result)) {
-      return result;
+    if (resultTagged(result, "ok")) {
+      return result.data[1];
     }
 
     const entityType = Model.structTypeName(entity);
     const id = Interpreter.inspect(structField(entity, "id"));
+
+    if (isEntityNotFound(result)) {
+      raiseEntityNotFound("update", entityType, id);
+    }
 
     raiseWriteError(
       `cannot update ${entityType} ${id}:\n` +
@@ -963,11 +1048,15 @@ const Elixir_Hologram_DB = {
   "update!/3": (entityType, id, changes) => {
     const result = Elixir_Hologram_DB["update/3"](entityType, id, changes);
 
-    if (Type.isAtom(result)) {
-      return result;
+    if (resultTagged(result, "ok")) {
+      return result.data[1];
     }
 
     const type = aliasName(entityType);
+
+    if (isEntityNotFound(result)) {
+      raiseEntityNotFound("update", type, Interpreter.inspect(id));
+    }
 
     raiseWriteError(
       `cannot update ${type} ${Interpreter.inspect(id)}:\n` +
@@ -1002,17 +1091,6 @@ const Elixir_Hologram_DB = {
     validateId(structField(entity, "id"));
 
     const id = Bitstring.toText(structField(entity, "id"));
-    const held = LocalDatabase.getRow(entityType, id);
-
-    // The server locks the row and refuses when there is none. This client can only answer for
-    // the rows it holds - which is also what makes a move meaningful, since a delta needs a value
-    // to preview against.
-    if (held === null) {
-      Interpreter.raiseMisuseError(
-        `cannot update ${entityType} - no entity with id "${id}"`,
-      );
-    }
-
     const {changes, deltas} = splitAttributeOps(attributeOps);
 
     // Both halves: a move is as much a write of the column as a put, and a struct built with the
@@ -1025,6 +1103,16 @@ const Elixir_Hologram_DB = {
     refuseServerOnlySentinel(entityType, changes);
 
     const batch = currentBatch("update");
+    const held = LocalDatabase.getRow(entityType, id);
+
+    // The server locks the row and answers this when there is none. This client can only answer
+    // for the rows it holds - which is also what makes a move meaningful, since an increment needs
+    // a value to preview against.
+    if (held === null) {
+      refuseUnsynced("update", entityType);
+
+      return entityNotFound();
+    }
 
     // Before the values are judged, as on the server: a rule reads an invalid value as the stored
     // one, and someone it refuses is told that rather than what's wrong with the value.
@@ -1051,7 +1139,7 @@ const Elixir_Hologram_DB = {
       return validation;
     }
 
-    const data = Model.unboxChanges(entityType, changes);
+    const newData = Model.unboxChanges(entityType, changes);
     const edges = edgeEntries(entity, entityType, relationshipOps);
 
     // One stamp for the whole call, since it's one change made at one moment. Taken once nothing is
@@ -1061,7 +1149,7 @@ const Elixir_Hologram_DB = {
 
     if (Object.keys(changes).length > 0 || Object.keys(deltas).length > 0) {
       entries.unshift(
-        updateEntry(entity, entityType, id, held, data, deltas, stamp),
+        updateEntry(entity, entityType, id, held, newData, deltas, stamp),
       );
     }
 
@@ -1074,7 +1162,12 @@ const Elixir_Hologram_DB = {
       ),
     );
 
-    return Type.atom("ok");
+    // The row as a read would show it now: the overlay folds this batch's writes, so it carries the
+    // values put and the moves previewed, with nothing recorded and no relationship loaded.
+    return Type.tuple([
+      Type.atom("ok"),
+      Model.box(entityType, LocalDatabase.getRow(entityType, id)),
+    ]);
   },
 
   // The type-indexed twin of update/1: no struct, so no recorded changes - the changes are given
@@ -1092,8 +1185,9 @@ const Elixir_Hologram_DB = {
     // The changes are judged before the row is looked up, as the server judges them. A type the
     // build carries no entry for has no names to judge them by.
     const pairs = mapNewPairs(changes);
+    const carried = modelCarries(type);
 
-    if (Object.hasOwn(globalThis.Hologram.sync?.model ?? {}, type)) {
+    if (carried) {
       refuseFrameworkFields(
         type,
         pairs.filter(([key]) => Type.isAtom(key)).map(([key]) => key.value),
@@ -1104,15 +1198,34 @@ const Elixir_Hologram_DB = {
 
     validateId(id);
 
+    // Refused in the order update/1 refuses them, which it would do again with the row in hand.
+    if (carried) {
+      const values = Object.fromEntries(
+        pairs.map(([key, value]) => [key.value, value]),
+      );
+
+      refuseServerOnlyNames(type, Object.keys(values));
+      refuseServerOnlySentinel(type, values);
+    }
+
+    currentBatch("update");
+
     const rowId = Bitstring.toText(id);
     const held = LocalDatabase.getRow(type, rowId);
 
     // Whoever is signed in, a browser write is a client's, which the server locks the row for
-    // before it judges a value - the answer Writer.update/3 gives under an acting user.
+    // before it judges a value - the answer Writer.update/3 gives under an acting user. A type the
+    // build's model doesn't carry isn't an entity type at all here (#1842).
     if (held === null) {
-      Interpreter.raiseMisuseError(
-        `cannot update ${type} - no entity with id "${rowId}"`,
-      );
+      if (!carried) {
+        Interpreter.raiseMisuseError(
+          `cannot update ${type} - no entity with id "${rowId}"`,
+        );
+      }
+
+      refuseUnsynced("update", type);
+
+      return entityNotFound();
     }
 
     const entity = Elixir_Hologram_Query_Stage["put_attribute/2"](

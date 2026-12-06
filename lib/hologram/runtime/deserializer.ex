@@ -5,6 +5,7 @@ defmodule Hologram.Runtime.Deserializer do
 
   alias Hologram.Commons.BitstringUtils
   alias Hologram.Commons.IntegerUtils
+  alias Hologram.Runtime.ClientTerm
 
   # This is added only to make String.to_existing_atom/1 recognize atoms related to client DOM events
   @atoms_whitelist [
@@ -273,7 +274,7 @@ defmodule Hologram.Runtime.Deserializer do
       {deserialize_term(version, key, source), deserialize_term(version, value, source)}
     end)
     |> Enum.into(%{})
-    |> refuse_file(source)
+    |> maybe_sanitize(source)
     |> maybe_recompile_regex(source)
   end
 
@@ -350,7 +351,7 @@ defmodule Hologram.Runtime.Deserializer do
       {deserialize_term(1, key, source), deserialize_term(1, value, source)}
     end)
     |> Enum.into(%{})
-    |> refuse_file(source)
+    |> maybe_sanitize(source)
   end
 
   defp deserialize_term(1, %{"type" => "pid", "segments" => [x, y, z]}, _source) do
@@ -386,15 +387,7 @@ defmodule Hologram.Runtime.Deserializer do
 
   defp maybe_recompile_regex(map, _source), do: map
 
-  # A dropped file lives only in the browser, so a %Hologram.File{} the client sends names nothing
-  # on the server. Refusing it keeps a crafted path from reaching the server's File functions.
-  # TODO: once commands upload dropped files (#228), let a %Hologram.File{} through as the uploaded
-  # file instead of refusing it.
-  defp refuse_file(%{__struct__: Hologram.File}, :client) do
-    raise Hologram.MisuseError,
-      message:
-        "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action"
-  end
+  defp maybe_sanitize(map, :client), do: ClientTerm.sanitize(map)
 
-  defp refuse_file(map, _source), do: map
+  defp maybe_sanitize(map, :storage), do: map
 end

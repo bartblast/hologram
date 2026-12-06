@@ -1216,10 +1216,9 @@ defmodule Hologram.DB.MapperTest do
              }
     end
 
-    # The store's own check, and the only one either set gets: both are derived from the model
-    # rather than declared, so Hologram.Entity.Validator - which refuses a declared enum value or
-    # role name past the limit - never sees them. A label PostgreSQL truncates no longer decodes
-    # to the value it was stored for, so the grant it names is read back as somebody else's.
+    # The only check either set gets, entity types here and global roles below: both are derived
+    # from the model rather than declared, so Hologram.Entity.Validator - which refuses a declared
+    # enum value or role name past the limit - never sees them.
     test "refuses an entity type whose name does not fit an enum label" do
       entity_type = Nonexistent.Entities.NameOneByteLongerThanAnEnumLabelWillHoldXyz
 
@@ -1228,13 +1227,12 @@ defmodule Hologram.DB.MapperTest do
         | entity_types: %{
             entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          roles: [],
-          user_entity_type: entity_type
+          user_entity_type: nil
       }
 
       expected_msg =
         "entity type Nonexistent.Entities.NameOneByteLongerThanAnEnumLabelWillHoldXyz is too " <>
-          "long to store in the role grant store (64 bytes, limit 63) - shorten the module name"
+          "long to store in the oplog (64 bytes, limit 63) - shorten the module name"
 
       assert_error Hologram.CompileError, expected_msg, fn -> derive_from_model!(model) end
     end

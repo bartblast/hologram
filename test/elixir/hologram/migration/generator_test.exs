@@ -14,7 +14,7 @@ defmodule Hologram.Migration.GeneratorTest do
   alias Hologram.Reflection
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module1
-  alias Hologram.Test.Fixtures.Entity.Module65
+  alias Hologram.Test.Fixtures.Entity.Module68
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
@@ -3371,7 +3371,7 @@ defmodule Hologram.Migration.GeneratorTest do
             attributes: [:city, :zip],
             members: [
               {:add_attribute, :city, :string, [optional: true]},
-              {:add_attribute, :zip, :string, [default: ""]}
+              {:add_attribute, :zip, :string, [default: "", min_length: 0]}
             ],
             moves: [move.(:city), move.(:zip)],
             withheld_ops: [],
@@ -3387,8 +3387,8 @@ defmodule Hologram.Migration.GeneratorTest do
         # Write one op for each member, with one of its lines here, then delete the resolve! line. API:
         #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows receive it, once, read through :address, which is deleted below
         #   add_attribute :city, :string, optional: true  - existing rows stay empty
-        #   add_attribute :zip, :string, default: "", backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
-        #   add_attribute :zip, :string, default: ""  - existing rows receive the default
+        #   add_attribute :zip, :string, default: "", min_length: 0, backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
+        #   add_attribute :zip, :string, default: "", min_length: 0  - existing rows receive the default
         resolve! :fill, attributes: [:city, :zip]
       end
       """
@@ -3612,10 +3612,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
     test "renders a file that replays to the model an entity type declaring a key's condition " <>
            "gives" do
-      current = Model.from_modules([Module1, Module65])
+      current = Model.from_modules([Module1, Module68])
       plan = Diff.diff(Model.empty(), current)
 
-      assert current.entity_types[Module65].uniques == [
+      assert current.entity_types[Module68].uniques == [
                {[:workspace, :number], [when: [number: {:!=, nil}]]}
              ]
 

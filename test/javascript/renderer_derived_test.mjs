@@ -2950,7 +2950,7 @@ describe("Renderer derived fields", () => {
     // LocalDatabase.reset() leaves the acting user alone on purpose, so it is put back here, or it
     // reaches every suite that runs after this file.
     afterEach(() => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
     });
 
@@ -2962,7 +2962,7 @@ describe("Renderer derived fields", () => {
       };
 
       globalThis.Hologram.sync.userEntity = USER;
-      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorKey = "u1";
       LocalDatabase.actorEntityId = "u1";
       putUserRow("ann@example.com");
 
@@ -3004,7 +3004,7 @@ describe("Renderer derived fields", () => {
     // Not covered by LocalDatabase.reset(), which leaves the acting user alone on purpose, so it
     // would otherwise reach every suite that runs after this file.
     afterEach(() => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
     });
 
     it("hands a from_context prop the session user's row as the database holds it", () => {
@@ -3061,7 +3061,7 @@ describe("Renderer derived fields", () => {
 
     // The server's value is the row as the page was rendered, and the database says it is gone.
     it("hands nil when the database holds no row of the session user", () => {
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       LocalDatabase.actorEntityId = "u2";
 
       renderUserPage();
@@ -3073,7 +3073,7 @@ describe("Renderer derived fields", () => {
     });
 
     it("hands nil for an anonymous session", () => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
 
       renderUserPage();
@@ -3319,7 +3319,7 @@ describe("Renderer derived fields", () => {
       };
 
       globalThis.Hologram.sync.userEntity = USER;
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       LocalDatabase.actorEntityId = "u2";
 
       LocalDatabase.putRow(USER, {
@@ -3331,7 +3331,7 @@ describe("Renderer derived fields", () => {
 
     // LocalDatabase.reset() leaves the acting user alone on purpose.
     afterEach(() => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
     });
 
@@ -3362,7 +3362,7 @@ describe("Renderer derived fields", () => {
     });
 
     it("is nil in such a prop when nobody is signed in", () => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
       LocalDatabase.actorEntityId = null;
 
       putTarget([[Type.atom("from_context"), userKey]]);
@@ -3458,7 +3458,7 @@ describe("Renderer derived fields", () => {
       });
 
       it("runs the action when a derived field can't be computed for the new user", () => {
-        LocalDatabase.actorUserId = null;
+        LocalDatabase.actorKey = null;
         LocalDatabase.actorEntityId = null;
 
         putActionTarget();
@@ -3512,7 +3512,7 @@ describe("Renderer derived fields", () => {
       });
 
       it("raises a derived field's error when the render finished with the target", () => {
-        LocalDatabase.actorUserId = null;
+        LocalDatabase.actorKey = null;
         LocalDatabase.actorEntityId = null;
 
         putActionTarget();
@@ -3567,7 +3567,7 @@ describe("Renderer derived fields", () => {
         });
 
         it("runs the action when a derived field can't be computed for the new user", () => {
-          LocalDatabase.actorUserId = null;
+          LocalDatabase.actorKey = null;
           LocalDatabase.actorEntityId = null;
 
           execute();

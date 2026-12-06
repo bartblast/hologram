@@ -53,7 +53,7 @@ defmodule Hologram.MutationTest do
     %{holder: holder, write: write} = context = repeated_grant()
     batch = envelope([write])
 
-    {:ok, %{"status" => "confirmed", "kept" => %{"0" => %{"id" => _id}}}} =
+    {:ok, %{"status" => "confirmed", "replacement_values" => %{"0" => %{"id" => _id}}}} =
       run(batch, server(holder.id))
 
     Map.put(context, :batch, batch)
@@ -68,14 +68,14 @@ defmodule Hologram.MutationTest do
     |> DB.create!()
   end
 
-  # What a client holding this row would send as `based_on` - its whole revisions map, keyed the
-  # way the wire keys it. A delete touches every column, so it carries all of them.
-  defp based_on(row) do
+  # What a client holding this row would send as `base_revisions` - its whole revisions map, keyed
+  # the way the wire keys it. A delete touches every column, so it carries all of them.
+  defp base_revisions(row) do
     Map.new(row.__meta__.revisions, fn {name, revision} -> {Atom.to_string(name), revision} end)
   end
 
   defp cancel_write(%job_type{id: id}) do
-    %{"op" => "cancel", "type" => inspect(job_type), "id" => id}
+    %{"op" => "cancel", "entity_type" => inspect(job_type), "entity_id" => id}
   end
 
   # What a cancel of the given job is answered with, as its row stands.
@@ -148,12 +148,12 @@ defmodule Hologram.MutationTest do
     |> DB.create!()
   end
 
-  defp create_write(entity_type, id, data, opts \\ []) do
+  defp create_write(entity_type, id, new_data, opts \\ []) do
     %{
       "op" => "create",
-      "type" => inspect(entity_type),
-      "id" => id,
-      "data" => data,
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
+      "new_data" => new_data,
       "stamp" => Keyword.get(opts, :stamp, stamp())
     }
   end
@@ -161,10 +161,10 @@ defmodule Hologram.MutationTest do
   defp delete_write(entity_type, id, opts \\ []) do
     %{
       "op" => "delete",
-      "type" => inspect(entity_type),
-      "id" => id,
-      "data" => Keyword.get(opts, :data),
-      "based_on" => Keyword.get(opts, :based_on),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
+      "old_data" => Keyword.get(opts, :old_data),
+      "base_revisions" => Keyword.get(opts, :base_revisions),
       "stamp" => Keyword.get(opts, :stamp, stamp())
     }
   end
@@ -172,8 +172,8 @@ defmodule Hologram.MutationTest do
   defp edge_write(op, entity_type, id, relationship, target_id, opts \\ []) do
     %{
       "op" => op,
-      "type" => inspect(entity_type),
-      "id" => id,
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
       "relationship" => relationship,
       "stamp" => Keyword.get(opts, :stamp, stamp()),
       "target_id" => target_id
@@ -206,28 +206,50 @@ defmodule Hologram.MutationTest do
     }
   end
 
-  # Scoped to one batch by its own mutation_ref: the oplog is shared, and what these ask about is
+  # Scoped to one batch by its own replica: the oplog is shared, and what these ask about is
   # the effects of the batch under test rather than everything the table happens to hold.
   defp oplog_rows(replica_id) do
     statement = """
-    SELECT "op", "type", "entity_id", "actor_id", "authority", "mutation_ref"
+    SELECT "op", "entity_type", "entity_id", "actor_id", "authority", "replica_id",
+           "write_batch_seq"
     FROM "hologram_system"."oplog"
-    WHERE "mutation_ref"->>'replica_id' = $1
+    WHERE "replica_id" = $1
     ORDER BY "seq"
     """
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-    Enum.map(rows, fn [op, type, entity_id, actor_id, authority, mutation_ref] ->
+    Enum.map(rows, fn [
+                        op,
+                        entity_type,
+                        entity_id,
+                        actor_id,
+                        authority,
+                        replica_id,
+                        write_batch_seq
+                      ] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
         authority: authority,
         entity_id: Codec.decode(entity_id, :id),
-        mutation_ref: mutation_ref,
+        entity_type: entity_type,
         op: op,
-        type: type
+        replica_id: Codec.decode(replica_id, :uuid),
+        write_batch_seq: write_batch_seq
       }
     end)
+  end
+
+  # The times of the log's entries for the given row, in order, as {op, written_at, server_written_at}.
+  defp effect_times(id) do
+    statement =
+      ~s|SELECT "op", "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
   end
 
   defp grant_id(user_id, resource, role) do
@@ -256,7 +278,7 @@ defmodule Hologram.MutationTest do
   defp grant_write(user_id, resource, role, opts \\ []) do
     entity_type = resource.__struct__
 
-    data = %{
+    new_data = %{
       "granted_by_id" => Keyword.get(opts, :granted_by_id, user_id),
       "entity_id" => resource.id,
       "entity_type" => Codec.encode_enum_value(entity_type),
@@ -266,7 +288,7 @@ defmodule Hologram.MutationTest do
 
     id = RoleGrant.derive_id(user_id, entity_type, resource.id, role)
 
-    create_write(RoleGrant, id, data, Keyword.delete(opts, :granted_by_id))
+    create_write(RoleGrant, id, new_data, Keyword.delete(opts, :granted_by_id))
   end
 
   # A grant someone else made on a row, and the same grant as a holder of the role on the whole
@@ -302,7 +324,7 @@ defmodule Hologram.MutationTest do
   defp revocation_write(user_id, resource, role, opts \\ []) do
     entity_type = resource.__struct__
 
-    data = %{
+    old_data = %{
       "entity_id" => resource.id,
       "entity_type" => Codec.encode_enum_value(entity_type),
       "role" => Atom.to_string(role),
@@ -311,7 +333,7 @@ defmodule Hologram.MutationTest do
 
     id = RoleGrant.derive_id(user_id, entity_type, resource.id, role)
 
-    delete_write(RoleGrant, id, Keyword.put(opts, :data, data))
+    delete_write(RoleGrant, id, Keyword.put(opts, :old_data, old_data))
   end
 
   # What is recorded under the pair, whichever batch it is - the id is one no batch has.
@@ -337,9 +359,9 @@ defmodule Hologram.MutationTest do
   defp rejected(index, reason) do
     {:ok,
      %{
-       "reason" => Serializer.serialize!(reason),
-       "status" => "rejected",
-       "write" => index
+       "rejection_reason" => Serializer.serialize!(reason),
+       "rejection_write_index" => index,
+       "status" => "rejected"
      }}
   end
 
@@ -348,20 +370,20 @@ defmodule Hologram.MutationTest do
 
   defp server(user_id \\ nil), do: %Server{user_id: user_id}
 
-  defp update_write(entity_type, id, data, opts \\ []) do
+  defp update_write(entity_type, id, new_data, opts \\ []) do
     base = %{
       "op" => "update",
-      "type" => inspect(entity_type),
-      "id" => id,
-      "based_on" => Keyword.get(opts, :based_on),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => id,
+      "base_revisions" => Keyword.get(opts, :base_revisions),
       "stamp" => Keyword.get(opts, :stamp, stamp())
     }
 
-    with_data = if data, do: Map.put(base, "data", data), else: base
+    with_new_data = if new_data, do: Map.put(base, "new_data", new_data), else: base
 
-    case Keyword.get(opts, :deltas) do
-      nil -> with_data
-      deltas -> Map.put(with_data, "deltas", deltas)
+    case Keyword.get(opts, :attribute_ops) do
+      nil -> with_new_data
+      attribute_ops -> Map.put(with_new_data, "attribute_ops", attribute_ops)
     end
   end
 
@@ -378,7 +400,8 @@ defmodule Hologram.MutationTest do
   end
 
   # A counter row anyone may update or delete - Module20's allow lines are bare, so its writes are
-  # granted with or without an actor, which is what a delta test needs and no other fixture offers.
+  # granted with or without an actor, which is what an increment test needs and no other
+  # fixture offers.
   defp create_counter(count) do
     %{count: count}
     |> Module20.new()
@@ -388,7 +411,7 @@ defmodule Hologram.MutationTest do
   # A stamp from the wall clock, for a write against a row this test did NOT just create. For one
   # that did, use stamp_above/1: the wall clock can be coarse (Windows ticks it about every 16 ms),
   # so its stamp can equal the revisions of a row written moments ago - and the merge compares
-  # against those whether or not the write carries a based_on.
+  # against those whether or not the write carries base_revisions.
   defp stamp, do: System.os_time(:microsecond)
 
   # A stamp above every revision the row holds. The wall clock alone will not do: it may not have
@@ -425,7 +448,12 @@ defmodule Hologram.MutationTest do
       id = Entity.generate_id()
 
       assert run(envelope([public_write(id)]), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(MutationModule2, id).public == true
     end
@@ -476,7 +504,7 @@ defmodule Hologram.MutationTest do
 
       run(envelope([public_write(id)], replica_id: replica_id, seq: 7), server())
 
-      assert [%{entity_id: ^id, mutation_ref: %{"replica_id" => ^replica_id, "seq" => 7}}] =
+      assert [%{entity_id: ^id, replica_id: ^replica_id, write_batch_seq: 7}] =
                oplog_rows(replica_id)
     end
 
@@ -502,25 +530,25 @@ defmodule Hologram.MutationTest do
       writes = [
         create_write(MutationModule1, created_id, %{"author_id" => user.id}),
         update_write(MutationModule1, updated_row.id, %{"priority" => 9},
-          based_on: based_on(updated_row),
+          base_revisions: base_revisions(updated_row),
           stamp: stamp_above(updated_row)
         ),
         delete_write(MutationModule1, deleted_row.id,
-          based_on: based_on(deleted_row),
+          base_revisions: base_revisions(deleted_row),
           stamp: stamp_above(deleted_row)
         )
       ]
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped}} =
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
                run(envelope(writes, replica_id: replica_id), server(user.id))
 
-      assert dropped == %{}
+      assert overridden_values == %{}
 
       # The create's creator grant is recorded under an authority of its own.
       rows =
         replica_id
         |> oplog_rows()
-        |> Enum.reject(&(&1.type == "Hologram.Auth.RoleGrant"))
+        |> Enum.reject(&(&1.entity_type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
                {"create", created_id, "rules", user.id},
@@ -544,15 +572,15 @@ defmodule Hologram.MutationTest do
       writes = [
         grant_write(granted.id, resource, :member),
         revocation_write(revoked.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
       ]
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped}} =
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
                run(envelope(writes, replica_id: replica_id), server(member.id))
 
-      assert dropped == %{}
+      assert overridden_values == %{}
 
       rows = oplog_rows(replica_id)
 
@@ -584,7 +612,7 @@ defmodule Hologram.MutationTest do
       grants =
         replica_id
         |> oplog_rows()
-        |> Enum.filter(&(&1.type == "Hologram.Auth.RoleGrant"))
+        |> Enum.filter(&(&1.entity_type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(grants, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
                {"create", grant_id, "creator_grant", user.id},
@@ -613,7 +641,7 @@ defmodule Hologram.MutationTest do
       )
 
       assert record(replica_id, 3).result ==
-               %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+               %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}
     end
 
     test "answers a repeated batch from the record without applying it again" do
@@ -627,7 +655,12 @@ defmodule Hologram.MutationTest do
 
     test "answers a batch resent under another replica and number from its record" do
       row = create_counter(10)
-      batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
+
+      batch =
+        envelope([
+          update_write(Module20, row.id, nil, attribute_ops: %{"count" => %{"increment" => 1}})
+        ])
+
       resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server())
@@ -641,7 +674,12 @@ defmodule Hologram.MutationTest do
     test "answers a signed-in user's batch resent under another replica from its record" do
       user = create_user("moved-replica@example.com")
       row = create_counter(10)
-      batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
+
+      batch =
+        envelope([
+          update_write(Module20, row.id, nil, attribute_ops: %{"count" => %{"increment" => 1}})
+        ])
+
       resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server(user.id))
@@ -693,7 +731,12 @@ defmodule Hologram.MutationTest do
       |> DB.create!()
 
       assert run(resent, server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
     end
 
     test "refuses a batch id of another actor's batch" do
@@ -702,11 +745,16 @@ defmodule Hologram.MutationTest do
 
       for {sender, resender} <- [{user.id, other.id}, {user.id, nil}, {nil, user.id}] do
         row = create_counter(10)
-        batch = envelope([update_write(Module20, row.id, nil, deltas: %{"count" => 1})])
+
+        batch =
+          envelope([
+            update_write(Module20, row.id, nil, attribute_ops: %{"count" => %{"increment" => 1}})
+          ])
+
         resent = %{batch | "replica_id" => UUID.uuid4(), "seq" => 7}
 
         assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender))
-        assert run(resent, server(resender)) == rejected(nil, :forged_client)
+        assert run(resent, server(resender)) == rejected(nil, :taken_by_another_actor)
 
         assert EntityOperations.get(Module20, row.id).count == 11
       end
@@ -722,7 +770,7 @@ defmodule Hologram.MutationTest do
         second = envelope([public_write(second_id)], replica_id: replica_id)
 
         assert {:ok, %{"status" => "confirmed"} = answer} = run(first, server(sender))
-        assert run(second, server(sender)) == rejected(nil, :number_taken)
+        assert run(second, server(sender)) == rejected(nil, :seq_taken)
 
         assert EntityOperations.get(MutationModule2, second_id) == nil
         assert length(oplog_rows(replica_id)) == 1
@@ -764,8 +812,21 @@ defmodule Hologram.MutationTest do
 
       run(batch, server())
 
-      assert [%{mutation_ref: mutation_ref}] = oplog_rows(batch["replica_id"])
-      assert mutation_ref == %{"replica_id" => batch["replica_id"], "seq" => 1}
+      statement = """
+      SELECT to_jsonb("oplog")::text FROM "hologram_system"."oplog" WHERE "replica_id" = $1
+      """
+
+      {:ok, %Postgrex.Result{rows: [[row]]}} =
+        Connection.query(statement, [Codec.encode(batch["replica_id"], :uuid)])
+
+      uuid =
+        batch["batch_id"]
+        |> Codec.encode(:id)
+        |> Codec.decode(:uuid)
+
+      assert row =~ batch["replica_id"]
+      refute row =~ batch["batch_id"]
+      refute row =~ uuid
     end
 
     test "applies each sequence number of one replica on its own" do
@@ -806,12 +867,17 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: writer_stamp
         )
 
       assert run(envelope([write]), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       reloaded = EntityOperations.get(MutationModule1, row.id)
 
@@ -829,18 +895,18 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => 9}}
+      assert answer["overridden_values"] == %{"0" => %{"priority" => 9}}
 
       # What WON, so a client can show it the moment the answer lands rather than waiting for the
       # frame that carries it.
-      assert answer["kept"]["0"]["priority"] == 5
-      assert answer["kept"]["0"]["$revisions"]["priority"] == newer
+      assert answer["replacement_values"]["0"]["priority"] == 5
+      assert answer["replacement_values"]["0"]["$revisions"]["priority"] == newer
 
       assert EntityOperations.get(MutationModule1, row.id).priority == 5
     end
@@ -854,14 +920,14 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => "9007199254740995"},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => "9007199254740995"}}
-      assert answer["kept"]["0"]["priority"] == "9007199254740993"
+      assert answer["overridden_values"] == %{"0" => %{"priority" => "9007199254740995"}}
+      assert answer["replacement_values"]["0"]["priority"] == "9007199254740993"
     end
 
     # Mutation.Module1's author may update the row but read it only while it's public.
@@ -874,14 +940,14 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => 9}}
-      assert answer["kept"] == %{}
+      assert answer["overridden_values"] == %{"0" => %{"priority" => 9}}
+      assert answer["replacement_values"] == %{}
 
       assert EntityOperations.get(MutationModule1, row.id).priority == 5
     end
@@ -895,7 +961,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9, "public" => false},
-          based_on: %{
+          base_revisions: %{
             "priority" => row.__meta__.revisions.priority,
             "public" => row.__meta__.revisions.public
           },
@@ -904,8 +970,8 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => 9}}
-      assert answer["kept"] == %{}
+      assert answer["overridden_values"] == %{"0" => %{"priority" => 9}}
+      assert answer["replacement_values"] == %{}
 
       assert %{priority: 5, public: false} = EntityOperations.get(MutationModule1, row.id)
     end
@@ -919,7 +985,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9, "public" => true},
-          based_on: %{
+          base_revisions: %{
             "priority" => row.__meta__.revisions.priority,
             "public" => row.__meta__.revisions.public
           },
@@ -928,8 +994,8 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["kept"]["0"]["priority"] == 5
-      assert answer["kept"]["0"]["$revisions"]["priority"] == newer
+      assert answer["replacement_values"]["0"]["priority"] == 5
+      assert answer["replacement_values"]["0"]["$revisions"]["priority"] == newer
     end
 
     # The 5 stood only while the row was hidden. The row its user may read holds the 0 a later
@@ -943,21 +1009,21 @@ defmodule Hologram.MutationTest do
 
       losing =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       showing =
         update_write(MutationModule1, row.id, %{"priority" => 0, "public" => true},
-          based_on: %{"priority" => newer, "public" => row.__meta__.revisions.public},
+          base_revisions: %{"priority" => newer, "public" => row.__meta__.revisions.public},
           stamp: newer + 1
         )
 
       assert {:ok, answer} = run(envelope([losing, showing]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => 9}}
-      assert answer["kept"]["0"]["priority"] == 0
-      assert answer["kept"]["0"]["$revisions"]["priority"] == newer + 1
+      assert answer["overridden_values"] == %{"0" => %{"priority" => 9}}
+      assert answer["replacement_values"]["0"]["priority"] == 0
+      assert answer["replacement_values"]["0"]["$revisions"]["priority"] == newer + 1
     end
 
     # Nothing changed on the server, so its update time says the row last changed when it did. A
@@ -980,11 +1046,11 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
-      assert {:ok, %{"dropped" => %{"0" => %{"priority" => 9}}}} =
+      assert {:ok, %{"overridden_values" => %{"0" => %{"priority" => 9}}}} =
                run(envelope([write]), server(user.id))
 
       assert EntityOperations.get(MutationModule1, row.id).server_updated_at == planted_at
@@ -999,11 +1065,11 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9, "public" => true},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
-      assert {:ok, %{"dropped" => %{"0" => %{"priority" => 9}}}} =
+      assert {:ok, %{"overridden_values" => %{"0" => %{"priority" => 9}}}} =
                run(envelope([write]), server(user.id))
 
       reloaded = EntityOperations.get(MutationModule1, row.id)
@@ -1015,7 +1081,7 @@ defmodule Hologram.MutationTest do
     test "keeps updated_at at the newer edit when an older edit to another field lands late" do
       user = create_user("late_edit@example.com")
       row = create_authored(user, priority: 5)
-      seen = based_on(row)
+      seen = base_revisions(row)
 
       # Both above the row's revisions and within what a clock running ahead is allowed. The last
       # digits of the newer one aren't zeros, so the time stored has to keep all six.
@@ -1024,17 +1090,18 @@ defmodule Hologram.MutationTest do
 
       newer_write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: Map.take(seen, ["priority"]),
+          base_revisions: Map.take(seen, ["priority"]),
           stamp: newer
         )
 
       older_write =
         update_write(MutationModule1, row.id, %{"public" => true},
-          based_on: Map.take(seen, ["public"]),
+          base_revisions: Map.take(seen, ["public"]),
           stamp: older
         )
 
-      confirmed = {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+      confirmed =
+        {:ok, %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
       assert run(envelope([newer_write]), server(user.id)) == confirmed
       assert run(envelope([older_write]), server(user.id)) == confirmed
@@ -1046,7 +1113,7 @@ defmodule Hologram.MutationTest do
       assert DateTime.to_unix(stored.updated_at, :microsecond) == newer
     end
 
-    test "applies a delta whatever the writer saw" do
+    test "applies an increment whatever the writer saw" do
       row = create_counter(1)
 
       # Below every revision the row holds and based on nothing: a PUT with this stamp is dropped
@@ -1055,12 +1122,17 @@ defmodule Hologram.MutationTest do
 
       moved =
         update_write(Module20, row.id, nil,
-          deltas: %{"count" => 2},
+          attribute_ops: %{"count" => %{"increment" => 2}},
           stamp: stale
         )
 
       assert run(envelope([moved]), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       reloaded = EntityOperations.get(Module20, row.id)
 
@@ -1072,20 +1144,25 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, answer} = run(envelope([put], seq: 2), server())
 
-      assert answer["dropped"] == %{"0" => %{"count" => 9}}
-      assert answer["kept"]["0"]["count"] == 3
+      assert answer["overridden_values"] == %{"0" => %{"count" => 9}}
+      assert answer["replacement_values"]["0"]["count"] == 3
 
       assert EntityOperations.get(Module20, row.id).count == 3
     end
 
-    # The browser adds the later delta to whatever this answer files, so a count answered as it
+    # The browser adds the later amount to whatever this answer files, so a count answered as it
     # stands would show 5 until the frame lands.
     test "answers a lost counter less what a later write of the batch moves it by" do
       row = create_counter(1)
       stale = row.__meta__.revisions.count - 1
 
       put = update_write(Module20, row.id, %{"count" => 9}, stamp: stale)
-      moved = update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale)
+
+      moved =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        )
 
       assert {:ok, answer} = run(envelope([put, moved]), server())
 
@@ -1093,7 +1170,7 @@ defmodule Hologram.MutationTest do
 
       assert reloaded.count == 3
 
-      assert answer["kept"] == %{
+      assert answer["replacement_values"] == %{
                "0" => %{
                  "count" => 1,
                  "$revisions" => %{"count" => reloaded.__meta__.revisions.count}
@@ -1107,20 +1184,26 @@ defmodule Hologram.MutationTest do
 
       writes = [
         update_write(Module20, row.id, %{"count" => 9}, stamp: stale),
-        update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale),
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        ),
         update_write(Module20, row.id, %{"count" => 7}, stamp: stale),
-        update_write(Module20, row.id, nil, deltas: %{"count" => 3}, stamp: stale)
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 3}},
+          stamp: stale
+        )
       ]
 
       assert {:ok, answer} = run(envelope(writes), server())
 
       assert EntityOperations.get(Module20, row.id).count == 6
 
-      assert answer["kept"]["0"]["count"] == 1
-      assert answer["kept"]["2"]["count"] == 3
+      assert answer["replacement_values"]["0"]["count"] == 1
+      assert answer["replacement_values"]["2"]["count"] == 3
     end
 
-    # The browser adds the delta to the answered 18 and skips the set, whose stamp the revision
+    # The browser adds the amount to the answered 18 and skips the set, whose stamp the revision
     # answered with already covers.
     test "answers a lost counter less a later move under a later set of the batch" do
       row = create_counter(1)
@@ -1128,7 +1211,10 @@ defmodule Hologram.MutationTest do
 
       writes = [
         update_write(Module20, row.id, %{"count" => 9}, stamp: stale),
-        update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale),
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        ),
         update_write(Module20, row.id, %{"count" => 20}, stamp: stamp_above(row) + 1_000)
       ]
 
@@ -1136,7 +1222,7 @@ defmodule Hologram.MutationTest do
 
       assert EntityOperations.get(Module20, row.id).count == 20
 
-      assert answer["kept"]["0"]["count"] == 18
+      assert answer["replacement_values"]["0"]["count"] == 18
     end
 
     test "answers the row a dropped delete lost to less what a later write of the batch moves it by" do
@@ -1144,45 +1230,65 @@ defmodule Hologram.MutationTest do
       stale = row.__meta__.revisions.count - 1
 
       delete = delete_write(Module20, row.id, stamp: stale)
-      moved = update_write(Module20, row.id, nil, deltas: %{"count" => 2}, stamp: stale)
+
+      moved =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 2}},
+          stamp: stale
+        )
 
       assert {:ok, answer} = run(envelope([delete, moved]), server())
 
       assert EntityOperations.get(Module20, row.id).count == 3
 
-      assert answer["kept"]["0"]["count"] == 1
+      assert answer["replacement_values"]["0"]["count"] == 1
     end
 
-    test "adds up deltas from two batches authored against one value" do
+    test "adds up increments from two batches authored against one value" do
       row = create_counter(1)
 
       write =
         update_write(Module20, row.id, nil,
-          deltas: %{"count" => 1},
+          attribute_ops: %{"count" => %{"increment" => 1}},
           stamp: stamp_above(row)
         )
 
       assert run(envelope([write]), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert run(envelope([write], replica_id: UUID.uuid4()), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(Module20, row.id).count == 3
     end
 
-    test "applies a delta beside a set" do
+    test "applies an increment beside a set" do
       row = create_counter(1)
 
       write =
         update_write(Module20, row.id, %{"label" => "moved"},
-          based_on: %{"label" => row.__meta__.revisions.label},
-          deltas: %{"count" => 1},
+          base_revisions: %{"label" => row.__meta__.revisions.label},
+          attribute_ops: %{"count" => %{"increment" => 1}},
           stamp: stamp_above(row)
         )
 
       assert run(envelope([write]), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       reloaded = EntityOperations.get(Module20, row.id)
 
@@ -1195,7 +1301,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Module20, row.id, nil,
-          deltas: %{"count" => 1},
+          attribute_ops: %{"count" => %{"increment" => 1}},
           stamp: stamp_above(row)
         )
 
@@ -1211,11 +1317,12 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, row.id,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}} =
+      assert {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}} =
                run(envelope([write]), server(user.id))
 
       assert EntityOperations.get(MutationModule1, row.id) == nil
@@ -1230,21 +1337,21 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{
+      assert answer["overridden_values"] == %{
                "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
              }
 
       # A dropped delete kept the WHOLE row, which is what tells a client the row is still there -
       # its own copy is already gone, and a patch for a row it does not hold is passed over.
-      assert answer["kept"]["0"]["id"] == row.id
-      assert answer["kept"]["0"]["priority"] == 5
-      assert answer["kept"]["0"]["$revisions"]["priority"] == newer
+      assert answer["replacement_values"]["0"]["id"] == row.id
+      assert answer["replacement_values"]["0"]["priority"] == 5
+      assert answer["replacement_values"]["0"]["$revisions"]["priority"] == newer
 
       assert EntityOperations.get(MutationModule1, row.id) != nil
     end
@@ -1258,13 +1365,13 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, first_row.id,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: second_row.__meta__.revisions.priority - 1
         )
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{
+      assert answer["overridden_values"] == %{
                "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
              }
 
@@ -1278,11 +1385,12 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, first_row.id,
-          based_on: based_on(second_row),
+          base_revisions: base_revisions(second_row),
           stamp: stamp_above(second_row)
         )
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}} =
+      assert {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}} =
                run(envelope([write]), server(user.id))
 
       assert EntityOperations.get(MutationModule1, first_row.id) == nil
@@ -1297,13 +1405,13 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["kept"] == %{"0" => %{"$withheld" => true}}
+      assert answer["replacement_values"] == %{"0" => %{"$withheld" => true}}
 
       assert EntityOperations.get(MutationModule1, row.id) != nil
     end
@@ -1317,19 +1425,19 @@ defmodule Hologram.MutationTest do
 
       delete =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       hiding =
         update_write(MutationModule1, row.id, %{"public" => false},
-          based_on: %{"public" => row.__meta__.revisions.public},
+          base_revisions: %{"public" => row.__meta__.revisions.public},
           stamp: newer + 1
         )
 
       assert {:ok, answer} = run(envelope([delete, hiding]), server(user.id))
 
-      assert answer["kept"] == %{"0" => %{"$withheld" => true}}
+      assert answer["replacement_values"] == %{"0" => %{"$withheld" => true}}
 
       assert EntityOperations.get(MutationModule1, row.id).public == false
     end
@@ -1343,23 +1451,23 @@ defmodule Hologram.MutationTest do
 
       stale =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       winning =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => newer},
+          base_revisions: %{"priority" => newer},
           stamp: newer + 1
         )
 
       assert {:ok, answer} = run(envelope([stale, winning]), server(user.id))
 
-      assert answer["dropped"] == %{
+      assert answer["overridden_values"] == %{
                "0" => %{"author_id" => nil, "priority" => nil, "public" => nil}
              }
 
-      assert answer["kept"] == %{}
+      assert answer["replacement_values"] == %{}
 
       assert EntityOperations.get(MutationModule1, row.id) == nil
     end
@@ -1373,20 +1481,20 @@ defmodule Hologram.MutationTest do
 
       stale =
         update_write(MutationModule1, row.id, %{"priority" => 1},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       winning =
         delete_write(MutationModule1, row.id,
-          based_on: %{"priority" => newer},
+          base_revisions: %{"priority" => newer},
           stamp: newer + 1
         )
 
       assert {:ok, answer} = run(envelope([stale, winning]), server(user.id))
 
-      assert answer["dropped"] == %{"0" => %{"priority" => 1}}
-      assert answer["kept"] == %{}
+      assert answer["overridden_values"] == %{"0" => %{"priority" => 1}}
+      assert answer["replacement_values"] == %{}
 
       assert EntityOperations.get(MutationModule1, row.id) == nil
     end
@@ -1395,7 +1503,12 @@ defmodule Hologram.MutationTest do
       write = delete_write(Module2, Entity.generate_id())
 
       assert run(envelope([write]), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
     end
 
     test "applies an added edge" do
@@ -1469,6 +1582,83 @@ defmodule Hologram.MutationTest do
       assert row.__meta__.revisions == before.__meta__.revisions
     end
 
+    test "logs the writer's time and the server's for a call that changes only edges" do
+      source = create_source()
+      added = create_target()
+      deleted = create_target()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, deleted.id)
+
+      before = EntityOperations.get(Module16, source.id)
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      add = edge_write("add_relationship", Module16, source.id, "secrets", added.id, stamp: stamp)
+
+      delete =
+        edge_write("delete_relationship", Module16, source.id, "secrets", deleted.id,
+          stamp: stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([add, same_call(delete)]), server())
+
+      times =
+        source.id
+        |> effect_times()
+        |> Enum.take(-2)
+
+      assert times
+             |> Enum.map(fn {op, written_at, _server_written_at} -> {op, written_at} end)
+             |> Enum.sort() == [
+               {"add_relationship", written_at},
+               {"delete_relationship", written_at}
+             ]
+
+      for {_op, _written_at, server_written_at} <- times do
+        assert DateTime.after?(server_written_at, written_at)
+      end
+
+      assert EntityOperations.get(Module16, source.id) == before
+    end
+
+    # The row is older still, so the value wins.
+    test "logs the writer's time and the server's for a call that puts a value and adds an edge" do
+      {:ok, ticket} =
+        EntityOperations.create(%{
+          MutationModule6.new(status: "open")
+          | __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)}
+        })
+
+      tag = create_tag("plain")
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      writes = [
+        update_write(MutationModule6, ticket.id, %{"status" => "closed"}, stamp: stamp),
+        "add_relationship"
+        |> edge_write(MutationModule6, ticket.id, "tags", tag.id, stamp: stamp)
+        |> same_call()
+      ]
+
+      assert run(envelope(writes), server()) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
+
+      assert [
+               _create,
+               {"update", ^written_at, updated_at},
+               {"add_relationship", ^written_at, added_at}
+             ] = effect_times(ticket.id)
+
+      assert DateTime.after?(updated_at, written_at)
+      assert DateTime.after?(added_at, written_at)
+    end
+
     # The server verb judges the whole call against the row it started from, so a status it closes
     # doesn't refuse the tag it adds.
     test "lands a call that puts a value its rule reads and adds an edge" do
@@ -1483,7 +1673,12 @@ defmodule Hologram.MutationTest do
       ]
 
       assert run(envelope(writes), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(MutationModule6, ticket.id).status == "closed"
       assert count_edges(MutationModule6, :tags, ticket.id, tag.id) == 1
@@ -1535,7 +1730,12 @@ defmodule Hologram.MutationTest do
         edge_write("add_relationship", MutationModule6, ticket.id, "tags", tag.id)
       ]
 
-      assert {:ok, %{"status" => "rejected", "write" => 1, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 1,
+                "rejection_reason" => reason
+              }} =
                run(envelope(writes), server())
 
       assert reason =~ "no allow line that holds covers :tags"
@@ -1553,7 +1753,12 @@ defmodule Hologram.MutationTest do
         same_call(edge_write("add_relationship", MutationModule6, ticket.id, "tags", tag.id))
       ]
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} =
                run(envelope(writes), server())
 
       assert reason =~ "no allow line that holds covers :status, :tags"
@@ -1570,13 +1775,13 @@ defmodule Hologram.MutationTest do
 
       writes = [
         update_write(MutationModule6, ticket.id, %{"status" => "closed"},
-          based_on: %{"status" => ticket.__meta__.revisions.status},
+          base_revisions: %{"status" => ticket.__meta__.revisions.status},
           stamp: newer - 1
         ),
         same_call(edge_write("add_relationship", MutationModule6, ticket.id, "tags", tag.id))
       ]
 
-      assert {:ok, %{"dropped" => %{"0" => %{"status" => "closed"}}}} =
+      assert {:ok, %{"overridden_values" => %{"0" => %{"status" => "closed"}}}} =
                run(envelope(writes), server())
 
       assert EntityOperations.get(MutationModule6, ticket.id).status == "open"
@@ -1597,23 +1802,28 @@ defmodule Hologram.MutationTest do
         ),
         same_call(edge_write("add_relationship", MutationModule6, first.id, "tags", tag.id)),
         update_write(MutationModule6, second.id, %{"status" => "closed"},
-          based_on: %{"status" => second.__meta__.revisions.status},
+          base_revisions: %{"status" => second.__meta__.revisions.status},
           stamp: newer - 1
         )
       ]
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => overridden_values,
+                "replacement_values" => replacement_values
+              }} =
                run(envelope(writes), server())
 
-      assert dropped == %{"2" => %{"status" => "closed"}}
-      assert Map.keys(kept) == ["2"]
+      assert overridden_values == %{"2" => %{"status" => "closed"}}
+      assert Map.keys(replacement_values) == ["2"]
     end
 
     test "refuses an update naming a row that is not there" do
       write =
         update_write(Module2, Entity.generate_id(), %{"c" => "x"})
 
-      assert run(envelope([write]), server()) == rejected(0, :not_found)
+      assert run(envelope([write]), server()) == rejected(0, :entity_not_found)
     end
 
     test "refuses an edge naming a row that is not there" do
@@ -1622,7 +1832,7 @@ defmodule Hologram.MutationTest do
       write =
         edge_write("add_relationship", Module16, Entity.generate_id(), "secrets", target.id)
 
-      assert run(envelope([write]), server()) == rejected(0, :not_found)
+      assert run(envelope([write]), server()) == rejected(0, :entity_not_found)
     end
 
     # A client is never the trusted tier: with nobody signed in the write is evaluated under the
@@ -1630,7 +1840,12 @@ defmodule Hologram.MutationTest do
     test "evaluates a create under an anonymous session" do
       write = create_write(MutationModule1, Entity.generate_id(), %{"public" => false})
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} =
                run(envelope([write]), server())
 
       assert reason =~ "not allowed to create Hologram.Test.Fixtures.Mutation.Module1"
@@ -1654,7 +1869,7 @@ defmodule Hologram.MutationTest do
           stamp: newer - 1
         )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0}} =
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
                run(envelope([write]), server(user.id))
 
       assert EntityOperations.get(ChangedTask, task.id).phase == "draft"
@@ -1670,7 +1885,7 @@ defmodule Hologram.MutationTest do
 
       write = update_write(ChangedTask, task.id, %{"phase" => "signed"})
 
-      assert {:ok, %{"status" => "rejected", "write" => 0}} =
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
                run(envelope([write]), server(user.id))
     end
 
@@ -1706,10 +1921,10 @@ defmodule Hologram.MutationTest do
 
       write = update_write(ChangedTask, task.id, %{"code" => "too long"}, stamp: newer - 1)
 
-      assert {:ok, %{"status" => "rejected", "write" => 0} = answer} =
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0} = answer} =
                run(envelope([write]), server(user.id))
 
-      refute Map.has_key?(answer, "kept")
+      refute Map.has_key?(answer, "replacement_values")
     end
 
     test "refuses an invalid losing value a rule passed on the stored value" do
@@ -1728,10 +1943,10 @@ defmodule Hologram.MutationTest do
       write =
         update_write(ChangedTask, task.id, %{"signer" => "much too long"}, stamp: newer - 1)
 
-      assert {:ok, %{"status" => "rejected", "write" => 0} = answer} =
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0} = answer} =
                run(envelope([write]), server(user.id))
 
-      refute Map.has_key?(answer, "kept")
+      refute Map.has_key?(answer, "replacement_values")
       assert EntityOperations.get(ChangedTask, task.id).signer == "ann"
     end
 
@@ -1756,10 +1971,10 @@ defmodule Hologram.MutationTest do
           stamp: newer - 1
         )
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
                run(envelope([write]), server(user.id))
 
-      assert kept == %{}
+      assert replacement_values == %{}
     end
 
     test "answers a winning invalid value with its violations when its rule holds" do
@@ -1775,7 +1990,12 @@ defmodule Hologram.MutationTest do
           stamp: stamp_above(task)
         )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} =
                run(envelope([write]), server(user.id))
 
       assert reason =~ "signer"
@@ -1789,9 +2009,10 @@ defmodule Hologram.MutationTest do
         |> ChangedTask.new()
         |> DB.create!()
 
-      write = update_write(ChangedTask, task.id, nil, deltas: %{"count" => 2})
+      write =
+        update_write(ChangedTask, task.id, nil, attribute_ops: %{"count" => %{"increment" => 2}})
 
-      assert {:ok, %{"status" => "rejected", "write" => 0}} =
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
                run(envelope([write]), server(user.id))
     end
 
@@ -1803,10 +2024,35 @@ defmodule Hologram.MutationTest do
         create_write(MutationModule1, Entity.generate_id(), %{"public" => false})
       ]
 
-      assert {:ok, %{"status" => "rejected", "write" => 1}} = run(envelope(writes), server())
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} =
+               run(envelope(writes), server())
 
       # The whole batch rolled back, including the write that had already landed.
       assert EntityOperations.get(MutationModule2, landing_id) == nil
+    end
+
+    # The row is older still, so the delete wins.
+    test "logs the writer's time and the server's for a delete" do
+      user = create_user("delete-times@example.com")
+
+      {:ok, row} =
+        EntityOperations.create(%{
+          MutationModule1.new(author_id: user.id)
+          | __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)}
+        })
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      write =
+        delete_write(MutationModule1, row.id,
+          base_revisions: base_revisions(row),
+          stamp: DateTime.to_unix(written_at, :microsecond)
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(user.id))
+
+      assert [_create, {"delete", ^written_at, server_written_at}] = effect_times(row.id)
+      assert DateTime.after?(server_written_at, written_at)
     end
 
     # A write claiming the operation a user holds was once evaluated against that operation's rules
@@ -1819,7 +2065,7 @@ defmodule Hologram.MutationTest do
 
       write =
         MutationModule1
-        |> delete_write(row.id, based_on: based_on(row), stamp: stamp_above(row))
+        |> delete_write(row.id, base_revisions: base_revisions(row), stamp: stamp_above(row))
         |> Map.put("claim", ["authorize", "read"])
 
       assert run(envelope([write]), server(reader.id)) ==
@@ -1835,9 +2081,17 @@ defmodule Hologram.MutationTest do
       row = create_authored(owner, public: true)
 
       write =
-        delete_write(MutationModule1, row.id, based_on: based_on(row), stamp: stamp_above(row))
+        delete_write(MutationModule1, row.id,
+          base_revisions: base_revisions(row),
+          stamp: stamp_above(row)
+        )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} =
                run(envelope([write]), server(reader.id))
 
       assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Mutation.Module1"
@@ -1889,11 +2143,16 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: stamp_above(row)
         )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} =
                run(envelope([write]), server(reader.id))
 
       assert reason =~ "not allowed to update Hologram.Test.Fixtures.Mutation.Module1"
@@ -1911,7 +2170,12 @@ defmodule Hologram.MutationTest do
       for op <- ["add_relationship", "delete_relationship"] do
         write = edge_write(op, MutationModule4, source.id, "secrets", target.id)
 
-        assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+        assert {:ok,
+                %{
+                  "status" => "rejected",
+                  "rejection_write_index" => 0,
+                  "rejection_reason" => reason
+                }} =
                  run(envelope([write]), server())
 
         assert reason =~ "not allowed to update Hologram.Test.Fixtures.Mutation.Module4"
@@ -1946,7 +2210,12 @@ defmodule Hologram.MutationTest do
       write =
         update_write(Channel, channel.id, %{"name" => "mine"}, stamp: stamp_above(channel))
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} =
                run(envelope([write]), server(member.id))
 
       assert reason =~ "no allow line that holds covers :name"
@@ -1969,11 +2238,16 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Channel, channel.id, %{"name" => "mine", "topic" => "news"},
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} =
                run(envelope([write]), server(member.id))
 
       assert reason =~ "no allow line that holds covers :name"
@@ -1996,15 +2270,20 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Channel, channel.id, %{"name" => "x"},
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason} = answer} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              } = answer} =
                run(envelope([write]), server(member.id))
 
       assert reason =~ "no allow line that holds covers :name"
-      refute Map.has_key?(answer, "kept")
+      refute Map.has_key?(answer, "replacement_values")
     end
 
     test "refuses a stale browser delete from an anonymous session, answering no row" do
@@ -2019,15 +2298,20 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(Channel, channel.id,
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason} = answer} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              } = answer} =
                run(envelope([write]), server())
 
       assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Policy.Module38"
-      refute Map.has_key?(answer, "kept")
+      refute Map.has_key?(answer, "replacement_values")
       assert EntityOperations.get(Channel, channel.id) != nil
     end
 
@@ -2044,15 +2328,22 @@ defmodule Hologram.MutationTest do
         |> Channel.new()
         |> DB.create!()
 
-      moved = update_write(Channel, open.id, nil, deltas: %{"sent_count" => 1}, stamp: stamp())
+      moved =
+        update_write(Channel, open.id, nil,
+          attribute_ops: %{"sent_count" => %{"increment" => 1}},
+          stamp: stamp()
+        )
 
       refused =
-        update_write(Channel, general.id, nil, deltas: %{"sent_count" => 1}, stamp: stamp())
+        update_write(Channel, general.id, nil,
+          attribute_ops: %{"sent_count" => %{"increment" => 1}},
+          stamp: stamp()
+        )
 
       assert {:ok, %{"status" => "confirmed"}} = run(envelope([moved]), server(member.id))
       assert EntityOperations.get(Channel, open.id).sent_count == 1
 
-      assert {:ok, %{"status" => "rejected", "reason" => reason}} =
+      assert {:ok, %{"status" => "rejected", "rejection_reason" => reason}} =
                run(envelope([refused]), server(member.id))
 
       assert reason =~ "no allow line that holds covers :sent_count"
@@ -2074,15 +2365,20 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(Channel, channel.id,
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
-      assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason} = answer} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              } = answer} =
                run(envelope([write]), server(member.id))
 
       assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Policy.Module38"
-      refute Map.has_key?(answer, "kept")
+      refute Map.has_key?(answer, "replacement_values")
       assert EntityOperations.get(Channel, channel.id) != nil
     end
 
@@ -2099,21 +2395,25 @@ defmodule Hologram.MutationTest do
       write = grant_write(user.id, resource, :member)
 
       assert run(envelope([write], replica_id: replica_id), server(member.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       # The granter is the acting user, whatever the client put in the write.
-      row = EntityOperations.get(RoleGrant, write["id"])
+      row = EntityOperations.get(RoleGrant, write["entity_id"])
 
       assert row.granted_by_id == member.id
       assert row.role == :member
       assert row.user_id == user.id
 
       # The effect carries the batch's own reference, like any row's.
-      assert [%{type: "Hologram.Auth.RoleGrant", entity_id: entity_id, mutation_ref: ref}] =
+      assert [%{entity_type: "Hologram.Auth.RoleGrant", entity_id: entity_id, write_batch_seq: 1}] =
                oplog_rows(replica_id)
 
-      assert entity_id == write["id"]
-      assert ref["replica_id"] == replica_id
+      assert entity_id == write["entity_id"]
     end
 
     # The browser writes the creator's grants beside its own create, under the ids the server
@@ -2129,10 +2429,15 @@ defmodule Hologram.MutationTest do
         grant_write(user.id, %MutationModule1{id: entity_id}, :maintainer)
       ]
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => overridden_values,
+                "replacement_values" => replacement_values
+              }} =
                run(envelope(writes), server(user.id))
 
-      assert Map.keys(dropped["1"]) == [
+      assert Map.keys(overridden_values["1"]) == [
                "entity_id",
                "entity_type",
                "granted_by_id",
@@ -2143,7 +2448,7 @@ defmodule Hologram.MutationTest do
       grant_id =
         RoleGrant.derive_id(user.id, MutationModule1, entity_id, :maintainer)
 
-      assert kept["1"]["id"] == grant_id
+      assert replacement_values["1"]["id"] == grant_id
 
       row = EntityOperations.get(RoleGrant, grant_id)
 
@@ -2170,10 +2475,15 @@ defmodule Hologram.MutationTest do
 
       write = grant_write(user.id, resource, :member)
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => overridden_values,
+                "replacement_values" => replacement_values
+              }} =
                run(envelope([write]), server(second_member.id))
 
-      assert Map.keys(dropped["0"]) == [
+      assert Map.keys(overridden_values["0"]) == [
                "entity_id",
                "entity_type",
                "granted_by_id",
@@ -2181,8 +2491,8 @@ defmodule Hologram.MutationTest do
                "user_id"
              ]
 
-      assert kept["0"]["id"] == write["id"]
-      assert kept["0"]["granted_by_id"] == first_member.id
+      assert replacement_values["0"]["id"] == write["entity_id"]
+      assert replacement_values["0"]["granted_by_id"] == first_member.id
     end
 
     # The gate admits a role held on the whole type, so the read rule has to as well, or the answer
@@ -2190,29 +2500,29 @@ defmodule Hologram.MutationTest do
     test "answers a type-wide holder's repeated grant with a row that holder may read" do
       %{granter: granter, holder: holder, write: write} = repeated_grant()
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
                run(envelope([write]), server(holder.id))
 
-      assert kept["0"]["granted_by_id"] == granter.id
-      assert Auth.can?(holder.id, :read, EntityOperations.get(RoleGrant, write["id"]))
+      assert replacement_values["0"]["granted_by_id"] == granter.id
+      assert Auth.can?(holder.id, :read, EntityOperations.get(RoleGrant, write["entity_id"]))
     end
 
     # Answered with nothing, the browser would file the grant for a row that isn't there.
     test "withholds a repeated grant a later write of the batch revokes" do
       %{holder: holder, resource: resource, user: user, write: grant} = repeated_grant()
 
-      row = EntityOperations.get(RoleGrant, grant["id"])
+      row = EntityOperations.get(RoleGrant, grant["entity_id"])
 
       revocation =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
                run(envelope([grant, revocation]), server(holder.id))
 
-      assert kept == %{"0" => %{"$withheld" => true}}
+      assert replacement_values == %{"0" => %{"$withheld" => true}}
 
       assert EntityOperations.get(RoleGrant, row.id) == nil
     end
@@ -2226,7 +2536,7 @@ defmodule Hologram.MutationTest do
         Auth.grant_role(user, :member, resource)
       end)
 
-      assert {:ok, %{"status" => "confirmed", "kept" => %{"0" => row}}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => %{"0" => row}}} =
                run(batch, server(holder.id))
 
       assert row["granted_by_id"] == holder.id
@@ -2237,9 +2547,10 @@ defmodule Hologram.MutationTest do
 
       Auth.revoke_role(user, :member, resource)
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(holder.id))
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+               run(batch, server(holder.id))
 
-      assert kept == %{"0" => %{"$withheld" => true}}
+      assert replacement_values == %{"0" => %{"$withheld" => true}}
     end
 
     test "withholds a resent repeated grant its user may no longer read" do
@@ -2247,9 +2558,10 @@ defmodule Hologram.MutationTest do
 
       Auth.revoke_role(holder, :member, PolicyModule2)
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(holder.id))
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+               run(batch, server(holder.id))
 
-      assert kept == %{"0" => %{"$withheld" => true}}
+      assert replacement_values == %{"0" => %{"$withheld" => true}}
     end
 
     # The record keeps no writes of a confirmed batch, so what a resend carries can't be what tells
@@ -2259,10 +2571,10 @@ defmodule Hologram.MutationTest do
 
       Auth.revoke_role(holder, :member, PolicyModule2)
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
                run(%{batch | "writes" => []}, server(holder.id))
 
-      assert kept == %{"0" => %{"$withheld" => true}}
+      assert replacement_values == %{"0" => %{"$withheld" => true}}
     end
 
     # Any entity can have columns named like a grant's, and the grant id derivation raises on ids
@@ -2286,9 +2598,10 @@ defmodule Hologram.MutationTest do
           [Codec.encode(batch["replica_id"], :uuid), batch["seq"], entry]
         )
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(holder.id))
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+               run(batch, server(holder.id))
 
-      assert kept == %{"0" => entry}
+      assert replacement_values == %{"0" => entry}
     end
 
     test "withholds a resent stale revocation's row its user may no longer read" do
@@ -2305,19 +2618,21 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_row.__meta__.revisions.role + 1
         )
 
       batch = envelope([write])
 
-      assert {:ok, %{"kept" => %{"0" => %{"id" => _id}}}} = run(batch, server(member.id))
+      assert {:ok, %{"replacement_values" => %{"0" => %{"id" => _id}}}} =
+               run(batch, server(member.id))
 
       Auth.revoke_role(member, :member, resource)
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+               run(batch, server(member.id))
 
-      assert kept == %{"0" => %{"$withheld" => true}}
+      assert replacement_values == %{"0" => %{"$withheld" => true}}
     end
 
     # A revocation that won keeps nothing, so the browser would apply it over a grant made again
@@ -2334,27 +2649,27 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
       batch = envelope([write])
 
-      assert {:ok, %{"status" => "confirmed", "kept" => first_kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => first_replacement_values}} =
                run(batch, server(member.id))
 
-      assert first_kept == %{}
-      assert {:ok, %{"kept" => not_remade}} = run(batch, server(member.id))
+      assert first_replacement_values == %{}
+      assert {:ok, %{"replacement_values" => not_remade}} = run(batch, server(member.id))
       assert not_remade == %{}
 
       Auth.grant_role(user, :member, resource)
 
-      assert {:ok, %{"kept" => %{"0" => remade}}} = run(batch, server(member.id))
+      assert {:ok, %{"replacement_values" => %{"0" => remade}}} = run(batch, server(member.id))
       assert remade["id"] == row.id
 
       Auth.revoke_role(member, :member, resource)
 
-      assert {:ok, %{"kept" => unreadable}} = run(batch, server(member.id))
+      assert {:ok, %{"replacement_values" => unreadable}} = run(batch, server(member.id))
       assert unreadable == %{}
     end
 
@@ -2380,10 +2695,11 @@ defmodule Hologram.MutationTest do
           ]
       }
 
-      assert {:ok, %{"kept" => kept}} = run(doctored, server(holder.id))
+      assert {:ok, %{"replacement_values" => replacement_values}} =
+               run(doctored, server(holder.id))
 
-      assert Map.keys(kept) == ["0"]
-      assert kept["0"]["id"] == grant_id(user.id, readable, :member)
+      assert Map.keys(replacement_values) == ["0"]
+      assert replacement_values["0"]["id"] == grant_id(user.id, readable, :member)
     end
 
     # A creator's grant always answers whole, since the create already wrote it, and withholding it
@@ -2400,7 +2716,7 @@ defmodule Hologram.MutationTest do
 
       batch = envelope(writes)
 
-      assert {:ok, %{"kept" => %{"1" => %{"granted_by_id" => granted_by_id}}}} =
+      assert {:ok, %{"replacement_values" => %{"1" => %{"granted_by_id" => granted_by_id}}}} =
                run(batch, server(user.id))
 
       assert granted_by_id == user.id
@@ -2408,7 +2724,7 @@ defmodule Hologram.MutationTest do
       Auth.revoke_role(user, :maintainer, resource)
       Auth.grant_role(user, :maintainer, resource)
 
-      assert {:ok, %{"kept" => %{"1" => row}}} = run(batch, server(user.id))
+      assert {:ok, %{"replacement_values" => %{"1" => row}}} = run(batch, server(user.id))
 
       assert row["id"] == grant_id(user.id, resource, :maintainer)
       assert row["granted_by_id"] == nil
@@ -2424,20 +2740,20 @@ defmodule Hologram.MutationTest do
 
       update =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => row.__meta__.revisions.priority},
+          base_revisions: %{"priority" => row.__meta__.revisions.priority},
           stamp: newer - 1
         )
 
       batch = envelope([update, grant])
 
-      assert {:ok, %{"kept" => %{"0" => update_kept, "1" => %{"id" => _id}}}} =
+      assert {:ok, %{"replacement_values" => %{"0" => update_replacement, "1" => %{"id" => _id}}}} =
                run(batch, server(holder.id))
 
       Auth.revoke_role(user, :member, resource)
 
-      assert {:ok, %{"kept" => kept}} = run(batch, server(holder.id))
+      assert {:ok, %{"replacement_values" => replacement_values}} = run(batch, server(holder.id))
 
-      assert kept == %{"0" => update_kept, "1" => %{"$withheld" => true}}
+      assert replacement_values == %{"0" => update_replacement, "1" => %{"$withheld" => true}}
     end
 
     test "rolls the batch back on a refused grant" do
@@ -2450,7 +2766,7 @@ defmodule Hologram.MutationTest do
 
       writes = [public_write(landing_id), grant_write(user.id, resource, :admin)]
 
-      assert {:ok, %{"status" => "rejected", "write" => 1}} =
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} =
                run(envelope(writes), server(member.id))
 
       assert EntityOperations.get(MutationModule2, landing_id) == nil
@@ -2519,7 +2835,7 @@ defmodule Hologram.MutationTest do
       user = create_user("type-wide-user@example.com")
       entity_type = PolicyModule2
 
-      data = %{
+      new_data = %{
         "granted_by_id" => admin.id,
         "entity_id" => nil,
         "entity_type" => Codec.encode_enum_value(entity_type),
@@ -2528,7 +2844,7 @@ defmodule Hologram.MutationTest do
       }
 
       id = RoleGrant.derive_id(user.id, entity_type, nil, :member)
-      write = create_write(RoleGrant, id, data)
+      write = create_write(RoleGrant, id, new_data)
 
       message =
         "type-wide roles are granted only by server code claiming trust: true or running outside a session"
@@ -2561,14 +2877,58 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(target.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
       assert run(envelope([write]), server(member.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(RoleGrant, row.id) == nil
+    end
+
+    # The grant is older still, so the revocation wins.
+    test "logs the writer's time and the server's for a revocation" do
+      member = create_user("revocation-times-member@example.com")
+      target = create_user("revocation-times-target@example.com")
+      resource = create_shared()
+      grant_id = grant_id(target.id, resource, :member)
+
+      Auth.grant_role(member, :member, resource)
+
+      :created =
+        EntityOperations.create_if_absent(%RoleGrant{
+          __meta__: %Metadata{stamp: DateTime.to_unix(~U[2026-01-14 10:30:00Z], :microsecond)},
+          entity_id: resource.id,
+          entity_type: PolicyModule2,
+          id: grant_id,
+          role: :member,
+          user_id: target.id
+        })
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      write =
+        revocation_write(target.id, resource, :member,
+          base_revisions: base_revisions(EntityOperations.get(RoleGrant, grant_id)),
+          stamp: DateTime.to_unix(written_at, :microsecond)
+        )
+
+      assert run(envelope([write]), server(member.id)) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
+
+      assert [_create, {"delete", ^written_at, server_written_at}] = effect_times(grant_id)
+      assert DateTime.after?(server_written_at, written_at)
     end
 
     test "lands a user's own revocation" do
@@ -2583,12 +2943,17 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(leaver.id, resource, :member,
-          based_on: based_on(row),
+          base_revisions: base_revisions(row),
           stamp: stamp_above(row)
         )
 
       assert run(envelope([write]), server(leaver.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(RoleGrant, row.id) == nil
     end
@@ -2614,22 +2979,27 @@ defmodule Hologram.MutationTest do
 
       write =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_stamp + 1
         )
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => overridden_values,
+                "replacement_values" => replacement_values
+              }} =
                run(envelope([write]), server(member.id))
 
-      assert Map.keys(dropped["0"]) == [
-               "entity_id",
-               "entity_type",
-               "granted_by_id",
-               "role",
-               "user_id"
-             ]
+      assert overridden_values["0"] == %{
+               "entity_id" => resource.id,
+               "entity_type" => Codec.encode_enum_value(resource.__struct__),
+               "granted_by_id" => nil,
+               "role" => "member",
+               "user_id" => user.id
+             }
 
-      assert kept["0"]["id"] == first_row.id
+      assert replacement_values["0"]["id"] == first_row.id
       assert EntityOperations.get(RoleGrant, first_row.id) != nil
     end
 
@@ -2650,7 +3020,7 @@ defmodule Hologram.MutationTest do
 
       stale =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_stamp + 1
         )
 
@@ -2658,14 +3028,14 @@ defmodule Hologram.MutationTest do
 
       leaving =
         revocation_write(member.id, resource, :member,
-          based_on: based_on(member_row),
+          base_revisions: base_revisions(member_row),
           stamp: stamp_above(member_row)
         )
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
                run(envelope([stale, leaving]), server(member.id))
 
-      assert kept == %{"0" => %{"$withheld" => true}}
+      assert replacement_values == %{"0" => %{"$withheld" => true}}
 
       assert EntityOperations.get(RoleGrant, first_row.id) != nil
       assert EntityOperations.get(RoleGrant, member_row.id) == nil
@@ -2688,20 +3058,20 @@ defmodule Hologram.MutationTest do
 
       stale =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(first_row),
+          base_revisions: base_revisions(first_row),
           stamp: first_stamp + 1
         )
 
       current =
         revocation_write(user.id, resource, :member,
-          based_on: based_on(current_row),
+          base_revisions: base_revisions(current_row),
           stamp: stamp_above(current_row)
         )
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
                run(envelope([stale, current]), server(member.id))
 
-      assert kept == %{}
+      assert replacement_values == %{}
 
       assert EntityOperations.get(RoleGrant, first_row.id) == nil
     end
@@ -2761,7 +3131,12 @@ defmodule Hologram.MutationTest do
       write = revocation_write(user.id, resource, :member)
 
       assert run(envelope([write]), server(member.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
     end
 
     test "confirms a user's own revocation of a row already gone" do
@@ -2771,7 +3146,12 @@ defmodule Hologram.MutationTest do
       write = revocation_write(leaver.id, resource, :member)
 
       assert run(envelope([write]), server(leaver.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
     end
 
     # The gate is asked about the grant the write states, not about the row - so an actor who may
@@ -2796,7 +3176,12 @@ defmodule Hologram.MutationTest do
       id = Entity.generate_id()
 
       assert run(envelope([create_write(JobModule1, id, %{})]), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       job = EntityOperations.get(JobModule1, id)
 
@@ -2820,7 +3205,13 @@ defmodule Hologram.MutationTest do
       assert run(
                envelope([create_write(JobModule1, id, %{}, stamp: backdated)]),
                server(user.id)
-             ) == {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+             ) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       job = EntityOperations.get(JobModule1, id)
 
@@ -2837,7 +3228,7 @@ defmodule Hologram.MutationTest do
         create_write(MutationModule1, Entity.generate_id(), %{"public" => false})
       ]
 
-      assert {:ok, %{"status" => "rejected", "write" => 1}} =
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 1}} =
                run(envelope(writes), server(user.id))
 
       assert EntityOperations.get(JobModule1, job_id) == nil
@@ -2849,12 +3240,17 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => job.__meta__.revisions.label},
+          base_revisions: %{"label" => job.__meta__.revisions.label},
           stamp: stamp_above(job)
         )
 
       assert run(envelope([write]), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(JobModule4, job.id) == nil
     end
@@ -2880,12 +3276,17 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => revision},
+          base_revisions: %{"label" => revision},
           stamp: newer - 1
         )
 
       assert run(envelope([write]), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(JobModule4, job.id) == nil
     end
@@ -2900,13 +3301,13 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => revision},
+          base_revisions: %{"label" => revision},
           stamp: newer - 1
         )
 
       assert {:ok, answer} = run(envelope([write]), server(user.id))
 
-      assert answer["dropped"] == %{
+      assert answer["overridden_values"] == %{
                "0" => %{
                  "actor_id" => nil,
                  "actor_kind" => nil,
@@ -2921,11 +3322,11 @@ defmodule Hologram.MutationTest do
                }
              }
 
-      assert answer["kept"]["0"]["id"] == job.id
-      assert answer["kept"]["0"]["label"] == "a"
-      assert answer["kept"]["0"]["status"] == "queued"
+      assert answer["replacement_values"]["0"]["id"] == job.id
+      assert answer["replacement_values"]["0"]["label"] == "a"
+      assert answer["replacement_values"]["0"]["status"] == "queued"
 
-      assert answer["kept"]["0"]["$revisions"] == %{
+      assert answer["replacement_values"]["0"]["$revisions"] == %{
                "actor_id" => revision,
                "actor_kind" => revision,
                "attempt" => revision,
@@ -2948,11 +3349,16 @@ defmodule Hologram.MutationTest do
 
       write =
         delete_write(JobModule4, job.id,
-          based_on: %{"label" => job.__meta__.revisions.label},
+          base_revisions: %{"label" => job.__meta__.revisions.label},
           stamp: stamp_above(job)
         )
 
-      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_reason" => reason,
+                "rejection_write_index" => 0
+              }} =
                run(envelope([write]), server(user.id))
 
       assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Job.Module4"
@@ -2965,14 +3371,19 @@ defmodule Hologram.MutationTest do
         user = create_user("canceller@example.com")
         job = create_cancellable_job(user, %{attempt: 1, status: unquote(status)})
 
-        assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+        assert {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => overridden_values,
+                  "replacement_values" => replacement_values
+                }} =
                  run(envelope([cancel_write(job)]), server(user.id))
 
         row = EntityOperations.get(JobModule5, job.id)
 
         assert %{attempt: 1, ended_at: %DateTime{}, status: :cancelled} = row
-        assert dropped == %{}
-        assert kept == %{"0" => cancel_answer(row)}
+        assert overridden_values == %{}
+        assert replacement_values == %{"0" => cancel_answer(row)}
       end
     end
 
@@ -2989,12 +3400,17 @@ defmodule Hologram.MutationTest do
         row = EntityOperations.get(JobModule5, job.id)
         batch = envelope([cancel_write(job)])
 
-        assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+        assert {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => overridden_values,
+                  "replacement_values" => replacement_values
+                }} =
                  run(batch, server(user.id))
 
-        assert dropped == %{}
-        assert kept == %{"0" => cancel_answer(row)}
-        assert kept["0"]["status"] == unquote(to_string(status))
+        assert overridden_values == %{}
+        assert replacement_values == %{"0" => cancel_answer(row)}
+        assert replacement_values["0"]["status"] == unquote(to_string(status))
 
         assert EntityOperations.get(JobModule5, job.id) == row
         assert oplog_rows(batch["replica_id"]) == []
@@ -3005,7 +3421,12 @@ defmodule Hologram.MutationTest do
       write = cancel_write(%JobModule5{id: Entity.generate_id()})
 
       assert run(envelope([write]), server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
     end
 
     test "refuses a cancel the job's rules refuse, whatever its status, with the batch it rode in" do
@@ -3035,7 +3456,12 @@ defmodule Hologram.MutationTest do
 
       :ok = EntityOperations.update(JobModule7, job.id, %{status: :done})
 
-      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_reason" => reason,
+                "rejection_write_index" => 0
+              }} =
                run(envelope([cancel_write(job)]), server(user.id))
 
       assert reason =~ "not allowed to cancel Hologram.Test.Fixtures.Job.Module7"
@@ -3048,7 +3474,12 @@ defmodule Hologram.MutationTest do
       job = Job.create!(JobModule7)
 
       assert run(envelope([cancel_write(job)]), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(JobModule7, job.id).status == :cancelled
     end
@@ -3064,7 +3495,12 @@ defmodule Hologram.MutationTest do
         cancel_write(job)
       ]
 
-      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => overridden_values,
+                "replacement_values" => replacement_values
+              }} =
                run(envelope(writes), server(user.id))
 
       row = EntityOperations.get(JobModule5, job.id)
@@ -3072,8 +3508,8 @@ defmodule Hologram.MutationTest do
       assert %{ended_at: %DateTime{}, label: "x", status: :cancelled} = row
       assert row.actor_id == user.id
       assert row.__meta__.revisions.status > a_minute_ahead
-      assert dropped == %{}
-      assert kept == %{"1" => cancel_answer(row)}
+      assert overridden_values == %{}
+      assert replacement_values == %{"1" => cancel_answer(row)}
     end
 
     test "answers nothing for a cancel of a job a later write of the batch deletes" do
@@ -3087,7 +3523,12 @@ defmodule Hologram.MutationTest do
       ]
 
       assert run(envelope(writes), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(JobModule7, job.id) == nil
     end
@@ -3099,7 +3540,12 @@ defmodule Hologram.MutationTest do
       writes = [delete_write(JobModule7, job.id, stamp: stamp_above(job)), cancel_write(job)]
 
       assert run(envelope(writes), server(user.id)) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
 
       assert EntityOperations.get(JobModule7, job.id) == nil
     end
@@ -3108,13 +3554,13 @@ defmodule Hologram.MutationTest do
       user = create_user("visitor-cancelled@example.com")
       job = Context.with_actor(user.id, fn -> Job.create!(JobModule7) end)
 
-      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
                run(envelope([cancel_write(job)]), server())
 
       row = EntityOperations.get(JobModule7, job.id)
 
       assert row.status == :cancelled
-      assert kept == %{"0" => cancel_answer(row)}
+      assert replacement_values == %{"0" => cancel_answer(row)}
     end
 
     test "records the batch, the user and the rules on the effect of a cancel" do
@@ -3129,9 +3575,10 @@ defmodule Hologram.MutationTest do
                  actor_id: user.id,
                  authority: "rules",
                  entity_id: job.id,
-                 mutation_ref: %{"replica_id" => replica_id, "seq" => 7},
+                 entity_type: "Hologram.Test.Fixtures.Job.Module5",
                  op: "update",
-                 type: "Hologram.Test.Fixtures.Job.Module5"
+                 replica_id: replica_id,
+                 write_batch_seq: 7
                }
              ]
     end
@@ -3242,12 +3689,12 @@ defmodule Hologram.MutationTest do
       # sends its revisions, and a stamp from the wall clock alone can sit below them.
       write =
         delete_write(MutationModule2, referenced.id,
-          based_on: based_on(referenced),
+          base_revisions: base_revisions(referenced),
           stamp: stamp_above(referenced)
         )
 
       assert run(envelope([write]), server()) ==
-               rejected(0, %{referenced_by: MutationModule3, relationship: :b})
+               rejected(0, {:referenced_by, %{entity_type: MutationModule3, relationship: :b}})
     end
 
     test "keeps a batch the evaluator refused, with what it carried and the answer it got" do
@@ -3284,7 +3731,7 @@ defmodule Hologram.MutationTest do
       {:ok, %Postgrex.Result{rows: [[row]]}} =
         Connection.query(statement, [Codec.encode(replica_id, :uuid)])
 
-      assert row =~ write["id"]
+      assert row =~ write["entity_id"]
       refute row =~ "secret-token"
     end
 
@@ -3377,7 +3824,7 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(Channel, channel.id, %{"name" => "a\0b"},
-          based_on: %{"name" => channel.__meta__.revisions.name},
+          base_revisions: %{"name" => channel.__meta__.revisions.name},
           stamp: newer - 1
         )
 
@@ -3451,7 +3898,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} = run(first, server(user.id))
 
       assert run(envelope([write], replica_id: replica_id), server(user.id)) ==
-               rejected(nil, :number_taken)
+               rejected(nil, :seq_taken)
     end
 
     test "refuses another session's pair on a batch holding a date it can't read" do
@@ -3462,7 +3909,7 @@ defmodule Hologram.MutationTest do
       raw = envelope([write], replica_id: replica_id)
 
       assert {:ok, %{"status" => "rejected"}} = run(raw, server(user.id))
-      assert run(raw, server(other.id)) == rejected(nil, :forged_client)
+      assert run(raw, server(other.id)) == rejected(nil, :taken_by_another_actor)
     end
 
     test "refuses an edge to a row the server doesn't have" do
@@ -3561,9 +4008,9 @@ defmodule Hologram.MutationTest do
       write = update_write(MutationModule5, id, %{"title" => "a\0b"})
       raw = envelope([write], replica_id: replica_id)
 
-      assert run(raw, server(user.id)) == rejected(0, :not_found)
+      assert run(raw, server(user.id)) == rejected(0, :entity_not_found)
 
-      assert [%{"data" => %{"title" => "a�b"}}] = recorded_writes(replica_id, 1)
+      assert [%{"new_data" => %{"title" => "a�b"}}] = recorded_writes(replica_id, 1)
     end
 
     test "answers a refused batch sent again from its record without evaluating it again" do
@@ -3571,13 +4018,13 @@ defmodule Hologram.MutationTest do
       id = Entity.generate_id()
       raw = envelope([update_write(MutationModule1, id, %{"priority" => 9})])
 
-      assert run(raw, server(user.id)) == rejected(0, :not_found)
+      assert run(raw, server(user.id)) == rejected(0, :entity_not_found)
 
       # The world changed between the two sends - a second evaluation would find the row and land
       # the update - and the answer did not, which is what proves it came from the record.
       create_authored(user, id: id, priority: 5)
 
-      assert run(raw, server(user.id)) == rejected(0, :not_found)
+      assert run(raw, server(user.id)) == rejected(0, :entity_not_found)
       assert EntityOperations.get(MutationModule1, id).priority == 5
     end
 
@@ -3617,7 +4064,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server(7))
 
-      assert run(batch, server(user.id)) == rejected(nil, :forged_client)
+      assert run(batch, server(user.id)) == rejected(nil, :taken_by_another_actor)
       assert run(batch, server()) == {:ok, answer}
     end
 
@@ -3722,7 +4169,7 @@ defmodule Hologram.MutationTest do
       write = public_write(Entity.generate_id(), stamp: a_year_ahead)
 
       assert run(envelope([write], replica_id: replica_id), server(user.id)) ==
-               rejected(0, :clock)
+               rejected(0, :invalid_stamp)
 
       assert record(replica_id, 1) == nil
     end
@@ -3738,10 +4185,12 @@ defmodule Hologram.MutationTest do
       %{holder: holder, write: write} = repeated_grant()
       batch = envelope([write])
 
-      assert {:ok, %{"sync_tokens_digest" => "digest-1", "kept" => kept}} =
+      assert {:ok,
+              %{"sync_tokens_digest" => "digest-1", "replacement_values" => replacement_values}} =
                FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server(holder.id)) end)
 
-      assert {:ok, %{"sync_tokens_digest" => "digest-2", "kept" => ^kept}} =
+      assert {:ok,
+              %{"sync_tokens_digest" => "digest-2", "replacement_values" => ^replacement_values}} =
                FinalSeq.with_pinned(4_216, "digest-2", fn -> run(batch, server(holder.id)) end)
     end
 
@@ -3751,7 +4200,12 @@ defmodule Hologram.MutationTest do
       FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server()) end)
 
       assert run(batch, server()) ==
-               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
     end
 
     test "names no digest of the sync tokens in a refusal" do
@@ -3773,7 +4227,7 @@ defmodule Hologram.MutationTest do
       FinalSeq.with_pinned(4_216, "digest-1", fn -> run(batch, server()) end)
 
       assert record(replica_id, 1).result ==
-               %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+               %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}
     end
 
     test "keeps no writes of a batch that landed" do
@@ -3785,7 +4239,7 @@ defmodule Hologram.MutationTest do
       assert recorded_writes(replica_id, 1) == nil
 
       assert record(replica_id, 1).result ==
-               %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+               %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}
     end
 
     test "leaves no effect of a refused batch" do
@@ -3811,7 +4265,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender.id))
 
-      assert run(batch, server(other.id)) == rejected(nil, :forged_client)
+      assert run(batch, server(other.id)) == rejected(nil, :taken_by_another_actor)
 
       # The record still belongs to the session that earned it.
       assert record(batch["replica_id"], 1).actor_id == sender.id
@@ -3827,7 +4281,7 @@ defmodule Hologram.MutationTest do
         claimed = envelope([public_write(id)], replica_id: batch["replica_id"])
 
         assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender))
-        assert run(claimed, server(claimant)) == rejected(nil, :forged_client)
+        assert run(claimed, server(claimant)) == rejected(nil, :taken_by_another_actor)
 
         assert EntityOperations.get(MutationModule2, id) == nil
       end
@@ -3839,7 +4293,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"}} = run(batch, server(sender.id))
 
-      assert run(batch, server()) == rejected(nil, :forged_client)
+      assert run(batch, server()) == rejected(nil, :taken_by_another_actor)
     end
 
     test "refuses an anonymous batch claimed by a signed-in session" do
@@ -3848,7 +4302,7 @@ defmodule Hologram.MutationTest do
 
       assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
 
-      assert run(batch, server(user.id)) == rejected(nil, :forged_client)
+      assert run(batch, server(user.id)) == rejected(nil, :taken_by_another_actor)
     end
 
     test "refuses a stamp running ahead of the server's clock and names the write" do
@@ -3857,7 +4311,8 @@ defmodule Hologram.MutationTest do
       replica_id = UUID.uuid4()
       write = public_write(id, stamp: a_year_ahead)
 
-      assert run(envelope([write], replica_id: replica_id), server()) == rejected(0, :clock)
+      assert run(envelope([write], replica_id: replica_id), server()) ==
+               rejected(0, :invalid_stamp)
 
       assert EntityOperations.get(MutationModule2, id) == nil
       assert record(replica_id, 1) == nil
@@ -3880,7 +4335,7 @@ defmodule Hologram.MutationTest do
           edge_write(op, Module16, source.id, "secrets", target.id, stamp: a_year_ahead)
         ]
 
-        assert run(envelope(writes), server()) == rejected(1, :clock)
+        assert run(envelope(writes), server()) == rejected(1, :invalid_stamp)
 
         assert EntityOperations.get(MutationModule2, id) == nil
         assert count_edges(Module16, :secrets, source.id, linked.id) == 1
@@ -3905,11 +4360,11 @@ defmodule Hologram.MutationTest do
 
       write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
-          based_on: %{"priority" => seen},
+          base_revisions: %{"priority" => seen},
           stamp: seen
         )
 
-      assert run(envelope([write]), server(user.id)) == rejected(0, :clock)
+      assert run(envelope([write]), server(user.id)) == rejected(0, :invalid_stamp)
       assert EntityOperations.get(MutationModule1, row.id).priority == 5
     end
 
@@ -3924,7 +4379,7 @@ defmodule Hologram.MutationTest do
           data_model_digest: "fedcba9876543210fedcba9876543210"
         )
 
-      assert run(raw, server()) == rejected(nil, :stale_build)
+      assert run(raw, server()) == rejected(nil, :unknown_data_model)
 
       assert EntityOperations.get(Module2, id) == nil
       assert record(replica_id, 1) == nil

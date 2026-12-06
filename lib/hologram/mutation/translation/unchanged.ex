@@ -67,13 +67,13 @@ defmodule Hologram.Mutation.Translation.Unchanged do
   end
 
   # The computed fields an update sets, with the current type of its row, or nil when it sets none.
-  defp computed_fields(lens, %{"type" => label, "data" => data} = entry) do
+  defp computed_fields(lens, %{"entity_type" => label, "new_data" => new_data} = entry) do
     with true <- sets_fields?(entry),
          entity_type when entity_type != nil <- Lens.current_type(lens, label),
          fields when fields != %{} <-
            lens
            |> Lens.computed_fields(entity_type)
-           |> Map.take(Map.keys(data)) do
+           |> Map.take(Map.keys(new_data)) do
       {entity_type, fields}
     else
       _none -> nil
@@ -100,24 +100,24 @@ defmodule Hologram.Mutation.Translation.Unchanged do
   end
 
   # A revision of any field the parse refuses, as with every value taken out the update is gone.
-  defp malformed_based_on?(%{"based_on" => %{} = revisions}) do
+  defp malformed_base_revisions?(%{"base_revisions" => %{} = revisions}) do
     Enum.any?(revisions, fn {_name, revision} -> not (is_integer(revision) and revision > 0) end)
   end
 
-  defp malformed_based_on?(entry), do: entry["based_on"] != nil
+  defp malformed_base_revisions?(entry), do: entry["base_revisions"] != nil
 
   # A previous target the parse refuses, which it wouldn't see with the value taken out.
-  defp malformed_was?(%{"was" => %{} = targets}, name) when is_map_key(targets, name),
+  defp malformed_old_data?(%{"old_data" => %{} = targets}, name) when is_map_key(targets, name),
     do: not (targets[name] == nil or Validator.attribute_value_valid?(targets[name], :id))
 
-  defp malformed_was?(_entry, _name), do: false
+  defp malformed_old_data?(_entry, _name), do: false
 
   defp put_changed(changed, %{"op" => op} = entry, _names) when op in ["create", "delete"],
     do: Map.put(changed, row_key(entry), :whole)
 
   defp put_changed(changed, %{"op" => "update"} = entry, names) do
     fields =
-      for part <- ["data", "deltas"],
+      for part <- ["attribute_ops", "new_data"],
           %{} = values <- [entry[part]],
           {name, _value} <- values,
           name not in names,
@@ -141,7 +141,7 @@ defmodule Hologram.Mutation.Translation.Unchanged do
     |> Map.new(fn {entity_type, type_sets} ->
       ids =
         type_sets
-        |> Enum.map(fn {_entity_type, entry, _fields} -> entry["id"] end)
+        |> Enum.map(fn {_entity_type, entry, _fields} -> entry["entity_id"] end)
         |> Enum.uniq()
 
       stand_ins =
@@ -154,7 +154,7 @@ defmodule Hologram.Mutation.Translation.Unchanged do
     end)
   end
 
-  defp row_key(%{"type" => label, "id" => id}), do: {label, id}
+  defp row_key(%{"entity_type" => label, "entity_id" => id}), do: {label, id}
 
   defp row_key(_malformed), do: nil
 
@@ -163,10 +163,16 @@ defmodule Hologram.Mutation.Translation.Unchanged do
   defp sets_fields?(%{"same_call" => marker}) when marker != nil, do: false
 
   defp sets_fields?(
-         %{"op" => "update", "type" => label, "data" => %{} = data, "stamp" => stamp} = entry
+         %{
+           "op" => "update",
+           "entity_type" => label,
+           "new_data" => %{} = new_data,
+           "stamp" => stamp
+         } = entry
        )
-       when is_binary(label) and data != %{} and is_integer(stamp) and stamp > 0 do
-    Validator.attribute_value_valid?(entry["id"], :id) and not malformed_based_on?(entry)
+       when is_binary(label) and new_data != %{} and is_integer(stamp) and stamp > 0 do
+    Validator.attribute_value_valid?(entry["entity_id"], :id) and
+      not malformed_base_revisions?(entry)
   end
 
   defp sets_fields?(_entry), do: false
@@ -176,14 +182,14 @@ defmodule Hologram.Mutation.Translation.Unchanged do
   defp unchanged_names(_entry, _computed, _rows, :whole), do: []
 
   defp unchanged_names(entry, {entity_type, fields}, rows, changed_fields) do
-    %{"data" => data, "id" => id} = entry
+    %{"entity_id" => id, "new_data" => new_data} = entry
 
     case rows do
       %{^entity_type => %{^id => row}} ->
         for {name, field} <- fields,
             name not in changed_fields,
-            not malformed_was?(entry, name),
-            gives?(data[name], field, row),
+            not malformed_old_data?(entry, name),
+            gives?(new_data[name], field, row),
             do: name
 
       _unreadable ->

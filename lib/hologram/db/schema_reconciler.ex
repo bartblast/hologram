@@ -3,6 +3,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   require Logger
 
+  alias Hologram.DB.Codec
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
@@ -33,6 +34,25 @@ defmodule Hologram.DB.SchemaReconciler do
   # another env's or a migration-managed database, which the reset refuses too.
   @reset_hint " - or run mix holo.db.reset to start over, which deletes this database's " <>
                 "Hologram data"
+
+  # Adds the labels of the given entity types that the enum of the oplog's entity_type column doesn't
+  # have yet. Nothing removes or renames one, since the rows of a type that was renamed or deleted
+  # keep its old name.
+  #
+  # PostgreSQL refuses a label used in the transaction that added it, so this has to commit before
+  # anything writes a row with one. Two nodes can add the same label at once: the second waits for the
+  # first and then finds it there.
+  @doc false
+  @spec add_oplog_entity_types(list(module)) :: :ok
+  def add_oplog_entity_types(entity_types) do
+    entity_types
+    |> missing_oplog_entity_types()
+    |> Enum.map(fn label ->
+      ~s(ALTER TYPE "#{Mapper.system_schema()}"."oplog_entity_type_$enum" ) <>
+        "ADD VALUE IF NOT EXISTS #{literal(label)}"
+    end)
+    |> execute_statements()
+  end
 
   @doc """
   Fills every derived companion column the given ops add - a sort key or a search key - from the
@@ -87,15 +107,15 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Creates the control-plane bookkeeping tables in the hologram_system schema.
+  Creates the control-plane bookkeeping tables in the hologram_system schema. The oplog can name the
+  given entity types from the start, in the same transaction too, which a type added later by
+  add_oplog_entity_types/1 can't be.
   """
-  @spec create_system_tables() :: :ok
-  def create_system_tables do
-    Enum.each(system_statements(), fn statement ->
-      {:ok, _result} = Connection.query(statement)
-    end)
-
-    :ok
+  @spec create_system_tables(list(module)) :: :ok
+  def create_system_tables(entity_types \\ []) do
+    entity_types
+    |> system_statements()
+    |> execute_statements()
   end
 
   @doc """
@@ -138,6 +158,25 @@ defmodule Hologram.DB.SchemaReconciler do
     Enum.each(versions, fn version ->
       Logger.info("Hologram: upgraded the system tables to layout version #{version}")
     end)
+  end
+
+  # The labels of the given entity types that the enum of the oplog's entity_type column doesn't have
+  # yet, sorted.
+  @doc false
+  @spec missing_oplog_entity_types(list(module)) :: list(String.t())
+  def missing_oplog_entity_types(entity_types) do
+    {:ok, %{rows: rows}} =
+      Connection.query("""
+      SELECT "enumlabel" FROM pg_catalog.pg_enum
+      WHERE "enumtypid" =
+        '"#{Mapper.system_schema()}"."oplog_entity_type_$enum"'::pg_catalog.regtype
+      """)
+
+    existing = List.flatten(rows)
+
+    entity_types
+    |> oplog_entity_type_labels()
+    |> Enum.reject(&(&1 in existing))
   end
 
   @doc """
@@ -190,7 +229,8 @@ defmodule Hologram.DB.SchemaReconciler do
 
   The whole run is one crash-atomic transaction serialized by an advisory lock: guard
   check (claiming when virgin), upgrade the system tables to the running layout (see
-  upgrade_system_tables!/1), introspect the actual schema, project the target from
+  upgrade_system_tables!/1), add the mapping's entity types to the oplog's enum of them (see
+  add_oplog_entity_types/1), introspect the actual schema, project the target from
   the mapping, diff, alien check (dropping or renaming an object the registry does not know
   fails loudly - hologram_data is model-managed, and the renames the diff recognised are
   checked and registered first, so the changes are checked by the names they leave), lock the
@@ -608,7 +648,10 @@ defmodule Hologram.DB.SchemaReconciler do
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.system_schema()}"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.data_schema()}"))
 
-    create_system_tables()
+    context
+    |> Map.get(:mapping, %{})
+    |> Map.keys()
+    |> create_system_tables()
 
     write_marker(%{
       otp_app: context.otp_app,
@@ -640,6 +683,11 @@ defmodule Hologram.DB.SchemaReconciler do
   # mapping. Returns the applied ops and the system table versions upgraded to.
   defp converge!(context) do
     upgraded = upgrade_system_tables!(context)
+
+    # This transaction writes no oplog row, so the labels are committed before they're used.
+    context.mapping
+    |> Map.keys()
+    |> add_oplog_entity_types()
 
     actual = Introspection.schema()
     target = Schema.from_mapping(context.mapping, index_plan(context))
@@ -729,6 +777,8 @@ defmodule Hologram.DB.SchemaReconciler do
     Enum.map(rows, fn [name] -> name end)
   end
 
+  defp literal(value), do: "'" <> String.replace(value, "'", "''") <> "'"
+
   # Every table the run's ops change, before the first of them: what the preflight and the fills
   # read then holds until the commit. The companions filled after the ops are an op of their own
   # here.
@@ -816,6 +866,12 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   defp op_fill(_op, _mapping), do: :none
+
+  defp oplog_entity_type_labels(entity_types) do
+    entity_types
+    |> Enum.map(&Codec.encode_enum_value/1)
+    |> Enum.sort()
+  end
 
   defp raise_alien!(description) do
     raise "unknown #{description} in the #{Mapper.data_schema()} schema - " <>
@@ -1005,15 +1061,19 @@ defmodule Hologram.DB.SchemaReconciler do
   # no log.
   #
   # The rejected_writes column is filled for a refused batch only. A batch that LANDED has its rows
-  # in the oplog under mutation_ref, keyed by the same pair, so keeping them here would keep
-  # every write twice - a refused batch's rows are nowhere else, which is what this column is
-  # for. A refused batch's claim rolls back with its transaction, and its row is written
-  # afterwards, on its own statement.
+  # in the oplog under the same replica and number, so keeping them here would keep every write
+  # twice - a refused batch's rows are nowhere else, which is what this column is for. A refused
+  # batch's claim rolls back with its transaction, and its row is written afterwards, on its own
+  # statement.
   #
   # The oplog is read in seq order, up to the serial every save at or below has ended at (see
-  # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The tx
-  # column, defaulted to the writing transaction's own id, and inserted_at tell an entry from a
-  # later one given the same seq after the server lost the first's commit.
+  # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The
+  # transaction_id column, defaulted to the writing transaction's own id, and server_written_at
+  # tell an entry from a later one given the same seq after the server lost the first's commit.
+  #
+  # The oplog's written_at and server_written_at have no default: the app server gives them, so
+  # server_written_at is the time the row itself got from the change. The writer's time is never moved
+  # to match the row's updated_at, which keeps the later time.
   #
   # The migration table's seq is the order the files ran in, which differs from version when an older
   # file is merged late. It only goes up, since files run one at a time under the migration lock, and
@@ -1026,23 +1086,30 @@ defmodule Hologram.DB.SchemaReconciler do
   # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
   # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
   #
-  # The oplog's old column holds what the to-one references an update changed held before it,
-  # which is what points sync at the rows a move took a row away from. It is NULL for an update
-  # that changed no reference and for every other effect: a create has no before, a delete keeps the
-  # whole row in data, and an edge names both ends.
+  # The oplog's new_data column holds what a change wrote, and old_data what it replaced or removed.
+  # An update has only its changed to-one references in old_data, which is what points sync at the
+  # rows a move took a row away from, so it's NULL for an update that changed none.
+  #
+  # The oplog's replica_id and write_batch_seq columns name the batch of client writes that wrote the
+  # row, by the replica_id and seq of its write_batch row. Both are NULL for a change made outside a
+  # batch. The batch's own id must never get into the oplog: for a batch with no actor it's the only
+  # proof that a resend is its sender's.
+  #
+  # The oplog's job_type, job_id and job_attempt columns name the job whose code wrote the row, and
+  # which attempt of it (see `Hologram.Job.Ref`). All three are NULL for any other change, like
+  # Hologram's own update claiming a job or recording how its run ended.
   #
   # The oplog's authority column says how the write got through access control (see
-  # `Hologram.DB.Authority`). It has no default, so a write that names none fails.
+  # `Hologram.DB.Authority`). It has no default, so a write that names none fails. Its type and the
+  # op column's are enums for the same reason as the type of the marker's managed_by column, below.
   #
-  # The oplog's one index besides its key is BRIN rather than btree. Nothing reads it yet: it was
-  # built for a prune that's gone, and is kept for reading the history by time.
-  # The table is append-only, so inserted_at runs with the physical order of the pages, which
-  # is the one case BRIN is built for: kilobytes of index instead of gigabytes, and no
-  # per-row tree descent on a table every entity write appends to. A btree here would put
-  # its rightmost page in the path of every write in the system to serve a read nothing does yet.
+  # The oplog's entity_type column has an enum of the entity types the app has had, jobs and the role
+  # grants' included, and job_type has the same one. It only grows (see add_oplog_entity_types/1),
+  # since the rows of a type that was renamed or deleted keep its old name.
   #
-  # No foreign key ties a data_model_digest to the data_model table: checking one locks the model's
-  # row, the same row for every write of the fleet.
+  # The oplog's data_model_id is the id of a data_model row. No foreign key ties it, or another table's
+  # data_model_digest, to the data_model table: checking one locks the model's row, the same row for
+  # every write of the fleet.
   #
   # A unique index on the constant true keeps its table at one row, since every row has the same
   # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
@@ -1064,8 +1131,13 @@ defmodule Hologram.DB.SchemaReconciler do
   # from how it is managed: reconciliation writes the registry and never the migration
   # table, the migration applier the other way around. One schema everywhere keeps
   # existence checks and the framework's own system-table evolution uniform.
-  defp system_statements do
+  defp system_statements(entity_types) do
     system_schema = Mapper.system_schema()
+
+    entity_type_labels =
+      entity_types
+      |> oplog_entity_type_labels()
+      |> Enum.map_join(", ", &literal/1)
 
     [
       """
@@ -1136,44 +1208,100 @@ defmodule Hologram.DB.SchemaReconciler do
       'Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it.'
       """,
       """
-      CREATE SEQUENCE "#{system_schema}"."oplog_seq_seq"
+      CREATE TYPE "#{system_schema}"."oplog_op_$enum"
+      AS ENUM ('create', 'update', 'delete', 'add_relationship', 'delete_relationship')
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."oplog_authority_$enum"
+      AS ENUM ('rules', 'trust', 'outside_session', 'creator_grant', 'migration', 'framework')
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."oplog_entity_type_$enum" AS ENUM (#{entity_type_labels})
+      """,
+      """
+      CREATE SEQUENCE "#{system_schema}"."oplog_seq_$seq"
       """,
       # Every serial comes from here, so no save can hold one without holding the lock (see
       # `Hologram.DB.Oplog.serial_lock_key/0`). The lock is taken per serial because a rolled back
       # savepoint gives it up. A function call rather than a subquery, so that an update waiting
       # for a row's lock takes its serial again once it holds it.
       """
-      CREATE FUNCTION "#{system_schema}"."next_seq"() RETURNS bigint
+      CREATE FUNCTION "#{system_schema}"."next_oplog_seq"() RETURNS bigint
       LANGUAGE plpgsql VOLATILE AS $body$
       BEGIN
         PERFORM pg_catalog.pg_advisory_xact_lock_shared((#{Oplog.serial_lock_key()})::bigint);
-        RETURN pg_catalog.nextval('"#{system_schema}"."oplog_seq_seq"'::pg_catalog.regclass);
+        RETURN pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
       END
       $body$
       """,
       """
       CREATE TABLE "#{system_schema}"."oplog" (
-        "seq" bigint PRIMARY KEY DEFAULT "#{system_schema}"."next_seq"(),
-        "op" text NOT NULL,
-        "type" text NOT NULL,
-        "entity_id" uuid NOT NULL,
-        "data" jsonb,
-        "tx" xid8 NOT NULL DEFAULT pg_current_xact_id(),
-        "data_model_digest" text NOT NULL,
-        "mutation_ref" jsonb,
-        "revisions" jsonb,
-        "old" jsonb,
+        "seq" bigint NOT NULL DEFAULT "#{system_schema}"."next_oplog_seq"(),
+        "transaction_id" xid8 NOT NULL DEFAULT pg_current_xact_id(),
+        "written_at" timestamptz NOT NULL,
+        "server_written_at" timestamptz NOT NULL,
         "actor_id" uuid,
-        "authority" text NOT NULL,
-        "inserted_at" timestamptz NOT NULL DEFAULT now()
+        "replica_id" uuid,
+        "write_batch_seq" bigint,
+        "job_type" "#{system_schema}"."oplog_entity_type_$enum",
+        "job_id" uuid,
+        "job_attempt" integer,
+        "authority" "#{system_schema}"."oplog_authority_$enum" NOT NULL,
+        "data_model_id" integer NOT NULL,
+        "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
+        "entity_type" "#{system_schema}"."oplog_entity_type_$enum" NOT NULL,
+        "entity_id" uuid NOT NULL,
+        "new_data" jsonb,
+        "old_data" jsonb,
+        CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq"),
+        CONSTRAINT "oplog_write_batch_$check"
+          CHECK (num_nulls("replica_id", "write_batch_seq") IN (0, 2)),
+        CONSTRAINT "oplog_job_$check"
+          CHECK (num_nulls("job_type", "job_id", "job_attempt") IN (0, 3))
       )
       """,
       """
-      ALTER SEQUENCE "#{system_schema}"."oplog_seq_seq" OWNED BY "#{system_schema}"."oplog"."seq"
+      ALTER SEQUENCE "#{system_schema}"."oplog_seq_$seq" OWNED BY "#{system_schema}"."oplog"."seq"
       """,
       """
-      CREATE INDEX "oplog_inserted_at_$idx" ON "#{system_schema}"."oplog"
-      USING brin ("inserted_at")
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."transaction_id" IS
+      'PostgreSQL''s ID of the transaction that wrote the row. It can repeat after a restore on another PostgreSQL server.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."written_at" IS
+      'When the writer made the change. The browser''s time for a change made there, also when it was offline, and the app server''s time for any other change and for cancelling a job.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."server_written_at" IS
+      'When the server made the change, by the app server''s clock.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."replica_id" IS
+      'The replica whose write batch made the change, as in write_batch. Empty for a change made outside a batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."write_batch_seq" IS
+      'The batch''s number among its replica''s batches, which is seq in write_batch. Empty for a change made outside a batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_type" IS
+      'The type of the job whose code made the change. Empty for a change made outside a job''s code, like Hologram''s own update when a job starts or ends.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_id" IS
+      'The ID of the job whose code made the change. Empty when job_type is.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_attempt" IS
+      'Which attempt of the job made the change, 1 for the first. Two attempts can overlap. Empty when job_type is.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."new_data" IS
+      'What the change wrote. All fields the app declared for a create, the changed fields for an update, relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity''s ID and times are left out.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
+      'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
       """,
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost

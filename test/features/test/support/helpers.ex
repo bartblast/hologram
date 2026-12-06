@@ -51,6 +51,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Pantry
   alias HologramFeatureTests.Entities.Parcel
   alias HologramFeatureTests.Entities.Permit
+  alias HologramFeatureTests.Entities.Placard
   alias HologramFeatureTests.Entities.Post
   alias HologramFeatureTests.Entities.Product
   alias HologramFeatureTests.Entities.Project
@@ -512,6 +513,36 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until this browser holds a place at or past the operations log's newest change, then
+  returns the `session`.
+
+  For a test about to change the store behind the log's back with a raw statement. The server tells
+  a browser of a logged change by reading the row as it stands then, so a logged change it tells
+  after the raw statement carries that statement's effect. Once the browser holds a place at or past
+  the log's newest change, no logged change is left to tell it of, and so nothing shows it the
+  unlogged one.
+
+  Call `await_log_settled/0` before the browser connects or reloads: a live frame claims the place
+  its round was read from, below its own changes, so a browser that got the newest change live can
+  stay below it while the log is quiet.
+
+  Raises `ArgumentError` on an empty log. Raises `Wallaby.ExpectationNotMetError` if the browser
+  holds no such place after `@max_wait_time`.
+  """
+  @spec await_local_place_past_log(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_local_place_past_log(session) do
+    case newest_log_seq() do
+      nil ->
+        raise ArgumentError,
+              "the operations log is empty, call await_local_place_past_log/1 after the " <>
+                "test's writes"
+
+      newest_seq ->
+        do_await_local_place_past_log(session, newest_seq, current_time())
+    end
+  end
+
+  @doc """
   Clicks the button with the given text until the element with the given id shows the given text,
   then returns the `session`.
 
@@ -567,20 +598,13 @@ defmodule HologramFeatureTests.Helpers do
   """
   @spec await_log_settled() :: :ok
   def await_log_settled do
-    statement = """
-    SELECT "seq"
-    FROM "#{Mapper.system_schema()}"."oplog"
-    ORDER BY "seq" DESC
-    LIMIT 1
-    """
-
-    case Connection.query(statement, []) do
-      {:ok, %{rows: [[newest_seq]]}} ->
-        do_await_log_settled(newest_seq, current_time())
-
-      {:ok, %{rows: []}} ->
+    case newest_log_seq() do
+      nil ->
         raise ArgumentError,
               "the operations log is empty, call await_log_settled/0 after the test's writes"
+
+      newest_seq ->
+        do_await_log_settled(newest_seq, current_time())
     end
   end
 
@@ -2040,6 +2064,7 @@ defmodule HologramFeatureTests.Helpers do
         Pantry,
         Parcel,
         Permit,
+        Placard,
         Post,
         Product,
         Project,
@@ -2444,11 +2469,32 @@ defmodule HologramFeatureTests.Helpers do
   # whatever is written meanwhile. The edge is nil until the server's first read.
   # The edge is the place of the last entry the server read up to, which moves past an entry only
   # once every save holding a lower serial has ended.
+  defp do_await_local_place_past_log(session, newest_seq, start_time) do
+    place = script_result(session, @place_script)
+
+    cond do
+      place_seq(place) >= newest_seq ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the browser to hold a place at or past operations log " <>
+                "entry #{newest_seq}, it holds #{inspect(place)}"
+
+      true ->
+        :timer.sleep(50)
+        do_await_local_place_past_log(session, newest_seq, start_time)
+    end
+  end
+
   defp do_await_log_settled(newest_seq, start_time) do
     read_edge = ReadEdge.get(ReadEdge)
 
     cond do
-      match?({{seq, _tx, _inserted_at}, _sync_tokens_digest} when seq >= newest_seq, read_edge) ->
+      match?(
+        {{seq, _transaction_id, _server_written_at}, _sync_tokens_digest} when seq >= newest_seq,
+        read_edge
+      ) ->
         :ok
 
       timed_out?(start_time) ->
@@ -2575,6 +2621,30 @@ defmodule HologramFeatureTests.Helpers do
     SubscriptionRegistry.ets_table_name()
     |> :ets.tab2list()
     |> Enum.any?(fn {_instance_id, entry} -> MapSet.member?(listening, entry.sse_pid) end)
+  end
+
+  # The seq of the operations log's newest entry, or nil when the log is empty.
+  defp newest_log_seq do
+    statement = """
+    SELECT "seq"
+    FROM "#{Mapper.system_schema()}"."oplog"
+    ORDER BY "seq" DESC
+    LIMIT 1
+    """
+
+    case Connection.query(statement, []) do
+      {:ok, %{rows: [[newest_seq]]}} -> newest_seq
+      {:ok, %{rows: []}} -> nil
+    end
+  end
+
+  # The seq of the place a cursor names, its first dot-separated segment, or -1 for no place yet,
+  # as mid-fill.
+  defp place_seq(nil), do: -1
+
+  defp place_seq(cursor) do
+    [seq | _rest] = String.split(cursor, ".")
+    String.to_integer(seq)
   end
 
   # How many lazy queries a sync session has open, or nothing for one that dies before it is asked

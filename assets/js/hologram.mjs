@@ -1671,7 +1671,7 @@ export default class Hologram {
 
     return {
       actorEntityId: bootData.actorEntityId,
-      actorUserId: bootData.actorUserId,
+      actorKey: bootData.actorKey,
       componentRegistry: Deserializer.deserialize(bootData.componentRegistry),
       // A loaded document's state was rendered for the identity the document was loaded for.
       identityPeriod: IdentityTracker.documentPeriod,
@@ -2703,7 +2703,7 @@ export default class Hologram {
     // The actor is read only when the group is named by it - the mount finds it already read, as it
     // has always taken what is held over what the page defines.
     await Hologram.dataLayer?.boot({
-      readActorUserId: () => ($.#mountData ??= $.#bootMountData()).actorUserId,
+      readActorKey: () => ($.#mountData ??= $.#bootMountData()).actorKey,
       replica: {
         id: globalThis.Hologram.replicaId,
         token: globalThis.Hologram.replicaToken,
@@ -2794,7 +2794,7 @@ export default class Hologram {
       period !== null &&
       period !== undefined &&
       !IdentityTracker.isCurrent(period) &&
-      Hologram.dataLayer?.holdsOtherUser($.#mountData.actorUserId) === true
+      Hologram.dataLayer?.holdsOtherUser($.#mountData.actorKey) === true
     );
   }
 
@@ -3045,7 +3045,7 @@ export default class Hologram {
   static #ingestBootData() {
     Hologram.dataLayer?.ingestMountData({
       actorEntityId: $.#bootData.actorEntityId,
-      actorUserId: $.#bootData.actorUserId,
+      actorKey: $.#bootData.actorKey,
       identityPeriod: IdentityTracker.documentPeriod,
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
@@ -3583,7 +3583,7 @@ export default class Hologram {
     // them sends none, which the mount reads as nothing to ingest.
     $.#mountData = {
       actorEntityId: payload.actorEntityId,
-      actorUserId: payload.actorUserId,
+      actorKey: payload.actorKey,
       componentRegistry: Deserializer.deserialize(payload.componentRegistry),
       identityPeriod: payload.identityPeriod ?? null,
       pageDigest: payload.pageDigest,

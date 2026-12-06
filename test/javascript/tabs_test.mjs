@@ -687,10 +687,10 @@ describe("Tabs", () => {
       const closeBatch = () => {
         Batches.open("todos");
         Batches.current().append({
-          id: "t1",
+          entity_id: "t1",
+          entity_type: "MyApp.Todo",
           op: "delete",
           stamp: 1,
-          type: "MyApp.Todo",
         });
 
         return Batches.close();
@@ -2130,10 +2130,10 @@ describe("Tabs", () => {
     it("takes up a batch another tab has filed", () => {
       const adopting = sinon.stub(Batches, "adopt");
       const record = {
-        actorUserId: null,
+        actorKey: null,
         id: "4fXPgrMlrHtYA9xPEmAuCe",
-        landed: [],
         seq: 3,
+        syncedWriteIndexes: [],
         writes: [],
       };
 
@@ -2152,10 +2152,10 @@ describe("Tabs", () => {
       Tabs.receive({
         kind: "sealed",
         record: {
-          actorUserId: null,
+          actorKey: null,
           id: "4fXPgrMlrHtYA9xPEmAuCe",
-          landed: [],
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [],
         },
       });
@@ -2176,10 +2176,10 @@ describe("Tabs", () => {
       Tabs.receive({
         kind: "sealed",
         record: {
-          actorUserId: null,
+          actorKey: null,
           id: "4fXPgrMlrHtYA9xPEmAuCe",
-          landed: [],
           seq: 3,
+          syncedWriteIndexes: [],
           writes: [],
         },
       });
@@ -2189,7 +2189,11 @@ describe("Tabs", () => {
 
     it("settles the answer a message carries", () => {
       const settling = sinon.stub(Batches, "settle");
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
 
       Tabs.receive({answer, kind: "answered", seq: 3});
 
@@ -2197,7 +2201,11 @@ describe("Tabs", () => {
     });
 
     describe("an answer to a batch this tab holds", () => {
-      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const answer = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
 
       let forgetting;
 
@@ -2709,8 +2717,8 @@ describe("Tabs", () => {
       beforeEach(() => {
         // Nobody is signed in, as the stored rows here say: a tab takes up only a store its own
         // user's group filled, and the user is not reset between files.
-        actor = LocalDatabase.actorUserId;
-        LocalDatabase.actorUserId = null;
+        actor = LocalDatabase.actorKey;
+        LocalDatabase.actorKey = null;
 
         rendering = sinon.stub(SyncStream, "scheduleRender");
 
@@ -2725,7 +2733,7 @@ describe("Tabs", () => {
       });
 
       afterEach(() => {
-        LocalDatabase.actorUserId = actor;
+        LocalDatabase.actorKey = actor;
       });
 
       // A state names an identity only once it's written down.
@@ -3297,9 +3305,9 @@ describe("Tabs", () => {
       });
 
       it("takes up the store its own user's group filled, when signed in", async () => {
-        const actor = LocalDatabase.actorUserId;
+        const actor = LocalDatabase.actorKey;
 
-        LocalDatabase.actorUserId = "u1";
+        LocalDatabase.actorKey = "u1";
 
         sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",
@@ -3323,7 +3331,7 @@ describe("Tabs", () => {
 
           assert.equal(SyncStream.syncCursor, "place-2");
         } finally {
-          LocalDatabase.actorUserId = actor;
+          LocalDatabase.actorKey = actor;
         }
       });
 
@@ -3332,18 +3340,23 @@ describe("Tabs", () => {
       it("takes the landed marks of the batches it holds from the store", async () => {
         Batches.adopt([
           {
-            actorUserId: null,
-            landed: [],
+            actorKey: null,
             seq: 7,
+            syncedWriteIndexes: [],
             writes: [
-              {id: "t-stored", op: "delete", stamp: 1, type: "MyApp.Task"},
+              {
+                entity_id: "t-stored",
+                entity_type: "MyApp.Task",
+                op: "delete",
+                stamp: 1,
+              },
             ],
           },
         ]);
 
         sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",
-          landed: [{landed: [0], seq: 7}],
+          landed: [{seq: 7, syncedWriteIndexes: [0]}],
           owner: null,
           records: [record("t-stored", "stored")],
         });
@@ -3383,16 +3396,16 @@ describe("Tabs", () => {
 
         Batches.adopt([
           {
-            actorUserId: null,
-            landed: [],
+            actorKey: null,
             seq: 7,
+            syncedWriteIndexes: [],
             writes: [
               {
-                deltas: {count: 1},
-                id: "t1",
+                attribute_ops: {count: {increment: 1}},
+                entity_id: "t1",
+                entity_type: "MyApp.Task",
                 op: "update",
                 stamp: 1_756_100_000_123_000,
-                type: "MyApp.Task",
               },
             ],
           },
@@ -3416,7 +3429,7 @@ describe("Tabs", () => {
 
           read({
             cursor: "place-2",
-            landed: [{landed: [0], seq: 7}],
+            landed: [{seq: 7, syncedWriteIndexes: [0]}],
             owner: null,
             records: [
               {
@@ -3434,7 +3447,11 @@ describe("Tabs", () => {
 
           const promoting = sinon.spy(Overlay, "promote");
 
-          Batches.settle(7, {dropped: {}, kept: {}, status: "confirmed"});
+          Batches.settle(7, {
+            overridden_values: {},
+            replacement_values: {},
+            status: "confirmed",
+          });
 
           // The stored rows already say 2, so the count alone would pass with the batch lost.
           sinon.assert.calledOnce(promoting);
@@ -5596,7 +5613,7 @@ describe("Tabs", () => {
 
           sinon.stub(Durability, "readBase").resolves({
             cursor: placeOf(rebuildSeq),
-            owner: LocalDatabase.actorUserId,
+            owner: LocalDatabase.actorKey,
             records: [],
           });
 
@@ -6079,7 +6096,11 @@ describe("Tabs", () => {
     // is there settles nothing - leaving it folded for ever, since nothing answers it twice.
     it("holds an answer until the tab is ready", async () => {
       const answer = {
-        answer: {dropped: {}, kept: {}, status: "confirmed"},
+        answer: {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        },
         kind: "answered",
         seq: 3,
       };
@@ -6389,9 +6410,9 @@ describe("Tabs", () => {
 
       // Nobody is signed in, as the batch says: a page takes up only its own user's batches, and
       // the user is not reset between files.
-      const actor = LocalDatabase.actorUserId;
+      const actor = LocalDatabase.actorKey;
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
       sinon.stub(Batches, "flush");
       sinon.stub(SyncStream, "scheduleRender");
@@ -6419,16 +6440,16 @@ describe("Tabs", () => {
       other.postMessage({
         kind: "sealed",
         record: {
-          actorUserId: null,
-          landed: [],
+          actorKey: null,
           seq: 1,
+          syncedWriteIndexes: [],
           writes: [
             {
-              deltas: {count: 1},
-              id: "t1",
+              attribute_ops: {count: {increment: 1}},
+              entity_id: "t1",
+              entity_type: "MyApp.Task",
               op: "update",
               stamp: 1_756_100_000_123_000,
-              type: "MyApp.Task",
             },
           ],
         },
@@ -6445,7 +6466,11 @@ describe("Tabs", () => {
       });
 
       other.postMessage({
-        answer: {dropped: {}, kept: {}, status: "confirmed"},
+        answer: {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        },
         kind: "answered",
         seq: 1,
       });
@@ -6469,7 +6494,7 @@ describe("Tabs", () => {
         Batches.reset();
         Clock.reset();
         LocalDatabase.reset();
-        LocalDatabase.actorUserId = actor;
+        LocalDatabase.actorKey = actor;
         Model.reset();
         SyncStream.syncCursor = null;
       }
@@ -6651,9 +6676,9 @@ describe("Tabs", () => {
       await hasArrived;
 
       // Nobody is signed in, as the store says: a tab takes up only its own user's store.
-      const actor = LocalDatabase.actorUserId;
+      const actor = LocalDatabase.actorKey;
 
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
       try {
         SyncStream.syncCursor = "place-1";
@@ -6668,7 +6693,7 @@ describe("Tabs", () => {
         assert.deepStrictEqual(seen, ["barrier", "state", "frame"]);
       } finally {
         LocalDatabase.reset();
-        LocalDatabase.actorUserId = actor;
+        LocalDatabase.actorKey = actor;
         SyncStream.syncCursor = null;
       }
     });
@@ -6754,8 +6779,13 @@ describe("Tabs", () => {
         record: {
           writes: [
             {
-              deltas: {
-                n: Model.unbox(Type.integer(9007199254740993n), "integer"),
+              attribute_ops: {
+                n: {
+                  increment: Model.unbox(
+                    Type.integer(9007199254740993n),
+                    "integer",
+                  ),
+                },
               },
             },
           ],
@@ -6764,7 +6794,10 @@ describe("Tabs", () => {
 
       const message = await hasReceived;
 
-      assert.strictEqual(message.record.writes[0].deltas.n, 9007199254740993n);
+      assert.strictEqual(
+        message.record.writes[0].attribute_ops.n.increment,
+        9007199254740993n,
+      );
     });
 
     it("says nothing outside a group", () => {

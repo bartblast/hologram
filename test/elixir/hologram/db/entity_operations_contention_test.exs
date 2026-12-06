@@ -8,6 +8,10 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
   # Each race is staged with a third session holding a row the delete reaches for, so the delete
   # always parks where the other write has to meet it, and the wait is asserted in PostgreSQL itself.
   #
+  # A write that waited for a row's lock updates what the write it waited for left, even in a
+  # database whose transactions are repeatable read by default, since every pool connection runs
+  # them under read committed (see Hologram.DB.apply_session_settings/1).
+  #
   # async: false - every test of the tier opens raw sessions beside its scratch connection, so the
   # tier's modules run one at a time to keep the server's connection count bounded.
   use Hologram.Test.ScratchDatabaseCase, async: false
@@ -79,7 +83,8 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
   # What the oplog holds, in order, as {op, entity id, target id} - nil for an entry naming no
   # target.
   defp oplog_entries(scratch) do
-    statement = ~s|SELECT "op", "entity_id", "data" FROM "hologram_system"."oplog" ORDER BY "seq"|
+    statement =
+      ~s|SELECT "op", "entity_id", COALESCE("new_data", "old_data") FROM "hologram_system"."oplog" ORDER BY "seq"|
 
     {:ok, %Postgrex.Result{rows: rows}} = route(scratch, fn -> Connection.query(statement) end)
 
@@ -116,6 +121,20 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
     fun.()
   rescue
     error in Postgrex.Error -> error
+  end
+
+  # Has the sessions started from here on run their transactions under repeatable read, unless they
+  # set their own level, and returns the session options that set the pool's session settings.
+  defp repeatable_read_by_default(scratch, scratch_opts) do
+    database = Mapper.quote_identifier(scratch_opts[:database])
+
+    Postgrex.query!(
+      scratch,
+      "ALTER DATABASE #{database} SET default_transaction_isolation = 'repeatable read'",
+      []
+    )
+
+    Keyword.put(scratch_opts, :after_connect, {DB, :apply_session_settings, []})
   end
 
   # Trusted code on a session of its own: it takes the given locks in a transaction, sends
@@ -174,6 +193,32 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
     assert stored.c == "waited"
     assert length(update_seqs) == 3
     assert stored.server_updated_seq == List.last(update_seqs)
+  end
+
+  test "an update that waited for a row's lock lands in a database that is repeatable read by default",
+       %{scratch: scratch, scratch_opts: scratch_opts} do
+    target = create_target(scratch)
+    opts = repeatable_read_by_default(scratch, scratch_opts)
+
+    holder =
+      start_holder(
+        opts,
+        fn -> :ok = EntityOperations.update(Module2, target.id, c: "held") end,
+        fn -> :ok end,
+        self()
+      )
+
+    assert_receive :holding, 5_000
+
+    waiter = start_write(opts, fn -> EntityOperations.update(Module2, target.id, c: "waited") end)
+
+    wait_for_blocked_sessions(opts, 1)
+
+    send(holder.pid, :release)
+    assert {:ok, :ok} = Task.await(holder)
+    assert Task.await(waiter) == :ok
+
+    assert route(scratch, fn -> EntityOperations.get(Module2, target.id) end).c == "waited"
   end
 
   test "a delete takes with it an edge added from the row while it waited", %{

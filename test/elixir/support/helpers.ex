@@ -18,6 +18,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.DB.Protocol
   alias Hologram.Entity
   alias Hologram.Entity.Derived
@@ -305,6 +306,50 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Writes an oplog row directly, for tests needing an entry no write of theirs leaves, and returns
+  the entry (see `Hologram.DB.Oplog.place/1`).
+
+  The values are keyed by column, and a column given none, or nil, takes its default: the one below,
+  or else the table's. The entity type can be a module or the label the log holds, and the entity ID
+  is given as an entity holds it, as is the replica ID, as text. The data model ID is 0 by default,
+  which no recorded model has, and both times are now.
+  """
+  @spec insert_oplog_row(%{optional(atom) => term}) :: Oplog.log_entry()
+  def insert_oplog_row(values \\ %{}) do
+    now = DateTime.utc_now()
+
+    defaults = %{
+      authority: "framework",
+      data_model_id: 0,
+      entity_id: Entity.generate_id(),
+      entity_type: "Hologram.Test.Fixtures.Entity.Module2",
+      op: "delete",
+      server_written_at: now,
+      written_at: now
+    }
+
+    overrides = Map.reject(values, fn {_column, value} -> value == nil end)
+
+    {columns, params} =
+      defaults
+      |> Map.merge(overrides)
+      |> Enum.map(fn {column, value} -> {column, encode_oplog_value(column, value)} end)
+      |> Enum.unzip()
+
+    column_list = Enum.map_join(columns, ", ", &~s|"#{&1}"|)
+    placeholders = Enum.map_join(1..length(columns), ", ", &"$#{&1}")
+
+    insert_sql =
+      ~s|INSERT INTO "hologram_system"."oplog" (#{column_list}) VALUES (#{placeholders}) | <>
+        ~s|RETURNING "seq", "transaction_id", "server_written_at"|
+
+    {:ok, %Postgrex.Result{rows: [[seq, transaction_id, server_written_at]]}} =
+      Connection.query(insert_sql, params)
+
+    %{seq: seq, server_written_at: server_written_at, transaction_id: transaction_id}
+  end
+
+  @doc """
   Encodes Elixir source code to JavaScript source code.
 
   ## Examples
@@ -413,6 +458,22 @@ defmodule Hologram.Test.Helpers do
     end)
     |> Map.new()
     |> Derived.put_definitions()
+  end
+
+  @doc """
+  Puts the given data into the given oplog effect the way the log reads it back: in `:old_data` when
+  the effect's op takes something away, and in `:new_data` otherwise, beside an update's old
+  references when it has any.
+  """
+  @spec put_effect_data(map, map | nil, map | nil) :: map
+  def put_effect_data(effect, data, old_references \\ nil)
+
+  def put_effect_data(%{op: op} = effect, data, nil) when op in [:delete, :delete_relationship] do
+    Map.merge(effect, %{new_data: nil, old_data: data})
+  end
+
+  def put_effect_data(effect, data, old_references) do
+    Map.merge(effect, %{new_data: data, old_data: old_references})
   end
 
   @doc """
@@ -785,4 +846,16 @@ defmodule Hologram.Test.Helpers do
         wait_until(fun, timeout_ms - 1)
     end
   end
+
+  defp encode_oplog_value(column, id) when column in [:actor_id, :entity_id] do
+    Codec.encode(id, :id)
+  end
+
+  defp encode_oplog_value(:entity_type, entity_type) when is_atom(entity_type) do
+    Codec.encode_enum_value(entity_type)
+  end
+
+  defp encode_oplog_value(:replica_id, replica_id), do: Codec.encode(replica_id, :uuid)
+
+  defp encode_oplog_value(_column, value), do: value
 end

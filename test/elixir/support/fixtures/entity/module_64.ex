@@ -1,25 +1,29 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# Module53's fields without its keys, for tests that write many rows leaving most fields nil.
 defmodule Hologram.Test.Fixtures.Entity.Module64 do
   use Hologram.Entity
 
-  alias Hologram.Test.Fixtures.Entity.Module1
+  import Hologram.Query, only: [take: 2]
 
-  attribute :a, :string, optional: true
-  attribute :b, :string, optional: true
-  attribute :c, :string, optional: true
-  attribute :d, :string, optional: true
-  attribute :e, :string, optional: true
-  attribute :f, :string, optional: true
-  attribute :flag, :boolean, optional: true
-  attribute :held_at, :datetime, optional: true
-  attribute :kind, :enum, values: [:x, :y], optional: true
-  attribute :slug, :string, optional: true, unique: true
-  attribute :title, :string, optional: true
+  alias Hologram.Test.Fixtures.Entity.Module32
+  alias Hologram.Test.Fixtures.Entity.Module33
 
-  relationship :owner, Module1, optional: true
+  @limit 2
 
-  allow :create
+  relationship :channel, Module32, optional: true
+
+  derived :latest, [Module33], fn channel ->
+    query(
+      channel.messages
+      |> filter(position > 1)
+      |> recent(^@limit)
+    )
+  end
+
+  derived :skipped, [Module33], fn channel -> skip(channel.messages, 2) end
+
   allow :read
-  allow :update
+
+  def recent(messages, limit), do: take(messages, ^limit)
+
+  def skip(messages, limit), do: take(messages, ^limit)
 end

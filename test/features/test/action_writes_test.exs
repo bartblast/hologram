@@ -7,17 +7,27 @@ defmodule HologramFeatureTests.ActionWritesTest do
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.ActionWritesPage
+  alias HologramFeatureTests.Entities.Placard
   alias HologramFeatureTests.Entities.Todo
 
-  # Todo references nothing, so it truncates alone - no other table's foreign keys reach it.
+  # Todo and Placard reference nothing, so they truncate alone - no other table's foreign keys reach
+  # them.
   setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
+    truncate_entity_tables([Placard, Todo])
+  end
 
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
+  defp await_server_placards(expected_count) do
+    Enum.reduce_while(1..100, [], fn _attempt, _acc ->
+      placards = DB.read(Placard)
 
-    :ok
+      if length(placards) == expected_count do
+        {:halt, placards}
+      else
+        Process.sleep(50)
+        {:cont, placards}
+      end
+    end)
   end
 
   defp page_replica_id(session) do
@@ -82,11 +92,11 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
             for (const record of records) {
               const write = record.writes.find(
-                (each) => each.data?.title === "corrupt-me",
+                (each) => each.new_data?.title === "corrupt-me",
               );
 
               if (write) {
-                write.data.title = "corrupt\\u0000me";
+                write.new_data.title = "corrupt\\u0000me";
                 queue.put(record);
                 rewritten = true;
               }
@@ -186,7 +196,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> put_nul_in_stored_title()
     |> reload_page()
 
-    assert [%{"seq" => seq, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => seq}] = await_rejected_writes(session)
 
     refute_text(session, css("#todos"), "corrupt")
 
@@ -194,7 +204,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     replica_id = script_result(session, "return globalThis.Hologram.durability.replicaId();")
 
-    assert [%{"data" => %{"title" => "corrupt\uFFFDme"}}] = rejected_writes(replica_id, seq)
+    assert [%{"new_data" => %{"title" => "corrupt\uFFFDme"}}] = rejected_writes(replica_id, seq)
   end
 
   feature "ships the writes of one action as a single batch", %{session: session} do
@@ -229,6 +239,41 @@ defmodule HologramFeatureTests.ActionWritesTest do
     assert mutation_record_rows(page_replica_id(session)) == []
   end
 
+  feature "refuses empty text in a required attribute that declares no length rule", %{
+    session: session
+  } do
+    session = visit(session, ActionWritesPage)
+
+    session
+    |> click(button("Refuse an empty heading"))
+    |> assert_text(css("#result"), "refused_heading_1_1")
+
+    assert DB.read(Placard) == []
+    assert mutation_record_rows(page_replica_id(session)) == []
+  end
+
+  feature "refuses empty text in an optional attribute that declares no length rule", %{
+    session: session
+  } do
+    session = visit(session, ActionWritesPage)
+
+    session
+    |> click(button("Refuse an empty subtitle"))
+    |> assert_text(css("#result"), "refused_subtitle_1_1")
+
+    assert DB.read(Placard) == []
+    assert mutation_record_rows(page_replica_id(session)) == []
+  end
+
+  feature "saves empty text in an attribute declaring min_length 0", %{session: session} do
+    session
+    |> visit(ActionWritesPage)
+    |> click(button("Save an empty footnote"))
+    |> assert_text(css("#result"), "saved_footnote_of_size_0")
+
+    assert [%Placard{footnote: "", heading: "a", subtitle: nil}] = await_server_placards(1)
+  end
+
   feature "puts a value and moves a counter", %{session: session} do
     session = visit(session, ActionWritesPage)
 
@@ -259,6 +304,36 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> refute_has(css("#todos li"))
 
     assert await_server_todos(0) == []
+  end
+
+  feature "answers an update with the row as the client now holds it", %{session: session} do
+    session = visit(session, ActionWritesPage)
+
+    session
+    |> click(button("Add one todo"))
+    |> assert_text(css("#todos"), "alpha 0")
+    |> click(button("Update and show the answer"))
+    |> assert_text(css("#result"), "answered_gamma_2")
+
+    assert %Todo{title: "gamma", votes: 2} = await_server_votes(2)
+  end
+
+  feature "answers an update of a row the client doesn't hold with entity_not_found", %{
+    session: session
+  } do
+    session
+    |> visit(ActionWritesPage)
+    |> click(button("Update an unheld todo"))
+    |> assert_text(css("#result"), "updated_unheld_{:error, :entity_not_found}")
+  end
+
+  feature "answers a delete of a row the client doesn't hold with entity_not_found", %{
+    session: session
+  } do
+    session
+    |> visit(ActionWritesPage)
+    |> click(button("Delete an unheld todo"))
+    |> assert_text(css("#result"), "deleted_unheld_{:error, :entity_not_found}")
   end
 
   feature "discards the writes of an action that raises", %{session: session} do
@@ -308,7 +383,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> click(button("Add a todo with a taken slug"))
     |> assert_text(css("#result"), "created_dup")
 
-    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(session)
 
     refute_text(session, css("#todos"), "dup")
 
@@ -560,7 +635,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> assert_text(css("#todos"), "alpha -1")
     |> release_mutations()
 
-    assert [%{"seq" => 2, "write" => 0}] = await_rejected_writes(session)
+    assert [%{"rejectionWriteIndex" => 0, "seq" => 2}] = await_rejected_writes(session)
 
     assert_text(session, css("#todos"), "alpha 0")
 

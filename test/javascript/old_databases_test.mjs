@@ -108,7 +108,7 @@ describe("OldDatabases", () => {
     OldDatabases.reset();
     Replica.reset();
 
-    LocalDatabase.actorUserId = "u1";
+    LocalDatabase.actorKey = "u1";
 
     Replica.adopt({id: "r-new", token: "statement-new"});
 
@@ -167,18 +167,22 @@ describe("OldDatabases", () => {
     }
 
     LocalDatabase.reset();
-    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
 
     globalThis.Hologram.sync = originalSync;
   });
 
-  const confirmed = () => ({dropped: {}, kept: {}, status: "confirmed"});
+  const confirmed = () => ({
+    overridden_values: {},
+    replacement_values: {},
+    status: "confirmed",
+  });
 
   const refused = (reason) => ({
-    reason: Serializer.serialize(Type.atom(reason)),
+    rejection_reason: Serializer.serialize(Type.atom(reason)),
+    rejection_write_index: 0,
     status: "rejected",
-    write: 0,
   });
 
   const settled = (request) =>
@@ -212,12 +216,14 @@ describe("OldDatabases", () => {
     }
   };
 
-  const record = (id, seq, {actorUserId = "u1", stamp = 5_000 + seq} = {}) => ({
-    actorUserId,
+  const record = (id, seq, {actorKey = "u1", stamp = 5_000 + seq} = {}) => ({
+    actorKey,
     id,
-    landed: [],
     seq,
-    writes: [{id: "t1", op: "delete", stamp, type: "MyApp.OldTask"}],
+    syncedWriteIndexes: [],
+    writes: [
+      {entity_id: "t1", entity_type: "MyApp.OldTask", op: "delete", stamp},
+    ],
   });
 
   const seed = (name, records, meta = {"replica:u1": OLD_PAIR}) =>
@@ -382,7 +388,7 @@ describe("OldDatabases", () => {
 
       const [batch, origin] = sendStub.firstCall.args;
 
-      assert.equal(batch.actorUserId, "u1");
+      assert.equal(batch.actorKey, "u1");
       assert.equal(batch.seq, 1);
       assert.deepStrictEqual(batch.writes, record("b1", 1).writes);
       assert.deepStrictEqual(origin, {
@@ -429,9 +435,9 @@ describe("OldDatabases", () => {
     });
 
     it("sends a visitor's batches", async () => {
-      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorKey = null;
 
-      await seed(OLD_NAME, [record("b1", 1, {actorUserId: null})], {
+      await seed(OLD_NAME, [record("b1", 1, {actorKey: null})], {
         "replica:anonymous": OLD_PAIR,
       });
 
@@ -446,7 +452,7 @@ describe("OldDatabases", () => {
 
     it("keeps another user's batches", async () => {
       await seed(OLD_NAME, [
-        record("b1", 1, {actorUserId: "u2"}),
+        record("b1", 1, {actorKey: "u2"}),
         record("b2", 2),
       ]);
 
@@ -600,12 +606,12 @@ describe("OldDatabases", () => {
     it("stops when the user changes", async () => {
       await seed(OLD_NAME, [
         record("b2", 2),
-        record("b3", 3, {actorUserId: "u2"}),
+        record("b3", 3, {actorKey: "u2"}),
       ]);
 
       sendStub.callsFake(async (batch) => {
         sent.push(batch.id);
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return confirmed();
       });
@@ -619,13 +625,13 @@ describe("OldDatabases", () => {
     it("runs again when woken while it runs", async () => {
       await seed(
         OLD_NAME,
-        [record("b2", 2), record("b3", 3, {actorUserId: "u2"})],
+        [record("b2", 2), record("b3", 3, {actorKey: "u2"})],
         {"replica:u2": OTHER_PAIR},
       );
 
       sendStub.onFirstCall().callsFake(async (batch) => {
         sent.push(batch.id);
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         OldDatabases.drain();
 
         return confirmed();
@@ -764,10 +770,13 @@ describe("OldDatabases", () => {
       );
     });
 
-    it("deletes a confirmed batch with values left out", async () => {
+    it("deletes a confirmed batch with untranslated values", async () => {
       await holdOpen();
 
-      sendStub.resolves({...confirmed(), left_out: {0: ["title"]}});
+      sendStub.resolves({
+        ...confirmed(),
+        untranslated_values: {0: {title: "Old title"}},
+      });
 
       await OldDatabases.drain();
 
@@ -787,7 +796,7 @@ describe("OldDatabases", () => {
       await holdOpen();
 
       const heard = listen();
-      const answer = refused("not_found");
+      const answer = refused("entity_not_found");
 
       sendStub.resolves(answer);
 
@@ -803,14 +812,17 @@ describe("OldDatabases", () => {
 
       assert.equal(batch.id, "b1");
       assert.equal(batch.dataModelDigest, "a1");
-      assert.deepStrictEqual(batch.reason, Type.atom("not_found"));
+      assert.deepStrictEqual(
+        batch.rejectionReason,
+        Type.atom("entity_not_found"),
+      );
       assert.equal(batch.state, "rejected");
-      assert.equal(batch.write, 0);
+      assert.equal(batch.rejectionWriteIndex, 0);
 
       sinon.assert.calledOnceWithExactly(
         warnStub,
         "Hologram: a write queued before an update was refused",
-        ":not_found",
+        ":entity_not_found",
       );
     });
 
@@ -821,9 +833,9 @@ describe("OldDatabases", () => {
       const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
 
       sendStub.callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
-        return refused("not_found");
+        return refused("entity_not_found");
       });
 
       await OldDatabases.drain();
@@ -847,7 +859,7 @@ describe("OldDatabases", () => {
 
       await seed(OLD_NAME, [record("b2", 2)]);
 
-      sendStub.onFirstCall().resolves(refused("not_found"));
+      sendStub.onFirstCall().resolves(refused("entity_not_found"));
 
       await OldDatabases.drain();
 
@@ -912,12 +924,12 @@ describe("OldDatabases", () => {
     });
 
     it("is run again by a wake during a send that failed as the user changed", async () => {
-      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+      await seed(OLD_NAME, [record("b2", 2, {actorKey: "u2"})], {
         "replica:u2": OTHER_PAIR,
       });
 
       sendStub.onFirstCall().callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
         OldDatabases.drain();
 
         return {httpStatus: 409, status: "failed"};
@@ -948,7 +960,7 @@ describe("OldDatabases", () => {
     });
 
     it("is run again by a wake during a delete that failed as the user changed", async () => {
-      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+      await seed(OLD_NAME, [record("b2", 2, {actorKey: "u2"})], {
         "replica:u2": OTHER_PAIR,
       });
 
@@ -957,7 +969,7 @@ describe("OldDatabases", () => {
         .callThrough()
         .onFirstCall()
         .callsFake(async () => {
-          LocalDatabase.actorUserId = "u2";
+          LocalDatabase.actorKey = "u2";
           OldDatabases.drain();
 
           return false;
@@ -970,7 +982,7 @@ describe("OldDatabases", () => {
     });
 
     it("moves the clock past that of a database it passes over for the page load", async () => {
-      sendStub.resolves(refused("stale_build"));
+      sendStub.resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
 
@@ -1017,7 +1029,7 @@ describe("OldDatabases", () => {
 
       const heard = listen();
 
-      sendStub.onFirstCall().resolves(refused("stale_build"));
+      sendStub.onFirstCall().resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
       await deliveries();
@@ -1033,7 +1045,7 @@ describe("OldDatabases", () => {
     });
 
     it("asks about a model the server can't place once per page load", async () => {
-      sendStub.resolves(refused("stale_build"));
+      sendStub.resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
       await OldDatabases.drain();
@@ -1047,7 +1059,7 @@ describe("OldDatabases", () => {
 
       const heard = listen();
 
-      sendStub.onFirstCall().resolves(refused("number_taken"));
+      sendStub.onFirstCall().resolves(refused("seq_taken"));
 
       await OldDatabases.drain();
       await deliveries();
@@ -1140,7 +1152,7 @@ describe("OldDatabases", () => {
 
     it("doesn't retry after a send that failed as the user changed", async () => {
       sendStub.callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return {httpStatus: 409, status: "failed"};
       });
@@ -1180,7 +1192,7 @@ describe("OldDatabases", () => {
     it("is run again by a wake during a run that raised as the user changed", async () => {
       sinon.stub(console, "error");
 
-      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+      await seed(OLD_NAME, [record("b2", 2, {actorKey: "u2"})], {
         "replica:u2": OTHER_PAIR,
       });
 
@@ -1189,7 +1201,7 @@ describe("OldDatabases", () => {
         .callThrough()
         .onFirstCall()
         .callsFake(async () => {
-          LocalDatabase.actorUserId = "u2";
+          LocalDatabase.actorKey = "u2";
           OldDatabases.drain();
 
           throw new Error("no locks");
@@ -1311,7 +1323,7 @@ describe("OldDatabases", () => {
     it("keeps a database with another user's batch", async () => {
       await seed(OLD_NAME, [
         record("b1", 1),
-        record("b2", 2, {actorUserId: "u2"}),
+        record("b2", 2, {actorKey: "u2"}),
       ]);
 
       await drain();
@@ -1481,7 +1493,7 @@ describe("OldDatabases", () => {
       await holdOpen();
 
       await seed(OLD_NAME, [record("b4", 4)]);
-      answerUnder(OLD_PAIR, refused("number_taken"));
+      answerUnder(OLD_PAIR, refused("seq_taken"));
 
       await OldDatabases.drain();
 
@@ -1565,7 +1577,7 @@ describe("OldDatabases", () => {
       await holdOpen();
 
       await seed(OLD_NAME, [record("b4", 4)], {});
-      sendStub.resolves(refused("not_found"));
+      sendStub.resolves(refused("entity_not_found"));
 
       await OldDatabases.drain();
 
@@ -1579,7 +1591,7 @@ describe("OldDatabases", () => {
 
     [
       ["the server refused", FORBIDDEN],
-      ["whose number is taken", refused("number_taken")],
+      ["whose number is taken", refused("seq_taken")],
     ].forEach(([what, answer]) => {
       it(`drops one ${what}, and takes another after a delay`, async () => {
         await holdOpen();
@@ -1623,7 +1635,7 @@ describe("OldDatabases", () => {
       await seed(OLD_NAME, [record("b4", 4)], {});
       await seed(OTHER_NAME, [record("b9", 1, {stamp: 9_000})], {});
 
-      sendStub.onFirstCall().resolves(refused("stale_build"));
+      sendStub.onFirstCall().resolves(refused("unknown_data_model"));
 
       await OldDatabases.drain();
 
@@ -1669,13 +1681,13 @@ describe("OldDatabases", () => {
     it("takes another once the user changes", async () => {
       await seed(
         OLD_NAME,
-        [record("b4", 4), record("b5", 5, {actorUserId: "u2"})],
+        [record("b4", 4), record("b5", 5, {actorKey: "u2"})],
         {},
       );
 
       await OldDatabases.drain();
 
-      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorKey = "u2";
       await OldDatabases.drain();
 
       assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
@@ -1690,7 +1702,7 @@ describe("OldDatabases", () => {
       await seed(OLD_NAME, [record("b4", 4)]);
 
       sendStub.callsFake(async () => {
-        LocalDatabase.actorUserId = "u2";
+        LocalDatabase.actorKey = "u2";
 
         return FORBIDDEN;
       });

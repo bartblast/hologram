@@ -28,7 +28,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module52
-  alias Hologram.Test.Fixtures.Entity.Module65
+  alias Hologram.Test.Fixtures.Entity.Module68
   alias Hologram.Test.Fixtures.Role
 
   @context %{
@@ -257,6 +257,19 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       )
   end
 
+  # The labels of the enum of the oplog's entity types, in the enum's order.
+  defp oplog_entity_types do
+    statement = """
+    SELECT "enumlabel" FROM pg_catalog.pg_enum
+    WHERE "enumtypid" = '"hologram_system"."oplog_entity_type_$enum"'::regtype
+    ORDER BY "enumsortorder"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    Enum.map(rows, fn [label] -> label end)
+  end
+
   # The columns of the probe table the upgrade steps above create, none when it doesn't exist.
   defp probe_columns do
     statement = """
@@ -449,6 +462,29 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end)
   end
 
+  describe "add_oplog_entity_types/1" do
+    setup do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      create_system_tables([Module2])
+    end
+
+    test "adds the labels the enum doesn't have, in order, after the ones it has" do
+      assert add_oplog_entity_types([Module3, Module2, Module14]) == :ok
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module2",
+               "Hologram.Test.Fixtures.Entity.Module14",
+               "Hologram.Test.Fixtures.Entity.Module3"
+             ]
+    end
+
+    test "keeps the labels of types it isn't given" do
+      assert add_oplog_entity_types([]) == :ok
+      assert oplog_entity_types() == ["Hologram.Test.Fixtures.Entity.Module2"]
+    end
+  end
+
   describe "backfill_companions!/2" do
     setup do
       drop_hologram_schemas()
@@ -528,7 +564,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end
   end
 
-  describe "create_system_tables/0" do
+  describe "create_system_tables/1" do
     test "creates the marker, registry, migration, data model, oplog, and write batch tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
@@ -1009,7 +1045,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "gives the oplog the indexes reading it forward and by time need" do
+    test "gives the oplog no index but the one of its key" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1027,17 +1063,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      # BRIN rather than btree on the timestamp: the table is append-only and never pruned, so
-      # its physical order already follows time, and a btree would put its rightmost page in the
-      # path of every write to serve a read nothing does yet. Built for the prune that has gone,
-      # kept for the history-by-time read that comes next.
-      assert rows == [
-               ["oplog_inserted_at_$idx", "brin", "inserted_at"],
-               ["oplog_pkey", "btree", "seq"]
-             ]
+      assert rows == [["oplog_$pk", "btree", "seq"]]
     end
 
-    test "gives the oplog the columns the dispatcher and its writers need" do
+    test "gives the oplog its columns in order" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1049,26 +1078,170 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'hologram_system' AND c.relname = 'oplog' AND a.attnum > 0
-      ORDER BY a.attname
+      ORDER BY a.attnum
       """
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
       assert rows == [
-               ["actor_id", "uuid", false],
-               ["authority", "text", true],
-               ["data", "jsonb", false],
-               ["data_model_digest", "text", true],
-               ["entity_id", "uuid", true],
-               ["inserted_at", "timestamp with time zone", true],
-               ["mutation_ref", "jsonb", false],
-               ["old", "jsonb", false],
-               ["op", "text", true],
-               ["revisions", "jsonb", false],
                ["seq", "bigint", true],
-               ["tx", "xid8", true],
-               ["type", "text", true]
+               ["transaction_id", "xid8", true],
+               ["written_at", "timestamp with time zone", true],
+               ["server_written_at", "timestamp with time zone", true],
+               ["actor_id", "uuid", false],
+               ["replica_id", "uuid", false],
+               ["write_batch_seq", "bigint", false],
+               ["job_type", ~s(hologram_system."oplog_entity_type_$enum"), false],
+               ["job_id", "uuid", false],
+               ["job_attempt", "integer", false],
+               ["authority", ~s(hologram_system."oplog_authority_$enum"), true],
+               ["data_model_id", "integer", true],
+               ["op", ~s(hologram_system."oplog_op_$enum"), true],
+               ["entity_type", ~s(hologram_system."oplog_entity_type_$enum"), true],
+               ["entity_id", "uuid", true],
+               ["new_data", "jsonb", false],
+               ["old_data", "jsonb", false]
              ]
+    end
+
+    test "says in the database what each operation puts in the oplog's data columns" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT attname, pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."oplog"'::regclass AND attname IN ('new_data', 'old_data')
+      ORDER BY attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               [
+                 "new_data",
+                 "What the change wrote. All fields the app declared for a create, the changed fields for an update, relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity's ID and times are left out."
+               ],
+               [
+                 "old_data",
+                 "What the change replaced or removed. All fields the app declared and the entity's four times for a delete, the old values of the changed references for an update that changed any, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity's ID is left out."
+               ]
+             ]
+    end
+
+    test "says in the database whose time each of the oplog's times is" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT attname, pg_catalog.col_description(attrelid, attnum)
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = '"hologram_system"."oplog"'::regclass
+        AND attname IN ('written_at', 'server_written_at')
+      ORDER BY attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               [
+                 "written_at",
+                 "When the writer made the change. The browser's time for a change made there, also when it was offline, and the app server's time for any other change and for cancelling a job."
+               ],
+               [
+                 "server_written_at",
+                 "When the server made the change, by the app server's clock."
+               ]
+             ]
+    end
+
+    test "gives the oplog's op and authority their values in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT t.typname, array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
+      FROM pg_catalog.pg_enum e
+      JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'hologram_system'
+        AND t.typname IN ('oplog_authority_$enum', 'oplog_op_$enum')
+      GROUP BY t.typname
+      ORDER BY t.typname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               [
+                 "oplog_authority_$enum",
+                 [
+                   "rules",
+                   "trust",
+                   "outside_session",
+                   "creator_grant",
+                   "migration",
+                   "framework"
+                 ]
+               ],
+               [
+                 "oplog_op_$enum",
+                 ["create", "update", "delete", "add_relationship", "delete_relationship"]
+               ]
+             ]
+    end
+
+    test "gives the oplog's entity type the labels of the given types" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables([Module2, Module14]) == :ok
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module14",
+               "Hologram.Test.Fixtures.Entity.Module2"
+             ]
+    end
+
+    test "gives the oplog's entity type no label without types" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+      assert oplog_entity_types() == []
+    end
+
+    test "refuses an oplog row with an unknown op, authority or entity type" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables([Module2]) == :ok
+
+      module2 = "Hologram.Test.Fixtures.Entity.Module2"
+
+      for {op, authority, entity_type, refused} <- [
+            {"upsert", "framework", module2, "upsert"},
+            {"delete", "server", module2, "server"},
+            {"delete", "framework", "Task", "Task"}
+          ] do
+        # Written as literals, so it's the column that refuses them and not the encoding of a parameter.
+        statement = """
+        INSERT INTO "hologram_system"."oplog"
+          ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+           "entity_id")
+        VALUES (now(), now(), '#{authority}', 0, '#{op}', '#{entity_type}', gen_random_uuid())
+        """
+
+        assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+        assert postgres.code == :invalid_text_representation
+        assert postgres.message =~ ~s("#{refused}")
+      end
     end
 
     test "gives the write_batch table its columns in order" do
@@ -1286,6 +1459,55 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
+    test "refuses an oplog row with only one of the replica and its batch's number" do
+      for {column, value} <- [{"replica_id", "gen_random_uuid()"}, {"write_batch_seq", "7"}] do
+        statement = """
+        INSERT INTO "hologram_system"."oplog"
+          ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+           "entity_id", "#{column}")
+        VALUES (
+          now(), now(), 'framework', 0, 'delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(),
+          #{value}
+        )
+        """
+
+        assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "oplog_write_batch_$check"
+      end
+    end
+
+    test "refuses an oplog row with only some of the job's type, ID and attempt" do
+      job_type = {"job_type", "'Hologram.Test.Fixtures.Job.Module3'"}
+      job_id = {"job_id", "gen_random_uuid()"}
+      job_attempt = {"job_attempt", "1"}
+
+      for columns <- [
+            [job_type],
+            [job_id],
+            [job_attempt],
+            [job_type, job_id],
+            [job_type, job_attempt],
+            [job_id, job_attempt]
+          ] do
+        {names, values} = Enum.unzip(columns)
+
+        statement = """
+        INSERT INTO "hologram_system"."oplog"
+          ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+           "entity_id", #{Enum.map_join(names, ", ", &~s("#{&1}"))})
+        VALUES (
+          now(), now(), 'framework', 0, 'delete', 'Hologram.Test.Fixtures.Entity.Module2', gen_random_uuid(),
+          #{Enum.join(values, ", ")}
+        )
+        """
+
+        assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+        assert postgres.code == :check_violation
+        assert postgres.constraint == "oplog_job_$check"
+      end
+    end
+
     # That two DIFFERENT transactions take different ids is not reachable here - the sandbox
     # runs every test inside one transaction, so these rows share it whatever the default does.
     # What this pins is that the default fires at all and that seq advances.
@@ -1293,24 +1515,16 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
-      assert create_system_tables() == :ok
+      assert create_system_tables([Module2]) == :ok
 
-      insert = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data_model_digest", "authority")
-      VALUES ('create', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
-             ('delete', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
-      """
+      first = insert_oplog_row()
+      second = insert_oplog_row()
 
-      {:ok, _result} = Connection.query(insert)
+      {:ok, %{rows: [[transaction_id]]}} = Connection.query("SELECT pg_current_xact_id()")
 
-      {:ok, %{rows: [[writing_tx]]}} = Connection.query("SELECT pg_current_xact_id()")
-
-      select = ~s(SELECT "seq", "tx" FROM "hologram_system"."oplog" ORDER BY "seq")
-      {:ok, %{rows: [[first_seq, first_tx], [second_seq, second_tx]]}} = Connection.query(select)
-
-      assert second_seq > first_seq
-      assert first_tx == writing_tx
-      assert second_tx == writing_tx
+      assert second.seq > first.seq
+      assert first.transaction_id == transaction_id
+      assert second.transaction_id == transaction_id
     end
   end
 
@@ -1538,6 +1752,27 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end
   end
 
+  describe "missing_oplog_entity_types/1" do
+    test "returns the labels the enum doesn't have, in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      create_system_tables([Module2])
+
+      assert missing_oplog_entity_types([Module3, Module2, Module14]) == [
+               "Hologram.Test.Fixtures.Entity.Module14",
+               "Hologram.Test.Fixtures.Entity.Module3"
+             ]
+    end
+
+    test "returns nothing when the enum has them all" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      create_system_tables([Module2, Module3])
+
+      assert missing_oplog_entity_types([Module2]) == []
+    end
+  end
+
   describe "pending_system_upgrades/1" do
     setup do
       drop_hologram_schemas()
@@ -1692,6 +1927,26 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert result.ops == []
     end
 
+    test "gives the oplog the mapping's entity types when it claims the database" do
+      reconcile(reconcile_context([Module1, Module2]))
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module1",
+               "Hologram.Test.Fixtures.Entity.Module2"
+             ]
+    end
+
+    test "adds a new entity type to the oplog's and keeps one the model no longer has" do
+      reconcile(reconcile_context([Module1, Module2]))
+      reconcile(reconcile_context([Module1, Module14]))
+
+      assert oplog_entity_types() == [
+               "Hologram.Test.Fixtures.Entity.Module1",
+               "Hologram.Test.Fixtures.Entity.Module2",
+               "Hologram.Test.Fixtures.Entity.Module14"
+             ]
+    end
+
     test "records the model the context carries, with the context's Hologram version" do
       model = Model.from_modules([Module1])
       data_model_digest = Model.digest(model)
@@ -1821,14 +2076,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     test "converges the partial index of a key declared with a condition, and finds nothing to " <>
            "do on a second run" do
-      context = reconcile_context([Module1, Module65])
+      context = reconcile_context([Module1, Module68])
 
       reconcile(context)
 
       assert Introspection.schema() == expected_schema(context)
 
-      assert Introspection.schema().tables["test_fixtures_entity_module65"].indexes[
-               "test_fixtures_entity_module65_workspace_id_number_$uidx"
+      assert Introspection.schema().tables["test_fixtures_entity_module68"].indexes[
+               "test_fixtures_entity_module68_workspace_id_number_$uidx"
              ] == %{
                columns: ["workspace_id", "number"],
                not_null: ["number"],
@@ -1840,42 +2095,42 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end
 
     test "replaces the index of a key that gains a condition" do
-      name = "test_fixtures_entity_module65_workspace_id_number_$uidx"
+      name = "test_fixtures_entity_module68_workspace_id_number_$uidx"
 
-      [Module1, Module65]
+      [Module1, Module68]
       |> reconcile_context()
       |> update_mapping_indexes(
-        Module65,
+        Module68,
         &Map.update!(&1, name, fn index -> Map.delete(index, :not_null) end)
       )
       |> reconcile()
 
       refute Map.has_key?(
-               Introspection.schema().tables["test_fixtures_entity_module65"].indexes[name],
+               Introspection.schema().tables["test_fixtures_entity_module68"].indexes[name],
                :not_null
              )
 
-      context = reconcile_context([Module1, Module65])
+      context = reconcile_context([Module1, Module68])
       reconcile(context)
 
       assert Introspection.schema() == expected_schema(context)
     end
 
     test "replaces the index of a key whose condition changed" do
-      name = "test_fixtures_entity_module65_workspace_id_number_$uidx"
+      name = "test_fixtures_entity_module68_workspace_id_number_$uidx"
 
-      [Module1, Module65]
+      [Module1, Module68]
       |> reconcile_context()
       |> update_mapping_indexes(
-        Module65,
+        Module68,
         &Map.update!(&1, name, fn index -> %{index | not_null: ["workspace_id", "number"]} end)
       )
       |> reconcile()
 
-      assert Introspection.schema().tables["test_fixtures_entity_module65"].indexes[name].not_null ==
+      assert Introspection.schema().tables["test_fixtures_entity_module68"].indexes[name].not_null ==
                ["workspace_id", "number"]
 
-      context = reconcile_context([Module1, Module65])
+      context = reconcile_context([Module1, Module68])
       reconcile(context)
 
       assert Introspection.schema() == expected_schema(context)

@@ -188,8 +188,8 @@ defmodule HologramSyncTests.Consistency.Plan do
       }),
       do: true
 
-  def conflict?(%Hologram.MisuseError{message: message}) do
-    String.contains?(message, "#{inspect(Card)} - no entity with id")
+  def conflict?(%Hologram.WriteError{reason: :entity_not_found, message: message}) do
+    String.starts_with?(message, "cannot update #{inspect(Card)} ")
   end
 
   def conflict?(_exception), do: false

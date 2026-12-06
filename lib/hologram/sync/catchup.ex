@@ -29,6 +29,7 @@ defmodule Hologram.Sync.Catchup do
   # the backwards search reaches every row it moved (see `Hologram.Sync.Search`), so the session
   # judges those rows as it judges a live batch's.
 
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity.Model
   alias Hologram.Sync.Cursor
@@ -36,12 +37,14 @@ defmodule Hologram.Sync.Catchup do
   # The most effects a replay will carry, and past it the client is sent everything instead.
   #
   # A COUNT is an honest bound here only because the history read leaves a row's payload behind:
-  # an effect it returns is 33 words whatever the row was, where one carrying the row's `data` runs
-  # from 33 for a delete to 337 for a wide entity's create - a tenfold spread a count cannot see. An
-  # edge keeps its payload, a relationship name and an id, at about 60 words whatever the entity.
+  # an effect it returns is 72 to 85 words whatever the row was, by whether it has an actor and a
+  # batch, where one carrying the row's values runs to about 400 for a create of thirty short
+  # strings - a fivefold spread a count cannot see. An edge keeps its payload, a relationship name
+  # and an id, at 96 to 109 words whatever the entity, and an update that changed a reference keeps
+  # the old one, at 86 to 99, and about 10 more for each further reference.
   # The session reads the gap without payloads and fills them in a chunk at a time, so 5,000 of
-  # them is 1.3 MB, and 2.4 MB were every one an edge, however wide the app's entities are - and
-  # the stream deciding whether a client resumes only counts them.
+  # them is about 3.5 MB, and 4.4 MB were every one an edge, however wide the app's entities are -
+  # and the stream deciding whether a client resumes only counts them.
   #
   # The economics set the ceiling rather than the memory does, which is why the number is thousands
   # and not tens of thousands: a replay re-reads every row it names, so by a few thousand touched
@@ -102,7 +105,7 @@ defmodule Hologram.Sync.Catchup do
   """
   @spec check(term, String.t(), String.t(), non_neg_integer) :: :ok | {:full_resync, atom}
   def check(cursor, policy_digest, types_digest, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+    with {:ok, {seq, _transaction_id, _at} = place, sync_tokens_digest, cursor_policy_digest,
           cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_digest, policy_digest),
@@ -144,7 +147,7 @@ defmodule Hologram.Sync.Catchup do
           non_neg_integer
         ) :: {:ok, list(map)} | {:full_resync, atom}
   def gap(cursor, _actor_user_id, policy_digest, types_digest, rebuild_seq) do
-    with {:ok, {seq, _tx, _at} = place, sync_tokens_digest, cursor_policy_digest,
+    with {:ok, {seq, _transaction_id, _at} = place, sync_tokens_digest, cursor_policy_digest,
           cursor_types_digest, cursor_rebuild_seq} <- decode_place(cursor),
          :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_digest, policy_digest),
@@ -168,10 +171,12 @@ defmodule Hologram.Sync.Catchup do
 
   # A gap spanning a deploy is refused whole rather than in part: the client's bundle reads rows of
   # one model, and half a replay would hand it rows of two.
-  defp check_model(effects) do
-    data_model_digest = Model.digest()
+  defp check_model([]), do: {:ok, []}
 
-    if Enum.all?(effects, &(&1.data_model_digest == data_model_digest)) do
+  defp check_model(effects) do
+    data_model_id = ModelHistory.model_id(Model.digest())
+
+    if Enum.all?(effects, &(&1.data_model_id == data_model_id)) do
       {:ok, effects}
     else
       {:full_resync, :data_model_digest}

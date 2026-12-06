@@ -134,7 +134,7 @@ export default class OldDatabases {
 
       console.warn(
         "Hologram: a write queued before an update was refused",
-        Interpreter.inspect(batch.reason),
+        Interpreter.inspect(batch.rejectionReason),
       );
     }
 
@@ -174,7 +174,7 @@ export default class OldDatabases {
   }
 
   static #owner() {
-    return LocalDatabase.actorUserId ?? null;
+    return LocalDatabase.actorKey ?? null;
   }
 
   static async #run() {
@@ -345,7 +345,7 @@ export default class OldDatabases {
       // The server's history can't place the model. That's no verdict about the writes, and another
       // server of a rolling deploy may place it, so the batch stays. This tab's model isn't the one
       // refused, so the tab isn't stopped over it.
-      if (Batches.refusalAtom(answer) === "stale_build") {
+      if (Batches.refusalAtom(answer) === "unknown_data_model") {
         console.warn(
           "Hologram: writes queued before an update are kept, since the server doesn't know the model they were made under",
         );

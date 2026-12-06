@@ -35,7 +35,7 @@ defmodule Hologram.Test.Fixtures.Entity.Module40 do
   derived :note_weight, :float, fn notes -> count(notes) end
 
   derived :picked_notes, [Module41], fn notes, name ->
-    if name == "tagged", do: include(notes, tags), else: include(notes, team)
+    query(if name == "tagged", do: include(notes, tags), else: include(notes, team))
   end
 
   derived :second_note, Module41, fn notes ->

@@ -863,6 +863,88 @@ defmodule Hologram.Entity.ModelTest do
       assert fold(model, ops) == task_model(%{attributes: [{:status, :string, []}]})
     end
 
+    test "leaves out a text attribute's min_length of 1" do
+      ops = [
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :title,
+          type: :string,
+          opts: [min_length: 1, optional: true],
+          line: 3
+        }
+      ]
+
+      assert fold(task_model(%{}), ops) ==
+               task_model(%{attributes: [{:title, :string, [optional: true]}]})
+    end
+
+    test "keeps a min_length of 1 on a text attribute that sets length" do
+      ops = [
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :code,
+          type: :string,
+          opts: [length: 3, min_length: 1, optional: true],
+          line: 3
+        }
+      ]
+
+      assert fold(task_model(%{}), ops) ==
+               task_model(%{
+                 attributes: [{:code, :string, [length: 3, min_length: 1, optional: true]}]
+               })
+    end
+
+    test "leaves out a min_length of 1 an update sets on a text attribute" do
+      model = task_model(%{attributes: [{:title, :string, [min_length: 0]}]})
+
+      ops = [
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Task,
+          name: :title,
+          changes: [min_length: 1],
+          line: 3
+        }
+      ]
+
+      assert fold(model, ops) == task_model(%{attributes: [{:title, :string, []}]})
+    end
+
+    test "removes a text attribute's min_length an update sets to nil" do
+      model = task_model(%{attributes: [{:title, :string, [min_length: 0]}]})
+
+      ops = [
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Task,
+          name: :title,
+          changes: [min_length: nil],
+          line: 3
+        }
+      ]
+
+      assert fold(model, ops) == task_model(%{attributes: [{:title, :string, []}]})
+    end
+
+    test "leaves out a min_length of 1 when an attribute turns text" do
+      model = task_model(%{attributes: [{:code, :integer, []}]})
+
+      ops = [
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Task,
+          name: :code,
+          changes: [type: :string, min_length: 1],
+          line: 3
+        }
+      ]
+
+      assert fold(model, ops) == task_model(%{attributes: [{:code, :string, []}]})
+    end
+
     test "changes a relationship's target and options as deltas" do
       model = task_model(%{relationships: [{:tags, [MyApp.Tag], []}]})
 
@@ -3300,6 +3382,25 @@ defmodule Hologram.Entity.ModelTest do
                  roles: [],
                  user_entity_type: nil
              }
+    end
+
+    test "gives one term for a text attribute with no min_length and with min_length: 1" do
+      defmodule InlineTextLengthFixture do
+        use Hologram.Entity
+
+        attribute :a, :string
+        attribute :b, :string, min_length: 1
+        attribute :c, :string, min_length: 0
+        attribute :d, :string, min_length: 2
+      end
+
+      assert from_modules([InlineTextLengthFixture]).entity_types[InlineTextLengthFixture].attributes ==
+               [
+                 {:a, :string, []},
+                 {:b, :string, []},
+                 {:c, :string, [min_length: 0]},
+                 {:d, :string, [min_length: 2]}
+               ]
     end
 
     test "derives relationships and roles with opts sorted by key" do

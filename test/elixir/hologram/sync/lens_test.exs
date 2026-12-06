@@ -12,7 +12,9 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Lens.StandIn
   alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Entity.Module17
   alias Hologram.Test.Fixtures.Entity.Module21
+  alias Hologram.Test.Fixtures.Entity.Module24
   alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module34
   alias Hologram.Test.Fixtures.Entity.Module39
@@ -36,8 +38,8 @@ defmodule Hologram.Sync.LensTest do
   @staff MyApp.Roles.Staff
 
   # The model term at the tab's point. A chain that deletes no attribute or relationship, changes no
-  # type and turns nothing optional reads only server-only attributes and the user entity type from
-  # it.
+  # type, turns nothing optional and puts no enum's values in another order reads only server-only
+  # attributes and the user entity type from it.
   @model %{Model.empty() | entity_types: %{}, roles: [], user_entity_type: nil}
 
   defp trip_entry(budget_opts) do
@@ -1798,23 +1800,25 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "the value takes the older one's place once that one is deleted" do
-      lens =
-        lens!([
-          add_value_as(:paused, :open),
-          rename_value(:open, :active),
-          delete_value(:active)
-        ])
+      ops = [
+        add_value_as(:paused, :open),
+        rename_value(:open, :active),
+        delete_value(:active)
+      ]
+
+      lens = lens!(ops, trip_model([{:status, :enum, values: [:open, :closed]}]))
 
       assert old_enum_value(lens, @trip, :status, :paused) == :open
       assert current_enum_value(lens, @trip, :status, :open) == :paused
       refute shared_enum_names?(lens, @trip, :status)
 
       # It needn't stand where the older one did.
-      assert reordered?(lens, @trip, :status)
+      assert lens.reordered == %{@trip => %{status: [:open, :closed]}}
     end
 
     test "a value that is false takes the older one's place too" do
-      lens = lens!([add_value_as(false, :open), delete_value(:open)])
+      model = trip_model([{:status, :enum, values: [:open, true]}])
+      lens = lens!([add_value_as(false, :open), delete_value(:open)], model)
 
       assert old_enum_value(lens, @trip, :status, false) == :open
       assert current_enum_value(lens, @trip, :status, :open) == false
@@ -1822,10 +1826,12 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "the first of several values takes the older one's place, and the others go out as it" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+
       for {first, second} <- [paused: :blocked, blocked: :paused],
           older <- [:open, first] do
         ops = [add_value_as(first, :open), add_value_as(second, older), delete_value(:open)]
-        lens = lens!(ops)
+        lens = lens!(ops, model)
 
         assert old_enum_value(lens, @trip, :status, first) == :open
         assert old_enum_value(lens, @trip, :status, second) == :open
@@ -2115,6 +2121,66 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "old_enum_order/3" do
+    defp enum_op(kind, fields), do: Enum.into(fields, %{op: kind, entity_type: Module17, line: 3})
+
+    defp order_of_priority(ops, old_values \\ [:low, :medium, :high]) do
+      definitions = %{
+        attributes: [{:priority, :enum, [optional: true, values: old_values]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      ops
+      |> lens!(%{@model | entity_types: %{Module17 => definitions}})
+      |> old_enum_order(Module17, :priority)
+    end
+
+    test "gives the declared order, without the values new since" do
+      assert order_of_priority([]) == [low: [:low], medium: [:medium], high: [:high]]
+
+      ops = [
+        enum_op(:add_enum_value, attribute: :priority, opts: [before: :high], value: :medium),
+        enum_op(:rename_enum_value, attribute: :priority, from: :top, to: :high)
+      ]
+
+      assert order_of_priority(ops, [:low, :top]) == [low: [:low], top: [:high]]
+    end
+
+    test "has a value the tab calls false" do
+      ops = [enum_op(:rename_enum_value, attribute: :priority, from: false, to: :medium)]
+
+      assert order_of_priority(ops, [:low, false, :high]) ==
+               [{:low, [:low]}, {false, [:medium]}, {:high, [:high]}]
+    end
+
+    test "has a value that goes out as an older one with that one" do
+      ops = [
+        enum_op(:add_enum_value,
+          attribute: :priority,
+          opts: [before: :medium, old_clients_get: :high],
+          value: :low
+        )
+      ]
+
+      assert order_of_priority(ops, [:medium, :high]) == [medium: [:medium], high: [:low, :high]]
+    end
+
+    test "gives the tab's order of reordered values, with the ones deleted since" do
+      ops = [
+        enum_op(:reorder_enum_values,
+          attribute: :priority,
+          values: [:low, :none, :medium, :high]
+        ),
+        enum_op(:delete_enum_value, attribute: :priority, value: :none)
+      ]
+
+      assert order_of_priority(ops, [:high, :none, :medium, :low]) ==
+               [high: [:high], none: [], medium: [:medium], low: [:low]]
+    end
+  end
+
   describe "old_name?/3" do
     test "tells the old names of what was renamed, a to-one's reference field included" do
       lens =
@@ -2183,8 +2249,16 @@ defmodule Hologram.Sync.LensTest do
       values: [:done, :draft]
     }
 
+    # Builds the lens of a tab whose trip has the enums the tests reorder, and whose stop has the same.
+    defp reordered_lens!(ops) do
+      opts = [values: [:draft, :done]]
+      model = trip_model([{:kind, :enum, opts}, {:status, :enum, opts}])
+
+      lens!(ops, put_in(model.entity_types[@stop], model.entity_types[@trip]))
+    end
+
     test "tells an enum attribute whose values were reordered, and changes no name" do
-      lens = lens!([@reorder_status])
+      lens = reordered_lens!([@reorder_status])
 
       assert reordered?(lens, @trip, :status)
       refute reordered?(lens, @trip, :kind)
@@ -2193,7 +2267,7 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "tells every attribute reordered on one entity type" do
-      lens = lens!([@reorder_status, %{@reorder_status | attribute: :kind}])
+      lens = reordered_lens!([@reorder_status, %{@reorder_status | attribute: :kind}])
 
       assert reordered?(lens, @trip, :kind)
       assert reordered?(lens, @trip, :status)
@@ -2201,7 +2275,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no attribute a value was added to or renamed on" do
       lens =
-        lens!([
+        reordered_lens!([
           %{
             op: :add_enum_value,
             entity_type: @trip,
@@ -2223,7 +2297,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "follows the attribute and its entity type through renames" do
       lens =
-        lens!([
+        reordered_lens!([
           @reorder_status,
           %{op: :rename_attribute, entity_type: @trip, from: :status, to: :state},
           %{op: :rename_entity_type, from: @trip, to: @journey},
@@ -2237,7 +2311,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no attribute given a name a rename took away" do
       lens =
-        lens!([
+        reordered_lens!([
           @reorder_status,
           %{op: :rename_attribute, entity_type: @trip, from: :status, to: :state},
           %{op: :rename_attribute, entity_type: @trip, from: :kind, to: :status}
@@ -2249,7 +2323,7 @@ defmodule Hologram.Sync.LensTest do
 
     test "tells no attribute of an entity type given a name a rename took away" do
       lens =
-        lens!([
+        reordered_lens!([
           @reorder_status,
           %{op: :rename_entity_type, from: @trip, to: @journey},
           %{op: :rename_entity_type, from: @stop, to: @trip}
@@ -2260,9 +2334,121 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "tells an attribute whose order a later file took back" do
-      lens = lens!([@reorder_status, %{@reorder_status | values: [:draft, :done]}])
+      lens = reordered_lens!([@reorder_status, %{@reorder_status | values: [:draft, :done]}])
 
       assert reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute new since" do
+      ops = [
+        add(:phase, :enum, values: [:draft, :done]),
+        %{@reorder_status | attribute: :phase},
+        %{op: :create_entity_type, entity_type: @journey},
+        %{
+          op: :add_attribute,
+          entity_type: @journey,
+          name: :status,
+          type: :enum,
+          opts: [values: [:draft, :done]]
+        },
+        %{@reorder_status | entity_type: @journey}
+      ]
+
+      lens = reordered_lens!(ops)
+
+      refute reordered?(lens, @trip, :phase)
+      refute reordered?(lens, @journey, :status)
+    end
+
+    test "tells a server-only attribute, unless it was no enum for the tab" do
+      model =
+        trip_model([
+          {:note, :string, server_only: true},
+          {:status, :enum, server_only: true, values: [:draft, :done]}
+        ])
+
+      ops = [
+        update(:note, type: :enum, values: [:draft, :done]),
+        %{@reorder_status | attribute: :note},
+        @reorder_status
+      ]
+
+      lens = lens!(ops, model)
+
+      refute reordered?(lens, @trip, :note)
+      assert reordered?(lens, @trip, :status)
+    end
+  end
+
+  describe "build/2 - the tab's order of reordered enum values" do
+    @old_values [:draft, :open, :done]
+
+    defp old_order(ops, entity_type \\ @trip, attribute \\ :status) do
+      lens = lens!(ops, trip_model([{:status, :enum, values: @old_values}]))
+
+      lens.reordered[entity_type][attribute]
+    end
+
+    defp reorder(values), do: trip_op(:reorder_enum_values, attribute: :status, values: values)
+
+    defp value_op(kind, fields), do: trip_op(kind, [{:attribute, :status} | fields])
+
+    test "is kept through a reorder, two in a row and one taken back" do
+      first = reorder([:done, :open, :draft])
+
+      assert old_order([]) == nil
+      assert old_order([first]) == @old_values
+      assert old_order([first, reorder([:open, :done, :draft])]) == @old_values
+      assert old_order([first, reorder(@old_values)]) == @old_values
+    end
+
+    test "has the tab's names of values renamed before and after the reorder" do
+      ops = [
+        value_op(:rename_enum_value, from: :open, to: :active),
+        reorder([:done, :active, :draft]),
+        value_op(:rename_enum_value, from: :done, to: :closed)
+      ]
+
+      assert old_order(ops) == @old_values
+    end
+
+    test "is found under the names the attribute and its entity type have by then" do
+      rename_type = %{op: :rename_entity_type, from: @trip, to: @journey}
+      reorder = reorder([:done, :open, :draft])
+
+      assert old_order([reorder, rename(:status, :state), rename_type], @journey, :state) ==
+               @old_values
+
+      assert old_order(
+               [
+                 rename(:status, :state),
+                 rename_type,
+                 %{reorder | attribute: :state, entity_type: @journey}
+               ],
+               @journey,
+               :state
+             ) == @old_values
+    end
+
+    test "lacks the values added since, and has the ones deleted since" do
+      ops = [
+        value_op(:add_enum_value, opts: [after: :draft], value: :paused),
+        reorder([:done, :paused, :open, :draft]),
+        value_op(:add_enum_value, opts: [old_clients_get: :open], value: :blocked),
+        value_op(:delete_enum_value, value: :draft)
+      ]
+
+      assert old_order(ops) == @old_values
+    end
+
+    test "is kept once a value added since takes a deleted one's place" do
+      ops = [
+        value_op(:add_enum_value, opts: [old_clients_get: :open], value: :paused),
+        value_op(:delete_enum_value, value: :open)
+      ]
+
+      assert old_order([hd(ops)]) == nil
+      assert old_order(ops) == @old_values
     end
   end
 
@@ -3590,6 +3776,94 @@ defmodule Hologram.Sync.LensTest do
         ])
 
       assert servable_members(lens, %Module40{}, &servable?(lens, &1)) == %Module40{}
+    end
+  end
+
+  describe "reordered_enums/1" do
+    @reorder_priority %{
+      op: :reorder_enum_values,
+      entity_type: Module24,
+      attribute: :priority,
+      values: [:low, :medium, :high]
+    }
+
+    # The enums told for a tab that has the given values of each enum the tests change.
+    defp reordered_enums_of(ops, old_values) do
+      opts = [optional: true, values: old_values]
+
+      definitions = %{
+        attributes: [{:level, :enum, opts}, {:priority, :enum, opts}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      ops
+      |> lens!(%{@model | entity_types: %{Module17 => definitions, Module24 => definitions}})
+      |> reordered_enums()
+      |> Enum.sort()
+    end
+
+    defp priority_op(kind, fields),
+      do: Enum.into(fields, %{op: kind, entity_type: Module24, attribute: :priority})
+
+    test "tells the enums whose values were reordered, on every entity type" do
+      ops = [
+        @reorder_priority,
+        %{@reorder_priority | attribute: :level},
+        %{@reorder_priority | entity_type: Module17}
+      ]
+
+      assert reordered_enums_of(ops, [:high, :medium, :low]) ==
+               [{Module17, :priority}, {Module24, :level}, {Module24, :priority}]
+    end
+
+    test "tells none without a reorder, or once the attribute is deleted" do
+      delete = %{
+        op: :delete_attribute,
+        entity_type: Module24,
+        line: 1,
+        name: :priority,
+        opts: [old_clients_get: :low]
+      }
+
+      assert reordered_enums_of([], [:low, :medium, :high]) == []
+      assert reordered_enums_of([@reorder_priority, delete], [:high, :medium, :low]) == []
+    end
+
+    test "tells none whose order a later file took back, also with a value renamed or added since" do
+      reorder = %{@reorder_priority | values: [:high, :medium, :low]}
+
+      assert reordered_enums_of([reorder, @reorder_priority], [:low, :medium, :high]) == []
+
+      ops = [
+        priority_op(:reorder_enum_values, values: [:top, :low]),
+        priority_op(:reorder_enum_values, values: [:low, :top]),
+        priority_op(:rename_enum_value, from: :top, to: :high),
+        priority_op(:add_enum_value, opts: [after: :low], value: :medium)
+      ]
+
+      assert reordered_enums_of(ops, [:low, :top]) == []
+    end
+
+    test "tells an enum by where an added value stands that took a deleted one's name" do
+      ops = [
+        priority_op(:add_enum_value, opts: [after: :low, old_clients_get: :mid], value: :medium),
+        priority_op(:delete_enum_value, value: :mid)
+      ]
+
+      assert reordered_enums_of(ops, [:low, :mid, :high]) == []
+      assert reordered_enums_of(ops, [:mid, :low, :high]) == [{Module24, :priority}]
+    end
+
+    test "leaves out the place of a value deleted since" do
+      ops = [
+        priority_op(:reorder_enum_values, values: [:low, :medium, :none, :high]),
+        priority_op(:delete_enum_value, value: :none)
+      ]
+
+      assert reordered_enums_of(ops, [:none, :low, :medium, :high]) == []
+      assert reordered_enums_of(ops, [:none, :high, :medium, :low]) == [{Module24, :priority}]
     end
   end
 

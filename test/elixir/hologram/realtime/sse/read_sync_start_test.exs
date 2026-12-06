@@ -7,8 +7,8 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   import Hologram.Test.Stubs
   import Mox, only: [stub: 3]
 
-  alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -57,17 +57,9 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   defp types_digest, do: Cursor.types_digest(@synced_types, [], false, Model.digest())
 
   defp seed do
-    statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data_model_digest", "authority")
-    VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'framework')
-    RETURNING "seq", "tx", "inserted_at"
-    """
-
-    params = [Codec.encode(@entity_id, :id), Model.digest()]
-
-    {:ok, %Postgrex.Result{rows: [[seq, tx, inserted_at]]}} = Connection.query(statement, params)
-
-    Oplog.place(%{inserted_at: inserted_at, seq: seq, tx: tx})
+    %{data_model_id: ModelHistory.model_id(Model.digest()), entity_id: @entity_id}
+    |> insert_oplog_row()
+    |> Oplog.place()
   end
 
   # Starting a sync reads the data model after the handshake found it released, and a live reload
@@ -562,7 +554,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       :ok
@@ -603,7 +595,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           "0123456789abcdef0123456789abcdef"
         )
 
-        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+        Record.complete!(@replica_id, 5, %{"overridden_values" => %{}, "status" => "confirmed"})
       end)
 
       assert read_applied_seq(@replica_id) == 5

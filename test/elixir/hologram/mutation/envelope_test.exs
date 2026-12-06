@@ -50,8 +50,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
   defp edge(op, entity_type, relationship, opts \\ []) do
     %{
       "op" => op,
-      "type" => inspect(entity_type),
-      "id" => Keyword.get(opts, :id, @id),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => Keyword.get(opts, :id, @id),
       "relationship" => relationship,
       "target_id" => Keyword.get(opts, :target_id, @target_id),
       "claim" => Keyword.get(opts, :claim),
@@ -60,15 +60,15 @@ defmodule Hologram.Mutation.EnvelopeTest do
   end
 
   defp cancel(entity_type, id \\ @id) do
-    %{"op" => "cancel", "type" => inspect(entity_type), "id" => id}
+    %{"op" => "cancel", "entity_type" => inspect(entity_type), "entity_id" => id}
   end
 
-  defp create(entity_type, data, opts \\ []) do
+  defp create(entity_type, new_data, opts \\ []) do
     %{
       "op" => "create",
-      "type" => inspect(entity_type),
-      "id" => Keyword.get(opts, :id, @id),
-      "data" => data,
+      "entity_type" => inspect(entity_type),
+      "entity_id" => Keyword.get(opts, :id, @id),
+      "new_data" => new_data,
       "claim" => Keyword.get(opts, :claim),
       "stamp" => Keyword.get(opts, :stamp, 5)
     }
@@ -77,10 +77,10 @@ defmodule Hologram.Mutation.EnvelopeTest do
   defp delete(entity_type, opts \\ []) do
     %{
       "op" => "delete",
-      "type" => inspect(entity_type),
-      "id" => Keyword.get(opts, :id, @id),
-      "data" => Keyword.get(opts, :data),
-      "based_on" => Keyword.get(opts, :based_on),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => Keyword.get(opts, :id, @id),
+      "old_data" => Keyword.get(opts, :old_data),
+      "base_revisions" => Keyword.get(opts, :base_revisions),
       "claim" => Keyword.get(opts, :claim),
       "stamp" => Keyword.get(opts, :stamp, 5)
     }
@@ -113,21 +113,21 @@ defmodule Hologram.Mutation.EnvelopeTest do
   # Marks the entry as part of the call the entry before it came from.
   defp same_call(entry), do: Map.put(entry, "same_call", true)
 
-  defp update(entity_type, data, opts \\ []) do
+  defp update(entity_type, new_data, opts \\ []) do
     base = %{
       "op" => "update",
-      "type" => inspect(entity_type),
-      "id" => Keyword.get(opts, :id, @id),
-      "based_on" => Keyword.get(opts, :based_on),
+      "entity_type" => inspect(entity_type),
+      "entity_id" => Keyword.get(opts, :id, @id),
+      "base_revisions" => Keyword.get(opts, :base_revisions),
       "claim" => Keyword.get(opts, :claim),
       "stamp" => Keyword.get(opts, :stamp, 5)
     }
 
-    with_data = if data, do: Map.put(base, "data", data), else: base
+    with_data = if new_data, do: Map.put(base, "new_data", new_data), else: base
 
-    case Keyword.get(opts, :deltas) do
+    case Keyword.get(opts, :attribute_ops) do
       nil -> with_data
-      deltas -> Map.put(with_data, "deltas", deltas)
+      attribute_ops -> Map.put(with_data, "attribute_ops", attribute_ops)
     end
   end
 
@@ -198,10 +198,10 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write == %Write{
-               based_on: %{},
-               data: %{a: true, b: 2, c: "x"},
+               base_revisions: %{},
+               entity_id: @id,
                entity_type: Module2,
-               id: @id,
+               new_data: %{a: true, b: 2, c: "x"},
                op: :create,
                relationship: nil,
                stamp: 5,
@@ -210,15 +210,15 @@ defmodule Hologram.Mutation.EnvelopeTest do
     end
 
     test "parses an update into a write" do
-      entry = update(Module2, %{"c" => "x"}, based_on: %{"c" => 3})
+      entry = update(Module2, %{"c" => "x"}, base_revisions: %{"c" => 3})
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write == %Write{
-               based_on: %{c: 3},
-               data: %{c: "x"},
+               base_revisions: %{c: 3},
+               entity_id: @id,
                entity_type: Module2,
-               id: @id,
+               new_data: %{c: "x"},
                op: :update,
                relationship: nil,
                stamp: 5,
@@ -227,15 +227,15 @@ defmodule Hologram.Mutation.EnvelopeTest do
     end
 
     test "parses a delete into a write" do
-      entry = delete(Module2, based_on: %{"a" => 1, "c" => 3})
+      entry = delete(Module2, base_revisions: %{"a" => 1, "c" => 3})
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write == %Write{
-               based_on: %{a: 1, c: 3},
-               data: %{},
+               base_revisions: %{a: 1, c: 3},
+               entity_id: @id,
                entity_type: Module2,
-               id: @id,
+               new_data: %{},
                op: :delete,
                relationship: nil,
                stamp: 5,
@@ -246,7 +246,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
     test "parses a cancel of a job into a write" do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([cancel(JobModule1)]))
 
-      assert write == %Write{entity_type: JobModule1, id: @id, op: :cancel}
+      assert write == %Write{entity_id: @id, entity_type: JobModule1, op: :cancel}
     end
 
     test "reads empty parts of a cancel as none" do
@@ -254,12 +254,12 @@ defmodule Hologram.Mutation.EnvelopeTest do
         JobModule1
         |> cancel()
         |> Map.merge(%{
-          "based_on" => %{},
+          "attribute_ops" => %{},
+          "base_revisions" => %{},
           "claim" => nil,
-          "data" => %{},
-          "deltas" => %{},
-          "stamp" => nil,
-          "was" => %{}
+          "new_data" => %{},
+          "old_data" => %{},
+          "stamp" => nil
         })
 
       assert {:ok, %Envelope{writes: [%Write{op: :cancel}]}} = parse(raw([entry]))
@@ -273,14 +273,15 @@ defmodule Hologram.Mutation.EnvelopeTest do
       end
     end
 
-    test "refuses a cancel carrying values, amounts, revisions or a stamp" do
+    test "refuses a cancel carrying values, old values, amounts, revisions or a stamp" do
       cases = [
-        {"based_on", %{"status" => 1}, "a cancel carries no based_on"},
-        {"based_on", "nope", "a cancel carries no based_on"},
-        {"data", %{"status" => "cancelled"}, "a cancel carries no data"},
-        {"deltas", %{"attempt" => 1}, "only an update carries deltas"},
-        {"stamp", 5, "a cancel carries no stamp"},
-        {"was", %{"actor_id" => nil}, "only an update carries was"}
+        {"attribute_ops", %{"attempt" => %{"increment" => 1}},
+         "only an update carries attribute_ops"},
+        {"base_revisions", %{"status" => 1}, "a cancel carries no base_revisions"},
+        {"base_revisions", "nope", "a cancel carries no base_revisions"},
+        {"new_data", %{"status" => "cancelled"}, "a cancel carries no new_data"},
+        {"old_data", %{"actor_id" => nil}, "only an update or a revocation carries old_data"},
+        {"stamp", 5, "a cancel carries no stamp"}
       ]
 
       for {key, value, message} <- cases do
@@ -298,63 +299,63 @@ defmodule Hologram.Mutation.EnvelopeTest do
                parse(raw([cancel(JobModule1, "nope")]))
     end
 
-    test "reads a missing based_on as no revisions" do
+    test "reads missing base_revisions as no revisions" do
       assert {:ok, %Envelope{writes: [write]}} =
                parse(raw([update(Module2, %{"c" => "x"})]))
 
-      assert write.based_on == %{}
+      assert write.base_revisions == %{}
     end
 
-    test "reads a based_on through the field a reference is written under" do
-      entry = update(Module3, %{"c_id" => @target_id}, based_on: %{"c_id" => 3})
+    test "reads base_revisions through the field a reference is written under" do
+      entry = update(Module3, %{"c_id" => @target_id}, base_revisions: %{"c_id" => 3})
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
-      assert write.based_on == %{c_id: 3}
+      assert write.base_revisions == %{c_id: 3}
     end
 
-    test "parses an update's deltas into a write" do
-      entry = update(Module10, %{"bio" => "x"}, deltas: %{"count" => 2})
+    test "parses an update's attribute_ops into a write" do
+      entry = update(Module10, %{"bio" => "x"}, attribute_ops: %{"count" => %{"increment" => 2}})
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
-      assert write.data == %{bio: "x"}
-      assert write.deltas == %{count: 2}
+      assert write.new_data == %{bio: "x"}
+      assert write.attribute_ops == %{count: {:increment, 2}}
     end
 
-    test "reads a missing deltas as none" do
+    test "reads missing attribute_ops as none" do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([update(Module2, %{"c" => "x"})]))
 
-      assert write.deltas == %{}
+      assert write.attribute_ops == %{}
     end
 
-    test "parses an update carrying deltas alone" do
-      entry = update(Module10, nil, deltas: %{"count" => -1})
+    test "parses an update carrying attribute_ops alone" do
+      entry = update(Module10, nil, attribute_ops: %{"count" => %{"increment" => -1}})
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
-      assert write.data == %{}
-      assert write.deltas == %{count: -1}
+      assert write.new_data == %{}
+      assert write.attribute_ops == %{count: {:increment, -1}}
     end
 
     test "reads an update's previous targets and leaves them out of the write" do
       entry = update(Module3, %{"b_id" => nil, "c_id" => @target_id})
 
-      with_was = Map.put(entry, "was", %{"b_id" => @user_id, "c_id" => nil})
+      with_old_data = Map.put(entry, "old_data", %{"b_id" => @user_id, "c_id" => nil})
 
-      assert {:ok, %Envelope{writes: [write]}} = parse(raw([with_was]))
+      assert {:ok, %Envelope{writes: [write]}} = parse(raw([with_old_data]))
 
       assert {:ok, %Envelope{writes: [^write]}} = parse(raw([entry]))
     end
 
     test "reads missing previous targets as none" do
-      for was <- [nil, %{}] do
+      for old_data <- [nil, %{}] do
         entry =
           Module3
           |> update(%{"c_id" => @target_id})
-          |> Map.put("was", was)
+          |> Map.put("old_data", old_data)
 
-        assert {:ok, %Envelope{writes: [%Write{data: %{c_id: @target_id}}]}} =
+        assert {:ok, %Envelope{writes: [%Write{new_data: %{c_id: @target_id}}]}} =
                  parse(raw([entry]))
       end
     end
@@ -365,10 +366,10 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write == %Write{
-               based_on: %{},
-               data: %{},
+               base_revisions: %{},
+               entity_id: @id,
                entity_type: Module16,
-               id: @id,
+               new_data: %{},
                op: :add_relationship,
                relationship: :secrets,
                stamp: 5,
@@ -462,7 +463,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert {:ok, %Envelope{writes: writes}} = parse(raw(entries))
 
-      assert Enum.map(writes, & &1.data) == [%{c: "first"}, %{c: "second"}]
+      assert Enum.map(writes, & &1.new_data) == [%{c: "first"}, %{c: "second"}]
     end
 
     test "decodes a value by the field's declared type" do
@@ -470,7 +471,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
-      assert write.data == %{a: ~D[2026-07-19], c: :y, d: 1.5}
+      assert write.new_data == %{a: ~D[2026-07-19], c: :y, d: 1.5}
     end
 
     # The browser spells a year past 9999 as Date.to_iso8601/1 does, with all its digits.
@@ -479,7 +480,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
-      assert write.data.a == Date.new!(20_250, 7, 19)
+      assert write.new_data.a == Date.new!(20_250, 7, 19)
     end
 
     test "reads a to-one reference through its id field" do
@@ -487,7 +488,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
-      assert write.data == %{c_id: @target_id}
+      assert write.new_data == %{c_id: @target_id}
     end
 
     test "parses a write with no claim" do
@@ -506,16 +507,16 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write == %Write{
-               based_on: %{},
-               data: %{
+               base_revisions: %{},
+               entity_id: grant_id,
+               entity_type: RoleGrant,
+               new_data: %{
                  granted_by_id: @granter_id,
                  entity_id: @target_id,
                  entity_type: PolicyModule2,
                  role: :member,
                  user_id: @user_id
                },
-               entity_type: RoleGrant,
-               id: grant_id,
                op: :create,
                relationship: nil,
                stamp: 5,
@@ -527,21 +528,21 @@ defmodule Hologram.Mutation.EnvelopeTest do
     # and nothing else, under the id they derive.
     test "accepts a delete of a role grant carrying the grant it revokes" do
       grant_id = RoleGrant.derive_id(@user_id, PolicyModule2, @target_id, :member)
-      data = Map.delete(grant_data(), "granted_by_id")
-      entry = delete(RoleGrant, based_on: %{"role" => 3}, data: data, id: grant_id)
+      old_data = Map.delete(grant_data(), "granted_by_id")
+      entry = delete(RoleGrant, base_revisions: %{"role" => 3}, old_data: old_data, id: grant_id)
 
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write == %Write{
-               based_on: %{role: 3},
-               data: %{
+               base_revisions: %{role: 3},
+               entity_id: grant_id,
+               entity_type: RoleGrant,
+               old_data: %{
                  entity_id: @target_id,
                  entity_type: PolicyModule2,
                  role: :member,
                  user_id: @user_id
                },
-               entity_type: RoleGrant,
-               id: grant_id,
                op: :delete,
                relationship: nil,
                stamp: 5,
@@ -559,11 +560,25 @@ defmodule Hologram.Mutation.EnvelopeTest do
                {:error, "write 0: a role grant is revoked by the grant it states"}
     end
 
+    test "refuses a delete of a role grant carrying its grant as new values" do
+      grant_id = RoleGrant.derive_id(@user_id, PolicyModule2, @target_id, :member)
+      grant = Map.delete(grant_data(), "granted_by_id")
+
+      for old_data <- [nil, grant] do
+        entry =
+          RoleGrant
+          |> delete(id: grant_id, old_data: old_data)
+          |> Map.put("new_data", grant)
+
+        assert parse(raw([entry])) == {:error, "write 0: a delete carries no new_data"}
+      end
+    end
+
     # What binds the grant the gate is asked about to the row the delete takes: a client cannot
     # state one grant and delete another.
     test "refuses a delete of a role grant whose id is not derived from it" do
-      data = Map.delete(grant_data(), "granted_by_id")
-      entry = delete(RoleGrant, data: data, id: @id)
+      old_data = Map.delete(grant_data(), "granted_by_id")
+      entry = delete(RoleGrant, old_data: old_data, id: @id)
 
       assert parse(raw([entry])) ==
                {:error, "write 0: a role grant's id is derived from the grant it names"}
@@ -641,26 +656,26 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:error, "write 1: op must be one of" <> _rest} = parse(raw(entries))
     end
 
-    test "refuses a type that is not a string" do
-      entry = %{create(Module2, %{"c" => "x"}) | "type" => 1}
+    test "refuses an entity type that is not a string" do
+      entry = %{create(Module2, %{"c" => "x"}) | "entity_type" => 1}
 
-      assert parse(raw([entry])) == {:error, "write 0: type must be a string"}
+      assert parse(raw([entry])) == {:error, "write 0: entity_type must be a string"}
     end
 
     test "refuses an entity type this build does not have" do
-      entry = %{create(Module2, %{"c" => "x"}) | "type" => "MyApp.NoSuchTypeInThisBuild"}
+      entry = %{create(Module2, %{"c" => "x"}) | "entity_type" => "MyApp.NoSuchTypeInThisBuild"}
 
       assert parse(raw([entry])) ==
                {:error,
-                ~s(write 0: type "MyApp.NoSuchTypeInThisBuild" is not an entity type of this build)}
+                ~s(write 0: entity_type "MyApp.NoSuchTypeInThisBuild" is not an entity type of this build)}
     end
 
-    test "refuses a type naming something this build has but does not store" do
-      entry = %{create(Module2, %{"c" => "x"}) | "type" => "Hologram.Mutation.Envelope"}
+    test "refuses an entity type naming something this build has but does not store" do
+      entry = %{create(Module2, %{"c" => "x"}) | "entity_type" => "Hologram.Mutation.Envelope"}
 
       assert parse(raw([entry])) ==
                {:error,
-                ~s(write 0: type "Hologram.Mutation.Envelope" is not an entity type of this build)}
+                ~s(write 0: entity_type "Hologram.Mutation.Envelope" is not an entity type of this build)}
     end
 
     # A browser can queue one, and a bad request would hold its queue for good.
@@ -674,14 +689,14 @@ defmodule Hologram.Mutation.EnvelopeTest do
       for id <- [nil, 7] do
         entry = create(Module2, %{"c" => "x"}, id: id)
 
-        assert parse(raw([entry])) == {:error, "write 0: id must be an entity id"}
+        assert parse(raw([entry])) == {:error, "write 0: entity_id must be an entity id"}
       end
     end
 
-    test "refuses data that is not an object" do
-      entry = %{create(Module2, %{"c" => "x"}) | "data" => ["c", "x"]}
+    test "refuses new_data that is not an object" do
+      entry = %{create(Module2, %{"c" => "x"}) | "new_data" => ["c", "x"]}
 
-      assert parse(raw([entry])) == {:error, "write 0: data must be an object"}
+      assert parse(raw([entry])) == {:error, "write 0: new_data must be an object"}
     end
 
     test "refuses a field the entity type does not declare" do
@@ -706,10 +721,10 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([entry]))
 
       assert write == %Write{
-               based_on: %{},
-               data: %{outcome: :ok},
+               base_revisions: %{},
+               entity_id: @id,
                entity_type: JobModule3,
-               id: @id,
+               new_data: %{outcome: :ok},
                op: :create,
                relationship: nil,
                stamp: 5,
@@ -741,8 +756,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
                 ~s[write 0: "attempt" is not a field of Hologram.Test.Fixtures.Job.Module1 a client can write]}
     end
 
-    test "refuses a delta on a job's attempt count" do
-      entry = update(JobModule1, nil, deltas: %{"attempt" => -1})
+    test "refuses an increment on a job's attempt count" do
+      entry = update(JobModule1, nil, attribute_ops: %{"attempt" => %{"increment" => -1}})
 
       assert {:error, message} = parse(raw([entry]))
       assert message =~ ~s("attempt")
@@ -867,7 +882,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:ok, %Envelope{writes: [write]}} =
                parse(raw([create(Module2, %{"b" => "9007199254740993"})]))
 
-      assert write.data.b == 9_007_199_254_740_993
+      assert write.new_data.b == 9_007_199_254_740_993
     end
 
     test "refuses an integer past what a number holds exactly, spelled as a number" do
@@ -886,184 +901,247 @@ defmodule Hologram.Mutation.EnvelopeTest do
     test "reads an enum label outside the declared values as the value it names" do
       assert {:ok, %Envelope{writes: [write]}} = parse(raw([create(Module4, %{"c" => "z"})]))
 
-      assert write.data == %{c: :z}
+      assert write.new_data == %{c: :z}
     end
 
     test "refuses an update changing nothing" do
       assert parse(raw([update(Module2, %{})])) ==
                {:error, "write 0: an update must change at least one field"}
 
-      assert parse(raw([update(Module2, %{}, deltas: %{})])) ==
+      assert parse(raw([update(Module2, %{}, attribute_ops: %{})])) ==
                {:error, "write 0: an update must change at least one field"}
 
       assert parse(raw([update(Module2, nil)])) ==
                {:error, "write 0: an update must change at least one field"}
     end
 
-    test "refuses deltas that are not an object" do
-      assert parse(raw([update(Module10, nil, deltas: [1])])) ==
-               {:error, "write 0: deltas must be an object"}
+    test "refuses attribute_ops that are not an object" do
+      assert parse(raw([update(Module10, nil, attribute_ops: [1])])) ==
+               {:error, "write 0: attribute_ops must be an object"}
+    end
+
+    test "refuses an attribute operation that isn't one increment" do
+      expected_msg =
+        ~s[write 0: attribute_ops."count" must be an object with one operation, increment]
+
+      ops = [
+        # an unknown operation
+        %{"multiply" => 2},
+        # no operation
+        %{},
+        # two operations
+        %{"increment" => 1, "multiply" => 2},
+        # a bare number
+        1,
+        nil
+      ]
+
+      for op <- ops do
+        assert parse(raw([update(Module10, nil, attribute_ops: %{"count" => op})])) ==
+                 {:error, expected_msg}
+      end
     end
 
     # Module2's :c is required and a string - the one shape that separates "not an integer" from
     # "optional", since every non-integer attribute Module10 declares is optional as well.
-    test "refuses a delta naming a field that is not an integer attribute" do
+    test "refuses an increment naming a field that is not an integer attribute" do
       expected_msg =
         ~s[write 0: "c" is not a counter of Hologram.Test.Fixtures.Entity.Module2 a client can move - a counter is a required integer attribute]
 
-      assert parse(raw([update(Module2, nil, deltas: %{"c" => 1})])) == {:error, expected_msg}
+      assert parse(raw([update(Module2, nil, attribute_ops: %{"c" => %{"increment" => 1}})])) ==
+               {:error, expected_msg}
     end
 
-    test "refuses a delta naming an optional integer attribute" do
+    test "refuses an increment naming an optional integer attribute" do
       expected_msg =
         ~s[write 0: "priority" is not a counter of Hologram.Test.Fixtures.Entity.Module10 a client can move - a counter is a required integer attribute]
 
-      assert parse(raw([update(Module10, nil, deltas: %{"priority" => 1})])) ==
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"priority" => %{"increment" => 1}})])
+             ) ==
                {:error, expected_msg}
     end
 
     # The counters a client may move are the settable fields narrowed to required integers, and the
     # settable fields already withhold the server-only names - so this holds by composition, and
     # this test is what keeps it holding when either half is rewritten.
-    test "refuses a delta naming a server-only counter" do
+    test "refuses an increment naming a server-only counter" do
       expected_msg =
         ~s[write 0: "balance" is not a counter of Hologram.Test.Fixtures.Entity.Module21 a client can move - a counter is a required integer attribute]
 
-      assert parse(raw([update(Module21, nil, deltas: %{"balance" => 1})])) ==
+      assert parse(
+               raw([update(Module21, nil, attribute_ops: %{"balance" => %{"increment" => 1}})])
+             ) ==
                {:error, expected_msg}
     end
 
-    test "refuses a delta that is not a non-zero integer" do
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => 0})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+    test "refuses an increment by anything but a non-zero integer" do
+      assert parse(raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => 0}})])) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "1"})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => "1"}})])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => nil})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => nil}})])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
     end
 
-    test "refuses a delta out of range for an integer attribute" do
-      expected_msg = ~s[write 0: deltas."count" is out of range for an integer attribute]
+    test "refuses an increment out of range for an integer attribute" do
+      expected_msg = ~s[write 0: attribute_ops."count" is out of range for an integer attribute]
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "9223372036854775808"})])) ==
+      assert parse(
+               raw([
+                 update(Module10, nil,
+                   attribute_ops: %{"count" => %{"increment" => "9223372036854775808"}}
+                 )
+               ])
+             ) ==
                {:error, expected_msg}
 
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "-9223372036854775809"})])) ==
+      assert parse(
+               raw([
+                 update(Module10, nil,
+                   attribute_ops: %{"count" => %{"increment" => "-9223372036854775809"}}
+                 )
+               ])
+             ) ==
                {:error, expected_msg}
     end
 
-    test "refuses a delta past what a number holds exactly, spelled as a number" do
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => 9_007_199_254_740_992})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+    test "refuses an increment past what a number holds exactly, spelled as a number" do
+      assert parse(
+               raw([
+                 update(Module10, nil,
+                   attribute_ops: %{"count" => %{"increment" => 9_007_199_254_740_992}}
+                 )
+               ])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
     end
 
-    test "refuses a delta a number holds exactly, spelled as text" do
-      assert parse(raw([update(Module10, nil, deltas: %{"count" => "5"})])) ==
-               {:error, ~s[write 0: deltas."count" must be a non-zero integer]}
+    test "refuses an increment a number holds exactly, spelled as text" do
+      assert parse(
+               raw([update(Module10, nil, attribute_ops: %{"count" => %{"increment" => "5"}})])
+             ) ==
+               {:error, ~s[write 0: attribute_ops."count" must increment by a non-zero integer]}
     end
 
-    test "admits a delta past what a number holds exactly, spelled as text" do
+    test "admits an increment past what a number holds exactly, spelled as text" do
       assert {:ok, %Envelope{writes: [write]}} =
-               parse(raw([update(Module10, nil, deltas: %{"count" => "9007199254740993"})]))
+               parse(
+                 raw([
+                   update(Module10, nil,
+                     attribute_ops: %{"count" => %{"increment" => "9007199254740993"}}
+                   )
+                 ])
+               )
 
-      assert write.deltas == %{count: 9_007_199_254_740_993}
+      assert write.attribute_ops == %{count: {:increment, 9_007_199_254_740_993}}
     end
 
-    test "admits a delta at the edge of an integer attribute's range" do
+    test "admits an increment at the edge of an integer attribute's range" do
       assert {:ok, %Envelope{writes: [write]}} =
-               parse(raw([update(Module10, nil, deltas: %{"count" => "-9223372036854775808"})]))
+               parse(
+                 raw([
+                   update(Module10, nil,
+                     attribute_ops: %{"count" => %{"increment" => "-9223372036854775808"}}
+                   )
+                 ])
+               )
 
-      assert write.deltas == %{count: -9_223_372_036_854_775_808}
+      assert write.attribute_ops == %{count: {:increment, -9_223_372_036_854_775_808}}
     end
 
     test "refuses a field both set and moved by one write" do
-      entry = update(Module10, %{"count" => 7}, deltas: %{"count" => 1})
+      entry = update(Module10, %{"count" => 7}, attribute_ops: %{"count" => %{"increment" => 1}})
 
       assert parse(raw([entry])) ==
                {:error, ~s[write 0: "count" is both set and moved by one write]}
     end
 
-    test "refuses deltas on a create" do
+    test "refuses attribute_ops on a create" do
       entry =
         Module10
         |> create(%{"count" => 5})
-        |> Map.put("deltas", %{"count" => 1})
+        |> Map.put("attribute_ops", %{"count" => %{"increment" => 1}})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries attribute_ops"}
     end
 
-    test "refuses deltas on a delete" do
+    test "refuses attribute_ops on a delete" do
       entry =
         Module10
         |> delete()
-        |> Map.put("deltas", %{"count" => 1})
+        |> Map.put("attribute_ops", %{"count" => %{"increment" => 1}})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries attribute_ops"}
     end
 
-    test "refuses deltas on an edge" do
+    test "refuses attribute_ops on an edge" do
       entry =
         "add_relationship"
         |> edge(Module16, "secrets")
-        |> Map.put("deltas", %{"count" => 1})
+        |> Map.put("attribute_ops", %{"count" => %{"increment" => 1}})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries attribute_ops"}
     end
 
     test "refuses previous targets that are not an object" do
       entry =
         Module3
         |> update(%{"c_id" => @target_id})
-        |> Map.put("was", [@target_id])
+        |> Map.put("old_data", [@target_id])
 
-      assert parse(raw([entry])) == {:error, "write 0: was must be an object"}
+      assert parse(raw([entry])) == {:error, "write 0: old_data must be an object"}
     end
 
     test "refuses the previous target of a reference the update doesn't set" do
       entry =
         Module3
         |> update(%{"c_id" => @target_id})
-        |> Map.put("was", %{"b_id" => @target_id})
+        |> Map.put("old_data", %{"b_id" => @target_id})
 
       assert parse(raw([entry])) ==
-               {:error, ~s[write 0: was."b_id" is not a to-one reference the update sets]}
+               {:error, ~s[write 0: old_data."b_id" is not a to-one reference the update sets]}
     end
 
     test "refuses the previous target of a field that is no to-one reference" do
       attribute_entry =
         Module2
         |> update(%{"c" => "x"})
-        |> Map.put("was", %{"c" => @target_id})
+        |> Map.put("old_data", %{"c" => @target_id})
 
       assert parse(raw([attribute_entry])) ==
-               {:error, ~s[write 0: was."c" is not a to-one reference the update sets]}
+               {:error, ~s[write 0: old_data."c" is not a to-one reference the update sets]}
 
       to_many_entry =
         Module3
         |> update(%{"c_id" => @target_id})
-        |> Map.put("was", %{"a" => @target_id})
+        |> Map.put("old_data", %{"a" => @target_id})
 
       assert parse(raw([to_many_entry])) ==
-               {:error, ~s[write 0: was."a" is not a to-one reference the update sets]}
+               {:error, ~s[write 0: old_data."a" is not a to-one reference the update sets]}
     end
 
     test "refuses a previous target that isn't text or null" do
       entry =
         Module3
         |> update(%{"c_id" => @target_id})
-        |> Map.put("was", %{"c_id" => 7})
+        |> Map.put("old_data", %{"c_id" => 7})
 
       assert parse(raw([entry])) ==
-               {:error, ~s[write 0: was."c_id" must be an entity id or null]}
+               {:error, ~s[write 0: old_data."c_id" must be an entity id or null]}
     end
 
     test "answers a previous target that is text but no entity id as a refused value" do
       entry =
         Module3
         |> update(%{"c_id" => @target_id})
-        |> Map.put("was", %{"c_id" => "nope"})
+        |> Map.put("old_data", %{"c_id" => "nope"})
 
       assert {:refused, %Envelope{writes: []}, 0, %{c_id: [{:type, :id}]}} = parse(raw([entry]))
     end
@@ -1072,58 +1150,61 @@ defmodule Hologram.Mutation.EnvelopeTest do
       entry =
         Module3
         |> create(%{"c_id" => @target_id})
-        |> Map.put("was", %{"c_id" => nil})
+        |> Map.put("old_data", %{"c_id" => nil})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
+      assert parse(raw([entry])) ==
+               {:error, "write 0: only an update or a revocation carries old_data"}
     end
 
-    test "refuses previous targets on a delete" do
+    test "refuses old values on a delete of a row that is no role grant" do
       entry =
         Module3
         |> delete()
-        |> Map.put("was", %{"c_id" => @target_id})
+        |> Map.put("old_data", %{"c_id" => @target_id})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
+      assert parse(raw([entry])) ==
+               {:error, "write 0: only an update or a revocation carries old_data"}
     end
 
     test "refuses previous targets on an edge" do
       entry =
         "add_relationship"
         |> edge(Module16, "secrets")
-        |> Map.put("was", %{"c_id" => @target_id})
+        |> Map.put("old_data", %{"c_id" => @target_id})
 
-      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
+      assert parse(raw([entry])) ==
+               {:error, "write 0: only an update or a revocation carries old_data"}
     end
 
-    test "refuses a delete carrying data" do
+    test "refuses a delete carrying new values" do
       entry =
         Module2
         |> delete()
-        |> Map.put("data", %{"c" => "x"})
+        |> Map.put("new_data", %{"c" => "x"})
 
-      assert parse(raw([entry])) == {:error, "write 0: a delete carries no data"}
+      assert parse(raw([entry])) == {:error, "write 0: a delete carries no new_data"}
     end
 
-    test "refuses a based_on that is not an object" do
-      entry = update(Module2, %{"c" => "x"}, based_on: [3])
+    test "refuses base_revisions that are not an object" do
+      entry = update(Module2, %{"c" => "x"}, base_revisions: [3])
 
-      assert parse(raw([entry])) == {:error, "write 0: based_on must be an object"}
+      assert parse(raw([entry])) == {:error, "write 0: base_revisions must be an object"}
     end
 
-    test "refuses a based_on naming a field a client cannot write" do
-      entry = update(Module2, %{"c" => "x"}, based_on: %{"nope" => 3})
+    test "refuses base_revisions naming a field a client cannot write" do
+      entry = update(Module2, %{"c" => "x"}, base_revisions: %{"nope" => 3})
 
       assert parse(raw([entry])) ==
                {:error,
                 ~s[write 0: "nope" is not a field of Hologram.Test.Fixtures.Entity.Module2 a client can write]}
     end
 
-    test "refuses a based_on revision that is not a positive integer" do
-      assert parse(raw([update(Module2, %{"c" => "x"}, based_on: %{"c" => 0})])) ==
-               {:error, ~s(write 0: based_on."c" must be a positive integer)}
+    test "refuses a revision in base_revisions that is not a positive integer" do
+      assert parse(raw([update(Module2, %{"c" => "x"}, base_revisions: %{"c" => 0})])) ==
+               {:error, ~s(write 0: base_revisions."c" must be a positive integer)}
 
-      assert parse(raw([update(Module2, %{"c" => "x"}, based_on: %{"c" => "3"})])) ==
-               {:error, ~s(write 0: based_on."c" must be a positive integer)}
+      assert parse(raw([update(Module2, %{"c" => "x"}, base_revisions: %{"c" => "3"})])) ==
+               {:error, ~s(write 0: base_revisions."c" must be a positive integer)}
     end
 
     test "refuses a relationship that is not a string" do
@@ -1240,7 +1321,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
         edge("add_relationship", Module16, "secrets"),
         edge("delete_relationship", Module16, "secrets"),
         create(RoleGrant, grant_data()),
-        delete(RoleGrant, data: grant_data())
+        delete(RoleGrant, old_data: grant_data())
       ]
 
       for claim <- claims, entry <- entries do
@@ -1259,7 +1340,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
     end
 
     test "refuses an update of a role grant" do
-      entry = update(RoleGrant, grant_data(), based_on: %{"role" => 3})
+      entry = update(RoleGrant, grant_data(), base_revisions: %{"role" => 3})
 
       assert parse(raw([entry])) ==
                {:error, "write 0: a role grant is created or deleted whole"}
@@ -1293,8 +1374,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
     test "refuses a role grant naming no user" do
       grant_id = RoleGrant.derive_id(nil, PolicyModule2, @target_id, :member)
-      data = Map.delete(grant_data(), "user_id")
-      entry = create(RoleGrant, data, id: grant_id)
+      new_data = Map.delete(grant_data(), "user_id")
+      entry = create(RoleGrant, new_data, id: grant_id)
 
       assert parse(raw([entry])) ==
                {:error, "write 0: a role grant names the user it is granted to"}
@@ -1314,8 +1395,8 @@ defmodule Hologram.Mutation.EnvelopeTest do
     # would not see, and the applier would raise on the same nothing.
     test "refuses a role grant naming an entity id and no entity type at all" do
       grant_id = RoleGrant.derive_id(@user_id, nil, @target_id, :member)
-      data = Map.delete(grant_data(), "entity_type")
-      entry = create(RoleGrant, data, id: grant_id)
+      new_data = Map.delete(grant_data(), "entity_type")
+      entry = create(RoleGrant, new_data, id: grant_id)
 
       assert parse(raw([entry])) ==
                {:error, "write 0: a role grant naming an entity id names its entity type too"}

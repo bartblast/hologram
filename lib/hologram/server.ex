@@ -2,6 +2,7 @@ defmodule Hologram.Server do
   alias Hologram.Component.Action
   alias Hologram.MisuseError
   alias Hologram.Router.Helpers, as: RouterHelpers
+  alias Hologram.Runtime.ClientTerm
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.PlugConnUtils
   alias Hologram.Runtime.Session
@@ -304,7 +305,8 @@ defmodule Hologram.Server do
   header is dropped from `request_headers` since cookies are exposed via the cookie
   functions, and a request header sent multiple times is comma-joined.
 
-  Excludes "hologram_session" cookie. Populates `session_id` and `user_id`
+  Excludes "hologram_session" cookie, and leaves out a cookie that can't be decoded or holds a
+  refused value, with a warning logged. Populates `session_id` and `user_id`
   from the Phoenix session (each `nil` when the underlying entry is absent),
   and strips those Hologram-managed keys from the `session` map so it
   contains only application-level entries.
@@ -522,6 +524,10 @@ defmodule Hologram.Server do
     * `:same_site` - SameSite attribute (default: `:lax`)
     * `:secure` - Whether the cookie should only be sent over HTTPS (default: `true`)
 
+  The browser can change a cookie before sending it back, so a value holding a function, a
+  `%Hologram.Query{}`, a `%Hologram.File{}` or a `%Hologram.Template.TrustedHTML{}`, at any
+  depth, raises `Hologram.MisuseError`.
+
   ## Examples
 
       iex> server = %Hologram.Server{}
@@ -536,6 +542,11 @@ defmodule Hologram.Server do
   def put_cookie(server, key, value, opts \\ [])
 
   def put_cookie(server, key, value, opts) when is_binary(key) do
+    # The browser sends the value back on later requests, where decoding it refuses what a cookie
+    # can't hold. Refusing it here too raises where the app sets the cookie. The value is stored as
+    # given.
+    ClientTerm.sanitize_deep(value)
+
     new_cookies = Map.put(server.cookies, key, value)
 
     cookie_struct = struct!(Cookie, Keyword.put(opts, :value, value))
@@ -819,7 +830,7 @@ defmodule Hologram.Server do
 
   @doc false
   # A user id is sent to the browser and kept there, so it has to be a value JSON can carry exactly
-  # once it is written as text (see Hologram.Auth.owner_key/1).
+  # once it is written as text (see Hologram.Auth.actor_key/1).
   @spec valid_user_id?(any) :: boolean
   def valid_user_id?(user_id) when is_integer(user_id), do: true
 

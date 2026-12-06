@@ -1335,7 +1335,7 @@ defmodule Hologram.Migration.DiffTest do
               {:note, :string, [optional: true]},
               {:rank, :float, [optional: true]},
               {:street, :string, []},
-              {:zip, :string, [default: ""]}
+              {:zip, :string, [default: "", min_length: 0]}
             ]
           }
         })
@@ -2071,6 +2071,31 @@ defmodule Hologram.Migration.DiffTest do
                ],
                questions: []
              }
+    end
+
+    test "emits no op when a text attribute stops spelling out min_length: 1" do
+      defmodule InlineTextFixture do
+        use Hologram.Entity
+
+        attribute :title, :string
+      end
+
+      replayed =
+        Model.fold(Model.empty(), [
+          %{op: :create_entity_type, entity_type: InlineTextFixture, line: 3},
+          %{
+            op: :add_attribute,
+            entity_type: InlineTextFixture,
+            name: :title,
+            type: :string,
+            opts: [min_length: 1],
+            line: 4
+          }
+        ])
+
+      current = Model.from_modules([InlineTextFixture])
+
+      assert diff(replayed, current) == %{ops: [], questions: []}
     end
 
     test "excludes the values from the delta when an attribute leaves enum" do

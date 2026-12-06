@@ -110,7 +110,14 @@ defmodule HologramFeatureTests.CompoundKeyTest do
     |> click(button("React again in the browser"))
     |> assert_text(css("#result"), "reacted_again")
 
-    assert [%{"reason" => @violations, "rows" => [_row], "seq" => 1, "write" => 0}] =
+    assert [
+             %{
+               "rejectionReason" => @violations,
+               "rejectionWriteIndex" => 0,
+               "rows" => [_row],
+               "seq" => 1
+             }
+           ] =
              await_rejected_writes(session)
 
     assert_has(session, css("#reactions li", count: 1))
@@ -132,7 +139,14 @@ defmodule HologramFeatureTests.CompoundKeyTest do
     |> click(button("React twice in the browser"))
     |> assert_text(css("#result"), "reacted_twice")
 
-    assert [%{"reason" => @violations, "rows" => [_free, _repeated], "seq" => 1, "write" => 1}] =
+    assert [
+             %{
+               "rejectionReason" => @violations,
+               "rejectionWriteIndex" => 1,
+               "rows" => [_free, _repeated],
+               "seq" => 1
+             }
+           ] =
              await_rejected_writes(session)
 
     assert_has(session, css("#reactions li", count: 1))

@@ -8,9 +8,9 @@
 //
 // The receive rule is what makes a stamp usable as an optimistic-concurrency baseline. The clock
 // is advanced past every revision that arrives, so a stamp authored here is above everything this
-// client has seen. A write's based_on is then simply what the local row holds - equality means the
-// client saw the revision the row still carries, and a stamp of its own can never collide with one
-// it was told about.
+// client has seen. A write's base_revisions is then simply what the local row holds - equality
+// means the client saw the revision the row still carries, and a stamp of its own can never collide
+// with one it was told about.
 //
 // No lock around #last: JavaScript runs the read and the write of it with nothing interleaving.
 

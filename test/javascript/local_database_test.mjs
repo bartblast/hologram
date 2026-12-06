@@ -36,7 +36,7 @@ describe("LocalDatabase", () => {
   const pendingDelete = (type, id) => {
     const batch = new Batch("cid");
 
-    batch.append({id, op: "delete", stamp: 1, type});
+    batch.append({entity_id: id, entity_type: type, op: "delete", stamp: 1});
     Overlay.push(batch);
   };
 
@@ -152,11 +152,11 @@ describe("LocalDatabase", () => {
     it("reads a newer server value through a pending write to the same column", () => {
       filed(10);
       pending({
-        data: {title: "Mine"},
-        id: "t1",
+        entity_id: "t1",
+        entity_type: TASK,
+        new_data: {title: "Mine"},
         op: "update",
         stamp,
-        type: TASK,
       });
 
       assert.equal(LocalDatabase.getRow(TASK, "t1").title, "Mine");
@@ -168,7 +168,7 @@ describe("LocalDatabase", () => {
 
     it("keeps a pending delete's row once a newer edit lands", () => {
       filed(10);
-      pending({id: "t1", op: "delete", stamp, type: TASK});
+      pending({entity_id: "t1", entity_type: TASK, op: "delete", stamp});
 
       assert.isNull(LocalDatabase.getRow(TASK, "t1"));
 
@@ -787,7 +787,12 @@ describe("LocalDatabase", () => {
     const pending = (seq = null) => {
       const batch = new Batch("cid");
 
-      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      batch.append({
+        entity_id: "t1",
+        entity_type: "MyApp.Task",
+        op: "delete",
+        stamp: 1,
+      });
       batch.seq = seq;
       Overlay.push(batch);
 
@@ -892,7 +897,12 @@ describe("LocalDatabase", () => {
     const pending = () => {
       const batch = new Batch("cid");
 
-      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      batch.append({
+        entity_id: "t1",
+        entity_type: "MyApp.Task",
+        op: "delete",
+        stamp: 1,
+      });
       Overlay.push(batch);
 
       return batch;
@@ -1107,7 +1117,12 @@ describe("LocalDatabase", () => {
     const pending = (seq) => {
       const batch = new Batch("cid");
 
-      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      batch.append({
+        entity_id: "t1",
+        entity_type: "MyApp.Task",
+        op: "delete",
+        stamp: 1,
+      });
       batch.seq = seq;
       Overlay.push(batch);
 

@@ -90,8 +90,16 @@ defmodule Hologram.Migration.Value.FillCheckTest do
   end
 
   describe "check!/2" do
-    test "doesn't read a table when the member declares no rule and no bound" do
-      assert check!(%{@fill | rules: [optional: true], table: "no_such_table"}) == :ok
+    test "doesn't read a table when the member has no rule and no bound" do
+      fill = %{@fill | rules: [optional: true], table: "no_such_table", type: :integer}
+
+      assert check!(fill) == :ok
+    end
+
+    test "reads a string member back though it declares no rule" do
+      fill = %{@fill | rules: [optional: true], table: "no_such_table"}
+
+      assert_raise MatchError, ~r/no_such_table/, fn -> check!(fill) end
     end
 
     test "doesn't bound a member that isn't a string yet" do
@@ -158,6 +166,59 @@ defmodule Hologram.Migration.Value.FillCheckTest do
         insert_task("ok")
 
         assert check!(@fill) == :ok
+      end)
+    end
+
+    test "refuses empty text in a string member declaring no min_length", %{scratch: scratch} do
+      route(scratch, fn ->
+        prepare()
+
+        insert_task("")
+
+        message =
+          ~s(the backfill of column "title" on table "my_app_task" writes values breaking the ) <>
+            "attribute's rules: must be at least 1 character (1 row) - text needs at least 1 " <>
+            "character unless the attribute sets min_length: 0 - change the expression or the rule"
+
+        assert_error RuntimeError, message, fn -> check!(%{@fill | rules: []}) end
+      end)
+    end
+
+    test "passes empty text in a string member setting min_length: 0", %{scratch: scratch} do
+      route(scratch, fn ->
+        prepare()
+
+        insert_task("")
+
+        assert check!(%{@fill | rules: [min_length: 0]}) == :ok
+      end)
+    end
+
+    test "refuses empty text in a string member a create backfill gives", %{scratch: scratch} do
+      route(scratch, fn ->
+        prepare()
+
+        created_id = "018f0000-0000-7000-8000-000000000001"
+
+        insert_task("", created_id)
+        insert_task("", "018f0000-0000-7000-8000-000000000002")
+
+        result =
+          Connection.transaction(fn ->
+            create_filled_ids!()
+            keep_filled_ids!(["02wLIRxqmq3AUo6vl2OW37"])
+
+            fill = Map.put(%{@fill | rules: []}, :nulls_only, true)
+            on_page = &send(self(), {:page, &1})
+
+            error = assert_raise RuntimeError, fn -> check!(fill, on_page: on_page) end
+
+            Connection.rollback(error.message)
+          end)
+
+        assert {:error, message} = result
+        assert message =~ "must be at least 1 character (1 row) - text needs at least 1 character"
+        assert_received {:page, [[^created_id, ""]]}
       end)
     end
 
