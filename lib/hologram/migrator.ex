@@ -484,10 +484,15 @@ defmodule Hologram.Migrator do
   refuses there. When a later op of the pending files removes the index, that file drops it
   ahead of its change instead and applies - unless the pending files also give the table a
   unique index, and a type change, fill or enum rebuild among them could change keys the
-  dropped index would have been asked about (see removed_later?/4). After the files, the
-  entity types the oplog's enum still lacks are added to it. The index repair and the drift check
-  come last, and then the given model is recorded (see `Hologram.DB.ModelHistory`), also when no
-  file was pending.
+  dropped index would have been asked about (see removed_later?/4). Then, still before the
+  pending files and only when the node knows every applied file, the boot finishes the key
+  replacements a stopped node left behind: a replacing unique index a build left invalid is built
+  again when no rows repeat its key (see rebuild_awaited_replacements/1), and each retired index
+  whose replacement is built, or that no unique key over its columns needs any more, is dropped
+  (see drop_retired_indexes/1). After the files, the entity types the oplog's enum still lacks
+  are added to it. The index repair and the drift check come next, then the retired indexes still
+  left are dropped, and then the given model is recorded (see `Hologram.DB.ModelHistory`), also
+  when no file was pending.
 
   The context carries the guard facts (:otp_app, :env) and the :hologram_version each applied
   migration's row and the models are recorded under, and may carry :system_upgrades, steps in place
