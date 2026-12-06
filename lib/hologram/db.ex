@@ -182,10 +182,13 @@ defmodule Hologram.DB do
   Deletes the entity of the given type with the given id together with its own outgoing
   to-many edges, in one transaction. An incoming reference from another entity - a
   to-one reference column or an edge pointing at this entity - restricts the delete,
-  returning {:error, %{referenced_by: entity_type, relationship: name}} naming the entity
-  type and relationship that still reference the row, with nothing deleted. PostgreSQL
+  returning {:error, {:referenced_by, %{entity_type: entity_type, relationship: name}}} naming
+  the entity type and relationship that still reference the row, with nothing deleted. PostgreSQL
   reports the first such reference only. This is the one translated constraint error - any
   other constraint violation raises. Deleting a nonexistent id is a no-op. Returns :ok.
+
+  In the browser, an id naming no row the browser holds returns {:error, :entity_not_found}, with
+  nothing sent to the server.
 
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
@@ -208,7 +211,10 @@ defmodule Hologram.DB do
   instead, and the caller's transaction is the one to retry.
   """
   @spec delete(module, Entity.id()) ::
-          :ok | {:error, %{referenced_by: module, relationship: atom}}
+          :ok
+          | {:error,
+             :entity_not_found
+             | {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity_type, id) do
     Validator.validate_writable!(entity_type)
     Validator.validate_deletable!(entity_type)
@@ -220,8 +226,9 @@ defmodule Hologram.DB do
   Deletes the given entity struct together with its own outgoing to-many edges, in one
   transaction, and returns :ok. delete/2 for a struct in hand rather than a type and an id -
   an incoming reference restricts it the same way, returning
-  {:error, %{referenced_by: entity_type, relationship: name}}, and a struct whose id names no
-  row is a no-op.
+  {:error, {:referenced_by, %{entity_type: entity_type, relationship: name}}}, and a struct
+  whose id names no row is a no-op. In the browser, a struct whose id names no row the browser
+  holds returns {:error, :entity_not_found}, with nothing sent to the server.
 
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
@@ -245,7 +252,11 @@ defmodule Hologram.DB do
   Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
   instead, and the caller's transaction is the one to retry.
   """
-  @spec delete(Entity.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
+  @spec delete(Entity.t()) ::
+          :ok
+          | {:error,
+             :entity_not_found
+             | {:referenced_by, %{entity_type: module, relationship: atom}}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
     Validator.validate_deletable!(entity.__struct__)
@@ -254,7 +265,9 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Like delete/1, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like delete/1, raising Hologram.WriteError instead of returning {:error, ...} - in the browser
+  also for a struct whose id names no row the browser holds. On the server such a delete is still
+  a no-op.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a
   restriction takes delete/1. A denied write raises Hologram.AccessDeniedError from either.
@@ -265,7 +278,8 @@ defmodule Hologram.DB do
       :ok ->
         :ok
 
-      {:error, %{referenced_by: referenced_by, relationship: relationship} = reason} ->
+      {:error,
+       {:referenced_by, %{entity_type: referenced_by, relationship: relationship}} = reason} ->
         raise WriteError,
           message:
             "cannot delete #{inspect(entity.__struct__)} #{inspect(entity.id)} - still " <>
@@ -275,7 +289,8 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Like delete/2, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like delete/2, raising Hologram.WriteError instead of returning {:error, ...} - in the browser
+  also for an id naming no row the browser holds. On the server such a delete is still a no-op.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a conflict
   takes delete/2.
@@ -286,7 +301,8 @@ defmodule Hologram.DB do
       :ok ->
         :ok
 
-      {:error, %{referenced_by: referenced_by, relationship: relationship} = reason} ->
+      {:error,
+       {:referenced_by, %{entity_type: referenced_by, relationship: relationship}} = reason} ->
         raise WriteError,
           message:
             "cannot delete #{inspect(entity_type)} #{inspect(id)} - still referenced by " <>
@@ -578,10 +594,12 @@ defmodule Hologram.DB do
   {:error, violations} or raises through its bang, and the transaction stays usable. Only the
   function's result decides whether the transaction commits, so a refused write the function
   goes past doesn't undo the writes around it. In the browser only the server judges the value a
-  counter move lands on, so a move past a bound still answers :ok, as update/1 says. An exception
-  rolls the transaction back and re-raises. A write verb called inside it is not run again when
-  PostgreSQL aborts the transaction as a deadlock victim - it raises Hologram.DatabaseError with the
-  code :deadlock_detected, and this transaction is the one to retry.
+  counter move lands on, so a move past a bound still succeeds, as update/1 says. An exception
+  rolls the transaction back and re-raises. On the server the pool's connections set PostgreSQL's
+  read committed level as their default, so the transaction runs under it whatever the server, the
+  database or the role sets. A write verb called inside it is not run again when PostgreSQL aborts
+  the transaction as a deadlock victim - it raises Hologram.DatabaseError with the code
+  :deadlock_detected, and this transaction is the one to retry.
 
   The `timeout:` option is the milliseconds from this call until the transaction has to be done,
   the wait for a free connection included, or `:infinity`, and is fifteen seconds by default. Past
@@ -637,11 +655,12 @@ defmodule Hologram.DB do
   reference fields
   (`<relationship name>_id`) - a to-one reference is set, reassigned, or cleared (nil) through
   its reference field. Changing any other name, system attributes and the fields the framework
-  sets on a job included, raises Hologram.MisuseError - as do empty changes, an id that names no
-  entity and a change to `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and
-  isn't one.
+  sets on a job included, raises Hologram.MisuseError - as do empty changes and a change to
+  `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one.
 
-  Returns :ok, or {:error, violations} - the map Entity.validate/2 returns, naming each
+  Returns {:ok, entity}, the entity as described below, {:error, :entity_not_found} when no entity
+  has the given id - in the browser, when the browser holds no row with that id - or
+  {:error, violations} - the map Entity.validate/2 returns, naming each
   field the changes leave breaking a declaration: the declared constraints a changed value
   breaks (type, enum values, the required-nil rule, the constraint options), :unique for a
   changed unique
@@ -678,23 +697,41 @@ defmodule Hologram.DB do
   locks - is run again and answers the way it would have a moment later, a refusal included.
   Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
   instead, and the caller's transaction is the one to retry.
+
+  The returned entity is what DB.read/2 would return right after the update, read inside the
+  update's own transaction, so no other write lands in between. It holds the values the database
+  holds once the update is written, so a moved counter shows where the database's value landed,
+  another writer's moves included, and inside a caller's transaction it shows the transaction's own
+  writes. Like any read it records no changes, and its relationships and derived fields are
+  Hologram.Entity.NotIncluded. In a session it is read through the session user's :read policies,
+  so an update that takes away the user's right to read the entity returns {:ok, nil}. A trusted
+  update, or one outside a session, always returns the entity.
+
+  In the browser the returned entity is the row the browser holds right after the write, with
+  the action's own writes applied, and the server's answer isn't waited for. An update that takes
+  away the user's right to read the entity still returns it there: the browser keeps the row until
+  the next sync removes it.
   """
   @spec update(module, Entity.id(), map | keyword) ::
-          :ok | {:error, %{atom => list(atom | {atom, any})}}
+          {:ok, Entity.t() | nil}
+          | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes) do
     Validator.validate_writable!(entity_type)
 
-    DriverError.convert(fn -> Writer.update(entity_type, id, changes) end)
+    DriverError.convert(fn -> Writer.update(entity_type, id, changes, return: :entity) end)
   end
 
   @doc """
   Writes the changes recorded on the given entity struct - the values put on it with
   put_attribute, the amounts recorded with increment and decrement, and the edges recorded with
-  add_relationship and delete_relationship - in one transaction, and returns :ok.
+  add_relationship and delete_relationship - in one transaction, and returns {:ok, entity}, the
+  entity as update/3 returns it: the database's values, read inside the update's transaction,
+  nothing recorded, relationships and derived fields not included, and nil in a session when the
+  update takes away the user's right to read it.
 
   Only recorded changes are written: a field set directly on the struct is not among them, and a
-  struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity,
-  a change to a field the framework sets on a job and a put of
+  struct carrying nothing recorded raises Hologram.MisuseError, as do a change to a field the
+  framework sets on a job and a put of
   `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one, whatever the
   claim. One the entity holds in a field the update doesn't change is left alone.
   The attribute changes go first and the edges follow, so a refused value leaves the edges unapplied
@@ -721,29 +758,37 @@ defmodule Hologram.DB do
   Inside a caller's transaction it raises Hologram.DatabaseError with the code :deadlock_detected
   instead, and the caller's transaction is the one to retry.
 
-  Returns {:error, violations} for a refused value exactly as update/3 does. A moved attribute is
+  Returns {:error, :entity_not_found} when no entity has the struct's id - in the browser, when
+  the browser holds no row with it - and {:error, violations} for a refused value, exactly as
+  update/3 does. A moved attribute is
   judged on the value the write leaves, so a move that would cross a declared bound is reported
-  the same way. In the browser only the server can judge that value: the call answers :ok and the
+  the same way. In the browser only the server can judge that value: the call succeeds and the
   move applies at once, and if the server refuses it, all of the action's writes roll back.
   """
-  @spec update(Entity.t()) :: :ok | {:error, %{atom => list(atom | {atom, any})}}
+  @spec update(Entity.t()) ::
+          {:ok, Entity.t() | nil}
+          | {:error, :entity_not_found | %{atom => list(atom | {atom, any})}}
   def update(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
 
-    DriverError.convert(fn -> Writer.update(entity) end)
+    DriverError.convert(fn -> Writer.update(entity, return: :entity) end)
   end
 
   @doc """
-  Like update/1, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like update/1, returning the entity (or nil) instead of {:ok, entity}, and raising
+  Hologram.WriteError instead of returning {:error, ...}.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a conflict
   takes update/1. A denied write raises Hologram.AccessDeniedError from either.
   """
-  @spec update!(Entity.t()) :: :ok
+  @spec update!(Entity.t()) :: Entity.t() | nil
   def update!(entity) when is_struct(entity) do
     case update(entity) do
-      :ok ->
-        :ok
+      {:ok, updated} ->
+        updated
+
+      {:error, :entity_not_found} ->
+        raise_entity_not_found!(entity.__struct__, entity.id)
 
       {:error, violations} ->
         entity_type = entity.__struct__
@@ -757,16 +802,20 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Like update/3, raising Hologram.WriteError instead of returning {:error, ...}.
+  Like update/3, returning the entity (or nil) instead of {:ok, entity}, and raising
+  Hologram.WriteError instead of returning {:error, ...}.
 
   The spelling for seeds, scripts and fixtures, as create!/1 is - code that acts on a conflict
   takes update/3.
   """
-  @spec update!(module, Entity.id(), map | keyword) :: :ok
+  @spec update!(module, Entity.id(), map | keyword) :: Entity.t() | nil
   def update!(entity_type, id, changes) do
     case update(entity_type, id, changes) do
-      :ok ->
-        :ok
+      {:ok, updated} ->
+        updated
+
+      {:error, :entity_not_found} ->
+        raise_entity_not_found!(entity_type, id)
 
       {:error, violations} ->
         raise WriteError,
@@ -809,11 +858,20 @@ defmodule Hologram.DB do
   where the server's own settings could cost a float digits and give an early datetime an offset
   that can't be parsed, and an SQL read would convert by them.
 
-  Best effort: a server refusing either - one compatible with PostgreSQL that lacks a setting - is
-  warned about (see Hologram.DB.Config.warn_keepalives_refused/1 and
-  Hologram.DB.Config.warn_conversions_refused/1) and the connection used as it is. Raising would
-  leave the pool without a connection it could use, for good. They are sent as two statements, so
-  that refusing one leaves the other in place.
+  And read committed as the default isolation level (see
+  Hologram.DB.Config.isolation_statement/0), whatever the server, the database or the role sets. A
+  write that waited for a lock reads what the writes it waited for left, which a stricter level
+  reads from an older snapshot - a write resting on a set of rows would miss a row that entered it
+  meanwhile.
+
+  The keepalives and the conversions are best effort: a server refusing either - one compatible with
+  PostgreSQL that lacks a setting, or a statement cancelled twice - is warned about (see
+  Hologram.DB.Config.warn_keepalives_refused/1 and Hologram.DB.Config.warn_conversions_refused/1)
+  and the connection used as it is. Raising would leave the pool without a connection it could use,
+  for good. The isolation level isn't: a refusal raises (see
+  Hologram.DB.Config.raise_isolation_refused!/1), and the pool opens another connection, since every
+  PostgreSQL takes it and a refusal passes. They are sent as three statements, so that refusing one
+  leaves the others in place.
   """
   @spec apply_session_settings(DBConnection.conn()) :: :ok
   def apply_session_settings(connection) do
@@ -829,6 +887,13 @@ defmodule Hologram.DB do
       Config.conversion_statement(),
       [false],
       &Config.warn_conversions_refused/1
+    )
+
+    apply_settings(
+      connection,
+      Config.isolation_statement(),
+      [],
+      &Config.raise_isolation_refused!/1
     )
   end
 
@@ -1058,10 +1123,10 @@ defmodule Hologram.DB do
   in dev, schema reconciliation runs as a one-shot boot step right after the pool is up,
   and outside dev and test the migration applier runs there instead.
   The given opts override the resolved connection options - the test helper's ownership pool
-  among them, and :after_connect, which replaces the session settings, the keepalives and the
-  conversion settings alike, rather than adding to them (see apply_session_settings/1). The
-  database is a VM-wide singleton - starting while an instance is already running yields
-  :ignore instead of failing the caller's supervision tree.
+  among them, and :after_connect, which replaces the session settings, the keepalives, the
+  conversion settings and the isolation level alike, rather than adding to them (see
+  apply_session_settings/1). The database is a VM-wide singleton - starting while an instance is
+  already running yields :ignore instead of failing the caller's supervision tree.
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts \\ []) do
@@ -1287,6 +1352,12 @@ defmodule Hologram.DB do
   defp tls_misconfiguration?(message) do
     String.starts_with?(message, "ssl ") and
       String.contains?(message, [" - {:tls_alert, ", " - {:options, "])
+  end
+
+  defp raise_entity_not_found!(entity_type, id) do
+    raise WriteError,
+      message: "cannot update #{inspect(entity_type)} #{inspect(id)} - no entity with that id",
+      reason: :entity_not_found
   end
 
   # In dev the reset creates the database along with Hologram's tables, so the error names it.

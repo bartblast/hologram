@@ -18,6 +18,13 @@ defmodule HologramFeatureTests.WriteRulesTest do
     |> assert_text(css("#result"), "logged_in")
   end
 
+  defp fetch_note(session) do
+    session
+    |> log_in()
+    |> click(button("Fetch note"))
+    |> assert_text(css("#result"), "fetched_note")
+  end
+
   defp session_user do
     User
     |> DB.read()
@@ -87,6 +94,40 @@ defmodule HologramFeatureTests.WriteRulesTest do
     assert [%Note{body: "seeded"}] = DB.read(Note)
   end
 
+  feature "denies a change recorded in the browser to a field no update line covers",
+          %{session: session} do
+    session
+    |> fetch_note()
+    |> click(button("Edit fetched note body"))
+    |> assert_text(
+      css("#result"),
+      ~r/^not allowed to update HologramFeatureTests\.Entities\.Note .+ - no allow line that holds covers :body$/
+    )
+
+    assert [%Note{body: "seeded"}] = DB.read(Note)
+  end
+
+  feature "judges a note the browser sent with a trust claim by the rules", %{session: session} do
+    session
+    |> fetch_note()
+    |> click(button("Forge trust on fetched note"))
+    |> assert_text(
+      css("#result"),
+      ~r/^not allowed to update HologramFeatureTests\.Entities\.Note .+ - no allow line that holds covers :body$/
+    )
+
+    assert [%Note{body: "seeded"}] = DB.read(Note)
+  end
+
+  feature "pins a note the browser recorded the change on", %{session: session} do
+    session
+    |> fetch_note()
+    |> click(button("Pin fetched note"))
+    |> assert_text(css("#result"), "updated_sent_note")
+
+    assert [%Note{pinned: true}] = DB.read(Note)
+  end
+
   feature "pins a note on an editor's authority", %{session: session} do
     session
     |> log_in()
@@ -94,6 +135,22 @@ defmodule HologramFeatureTests.WriteRulesTest do
     |> assert_text(css("#result"), "pinned_note")
 
     assert [%Note{pinned: true}] = DB.read(Note)
+  end
+
+  feature "refuses a query the browser sends to a command", %{session: session} do
+    assert_js_error session, "command failed: 500", fn ->
+      session
+      |> visit(WriteRulesPage)
+      |> click(button("Send trusted query"))
+    end
+  end
+
+  feature "refuses trusted HTML the browser sends to a command", %{session: session} do
+    assert_js_error session, "command failed: 500", fn ->
+      session
+      |> visit(WriteRulesPage)
+      |> click(button("Send trusted HTML"))
+    end
   end
 
   feature "refuses an update that recorded nothing", %{session: session} do

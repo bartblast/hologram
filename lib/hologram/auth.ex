@@ -541,7 +541,7 @@ defmodule Hologram.Auth do
   end
 
   @doc false
-  @spec apply_revocation_write(RoleGrant.t(), String.t() | nil) :: :ok
+  @spec apply_revocation_write(RoleGrant.t(), String.t() | nil, pos_integer) :: :ok
   # revoke_role/3's twin for a revocation made in a browser: the same two gates, asked about the
   # actor the request authenticated rather than about anything the batch carried.
   #
@@ -549,22 +549,25 @@ defmodule Hologram.Auth do
   # a client is never the trusted tier, so both shapes trusted code writes are refused outright and
   # nobody signed in revokes nothing. The row comes from the store rather than from the write, so
   # its columns are the ones the grant was made with, whatever the client believed it was deleting.
-  def apply_revocation_write(%RoleGrant{} = grant, actor_user_id) do
+  # The stamp is the write's, since the row read from the store carries none.
+  def apply_revocation_write(%RoleGrant{} = grant, actor_user_id, stamp) do
     authorize_revocation_write!(grant, actor_user_id)
 
-    # delete/2 refuses a row something else references, naming the referrer. Nothing references a
+    # delete/3 refuses a row something else references, naming the referrer. Nothing references a
     # grant row - its relationships point at the user table, and no entity points at the store -
     # so the refusal has nothing to answer here, and the match says so rather than passing one on
     # as the :ok this function promises.
     :ok =
-      Authority.with_authority(:rules, fn -> EntityOperations.delete(RoleGrant, grant.id) end)
+      Authority.with_authority(:rules, fn ->
+        EntityOperations.delete(RoleGrant, grant.id, stamp: stamp)
+      end)
 
     :ok
   end
 
   @doc false
   @spec authorize_revocation_write!(RoleGrant.t(), String.t() | nil) :: :ok
-  # The gate of apply_revocation_write/2 on its own, for the applier to ask about the grant a
+  # The gate of apply_revocation_write/3 on its own, for the applier to ask about the grant a
   # revocation states BEFORE it reads the store: a stale revocation answers with the row it was
   # stale against, and whether there is a row at all is an answer too - both for whoever may
   # revoke, not for whoever knows the id, which every client does since a grant's id is derived

@@ -108,6 +108,8 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Entity.Module62,
                     Entity.Module63,
                     Entity.Module64,
+                    Entity.Module65,
+                    Entity.Module66,
                     Entity.Module7,
                     Entity.Module8,
                     Entity.Module9,

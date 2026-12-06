@@ -262,7 +262,8 @@ defmodule Hologram.Job do
   end
 
   @doc """
-  Cancels the given job, so that it is never run again, and returns :ok.
+  Cancels the given job, so that it is never run again, and returns :ok - or, in an action,
+  {:error, :entity_not_found} for a job the browser doesn't hold.
 
   A job that is queued, for its first run or for a retry, or running becomes cancelled, with the time
   in its ended_at. Its other fields stay as they are, the attempt and the last error included.
@@ -282,11 +283,12 @@ defmodule Hologram.Job do
   is locked, so a worker about to start the job, or to record how its run ended, waits.
 
   In an action the cancel is sent with the action's other writes, and the server evaluates it. An id
-  naming no row the browser has raises Hologram.MisuseError there, and so does a trust/1 claim.
+  naming no row the browser has returns {:error, :entity_not_found} there and sends nothing. A trust/1
+  claim raises Hologram.MisuseError there.
 
   Raises Hologram.MisuseError for a struct that is not a job.
   """
-  @spec cancel(Entity.t()) :: :ok
+  @spec cancel(Entity.t()) :: :ok | {:error, :entity_not_found}
   def cancel(job) when is_struct(job) do
     validate_job_type!(job.__struct__, "cancel")
 
@@ -302,7 +304,7 @@ defmodule Hologram.Job do
 
   Raises Hologram.MisuseError for a module that is not a job type.
   """
-  @spec cancel(module, Entity.id()) :: :ok
+  @spec cancel(module, Entity.id()) :: :ok | {:error, :entity_not_found}
   def cancel(job_type, id) do
     validate_job_type!(job_type, "cancel")
 

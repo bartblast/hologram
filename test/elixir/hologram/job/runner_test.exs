@@ -91,13 +91,40 @@ defmodule Hologram.Job.RunnerTest do
   # The nodes the log's entries for the given row set, in order.
   defp oplog_nodes(entity_id) do
     statement =
-      ~s|SELECT "data"->>'node' FROM "hologram_system"."oplog" | <>
-        ~s|WHERE "entity_id" = $1 AND "data" ? 'node' ORDER BY "seq"|
+      ~s|SELECT "new_data"->>'node' FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 AND "new_data" ? 'node' ORDER BY "seq"|
 
     {:ok, %Postgrex.Result{rows: rows}} =
       Connection.query(statement, [Codec.encode(entity_id, :id)])
 
     List.flatten(rows)
+  end
+
+  # The job the log's entries for the given row name, in order, as {type, id, attempt}, nil for none.
+  defp oplog_jobs(entity_id) do
+    statement =
+      ~s|SELECT "job_type", "job_id", "job_attempt" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    Enum.map(rows, fn
+      [nil, nil, nil] -> nil
+      [type, id, attempt] -> {type, Codec.decode(id, :id), attempt}
+    end)
+  end
+
+  # What the log says the given job's code wrote, in order, as {op, entity type}.
+  defp oplog_writes_of(job) do
+    statement =
+      ~s|SELECT "op", "entity_type" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "job_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(job.id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
   end
 
   describe "cancel/1" do
@@ -357,7 +384,7 @@ defmodule Hologram.Job.RunnerTest do
       job = Job.create!(Module1)
 
       assert {:claimed, _job} = claim(Module1, job.id, run_lock)
-      assert oplog_authorities(job.id) == [{"server", nil}, {"framework", nil}]
+      assert oplog_authorities(job.id) == [{"outside_session", nil}, {"framework", nil}]
     end
   end
 
@@ -498,7 +525,7 @@ defmodule Hologram.Job.RunnerTest do
 
       assert as_user(user, fn -> invoke(job) end) == :done
       assert [entity] = DB.read(Entity2)
-      assert oplog_authorities(entity.id) == [{"server", nil}]
+      assert oplog_authorities(entity.id) == [{"outside_session", nil}]
     end
   end
 
@@ -785,6 +812,72 @@ defmodule Hologram.Job.RunnerTest do
                {"framework", nil}
              ]
     end
+
+    test "records the job and its attempt for a row its code writes", %{run_lock: run_lock} do
+      job = fresh_job(:create_row)
+
+      assert process(Module3, job.id, run_lock) == :done
+      assert [entity] = DB.read(Entity2)
+      assert oplog_jobs(entity.id) == [{"Hologram.Test.Fixtures.Job.Module3", job.id, 1}]
+    end
+
+    test "records the attempt of a retried job", %{run_lock: run_lock} do
+      job = fresh_job(:raise)
+
+      assert process(Module3, job.id, run_lock) == :failed
+
+      :ok =
+        EntityOperations.update(Module3, job.id, %{
+          outcome: :create_row,
+          scheduled_at: DateTime.add(DateTime.utc_now(), -1)
+        })
+
+      assert process(Module3, job.id, run_lock) == :done
+      assert [entity] = DB.read(Entity2)
+      assert oplog_jobs(entity.id) == [{"Hologram.Test.Fixtures.Job.Module3", job.id, 2}]
+    end
+
+    test "records the running job for a job its code creates", %{run_lock: run_lock} do
+      job = fresh_job(:create_next)
+
+      assert process(Module3, job.id, run_lock) == :done
+      assert [next_job] = DB.read(Module1)
+      assert oplog_jobs(next_job.id) == [{"Hologram.Test.Fixtures.Job.Module3", job.id, 1}]
+
+      # The next job's own run leaves its row to Hologram, which names no job.
+      assert process(Module1, next_job.id, run_lock) == :done
+
+      assert oplog_jobs(next_job.id) == [
+               {"Hologram.Test.Fixtures.Job.Module3", job.id, 1},
+               nil,
+               nil
+             ]
+    end
+
+    test "records the job for the role a create in its code grants", %{run_lock: run_lock} do
+      user = create_user("granting-writer@example.com")
+      job = fresh_job(:create_granting_row, user)
+
+      assert process(Module3, job.id, run_lock) == :done
+
+      assert oplog_writes_of(job) == [
+               {"create", "Hologram.Test.Fixtures.Entity.Module13"},
+               {"create", "Hologram.Auth.RoleGrant"}
+             ]
+    end
+
+    for {outcome, answer} <- [ok: :done, raise: :failed] do
+      test "records no job for its own updates of a job that ends #{answer}", %{
+        run_lock: run_lock
+      } do
+        job = fresh_job(unquote(outcome))
+
+        assert process(Module3, job.id, run_lock) == unquote(answer)
+
+        # The create, the claim and the outcome.
+        assert oplog_jobs(job.id) == [nil, nil, nil]
+      end
+    end
   end
 
   describe "job_types/0" do
@@ -1020,7 +1113,7 @@ defmodule Hologram.Job.RunnerTest do
 
       # The create, the update leaving it running and the failure.
       assert oplog_authorities(job.id) == [
-               {"server", nil},
+               {"outside_session", nil},
                {"framework", nil},
                {"framework", nil}
              ]
@@ -1154,7 +1247,7 @@ defmodule Hologram.Job.RunnerTest do
 
       # The create, the update leaving it running and the failure.
       assert oplog_authorities(job.id) == [
-               {"server", nil},
+               {"outside_session", nil},
                {"framework", nil},
                {"framework", nil}
              ]

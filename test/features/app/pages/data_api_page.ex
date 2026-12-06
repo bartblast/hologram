@@ -40,6 +40,7 @@ defmodule HologramFeatureTests.DataApiPage do
       <button $click={command: :raise_on_duplicate_account_in_transaction}> Raise on duplicate in transaction </button>
       <button $click={command: :read_rows_with_sql}> Read rows with SQL </button>
       <button $click={command: :reject_invalid_review}> Reject invalid review </button>
+      <button $click={command: :rename_account}> Rename an account </button>
       <button $click={command: :run_query}> Run query </button>
       <button $click={command: :update_into_duplicate_account}> Update into duplicate account </button>
       <button $click={command: :validate_changes}> Validate changes </button>
@@ -280,6 +281,18 @@ defmodule HologramFeatureTests.DataApiPage do
       end
 
     put_action(server, :show_result, result: result)
+  end
+
+  def command(:rename_account, _params, server) do
+    account =
+      %{handle: "before"}
+      |> Account.new()
+      |> trust()
+      |> DB.create!()
+
+    {:ok, renamed} = DB.update(Account, account.id, handle: "after")
+
+    put_action(server, :show_result, result: "renamed_account_#{renamed.handle}")
   end
 
   def command(:run_query, _params, server) do

@@ -1167,7 +1167,7 @@ defmodule Hologram.Mutation.Translation do
 
     counter_violations =
       if to_type != :integer and match?(%{^field => _op}, Map.get(entry, "attribute_ops")),
-        do: [{:counter, to_type}],
+        do: [{:not_incrementable, to_type}],
         else: []
 
     case cast_violations ++ counter_violations do

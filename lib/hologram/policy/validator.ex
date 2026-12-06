@@ -994,9 +994,8 @@ defmodule Hologram.Policy.Validator do
     end)
   end
 
-  # Role modules are stored as grant values in a Postgres enum, whose labels are capped at 63
-  # bytes and silently truncated above it - a truncated label would no longer decode back to
-  # the module.
+  # Role modules are stored as grant values in a PostgreSQL enum, whose labels are capped at 63
+  # bytes. PostgreSQL's own error doesn't say what a longer label is for, so it's checked here first.
   defp validate_role_label!(role_module) do
     label =
       role_module

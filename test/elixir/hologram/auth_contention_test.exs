@@ -40,7 +40,9 @@ defmodule Hologram.AuthContentionTest do
   # the set waits for it. Such a resting write runs inside a transaction of the test's own, held
   # open until the test lets it commit - so it parks past its write, and a deadlock it ran into
   # fails the test rather than being run again. What an entering write waits on, the set or a row,
-  # is asserted in Postgres too.
+  # is asserted in Postgres too. A resting write that waited for an entering one reads the row it
+  # left, even in a database whose transactions are repeatable read by default, since every pool
+  # connection runs them under read committed (see Hologram.DB.apply_session_settings/1).
   #
   # async: false - the tier's modules run one at a time, since each opens raw sessions beside its
   # scratch connection.
@@ -55,11 +57,11 @@ defmodule Hologram.AuthContentionTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.DB.Mapper
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SetLock
   alias Hologram.Entity
   alias Hologram.Entity.Model
-  alias Hologram.MisuseError
   alias Hologram.Mutation
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
@@ -261,6 +263,20 @@ defmodule Hologram.AuthContentionTest do
     fun.()
   rescue
     error in Hologram.AccessDeniedError -> error
+  end
+
+  # Has the sessions started from here on run their transactions under repeatable read, unless they
+  # set their own level, and returns the session options that set the pool's session settings.
+  defp repeatable_read_by_default(scratch, scratch_opts) do
+    database = Mapper.quote_identifier(scratch_opts[:database])
+
+    Postgrex.query!(
+      scratch,
+      "ALTER DATABASE #{database} SET default_transaction_isolation = 'repeatable read'",
+      []
+    )
+
+    Keyword.put(scratch_opts, :after_connect, {DB, :apply_session_settings, []})
   end
 
   # A browser's revocation of the given user's role on the resource, as the wire carries it: based
@@ -724,7 +740,7 @@ defmodule Hologram.AuthContentionTest do
 
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
-    assert Task.await(gated) == :ok
+    assert {:ok, _updated} = Task.await(gated)
     assert Task.await(revoker) == :ok
 
     assert route(scratch, fn -> DB.read(Module1, resource.id) end).parent_id == parent.id
@@ -805,8 +821,8 @@ defmodule Hologram.AuthContentionTest do
 
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
-    assert Task.await(gated) == :ok
-    assert Task.await(changer) == :ok
+    assert {:ok, _updated} = Task.await(gated)
+    assert {:ok, _updated} = Task.await(changer)
 
     assert route(scratch, fn -> DB.read(Module1, entity.id) end).parent_id == new_parent.id
     assert route(scratch, fn -> DB.read(Module2, old_parent.id) end).public == false
@@ -861,8 +877,8 @@ defmodule Hologram.AuthContentionTest do
 
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
-    assert Task.await(gated) == :ok
-    assert Task.await(changer) == :ok
+    assert {:ok, _updated} = Task.await(gated)
+    assert {:ok, _updated} = Task.await(changer)
 
     assert route(scratch, fn -> DB.read(Module41, entity.id) end).parent_id == new_middle.id
     assert route(scratch, fn -> DB.read(Module1, chain_end.id) end).public == false
@@ -1036,8 +1052,10 @@ defmodule Hologram.AuthContentionTest do
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
 
-    assert Task.await(gated) == :ok
-    assert Task.await(trusted) == {:error, %{referenced_by: Module40, relationship: :parent}}
+    assert {:ok, _updated} = Task.await(gated)
+
+    assert Task.await(trusted) ==
+             {:error, {:referenced_by, %{entity_type: Module40, relationship: :parent}}}
 
     assert route(scratch, fn -> DB.read(Module40, entity.id) end).priority == 7
     assert route(scratch, fn -> DB.read(Module2, parent.id) end).public == true
@@ -1078,7 +1096,7 @@ defmodule Hologram.AuthContentionTest do
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
 
-    assert Task.await(trusted) == :ok
+    assert {:ok, _updated} = Task.await(trusted)
 
     assert Task.await(by_alice) ==
              {:ok,
@@ -1104,7 +1122,7 @@ defmodule Hologram.AuthContentionTest do
     end
 
     resting = start_resting_write(scratch_opts, alice, update, self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
 
     # A flagged comment landing before the update commits would turn the update's answer around.
     entering =
@@ -1122,10 +1140,49 @@ defmodule Hologram.AuthContentionTest do
            ]
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
     assert {:ok, %Module27{flagged: true}} = Task.await(entering)
 
     assert route(scratch, fn -> DB.read(Module28, ticket.id) end).subject == "renamed"
+  end
+
+  test "a write resting on a set reads a row that entered it while it waited, in a database that is repeatable read by default",
+       %{alice: alice, scratch: scratch, scratch_opts: scratch_opts} do
+    space = create_space(scratch)
+    ticket = create_ticket(scratch, space)
+    opts = repeatable_read_by_default(scratch, scratch_opts)
+
+    # Trusted code enters a flagged comment into the ticket's space and holds its commit back, so
+    # Module28's :update, which holds while no comment in the space is flagged, waits on the set.
+    entering = fn ->
+      %{flagged: true, space_id: space.id}
+      |> Module27.new()
+      |> DB.create!()
+    end
+
+    holder = start_holder(opts, entering, self())
+    assert_receive :holding, 5_000
+
+    update = fn ->
+      refusal_or_result(fn ->
+        ticket
+        |> put_attribute(:subject, "renamed")
+        |> DB.update()
+      end)
+    end
+
+    gated = start_gated_write(opts, alice, update)
+    wait_for_lock_waits(opts, ["advisory"])
+
+    send(holder.pid, :release)
+    assert Task.await(holder) == {:ok, :ok}
+
+    assert Task.await(gated) == %Hologram.AccessDeniedError{
+             message:
+               "not allowed to update Hologram.Test.Fixtures.Policy.Module28 #{inspect(ticket.id)} - no allow line that holds covers :subject"
+           }
+
+    assert route(scratch, fn -> DB.read(Module28, ticket.id) end).subject == "open"
   end
 
   test "a create entering a set whose owner a resting delete holds waits on the owner row, holding no lock on the set",
@@ -1170,7 +1227,7 @@ defmodule Hologram.AuthContentionTest do
     end
 
     resting = start_resting_write(scratch_opts, alice, update, self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
 
     entering =
       start_entering_write(scratch_opts, fn ->
@@ -1183,7 +1240,7 @@ defmodule Hologram.AuthContentionTest do
     assert set_locks(scratch_opts, Module26, space.id) == [{"ExclusiveLock", true}]
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
     ticket_id = ticket.id
     assert {:ok, %Module27{ticket_id: ^ticket_id}} = Task.await(entering)
   end
@@ -1203,15 +1260,15 @@ defmodule Hologram.AuthContentionTest do
         DB.update(Module27, comment.id, flagged: true, space_id: space.id)
       end)
 
-    assert Task.await(updating, 5_000) == :ok
+    assert {:ok, _updated} = Task.await(updating, 5_000)
 
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
   end
 
   # A row inserted with the id while the update waited on the set would be the row the update then
-  # changed, with nothing read of what its reference held - so a row that isn't there is refused
-  # before any set is entered.
+  # changed, with nothing read of what its reference held - so a row that isn't there is answered
+  # for before any set is entered.
   test "an update moving a row that isn't there into a set doesn't wait for a write resting on that set",
        %{scratch: scratch, scratch_opts: scratch_opts} do
     space = create_space(scratch)
@@ -1222,15 +1279,10 @@ defmodule Hologram.AuthContentionTest do
 
     updating =
       start_entering_write(scratch_opts, fn ->
-        try do
-          DB.update(Module27, nonexistent_id, space_id: space.id)
-        rescue
-          error in MisuseError -> error.message
-        end
+        DB.update(Module27, nonexistent_id, space_id: space.id)
       end)
 
-    assert Task.await(updating, 5_000) ==
-             "cannot update Hologram.Test.Fixtures.Policy.Module27 - no entity with id #{inspect(nonexistent_id)}"
+    assert Task.await(updating, 5_000) == {:error, :entity_not_found}
 
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
@@ -1271,7 +1323,7 @@ defmodule Hologram.AuthContentionTest do
 
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder)
-    assert Task.await(updating) == :ok
+    assert {:ok, _updated} = Task.await(updating)
 
     assert route(scratch, fn -> DB.read(Module27, comment.id) end).space_id == first.id
   end
@@ -1294,7 +1346,7 @@ defmodule Hologram.AuthContentionTest do
     end
 
     resting = start_resting_write(scratch_opts, alice, close, self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
     assert set_locks(scratch_opts, Module26, space.id) == []
 
     entering =
@@ -1307,7 +1359,7 @@ defmodule Hologram.AuthContentionTest do
     assert {:ok, %Module27{}} = Task.await(entering, 5_000)
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
   end
 
   test "a write resting on an any over a bounded derived set holds the owner's set and the sets the definition reads",
@@ -1316,7 +1368,7 @@ defmodule Hologram.AuthContentionTest do
     closed = create_card(scratch, %{deck_id: deck.id, rank: 9})
 
     resting = start_resting_write(scratch_opts, alice, note_update(flagged), self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
 
     # Which cards are hot shifts with any card joining the deck, and with the tags of each open card
     # - the filter counts them. A closed card's tags are never counted, and the card stays closed
@@ -1330,7 +1382,7 @@ defmodule Hologram.AuthContentionTest do
            ]
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
   end
 
   test "a card joining a deck waits for a write resting on its bounded derived set until that write commits",
@@ -1338,7 +1390,7 @@ defmodule Hologram.AuthContentionTest do
     %{deck: deck, flagged: flagged} = create_deck(scratch)
 
     resting = start_resting_write(scratch_opts, alice, note_update(flagged), self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
 
     # The deck's cards are held whole: a joining card waits whether or not it would count, since what
     # it will hold is known only once it lands.
@@ -1357,7 +1409,7 @@ defmodule Hologram.AuthContentionTest do
            ]
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
     assert {:ok, %Module31{rank: 9}} = Task.await(entering)
   end
 
@@ -1368,15 +1420,15 @@ defmodule Hologram.AuthContentionTest do
     tag_card(scratch, low, tag)
 
     resting = start_resting_write(scratch_opts, alice, note_update(flagged), self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
 
     # Ranked above the plain card, the low one would push the flagged one out of the hot cards.
     ranking = start_entering_write(scratch_opts, fn -> DB.update(Module31, low.id, rank: 5) end)
     wait_for_lock_waits(scratch_opts, ["transactionid"])
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
-    assert Task.await(ranking) == :ok
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
+    assert {:ok, _updated} = Task.await(ranking)
   end
 
   test "a tag added to a card a derived filter counts waits for a write resting on that set",
@@ -1385,7 +1437,7 @@ defmodule Hologram.AuthContentionTest do
     untagged = create_card(scratch, %{deck_id: deck.id, open: true, rank: 9})
 
     resting = start_resting_write(scratch_opts, alice, note_update(flagged), self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
 
     # Tagged, the top-ranked card would pass the filter and push the flagged one out.
     tagging =
@@ -1401,7 +1453,7 @@ defmodule Hologram.AuthContentionTest do
            ]
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
     assert Task.await(tagging) == :ok
   end
 
@@ -1412,7 +1464,7 @@ defmodule Hologram.AuthContentionTest do
     tag_card(scratch, closed, tag)
 
     resting = start_resting_write(scratch_opts, alice, note_update(flagged), self())
-    assert_receive {:resting, :ok}, 5_000
+    assert_receive {:resting, {:ok, _updated}}, 5_000
 
     # Opened, the top-ranked card would pass the filter and push the flagged one out.
     opening =
@@ -1421,7 +1473,7 @@ defmodule Hologram.AuthContentionTest do
     wait_for_lock_waits(scratch_opts, ["transactionid"])
 
     send(resting.pid, :release)
-    assert Task.await(resting) == {:ok, :ok}
-    assert Task.await(opening) == :ok
+    assert {:ok, {:ok, _updated}} = Task.await(resting)
+    assert {:ok, _updated} = Task.await(opening)
   end
 end

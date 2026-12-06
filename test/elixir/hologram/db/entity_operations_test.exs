@@ -35,6 +35,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
   alias Hologram.Test.Fixtures.Entity.Module58
+  alias Hologram.Test.Fixtures.Entity.Module65
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyModule17
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyModule19
@@ -93,36 +94,46 @@ defmodule Hologram.DB.EntityOperationsTest do
     |> binary_part(0, byte_count)
   end
 
-  # The log's entries from the given position on, in order, as {type, authority, actor id}.
+  # The log's entries from the given position on, in order, as {entity type, authority, actor id}.
   defp oplog_authorities_after(seq) do
     statement =
-      ~s|SELECT "type", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
+      ~s|SELECT "entity_type", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
         ~s|WHERE "seq" > $1 ORDER BY "seq"|
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [seq])
 
-    Enum.map(rows, fn [type, authority, actor_id] ->
-      {type, authority, Codec.decode(actor_id, :id)}
+    Enum.map(rows, fn [entity_type, authority, actor_id] ->
+      {entity_type, authority, Codec.decode(actor_id, :id)}
     end)
+  end
+
+  # The times of the log's entries for the given row, in order, as {op, written_at, server_written_at}.
+  defp effect_times(id) do
+    statement =
+      ~s|SELECT "op", "written_at", "server_written_at" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    Enum.map(rows, &List.to_tuple/1)
   end
 
   defp oplog_effects do
     statement = """
-    SELECT "op", "type", "entity_id", "data", "revisions", "old"
+    SELECT "op", "entity_type", "entity_id", "new_data", "old_data"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
     """
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement)
 
-    Enum.map(rows, fn [op, type, entity_id, data, revisions, old] ->
+    Enum.map(rows, fn [op, entity_type, entity_id, new_data, old_data] ->
       %{
-        data: data,
         entity_id: Codec.decode(entity_id, :id),
-        old: old,
-        op: op,
-        revisions: revisions,
-        type: type
+        entity_type: entity_type,
+        new_data: new_data,
+        old_data: old_data,
+        op: op
       }
     end)
   end
@@ -170,7 +181,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     Enum.map(rows, fn [op, seq] -> {op, seq} end)
   end
 
-  describe "add_relationship/4" do
+  describe "add_relationship/5" do
     test "refuses a source id that isn't a canonical id" do
       expected_msg =
         ~s(invalid id "1" - entity ids are strings of 22 base62 characters)
@@ -243,9 +254,103 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert effect = List.last(oplog_effects())
       assert effect.op == "add_relationship"
-      assert effect.type == "Hologram.Test.Fixtures.Entity.Module3"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module3"
       assert effect.entity_id == source_entity.id
-      assert effect.data == %{"relationship" => "a", "target_id" => target_entity.id}
+      assert effect.new_data == %{"relationship" => "a", "target_id" => target_entity.id}
+      assert effect.old_data == nil
+    end
+
+    test "records the server's time as both of the edge's times" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      stamp_before = Clock.stamp()
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+      stamp_after = Clock.stamp()
+
+      assert {"add_relationship", written_at, written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(written_at) in stamp_before..stamp_after
+    end
+
+    test "records the writer's time and the server's" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      stamp_before = Clock.stamp()
+
+      :ok =
+        add_relationship(Module3, source_entity.id, :a, target_entity.id,
+          stamp: stamp_at(written_at)
+        )
+
+      stamp_after = Clock.stamp()
+
+      assert {"add_relationship", ^written_at, server_written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(server_written_at) in stamp_before..stamp_after
+    end
+
+    test "records the clock reading the caller gives as the server's time" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      clock_at = ~U[2026-01-16 10:30:00.123456Z]
+
+      :ok =
+        add_relationship(Module3, source_entity.id, :a, target_entity.id,
+          clock_stamp: stamp_at(clock_at),
+          stamp: stamp_at(written_at)
+        )
+
+      :ok =
+        delete_relationship(Module3, source_entity.id, :a, target_entity.id,
+          clock_stamp: stamp_at(clock_at)
+        )
+
+      assert [
+               {"add_relationship", ^written_at, ^clock_at},
+               {"delete_relationship", ^clock_at, ^clock_at}
+             ] =
+               source_entity.id
+               |> effect_times()
+               |> Enum.take(-2)
     end
 
     test "records nothing when the edge is already there" do
@@ -369,18 +474,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert copy_seq > stored.server_created_seq
     end
 
-    test "leaves the sequence numbers out of the effect's data" do
-      {:ok, created_entity} = create(Module2.new(a: true, c: "some text"))
-
-      statement = ~s|SELECT "data" FROM "hologram_system"."oplog" WHERE "entity_id" = $1|
-
-      {:ok, %Postgrex.Result{rows: [[data]]}} =
-        Connection.query(statement, [Codec.encode(created_entity.id, :id)])
-
-      refute Map.has_key?(data, "server_created_seq")
-      refute Map.has_key?(data, "server_updated_seq")
-    end
-
     test "refuses an :id attribute value that is not an id" do
       assert create(Module58.new(a: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f")) ==
                {:error, %{a: [type: :id]}}
@@ -438,26 +531,28 @@ defmodule Hologram.DB.EntityOperationsTest do
                Connection.query(select_sql, [encoded_id])
     end
 
-    test "records the insert as an effect carrying the whole entity" do
-      entity = Module2.new(a: true, c: "some text")
+    test "records the insert as an effect carrying every field the app declared" do
+      {:ok, parent} = create(Module65.new(secret: "a", status: :draft, title: "parent"))
 
-      {:ok, created_entity} = create(entity)
+      {:ok, created_entity} =
+        %{parent_id: parent.id, secret: "b", status: :paid, title: "child"}
+        |> Module65.new()
+        |> create()
 
-      assert [effect] = oplog_effects()
+      assert [_parent_effect, effect] = oplog_effects()
       assert effect.op == "create"
-      assert effect.type == "Hologram.Test.Fixtures.Entity.Module2"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module65"
       assert effect.entity_id == created_entity.id
 
-      assert effect.data == %{
-               "a" => true,
-               "b" => nil,
-               "c" => "some text",
-               "created_at" => DateTime.to_iso8601(created_entity.created_at),
-               "id" => created_entity.id,
-               "server_created_at" => DateTime.to_iso8601(created_entity.server_created_at),
-               "server_updated_at" => DateTime.to_iso8601(created_entity.server_updated_at),
-               "updated_at" => DateTime.to_iso8601(created_entity.updated_at)
+      assert effect.new_data == %{
+               "note" => nil,
+               "parent_id" => parent.id,
+               "secret" => "b",
+               "status" => "paid",
+               "title" => "child"
              }
+
+      assert effect.old_data == nil
     end
 
     test "records the creator's grants after the entity they are granted on" do
@@ -476,12 +571,12 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert [_user, entity_effect | grant_effects] = effects
       assert entity_effect.entity_id == created_entity.id
 
-      assert Enum.map(grant_effects, & &1.type) == [
+      assert Enum.map(grant_effects, & &1.entity_type) == [
                "Hologram.Auth.RoleGrant",
                "Hologram.Auth.RoleGrant"
              ]
 
-      assert Enum.map(grant_effects, &Map.fetch!(&1.data, "role")) == ["maintainer", "owner"]
+      assert Enum.map(grant_effects, &Map.fetch!(&1.new_data, "role")) == ["maintainer", "owner"]
     end
 
     test "stamps every settable column with the insert's stamp" do
@@ -554,8 +649,6 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert created_entity.__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
       assert get(Module2, created_entity.id).__meta__.revisions == %{a: 5_000, b: 7, c: 5_000}
-
-      assert [%{revisions: %{"a" => 5_000, "b" => 7, "c" => 5_000}}] = oplog_effects()
     end
 
     test "lists only the given revisions that differ from the stamp" do
@@ -617,6 +710,33 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert reloaded_entity.created_at == written_at
     end
 
+    test "records the writer's time and the server's" do
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> Map.put(:__meta__, %Metadata{stamp: stamp_at(written_at)})
+        |> create()
+
+      assert effect_times(created_entity.id) == [
+               {"create", written_at, created_entity.server_created_at}
+             ]
+
+      assert DateTime.after?(created_entity.server_created_at, written_at)
+    end
+
+    test "records the server's time as both when its writer authored no stamp" do
+      {:ok, created_entity} =
+        %{a: true, c: "abc"}
+        |> Module2.new()
+        |> create()
+
+      now = created_entity.server_created_at
+
+      assert effect_times(created_entity.id) == [{"create", now, now}]
+    end
+
     # The bounds are inclusive: Windows ticks its wall clock about every 16 ms, so a row created
     # between two stamps can carry the same moment as both.
     test "stamps the row from this node's clock when its writer authored none" do
@@ -641,18 +761,6 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert created_entity.__meta__.claim == nil
       assert created_entity.__meta__.stamp == nil
-    end
-
-    test "records the revisions on the effect" do
-      {:ok, created_entity} =
-        %{a: true, c: "abc"}
-        |> Module2.new()
-        |> create()
-
-      stamp = created_entity.__meta__.revisions.a
-
-      assert [effect] = oplog_effects()
-      assert effect.revisions == %{"a" => stamp, "b" => stamp, "c" => stamp}
     end
 
     test "reloads with the revisions it answered" do
@@ -1219,6 +1327,29 @@ defmodule Hologram.DB.EntityOperationsTest do
              ]
     end
 
+    # The writer made the grant with the create, and the server got it with the create. The grant row
+    # has only the server's time.
+    test "records the create's writer's time for the creator's grants" do
+      {:ok, user} =
+        %{email: "user_8@example.com"}
+        |> Module14.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      entity = %{PolicyModule1.new() | __meta__: %Metadata{stamp: stamp_at(written_at)}}
+
+      {:ok, resource} = Context.with_actor(user.id, fn -> create(entity) end)
+
+      for role <- [:maintainer, :owner] do
+        grant_id = RoleGrant.derive_id(user.id, PolicyModule1, resource.id, role)
+        grant = get(RoleGrant, grant_id)
+
+        assert effect_times(grant_id) == [{"create", written_at, grant.server_created_at}]
+        assert grant.created_at == grant.server_created_at
+        assert DateTime.after?(grant.created_at, written_at)
+      end
+    end
+
     test "records the creator's grants as such for a trusted create" do
       {:ok, user} =
         %{email: "user_7@example.com"}
@@ -1293,10 +1424,32 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       create_if_absent(grant)
 
-      assert %{op: "create", type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
+      assert %{op: "create", entity_type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
                List.last(oplog_effects())
 
       assert entity_id == grant.id
+    end
+
+    test "records the grant's own times, with its writer's" do
+      {:ok, user} =
+        %{email: "user_5@example.com"}
+        |> Module14.new()
+        |> create()
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      grant = %{
+        role_grant(user, :owner)
+        | __meta__: %Metadata{stamp: stamp_at(written_at)}
+      }
+
+      create_if_absent(grant)
+
+      stored = get(RoleGrant, grant.id)
+
+      assert stored.created_at == written_at
+      assert effect_times(grant.id) == [{"create", written_at, stored.server_created_at}]
+      assert DateTime.after?(stored.server_created_at, written_at)
     end
 
     test "records nothing when a conflicting row keeps the insert from happening" do
@@ -1341,7 +1494,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
   end
 
-  describe "delete/2" do
+  describe "delete/3" do
     test "refuses an id that isn't a canonical id" do
       expected_msg =
         ~s(invalid id "1" - entity ids are strings of 22 base62 characters)
@@ -1414,12 +1567,11 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Enum.sort()
         |> Enum.map(fn target_id ->
           %{
-            data: %{"relationship" => "a", "target_id" => target_id},
             entity_id: source_entity.id,
-            old: nil,
-            op: "delete_relationship",
-            revisions: nil,
-            type: "Hologram.Test.Fixtures.Entity.Module3"
+            entity_type: "Hologram.Test.Fixtures.Entity.Module3",
+            new_data: nil,
+            old_data: %{"relationship" => "a", "target_id" => target_id},
+            op: "delete_relationship"
           }
         end)
 
@@ -1427,6 +1579,71 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert Enum.take(recorded, 2) == edge_effects
       assert deletion.op == "delete"
       assert deletion.entity_id == source_entity.id
+    end
+
+    test "records one reading of the server's clock for the row and its edges" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      for _index <- 1..2 do
+        {:ok, target_entity} =
+          %{a: true, c: "some text"}
+          |> Module2.new()
+          |> create()
+
+        :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+      end
+
+      stamp_before = Clock.stamp()
+      assert delete(Module3, source_entity.id) == :ok
+      stamp_after = Clock.stamp()
+
+      assert [
+               {"delete_relationship", deleted_at, deleted_at},
+               {"delete_relationship", deleted_at, deleted_at},
+               {"delete", deleted_at, deleted_at}
+             ] =
+               source_entity.id
+               |> effect_times()
+               |> Enum.take(-3)
+
+      assert stamp_at(deleted_at) in stamp_before..stamp_after
+    end
+
+    test "records the writer's time and the server's for the row and its edges" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      stamp_before = Clock.stamp()
+      assert delete(Module3, source_entity.id, stamp: stamp_at(written_at)) == :ok
+      stamp_after = Clock.stamp()
+
+      assert [
+               {"delete_relationship", ^written_at, server_written_at},
+               {"delete", ^written_at, server_written_at}
+             ] =
+               source_entity.id
+               |> effect_times()
+               |> Enum.take(-2)
+
+      assert stamp_at(server_written_at) in stamp_before..stamp_after
     end
 
     test "records only the deletion for a row with no edges" do
@@ -1445,22 +1662,42 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     # A delete says what the row WAS, so the row stays readable in the log after it is gone.
-    test "records the deletion, with the row it removed" do
-      {:ok, created_entity} = create(Module1.new())
+    test "records the deletion, with the fields the app declared and the times of the row" do
+      {:ok, parent} = create(Module65.new(secret: "a", status: :draft, title: "parent"))
 
-      delete(Module1, created_entity.id)
+      {:ok, created_entity} =
+        %{parent_id: parent.id, secret: "b", status: :paid, title: "child"}
+        |> Module65.new()
+        |> create()
+
+      written_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      clock_at = DateTime.add(created_entity.updated_at, 2, :hour)
+
+      :ok =
+        update(Module65, created_entity.id, [status: :sent],
+          clock_stamp: stamp_at(clock_at),
+          stamp: stamp_at(written_at)
+        )
+
+      delete(Module65, created_entity.id)
 
       assert effect = List.last(oplog_effects())
       assert effect.op == "delete"
-      assert effect.type == "Hologram.Test.Fixtures.Entity.Module1"
+      assert effect.entity_type == "Hologram.Test.Fixtures.Entity.Module65"
       assert effect.entity_id == created_entity.id
 
-      assert effect.data == %{
+      assert effect.new_data == nil
+
+      assert effect.old_data == %{
                "created_at" => DateTime.to_iso8601(created_entity.created_at),
-               "id" => created_entity.id,
+               "note" => nil,
+               "parent_id" => parent.id,
+               "secret" => "b",
                "server_created_at" => DateTime.to_iso8601(created_entity.server_created_at),
-               "server_updated_at" => DateTime.to_iso8601(created_entity.server_updated_at),
-               "updated_at" => DateTime.to_iso8601(created_entity.updated_at)
+               "server_updated_at" => DateTime.to_iso8601(clock_at),
+               "status" => "sent",
+               "title" => "child",
+               "updated_at" => DateTime.to_iso8601(written_at)
              }
     end
 
@@ -1493,7 +1730,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       effects_before = oplog_effects()
 
-      assert {:error, %{referenced_by: _entity_type}} = delete(Module1, target_entity.id)
+      assert {:error, {:referenced_by, %{entity_type: _entity_type}}} =
+               delete(Module1, target_entity.id)
 
       assert oplog_effects() == effects_before
     end
@@ -1522,7 +1760,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       effects_before = oplog_effects()
 
-      assert {:error, %{referenced_by: Module5}} = delete(Module3, source_entity.id)
+      assert {:error, {:referenced_by, %{entity_type: Module5}}} =
+               delete(Module3, source_entity.id)
 
       assert oplog_effects() == effects_before
       assert count_edges(source_entity, target_entity) == 1
@@ -1537,7 +1776,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> create()
 
       assert delete(Module1, target_entity.id) ==
-               {:error, %{referenced_by: Module3, relationship: :c}}
+               {:error, {:referenced_by, %{entity_type: Module3, relationship: :c}}}
 
       assert unnumbered(get(Module1, target_entity.id)) == target_entity
       assert unnumbered(get(Module3, referencing_entity.id)) == referencing_entity
@@ -1559,7 +1798,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
 
       assert delete(Module2, target_entity.id) ==
-               {:error, %{referenced_by: Module3, relationship: :a}}
+               {:error, {:referenced_by, %{entity_type: Module3, relationship: :a}}}
 
       assert count_edges(source_entity, target_entity) == 1
     end
@@ -1576,7 +1815,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = insert_global_grant(user.id, Role.Module1)
 
       assert delete(Module14, user.id) ==
-               {:error, %{referenced_by: RoleGrant, relationship: :user}}
+               {:error, {:referenced_by, %{entity_type: RoleGrant, relationship: :user}}}
     end
 
     test "deleting a nonexistent id is a no-op" do
@@ -1584,7 +1823,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
   end
 
-  describe "delete_relationship/4" do
+  describe "delete_relationship/5" do
     test "refuses a source id that isn't a canonical id" do
       expected_msg =
         ~s(invalid id "1" - entity ids are strings of 22 base62 characters)
@@ -1659,7 +1898,69 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert effect = List.last(oplog_effects())
       assert effect.op == "delete_relationship"
       assert effect.entity_id == source_entity.id
-      assert effect.data == %{"relationship" => "a", "target_id" => target_entity.id}
+      assert effect.new_data == nil
+      assert effect.old_data == %{"relationship" => "a", "target_id" => target_entity.id}
+    end
+
+    test "records the server's time as both of the removed edge's times" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+
+      stamp_before = Clock.stamp()
+      :ok = delete_relationship(Module3, source_entity.id, :a, target_entity.id)
+      stamp_after = Clock.stamp()
+
+      assert {"delete_relationship", written_at, written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(written_at) in stamp_before..stamp_after
+    end
+
+    test "records the writer's time and the server's" do
+      {:ok, required_target} = create(Module1.new())
+
+      {:ok, source_entity} =
+        %{c_id: required_target.id}
+        |> Module3.new()
+        |> create()
+
+      {:ok, target_entity} =
+        %{a: true, c: "some text"}
+        |> Module2.new()
+        |> create()
+
+      :ok = add_relationship(Module3, source_entity.id, :a, target_entity.id)
+
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+
+      stamp_before = Clock.stamp()
+
+      :ok =
+        delete_relationship(Module3, source_entity.id, :a, target_entity.id,
+          stamp: stamp_at(written_at)
+        )
+
+      stamp_after = Clock.stamp()
+
+      assert {"delete_relationship", ^written_at, server_written_at} =
+               source_entity.id
+               |> effect_times()
+               |> List.last()
+
+      assert stamp_at(server_written_at) in stamp_before..stamp_after
     end
 
     test "records nothing when the edge was not there" do
@@ -2087,24 +2388,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert stored.server_updated_seq > before.server_updated_seq
     end
 
-    test "records the updated_at the row keeps when an older write lands late" do
-      {:ok, created_entity} =
-        %{a: true, c: "before"}
-        |> Module2.new()
-        |> create()
-
-      older_at = DateTime.add(created_entity.updated_at, 1, :hour)
-      newer_at = DateTime.add(created_entity.updated_at, 3, :hour)
-
-      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(newer_at))
-      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp_at(older_at))
-
-      assert %{op: "update", data: data} = List.last(oplog_effects())
-
-      assert data["a"] == false
-      assert data["updated_at"] == DateTime.to_iso8601(newer_at)
-    end
-
     test "keeps an updated_at ahead of this node's clock when the server writes" do
       {:ok, created_entity} =
         %{a: true, c: "before"}
@@ -2148,26 +2431,72 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert reloaded_entity.server_created_at == created_entity.server_created_at
     end
 
-    test "records the changed attributes and the stamp they moved" do
+    test "records the writer's time and the server's" do
       {:ok, created_entity} =
-        %{a: true, b: 1, c: "before"}
+        %{a: true, c: "before"}
         |> Module2.new()
         |> create()
 
-      update(Module2, created_entity.id, %{c: "after"})
+      # Older than the row, so its updated_at stays above what the writer's clock read.
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
 
-      reloaded_entity = get(Module2, created_entity.id)
+      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at))
 
-      assert %{op: "update", type: "Hologram.Test.Fixtures.Entity.Module2"} =
+      stored = get(Module2, created_entity.id)
+
+      assert stored.updated_at == created_entity.updated_at
+
+      assert [_create, {"update", ^written_at, server_written_at}] =
+               effect_times(created_entity.id)
+
+      assert server_written_at == stored.server_updated_at
+      assert DateTime.after?(server_written_at, written_at)
+    end
+
+    # Server code has no writer's time, and the row's updated_at can be ahead of this node's clock.
+    test "records the server's time as both when its writer authored no stamp" do
+      {:ok, created_entity} =
+        %{a: true, c: "before"}
+        |> Module2.new()
+        |> create()
+
+      ahead_at = DateTime.add(created_entity.updated_at, 3, :hour)
+
+      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(ahead_at))
+      :ok = update(Module2, created_entity.id, a: false)
+
+      stored = get(Module2, created_entity.id)
+      now = stored.server_updated_at
+
+      assert stored.updated_at == ahead_at
+
+      assert [_create, _update, {"update", ^now, ^now}] = effect_times(created_entity.id)
+    end
+
+    test "records the changed fields alone" do
+      {:ok, parent} = create(Module65.new(secret: "a", status: :draft, title: "parent"))
+
+      {:ok, created_entity} =
+        %{note: "before", secret: "b", status: :draft, title: "child"}
+        |> Module65.new()
+        |> create()
+
+      changes = %{note: nil, parent_id: parent.id, secret: "c", status: :paid}
+      update(Module65, created_entity.id, changes)
+
+      assert %{op: "update", entity_type: "Hologram.Test.Fixtures.Entity.Module65"} =
                effect = List.last(oplog_effects())
 
       assert effect.entity_id == created_entity.id
 
-      assert effect.data == %{
-               "c" => "after",
-               "server_updated_at" => DateTime.to_iso8601(reloaded_entity.server_updated_at),
-               "updated_at" => DateTime.to_iso8601(reloaded_entity.updated_at)
+      assert effect.new_data == %{
+               "note" => nil,
+               "parent_id" => parent.id,
+               "secret" => "c",
+               "status" => "paid"
              }
+
+      assert effect.old_data == %{"parent_id" => nil}
     end
 
     # The log records what a write did, whole - deciding what may be SHOWN is the wire's, against
@@ -2183,20 +2512,14 @@ defmodule Hologram.DB.EntityOperationsTest do
       update(Module14, created_entity.id, %{password_hash: "hashed_secret_v2"})
 
       assert effect = List.last(oplog_effects())
-      assert Map.keys(effect.data) == ["password_hash", "server_updated_at", "updated_at"]
-      assert effect.data["password_hash"] == "hashed_secret_v2"
+      assert effect.new_data == %{"password_hash" => "hashed_secret_v2"}
     end
 
     test "records nothing when no entity has the given id" do
       effects_before = oplog_effects()
       missing_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Entity.Module2 - no entity with id #{inspect(missing_id)}"
-
-      assert_error MisuseError, expected_msg, fn ->
-        update(Module2, missing_id, %{c: "after"})
-      end
+      assert update(Module2, missing_id, %{c: "after"}) == {:error, :entity_not_found}
 
       assert oplog_effects() == effects_before
     end
@@ -2238,20 +2561,6 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert revisions.a > created_entity.__meta__.revisions.a
       assert revisions.c == created_entity.__meta__.revisions.c
-    end
-
-    test "records the revisions of the touched columns on the effect" do
-      {:ok, created_entity} =
-        %{a: true, c: "abc"}
-        |> Module2.new()
-        |> create()
-
-      :ok = update(Module2, created_entity.id, a: false)
-
-      revisions = get(Module2, created_entity.id).__meta__.revisions
-
-      assert %{revisions: effect_revisions} = List.last(oplog_effects())
-      assert effect_revisions == %{"a" => revisions.a}
     end
 
     test "stamps every column of one update alike" do
@@ -2350,7 +2659,6 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = update(Module2, created_entity.id, [a: false], stamp: created_revision - 5)
 
       assert stored_revisions(Module2, created_entity.id) == %{"a" => created_revision + 1}
-      assert List.last(oplog_effects()).revisions == %{"a" => created_revision + 1}
     end
 
     test "stores a stamp above created_at for a column not listed" do
@@ -2413,9 +2721,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert [_create_effect, update_effect] = oplog_effects()
 
       assert update_effect.op == "update"
-      assert update_effect.data["count"] == 8
-      assert Map.has_key?(update_effect.data, "updated_at")
-      assert Map.keys(update_effect.revisions) == ["count"]
+      assert update_effect.new_data == %{"count" => 8}
     end
 
     test "keeps updated_at when an older move lands late" do
@@ -3038,15 +3344,17 @@ defmodule Hologram.DB.EntityOperationsTest do
       end
     end
 
-    test "raises when the id names no entity" do
+    test "returns {:error, :entity_not_found} when the id names no entity" do
       nonexistent_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Entity.Module2 - no entity with id #{inspect(nonexistent_id)}"
+      assert update(Module2, nonexistent_id, %{c: "some text"}) == {:error, :entity_not_found}
+    end
 
-      assert_error MisuseError, expected_msg, fn ->
-        update(Module2, nonexistent_id, %{c: "some text"})
-      end
+    test "returns {:error, :entity_not_found} when the id names no entity and the changes move a counter" do
+      nonexistent_id = Entity.generate_id()
+
+      assert update(Module10, nonexistent_id, %{}, deltas: %{count: 1}) ==
+               {:error, :entity_not_found}
     end
 
     # Module26's :delete holds while none of its comments is flagged.
@@ -3069,8 +3377,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{c_id: second_target.id})
 
-      assert %{op: "update", old: old} = List.last(oplog_effects())
-      assert old == %{"c_id" => first_target.id}
+      assert %{op: "update", old_data: old_data} = List.last(oplog_effects())
+      assert old_data == %{"c_id" => first_target.id}
     end
 
     test "records the value of every reference the update moved" do
@@ -3089,8 +3397,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{b_id: nil, c_id: second_target.id})
 
-      assert %{op: "update", old: old} = List.last(oplog_effects())
-      assert old == %{"b_id" => optional_target.id, "c_id" => first_target.id}
+      assert %{op: "update", old_data: old_data} = List.last(oplog_effects())
+      assert old_data == %{"b_id" => optional_target.id, "c_id" => first_target.id}
     end
 
     test "records an unset reference the update set as nil" do
@@ -3108,34 +3416,25 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{b_id: optional_target.id})
 
-      assert %{op: "update", old: old} = List.last(oplog_effects())
-      assert old == %{"b_id" => nil}
+      assert %{op: "update", old_data: old_data} = List.last(oplog_effects())
+      assert old_data == %{"b_id" => nil}
     end
 
-    test "raises when the id names no entity and the changes move a reference" do
+    test "returns {:error, :entity_not_found} when the id names no entity and the changes move a reference" do
       {:ok, target} = create(Module1.new())
 
       nonexistent_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Entity.Module3 - no entity with id #{inspect(nonexistent_id)}"
-
-      assert_error MisuseError, expected_msg, fn ->
-        update(Module3, nonexistent_id, %{c_id: target.id})
-      end
+      assert update(Module3, nonexistent_id, %{c_id: target.id}) == {:error, :entity_not_found}
     end
 
-    test "raises when the id names no entity and the changes move a reference into a locked set" do
+    test "returns {:error, :entity_not_found} when the id names no entity and the changes move a reference into a locked set" do
       {:ok, space} = create(PolicyModule26.new())
 
       nonexistent_id = Entity.generate_id()
 
-      expected_msg =
-        "cannot update Hologram.Test.Fixtures.Policy.Module27 - no entity with id #{inspect(nonexistent_id)}"
-
-      assert_error MisuseError, expected_msg, fn ->
-        update(PolicyModule27, nonexistent_id, %{space_id: space.id})
-      end
+      assert update(PolicyModule27, nonexistent_id, %{space_id: space.id}) ==
+               {:error, :entity_not_found}
     end
 
     test "records no old value for a reference set to the value it holds" do
@@ -3148,7 +3447,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{c_id: target.id})
 
-      assert %{op: "update", old: nil} = List.last(oplog_effects())
+      assert %{op: "update", old_data: nil} = List.last(oplog_effects())
     end
 
     test "records no old values for an update moving no reference" do
@@ -3159,7 +3458,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module2, created_entity.id, %{c: "after"})
 
-      assert %{op: "update", old: nil} = List.last(oplog_effects())
+      assert %{op: "update", old_data: nil} = List.last(oplog_effects())
     end
 
     # The row is read FOR UPDATE for the set it enters, and the same read answers the old value.
@@ -3174,8 +3473,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert update(PolicyModule27, comment.id, %{space_id: second_space.id}) == :ok
 
-      assert %{op: "update", old: old} = List.last(oplog_effects())
-      assert old == %{"space_id" => first_space.id}
+      assert %{op: "update", old_data: old_data} = List.last(oplog_effects())
+      assert old_data == %{"space_id" => first_space.id}
     end
 
     # A grant's id is derived from what it grants, so a grant is created and deleted, never

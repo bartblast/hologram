@@ -36,8 +36,9 @@ defmodule Hologram.Compiler do
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
 
-  # The declaration options a write is judged against, which is why they are the ones baked into
-  # the client's model, bar those of a server-only attribute, which stay on the server. What is
+  # The options a write is judged against, which is why they are the ones baked into the client's
+  # model, bar those of a server-only attribute, which stay on the server. They are baked as the
+  # validator applies them, defaults included, such as a text attribute's min_length of 1. What is
   # missing from the list is missing on purpose: :values already travels as the entry's enum values,
   # :default as its defaults, and :server_only as the names a client is told it may not have.
   @baked_constraint_opts [
@@ -5598,8 +5599,10 @@ defmodule Hologram.Compiler do
   end
 
   # What the client judges a written value by, so that a browser answers what the server answers.
-  # Only the attributes declaring at least one of these options are named, and each carries only
-  # the options its declaration wrote. A server-only attribute is left out whatever it declares: the
+  # Only the attributes holding at least one of these options are named, and each carries the
+  # options the validator applies to it: those its declaration wrote, plus the defaults the
+  # declaration leaves in place, such as a text attribute's min_length of 1 (see
+  # Validator.effective_opts/2). A server-only attribute is left out whatever it declares: the
   # client is sent no value of it to judge.
   #
   # The inner keys are the option names as Elixir spells them (min_length, not minLength) rather
@@ -5613,6 +5616,7 @@ defmodule Hologram.Compiler do
     server_only_names = Entity.server_only_attribute_names(entity_type)
 
     entity_type.__attributes__()
+    |> Enum.map(fn {name, type, opts} -> {name, type, Validator.effective_opts(type, opts)} end)
     |> Enum.filter(fn {name, _type, opts} ->
       name not in server_only_names and
         (Map.has_key?(max_bytes, name) or
@@ -5629,7 +5633,7 @@ defmodule Hologram.Compiler do
   # string, which the server works out from the whole type - a key declared with unique shares
   # one index entry among its fields - so the client is handed the answer, not the rule.
   defp render_attribute_constraints(opts, max_bytes, encode_term) do
-    declared =
+    opts_entries =
       Enum.flat_map(@baked_constraint_opts, fn key ->
         case Keyword.fetch(opts, key) do
           {:ok, value} ->
@@ -5642,7 +5646,7 @@ defmodule Hologram.Compiler do
 
     derived = if max_bytes, do: [{"max_bytes", Integer.to_string(max_bytes)}], else: []
 
-    render_json_object(declared ++ derived)
+    render_json_object(opts_entries ++ derived)
   end
 
   # A bound travels as the ENCODED TERM its literal becomes, for the reason a default does: a

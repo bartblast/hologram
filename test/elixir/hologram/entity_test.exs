@@ -932,6 +932,8 @@ defmodule Hologram.EntityTest do
 
   # IMPORTANT!
   # Each test in this describe block has a related JavaScript test in test/javascript/utils_test.mjs (describe "entityId()")
+  # except "returns ids that sort in the order they were made across processes", since a tab makes
+  # its ids on one thread.
   # Always update both together.
   describe "generate_id/0" do
     test "returns 22 base62 characters holding the bits of a version 7 UUID" do
@@ -972,6 +974,25 @@ defmodule Hologram.EntityTest do
         end)
 
       assert Enum.sort(ids) == ids
+    end
+
+    test "returns ids that sort as strings in the order of the calls within one millisecond" do
+      ids = Enum.map(1..100, fn _index -> generate_id() end)
+
+      assert ids
+             |> Enum.chunk_every(2, 1, :discard)
+             |> Enum.all?(fn [previous, current] -> previous < current end)
+    end
+
+    test "returns ids that sort in the order they were made across processes" do
+      ids =
+        Enum.flat_map(1..100, fn _index ->
+          [generate_id(), Task.await(Task.async(&generate_id/0))]
+        end)
+
+      assert ids
+             |> Enum.chunk_every(2, 1, :discard)
+             |> Enum.all?(fn [previous, current] -> previous < current end)
     end
   end
 

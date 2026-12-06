@@ -1,7 +1,8 @@
 defmodule Hologram.DB.SessionSettingsTest do
   # What a pool connection reads on a database whose own settings are outside UTC, ISO dates and
-  # exact floats. The connection routed to is opened after they are set, so it would follow them if
-  # it didn't set its own. The scratch connection is opened before, and only prepares the database.
+  # exact floats, and whose transactions are repeatable read by default. The connection routed to is
+  # opened after they are set, so it would follow them if it didn't set its own. The scratch
+  # connection is opened before, and only prepares the database.
   #
   # async: false - every test of the tier opens raw sessions beside its scratch connection,
   # several in the contention suites, so the tier's modules run one at a time to keep the
@@ -32,8 +33,11 @@ defmodule Hologram.DB.SessionSettingsTest do
   }
 
   # A connection whose set_config is a function of its own, which cancels the statement as often as the
-  # given number says, from its first call on. A sequence counts the calls, as it's never rolled back.
-  defp start_cancelling_connection!(scratch_opts, cancels) do
+  # given number says, from its first call on - or from its first call setting the given name on, when
+  # one is given. A sequence counts the calls, as it's never rolled back.
+  defp start_cancelling_connection!(scratch_opts, cancels, name \\ nil) do
+    counted = if name, do: "name = '#{name}'", else: "true"
+
     connection =
       start_supervised!(
         {Postgrex, Keyword.put(scratch_opts, :pool_size, 1)},
@@ -47,8 +51,10 @@ defmodule Hologram.DB.SessionSettingsTest do
           CREATE FUNCTION cancelling.set_config(name text, value text, is_local boolean)
           RETURNS text LANGUAGE plpgsql AS $$
           BEGIN
-            IF nextval('cancelling.calls') <= #{cancels} THEN
-              RAISE EXCEPTION 'cancelled' USING ERRCODE = 'query_canceled';
+            IF #{counted} THEN
+              IF nextval('cancelling.calls') <= #{cancels} THEN
+                RAISE EXCEPTION 'cancelled' USING ERRCODE = 'query_canceled';
+              END IF;
             END IF;
 
             RETURN pg_catalog.set_config(name, value, is_local);
@@ -82,7 +88,8 @@ defmodule Hologram.DB.SessionSettingsTest do
     for setting <- [
           "timezone TO 'America/New_York'",
           "datestyle TO 'SQL, DMY'",
-          "extra_float_digits TO 0"
+          "extra_float_digits TO 0",
+          "default_transaction_isolation TO 'repeatable read'"
         ] do
       Postgrex.query!(scratch, "ALTER DATABASE #{database} SET #{setting}", [])
     end
@@ -114,6 +121,28 @@ defmodule Hologram.DB.SessionSettingsTest do
 
         # A platform without the user timeout keeps it at 0.
         assert user_timeout in ["0", "60000"]
+      end)
+    end
+
+    test "runs transactions under read committed, whatever the database sets", %{
+      scratch_opts: scratch_opts
+    } do
+      statement = "SELECT current_setting('transaction_isolation')"
+
+      on_pool_connection(scratch_opts, fn ->
+        assert {:ok, %Postgrex.Result{rows: [["read committed"]]}} = Connection.query(statement)
+
+        assert {:ok, {:ok, %Postgrex.Result{rows: [["read committed"]]}}} =
+                 Connection.transaction(fn -> Connection.query(statement) end)
+      end)
+    end
+
+    test "leaves a snapshot under repeatable read", %{scratch_opts: scratch_opts} do
+      statement = "SELECT current_setting('transaction_isolation')"
+
+      on_pool_connection(scratch_opts, fn ->
+        assert {:ok, {:ok, %Postgrex.Result{rows: [["repeatable read"]]}}} =
+                 Connection.snapshot(fn -> Connection.query(statement) end)
       end)
     end
 
@@ -194,6 +223,21 @@ defmodule Hologram.DB.SessionSettingsTest do
       log = capture_log(fn -> assert DB.apply_session_settings(connection) == :ok end)
 
       assert log =~ "the database refused the session's keepalive settings"
+      refute log =~ "conversion settings"
+      refute log =~ "isolation setting"
+    end
+
+    test "raises when the isolation statement is cancelled twice", %{scratch_opts: scratch_opts} do
+      connection = start_cancelling_connection!(scratch_opts, 2, "default_transaction_isolation")
+
+      log =
+        capture_log(fn ->
+          assert_raise DBConnection.ConnectionError,
+                       ~r/^the database refused the session's isolation setting/,
+                       fn -> DB.apply_session_settings(connection) end
+        end)
+
+      refute log =~ "keepalive settings"
       refute log =~ "conversion settings"
     end
   end

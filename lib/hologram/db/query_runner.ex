@@ -352,8 +352,9 @@ defmodule Hologram.DB.QueryRunner do
 
   defp field_name(%{source: {:relationship, name}}), do: String.to_existing_atom("#{name}_id")
 
-  # The limit is read once per statement, before it is sent: in read committed every save at or
-  # below it has ended by then, so the statement's snapshot holds every row it makes final. Inside
+  # The limit is read once per statement, before it is sent: in read committed, which every pool
+  # connection sets (see Hologram.DB.apply_session_settings/1), every save at or below it has ended
+  # by then, so the statement's snapshot holds every row it makes final. Inside
   # `Hologram.DB.Connection.snapshot/1` the snapshot can be older than the limit - only sync reads
   # there, and sync reads raw.
   defp limit(opts) do
