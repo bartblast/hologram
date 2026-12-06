@@ -195,7 +195,14 @@ defmodule HologramFeatureTests.CompoundKeyTest do
     |> click(button("Leave a team out in the browser"))
     |> assert_text(css("#result"), "left_team_out")
 
-    assert [%{"reason" => @team_violations, "rows" => [_row], "seq" => 1, "write" => 0}] =
+    assert [
+             %{
+               "rejectionReason" => @team_violations,
+               "rejectionWriteIndex" => 0,
+               "rows" => [_row],
+               "seq" => 1
+             }
+           ] =
              await_rejected_writes(session)
 
     assert_has(session, css("#badges li", count: 1))
