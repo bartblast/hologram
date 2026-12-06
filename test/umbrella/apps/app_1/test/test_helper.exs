@@ -4,7 +4,7 @@ end
 
 ExUnit.start()
 
-# Under mix test, Hologram.env() is :test whether or not MIX_ENV is set.
+# Under mix test, Hologram.env() is :test unless HOLOGRAM_ENV or MIX_ENV names another env.
 Hologram.Test.setup()
 
 # The endpoint listens on port 0, so the OS gave it a free port, and runs that overlap on one

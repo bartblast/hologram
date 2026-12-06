@@ -92,7 +92,7 @@ else
   # Boot the test database: server connectivity check (fail fast with instructions), then a
   # fresh database of this run's own, which the config is pointed at, so runs that overlap
   # leave each other's tables alone. Positioned before the pool boots. Under mix test, the env
-  # guard sees the test env whether or not MIX_ENV is set.
+  # guard sees the test env unless HOLOGRAM_ENV or MIX_ENV names another env.
   Hologram.Test.DatabaseBootstrap.run!()
 
   # Boot the database gateway for the whole suite with a per-process ownership pool, so that
