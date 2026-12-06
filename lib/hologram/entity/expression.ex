@@ -120,6 +120,34 @@ defmodule Hologram.Entity.Expression do
   end
 
   @doc """
+  Lowers the options argument of a key's line, given the key's fields as written, to the keyword
+  list the key stores. The given op is the line's verb, `:unique` in an entity type or
+  `:add_unique` in a migration, for the messages.
+
+  The options are a keyword list written in place with `when:` once, a condition of `name != nil`
+  checks joined with `and`, in any grouping. Each check lowers to `{name, {:!=, nil}}`, in the
+  order written (`when: team != nil and number != nil` to
+  `[when: [team: {:!=, nil}, number: {:!=, nil}]]`). Nothing of it is evaluated.
+
+  Raises Hologram.CompileError, located at the offending node, on options that aren't a list in
+  place, on an empty list, on any option but `when:` and on a repeated one, on `nil != name`
+  (naming the spelling with the field on the left), on anything else in the condition, and on a
+  name outside the key's fields when they are written in place without pins.
+  """
+  @spec unique_opts(Macro.t(), Macro.t(), :unique | :add_unique, Macro.Env.t()) :: keyword
+  def unique_opts(opts, fields, op, env) do
+    condition = key_condition!(opts, op, env)
+    key_fields = written_key_fields(fields)
+
+    checks =
+      condition
+      |> key_checks!(fields, key_fields, env)
+      |> Enum.map(&{&1, {:!=, nil}})
+
+    [when: checks]
+  end
+
+  @doc """
   Returns the given relationship options, evaluated from an expression rather than written as a
   list in place.
 
@@ -134,6 +162,157 @@ defmodule Hologram.Entity.Expression do
     end
 
     opts
+  end
+
+  # The condition of a key's options. Options from the surrounding code are refused rather than
+  # evaluated, so a key's condition always reads as written.
+  defp key_condition!([_first | _rest] = opts, op, env) do
+    if improper_list?(opts) do
+      QueryExpression.compile_error!(
+        "#{op} takes its options as a keyword list written in place, like #{key_example(op)}, got: #{Macro.to_string(opts)}",
+        List.last(opts),
+        env
+      )
+    end
+
+    {conditions, others} = Enum.split_with(opts, &match?({:when, _condition}, &1))
+
+    case {conditions, others} do
+      {_conditions, [other | _rest]} ->
+        QueryExpression.compile_error!(
+          "#{op} takes one option, when:, like #{key_example(op)}, got: #{option_string(other)}",
+          other,
+          env
+        )
+
+      {[{:when, condition}], []} ->
+        condition
+
+      {[_first, {:when, repeated} | _rest], []} ->
+        QueryExpression.compile_error!(
+          "#{op} takes when: once - join its checks with and, like when: team != nil and number != nil",
+          repeated,
+          env
+        )
+    end
+  end
+
+  defp key_condition!([], op, env) do
+    QueryExpression.compile_error!(
+      "#{op} takes when: in its options, like #{key_example(op)}, got: []",
+      [],
+      env
+    )
+  end
+
+  defp key_condition!(opts, op, env) do
+    QueryExpression.compile_error!(
+      "#{op} takes its options as a keyword list written in place, like #{key_example(op)}, got: #{Macro.to_string(opts)}",
+      opts,
+      env
+    )
+  end
+
+  # The names of a key's condition's checks. An and on either side gives the checks of both,
+  # whatever the grouping. A name is judged before the side it's written on, so the spelling the
+  # message suggests holds.
+  defp key_checks!({:and, _meta, [left, right]}, fields, key_fields, env) do
+    key_checks!(left, fields, key_fields, env) ++ key_checks!(right, fields, key_fields, env)
+  end
+
+  defp key_checks!(
+         {:!=, _meta, [{name, _name_meta, _context} = left, nil]} = ast,
+         fields,
+         key_fields,
+         env
+       )
+       when is_atom(name) do
+    if bare_name?(left) do
+      validate_key_check_name!(name, ast, fields, key_fields, env)
+      [name]
+    else
+      key_check_error!(ast, env)
+    end
+  end
+
+  defp key_checks!(
+         {:!=, _meta, [nil, {name, _name_meta, _context} = right]} = ast,
+         fields,
+         key_fields,
+         env
+       )
+       when is_atom(name) do
+    if bare_name?(right) do
+      validate_key_check_name!(name, ast, fields, key_fields, env)
+
+      QueryExpression.compile_error!(
+        "a key's condition names the field on the left side, got: #{Macro.to_string(ast)} - write #{name} != nil",
+        ast,
+        env
+      )
+    end
+
+    key_check_error!(ast, env)
+  end
+
+  defp key_checks!(ast, _fields, _key_fields, env), do: key_check_error!(ast, env)
+
+  @spec key_check_error!(Macro.t(), Macro.Env.t()) :: no_return
+  defp key_check_error!(ast, env) do
+    QueryExpression.compile_error!(
+      "a key's condition takes only != nil checks on the key's own fields, joined with and, like when: employee_number != nil, got: #{Macro.to_string(ast)}",
+      ast,
+      env
+    )
+  end
+
+  defp option_string({key, value}) when is_atom(key), do: "#{key}: #{Macro.to_string(value)}"
+
+  defp option_string(option), do: Macro.to_string(option)
+
+  defp key_example(:unique), do: "unique [workspace, number], when: number != nil"
+
+  defp key_example(:add_unique), do: "add_unique [:workspace, :number], when: number != nil"
+
+  # The names of a key's fields written in place, bare in an entity type or as atoms in a
+  # migration, or nil when any of them comes from the surrounding code.
+  defp written_key_fields(fields) when is_list(fields) do
+    names =
+      Enum.map(fields, fn field ->
+        cond do
+          bare_name?(field) -> elem(field, 0)
+          name_atom?(field) -> field
+          true -> nil
+        end
+      end)
+
+    if nil in names, do: nil, else: names
+  end
+
+  defp written_key_fields(_fields), do: nil
+
+  defp validate_key_check_name!(_name, _ast, _fields, nil, _env), do: :ok
+
+  defp validate_key_check_name!(name, ast, fields, key_fields, env) do
+    if name not in key_fields do
+      QueryExpression.compile_error!(
+        "a key's condition names #{name}, which is not a field of the key #{Macro.to_string(fields)} - it takes only != nil checks on the key's own fields#{to_one_hint(name, key_fields)}",
+        ast,
+        env
+      )
+    end
+
+    :ok
+  end
+
+  # A condition names a to-one as the key's fields do, by the relationship's name.
+  defp to_one_hint(name, key_fields) do
+    reference = Atom.to_string(name)
+
+    case Enum.find(key_fields, &("#{&1}_id" == reference)) do
+      nil -> ""
+      field -> " - a condition names a to-one as the key does: write #{field} != nil"
+    end
   end
 
   # A list written with a tail, `[title | rest]`, whose last element is the `|` node.

@@ -113,7 +113,7 @@ defmodule Hologram.Migration.DiffTest do
             attributes: [{:slug, :string, []}],
             relationships: [{:owner, MyApp.User, []}],
             roles: [{:editor, []}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           }
         })
 
@@ -130,7 +130,8 @@ defmodule Hologram.Migration.DiffTest do
       assert List.last(ops) == %{
                op: :add_unique,
                entity_type: MyApp.Task,
-               fields: [:owner, :slug]
+               fields: [:owner, :slug],
+               opts: []
              }
 
       assert Model.fold(Model.empty(), ops) == current
@@ -2192,7 +2193,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}],
             relationships: [{:owner, MyApp.User, []}],
-            uniques: [[:kind, :slug], [:owner, :slug]]
+            uniques: [{[:kind, :slug], []}, {[:owner, :slug], []}]
           }
         })
 
@@ -2204,7 +2205,7 @@ defmodule Hologram.Migration.DiffTest do
               {:kind, :string, []},
               {:slug, :string, []}
             ],
-            uniques: [[:code, :slug]]
+            uniques: [{[:code, :slug], []}]
           }
         })
 
@@ -2221,7 +2222,7 @@ defmodule Hologram.Migration.DiffTest do
                  opts: [optional: true]
                },
                %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner},
-               %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :slug]}
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :slug], opts: []}
              ]
     end
 
@@ -2231,7 +2232,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Task => %{
             attributes: [{:slug, :string, []}],
             relationships: [{:owner, MyApp.User, []}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           }
         })
 
@@ -2251,13 +2252,177 @@ defmodule Hologram.Migration.DiffTest do
 
     test "emits a key whose field order changed as a delete and an add" do
       attributes = [{:kind, :string, []}, {:slug, :string, []}]
-      replayed = model(%{MyApp.Task => %{attributes: attributes, uniques: [[:kind, :slug]]}})
-      current = model(%{MyApp.Task => %{attributes: attributes, uniques: [[:slug, :kind]]}})
+
+      replayed =
+        model(%{MyApp.Task => %{attributes: attributes, uniques: [{[:kind, :slug], []}]}})
+
+      current = model(%{MyApp.Task => %{attributes: attributes, uniques: [{[:slug, :kind], []}]}})
 
       assert diff(replayed, current) == %{
                ops: [
                  %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
-                 %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind]}
+                 %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: []}
+               ],
+               questions: []
+             }
+    end
+
+    test "emits a key whose condition changed as a delete and an add, for each change" do
+      attributes = [{:kind, :string, [optional: true]}, {:slug, :string, [optional: true]}]
+      on_kind = [when: [kind: {:!=, nil}]]
+      on_both = [when: [kind: {:!=, nil}, slug: {:!=, nil}]]
+
+      Enum.each(
+        [{[], on_kind}, {on_kind, []}, {on_kind, on_both}],
+        fn {old_opts, new_opts} ->
+          replayed =
+            model(%{
+              MyApp.Task => %{attributes: attributes, uniques: [{[:kind, :slug], old_opts}]}
+            })
+
+          current =
+            model(%{
+              MyApp.Task => %{attributes: attributes, uniques: [{[:kind, :slug], new_opts}]}
+            })
+
+          assert %{ops: ops, questions: []} = diff(replayed, current)
+
+          assert ops == [
+                   %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+                   %{
+                     op: :add_unique,
+                     entity_type: MyApp.Task,
+                     fields: [:kind, :slug],
+                     opts: new_opts
+                   }
+                 ]
+
+          assert Model.fold(replayed, ops) == current
+        end
+      )
+    end
+
+    test "emits nothing for a key whose condition stayed" do
+      key = {[:kind, :slug], [when: [slug: {:!=, nil}]]}
+
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, [optional: true]}],
+            uniques: [key]
+          }
+        })
+
+      assert diff(replayed, replayed) == %{ops: [], questions: []}
+    end
+
+    test "emits a created entity type's key with its condition" do
+      key = {[:owner, :number], [when: [number: {:!=, nil}]]}
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:number, :integer, [optional: true]}],
+            relationships: [{:owner, MyApp.User, []}],
+            uniques: [key]
+          }
+        })
+
+      assert %{ops: ops, questions: []} = diff(Model.empty(), current)
+
+      assert List.last(ops) == %{
+               op: :add_unique,
+               entity_type: MyApp.Task,
+               fields: [:owner, :number],
+               opts: [when: [number: {:!=, nil}]]
+             }
+
+      assert Model.fold(Model.empty(), ops) == current
+    end
+
+    test "emits a key once when its condition changes and a field it names changes kind" do
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:slug, :string, []}],
+            relationships: [{:owner, MyApp.User, [optional: true]}],
+            uniques: [{[:owner, :slug], []}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:owner, :string, [optional: true]}, {:slug, :string, []}],
+            uniques: [{[:owner, :slug], [when: [owner: {:!=, nil}]]}]
+          }
+        })
+
+      assert %{ops: ops, questions: []} = diff_without_deletes(replayed, current)
+
+      assert Enum.filter(ops, &(&1.op == :delete_unique)) == [
+               %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]}
+             ]
+
+      assert Enum.filter(ops, &(&1.op == :add_unique)) == [
+               %{
+                 op: :add_unique,
+                 entity_type: MyApp.Task,
+                 fields: [:owner, :slug],
+                 opts: [when: [owner: {:!=, nil}]]
+               }
+             ]
+
+      assert Model.fold(replayed, ops) == current
+    end
+
+    test "withholds a key with its condition when a question asks about a member it names" do
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:name, :string, [optional: true]}],
+            uniques: [{[:kind, :name], []}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:title, :string, [optional: true]}],
+            uniques: [{[:kind, :title], [when: [title: {:!=, nil}]]}]
+          }
+        })
+
+      assert %{ops: [], questions: [question]} = diff(replayed, current)
+
+      assert hd(question.withheld_ops) == %{
+               op: :delete_unique,
+               entity_type: MyApp.Task,
+               fields: [:kind, :name]
+             }
+
+      assert List.last(question.withheld_ops) == %{
+               op: :add_unique,
+               entity_type: MyApp.Task,
+               fields: [:kind, :title],
+               opts: [when: [title: {:!=, nil}]]
+             }
+
+      assert Model.fold(replayed, question.withheld_ops) == current
+
+      answer = [
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :name, to: :title, line: 3}
+      ]
+
+      assert diff(Model.fold(replayed, answer), current) == %{
+               ops: [
+                 %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :title]},
+                 %{
+                   op: :add_unique,
+                   entity_type: MyApp.Task,
+                   fields: [:kind, :title],
+                   opts: [when: [title: {:!=, nil}]]
+                 }
                ],
                questions: []
              }
@@ -2268,7 +2433,7 @@ defmodule Hologram.Migration.DiffTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:name, :string, [optional: true]}],
-            uniques: [[:kind, :name]]
+            uniques: [{[:kind, :name], []}]
           }
         })
 
@@ -2276,7 +2441,7 @@ defmodule Hologram.Migration.DiffTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:title, :string, [optional: true]}],
-            uniques: [[:kind, :title]]
+            uniques: [{[:kind, :title], []}]
           }
         })
 
@@ -2294,7 +2459,7 @@ defmodule Hologram.Migration.DiffTest do
                  opts: [optional: true]
                },
                %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
-               %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title]}
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title], opts: []}
              ]
 
       assert Model.fold(replayed, question.withheld_ops) == current
@@ -2306,7 +2471,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Task => %{
             attributes: [{:slug, :string, []}],
             relationships: [{:owner, MyApp.User, []}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           }
         })
 
@@ -2315,7 +2480,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Task => %{
             attributes: [{:slug, :string, []}],
             relationships: [{:author, MyApp.User, []}],
-            uniques: [[:author, :slug]]
+            uniques: [{[:author, :slug], []}]
           }
         })
 
@@ -2333,7 +2498,7 @@ defmodule Hologram.Migration.DiffTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:name, :string, []}, {:slug, :string, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
@@ -2341,7 +2506,7 @@ defmodule Hologram.Migration.DiffTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}, {:title, :string, []}],
-            uniques: [[:slug, :title]]
+            uniques: [{[:slug, :title], []}]
           }
         })
 
@@ -2349,7 +2514,7 @@ defmodule Hologram.Migration.DiffTest do
 
       assert ops == [
                %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
-               %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title]}
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title], opts: []}
              ]
 
       assert Enum.map(question.withheld_ops, & &1.op) == [:add_attribute, :delete_attribute]
@@ -2361,7 +2526,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Task => %{
             attributes: [{:slug, :string, []}],
             relationships: [{:owner, MyApp.User, [optional: true]}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           }
         })
 
@@ -2369,7 +2534,7 @@ defmodule Hologram.Migration.DiffTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:owner, :string, [optional: true]}, {:slug, :string, []}],
-            uniques: [[:owner, :slug]]
+            uniques: [{[:owner, :slug], []}]
           }
         })
 
@@ -2381,7 +2546,8 @@ defmodule Hologram.Migration.DiffTest do
         assert List.last(ops) == %{
                  op: :add_unique,
                  entity_type: MyApp.Task,
-                 fields: [:owner, :slug]
+                 fields: [:owner, :slug],
+                 opts: []
                }
 
         assert Model.fold(replayed, ops) == current
@@ -2394,7 +2560,7 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Task => %{
             attributes: [{:name, :string, [optional: true]}],
             relationships: [{:owner, MyApp.User, []}],
-            uniques: [[:owner, :name]]
+            uniques: [{[:owner, :name], []}]
           }
         })
 
@@ -2403,14 +2569,14 @@ defmodule Hologram.Migration.DiffTest do
           MyApp.Task => %{
             attributes: [{:title, :string, [optional: true]}],
             relationships: [{:author, MyApp.User, []}],
-            uniques: [[:author, :title]]
+            uniques: [{[:author, :title], []}]
           }
         })
 
       assert %{ops: [], questions: [attributes, relationships]} = diff(replayed, current)
 
       delete_op = %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :name]}
-      add_op = %{op: :add_unique, entity_type: MyApp.Task, fields: [:author, :title]}
+      add_op = %{op: :add_unique, entity_type: MyApp.Task, fields: [:author, :title], opts: []}
 
       assert attributes.kind == :attributes
       assert hd(attributes.withheld_ops) == delete_op
@@ -2439,14 +2605,16 @@ defmodule Hologram.Migration.DiffTest do
         model(%{
           MyApp.Task => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
       assert %{ops: ops, questions: [%{kind: :fill, withheld_ops: [%{op: :add_attribute}]}]} =
                diff(replayed, current)
 
-      assert ops == [%{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug]}]
+      assert ops == [
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: []}
+             ]
     end
 
     # The deleted role and the deleted enum value carry the names of the key's fields, so a
@@ -2460,7 +2628,7 @@ defmodule Hologram.Migration.DiffTest do
               {:slug, :string, []}
             ],
             roles: [{:slug, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
@@ -2472,7 +2640,7 @@ defmodule Hologram.Migration.DiffTest do
               {:slug, :string, []}
             ],
             roles: [{:owner, []}],
-            uniques: [[:slug, :kind]]
+            uniques: [{[:slug, :kind], []}]
           }
         })
 
@@ -2480,7 +2648,7 @@ defmodule Hologram.Migration.DiffTest do
 
       assert ops == [
                %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
-               %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind]}
+               %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: []}
              ]
 
       assert Enum.sort([first.kind, second.kind]) == [:enum_values, :roles]
@@ -2496,13 +2664,13 @@ defmodule Hologram.Migration.DiffTest do
         model(%{
           MyApp.Sketch => %{
             attributes: [{:kind, :string, []}, {:slug, :string, []}],
-            uniques: [[:kind, :slug]]
+            uniques: [{[:kind, :slug], []}]
           }
         })
 
       assert %{ops: [], questions: [%{kind: :entity_types} = question]} = diff(replayed, current)
 
-      assert %{op: :add_unique, entity_type: MyApp.Sketch, fields: [:kind, :slug]} in question.withheld_ops
+      assert %{op: :add_unique, entity_type: MyApp.Sketch, fields: [:kind, :slug], opts: []} in question.withheld_ops
     end
 
     test "withholds member additions and deletions into a question" do

@@ -50,6 +50,20 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     unique: true
   }
 
+  @key_index "my_app_task_kind_code_$uidx"
+
+  @key_index_op %{
+    op: :create_index,
+    table: "my_app_task",
+    index: @key_index,
+    columns: ["kind", "code"],
+    not_null: ["code"],
+    nulls_distinct: false,
+    unique: true
+  }
+
+  @duplicate_key_msg ~s{found 1 duplicate key in "my_app_task" over ("kind", "code") - a unique index cannot be built while rows repeat a key - update the rows or drop the unique declaration}
+
   @duplicate_grant_msg ~s{found 1 duplicate key in "hologram_role_grant" over ("user_id", "entity_type", "entity_id", "role") - a unique index cannot be built while rows repeat a key - update the rows or drop the unique declaration}
 
   @duplicate_slug_msg ~s{found 1 duplicate key in "my_app_task" over ("slug") - a unique index cannot be built while rows repeat a key - update the rows or drop the unique declaration}
@@ -158,6 +172,17 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     Enum.map(rows, fn [index] -> index end)
   end
 
+  defp index_definition(index) do
+    statement = """
+    SELECT "indexdef" FROM pg_catalog.pg_indexes
+    WHERE "schemaname" = 'hologram_data' AND "indexname" = $1
+    """
+
+    {:ok, %{rows: [[indexdef]]}} = Connection.query(statement, [index])
+
+    indexdef
+  end
+
   # Tells the index a refusal left alone from one dropped and built again under its name.
   defp index_oid(index \\ @index) do
     {:ok, %{rows: [[oid]]}} =
@@ -219,6 +244,15 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     """
 
     {:ok, _result} = Connection.query(statement, [Ecto.UUID.dump!(user_id)])
+  end
+
+  defp insert_kind_and_code(kind, code) do
+    statement = """
+    INSERT INTO "hologram_data"."my_app_task" ("id", "kind", "code", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+    VALUES (gen_random_uuid(), $1, $2, now(), now(), 0, now(), 0, now(), '{}')
+    """
+
+    {:ok, _result} = Connection.query(statement, [kind, code])
   end
 
   defp insert_task(slug) do
@@ -515,6 +549,96 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
         assert index_oid() == oid
         assert index_validity() == false
+      end)
+    end
+  end
+
+  describe "repair_indexes/1 of a key with a condition" do
+    setup %{chain: chain, model: model, scratch: scratch} do
+      keyed =
+        migration("20260813142237000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          },
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:kind, :code],
+            opts: [when: [code: {:!=, nil}]],
+            line: 5
+          }
+        ])
+
+      keyed_model = Model.fold(model, keyed.ops)
+
+      route(scratch, fn ->
+        :ok = run(Enum.concat(chain, [keyed]), keyed_model, @context)
+      end)
+
+      [mapping: Mapper.derive_from_model!(keyed_model)]
+    end
+
+    test "builds the index with its condition when the deploy never got to it", %{
+      mapping: mapping,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        drop_index(@key_index)
+
+        # Outside the condition, so they repeat nothing.
+        insert_kind_and_code("a", nil)
+        insert_kind_and_code("a", nil)
+
+        assert repair_indexes(mapping) == :ok
+
+        assert index_validity(@key_index) == true
+        assert index_definition(@key_index) =~ "NULLS NOT DISTINCT WHERE (code IS NOT NULL)"
+      end)
+    end
+
+    test "rebuilds the index a build failed on a repeat inside the condition left invalid", %{
+      mapping: mapping,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        drop_index(@key_index)
+
+        insert_kind_and_code("a", "x")
+        insert_kind_and_code("a", "x")
+        insert_kind_and_code("a", nil)
+        insert_kind_and_code("a", nil)
+
+        assert {:error, %Postgrex.Error{postgres: %{code: :unique_violation}}} =
+                 build_index_concurrently(@key_index_op)
+
+        assert index_validity(@key_index) == false
+
+        # One repeat: the rows outside the condition aren't counted.
+        assert_error RuntimeError, @duplicate_key_msg, fn -> repair_indexes(mapping) end
+
+        {:ok, _result} =
+          Connection.query("""
+          DELETE FROM "hologram_data"."my_app_task"
+          WHERE "id" = (SELECT "id" FROM "hologram_data"."my_app_task" WHERE "code" = 'x' LIMIT 1)
+          """)
+
+        assert repair_indexes(mapping) == :ok
+
+        assert index_validity(@key_index) == true
+        assert index_definition(@key_index) =~ "WHERE (code IS NOT NULL)"
       end)
     end
   end

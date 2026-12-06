@@ -180,7 +180,13 @@ defmodule Hologram.DB.DDLTest do
   describe "cast_duplicate_check_statement/5" do
     test "counts the key groups that repeat once the column is converted" do
       statement =
-        cast_duplicate_check_statement("task", ["project_id", "slug"], "slug", "int8", true)
+        cast_duplicate_check_statement(
+          "task",
+          ["project_id", "slug"],
+          "slug",
+          "int8",
+          ["project_id", "slug"]
+        )
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
@@ -188,9 +194,19 @@ defmodule Hologram.DB.DDLTest do
                  ~s{GROUP BY "project_id", "slug"::int8 HAVING COUNT(*) > 1) AS duplicates}
     end
 
-    test "compares nulls as values when nulls are not distinct" do
+    test "skips the rows holding NULL in a not-null column, read before the cast" do
       statement =
-        cast_duplicate_check_statement("task", ["estimate", "slug"], "estimate", "float8", false)
+        cast_duplicate_check_statement("task", ["project_id", "slug"], "slug", "int8", ["slug"])
+
+      assert statement ==
+               ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
+                 ~s{WHERE "slug" IS NOT NULL } <>
+                 ~s{GROUP BY "project_id", "slug"::int8 HAVING COUNT(*) > 1) AS duplicates}
+    end
+
+    test "compares nulls as values with no not-null columns" do
+      statement =
+        cast_duplicate_check_statement("task", ["estimate", "slug"], "estimate", "float8", [])
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
@@ -200,23 +216,34 @@ defmodule Hologram.DB.DDLTest do
 
   describe "duplicate_check_statement/4" do
     test "counts the duplicate key groups, nulls compared as values" do
-      statement = duplicate_check_statement("task", ["project_id", "slug"], false)
+      statement = duplicate_check_statement("task", ["project_id", "slug"], [])
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
                  ~s{GROUP BY "project_id", "slug" HAVING COUNT(*) > 1) AS duplicates}
     end
 
-    test "skips the rows holding nulls when nulls are distinct" do
-      statement = duplicate_check_statement("task", ["slug"], true)
+    test "skips the rows holding NULL in any column when every column is not-null" do
+      statement =
+        duplicate_check_statement("task", ["project_id", "slug"], ["project_id", "slug"])
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
-                 ~s{WHERE "slug" IS NOT NULL GROUP BY "slug" HAVING COUNT(*) > 1) AS duplicates}
+                 ~s{WHERE "project_id" IS NOT NULL AND "slug" IS NOT NULL } <>
+                 ~s{GROUP BY "project_id", "slug" HAVING COUNT(*) > 1) AS duplicates}
+    end
+
+    test "skips only the rows holding NULL in a not-null column" do
+      statement = duplicate_check_statement("task", ["project_id", "slug"], ["slug"])
+
+      assert statement ==
+               ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
+                 ~s{WHERE "slug" IS NOT NULL } <>
+                 ~s{GROUP BY "project_id", "slug" HAVING COUNT(*) > 1) AS duplicates}
     end
 
     test "counts only the groups holding a row the written condition meets" do
-      statement = duplicate_check_statement("task", ["slug"], true, ~s{"amount" IS NULL})
+      statement = duplicate_check_statement("task", ["slug"], ["slug"], ~s{"amount" IS NULL})
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
@@ -236,7 +263,12 @@ defmodule Hologram.DB.DDLTest do
   describe "filled_duplicate_check_statement/4" do
     test "counts the key groups that repeat once the column's nulls take the bound value" do
       statement =
-        filled_duplicate_check_statement("task", ["project_id", "slug"], "slug", true)
+        filled_duplicate_check_statement(
+          "task",
+          ["project_id", "slug"],
+          "slug",
+          ["project_id", "slug"]
+        )
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
@@ -245,9 +277,9 @@ defmodule Hologram.DB.DDLTest do
                  ~s{AND COUNT(*) FILTER (WHERE "slug" IS NULL) > 0) AS duplicates}
     end
 
-    test "compares the nulls of the other columns as values when nulls are not distinct" do
+    test "compares nulls as values with no not-null columns" do
       statement =
-        filled_duplicate_check_statement("task", ["project_id", "slug"], "project_id", false)
+        filled_duplicate_check_statement("task", ["project_id", "slug"], "project_id", [])
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
@@ -255,8 +287,22 @@ defmodule Hologram.DB.DDLTest do
                  ~s{AND COUNT(*) FILTER (WHERE "project_id" IS NULL) > 0) AS duplicates}
     end
 
-    test "filters nothing for an index over the filled column alone" do
-      statement = filled_duplicate_check_statement("task", ["slug"], "slug", true)
+    test "skips the rows holding NULL in a not-null column other than the filled one" do
+      statement =
+        filled_duplicate_check_statement("task", ["project_id", "slug", "code"], "code", [
+          "slug",
+          "code"
+        ])
+
+      assert statement ==
+               ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
+                 ~s{WHERE "slug" IS NOT NULL } <>
+                 ~s{GROUP BY "project_id", "slug", COALESCE("code", $1) HAVING COUNT(*) > 1 } <>
+                 ~s{AND COUNT(*) FILTER (WHERE "code" IS NULL) > 0) AS duplicates}
+    end
+
+    test "filters nothing when the filled column is the only not-null one" do
+      statement = filled_duplicate_check_statement("task", ["slug"], "slug", ["slug"])
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
@@ -302,7 +348,7 @@ defmodule Hologram.DB.DDLTest do
         inserted_duplicate_check_statement(
           "task",
           ["project_id", "slug"],
-          true,
+          ["project_id", "slug"],
           ~s|SELECT 2 AS "project_id", 1 AS "slug"|,
           ["project_id", "slug"]
         )
@@ -322,7 +368,7 @@ defmodule Hologram.DB.DDLTest do
         inserted_duplicate_check_statement(
           "task",
           ["project_id", "slug"],
-          false,
+          [],
           ~s|SELECT 1 AS "slug"|,
           ["slug"]
         )
@@ -332,6 +378,24 @@ defmodule Hologram.DB.DDLTest do
                  ~s{FALSE AS "$inserted" FROM "hologram_data"."task" UNION ALL } <>
                  ~s{SELECT NULL, "slug", TRUE FROM (SELECT 1 AS "slug") AS "$new") } <>
                  ~s{AS "$rows" GROUP BY "project_id", "slug" } <>
+                 ~s{HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates}
+    end
+
+    test "skips only the keys holding NULL in a not-null column" do
+      statement =
+        inserted_duplicate_check_statement(
+          "task",
+          ["project_id", "slug"],
+          ["slug"],
+          ~s|SELECT 1 AS "slug"|,
+          ["slug"]
+        )
+
+      assert statement ==
+               ~s{SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "project_id", "slug", } <>
+                 ~s{FALSE AS "$inserted" FROM "hologram_data"."task" UNION ALL } <>
+                 ~s{SELECT NULL, "slug", TRUE FROM (SELECT 1 AS "slug") AS "$new") } <>
+                 ~s{AS "$rows" WHERE "slug" IS NOT NULL GROUP BY "project_id", "slug" } <>
                  ~s{HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates}
     end
   end
@@ -381,6 +445,31 @@ defmodule Hologram.DB.DDLTest do
 
       assert statement =~
                "WHERE n.nspname = 'hologram_data' AND NOT i.indisvalid AND NOT i.indisunique"
+    end
+  end
+
+  describe "not_null_columns/1" do
+    test "gives every column of an index keeping nulls distinct" do
+      index = %{columns: ["project_id", "slug"], nulls_distinct: true, unique: true}
+
+      assert not_null_columns(index) == ["project_id", "slug"]
+    end
+
+    test "gives no column of an index comparing nulls as values with no condition" do
+      index = %{columns: ["project_id", "slug"], nulls_distinct: false, unique: true}
+
+      assert not_null_columns(index) == []
+    end
+
+    test "gives the condition's columns of an index comparing nulls as values" do
+      index = %{
+        columns: ["project_id", "slug"],
+        not_null: ["slug"],
+        nulls_distinct: false,
+        unique: true
+      }
+
+      assert not_null_columns(index) == ["slug"]
     end
   end
 
@@ -689,6 +778,43 @@ defmodule Hologram.DB.DDLTest do
                ~s(CREATE UNIQUE INDEX "hologram_role_grant_user_id_entity_type_entity_id_role_$uidx" ) <>
                  ~s{ON "hologram_data"."hologram_role_grant" } <>
                  ~s{("user_id", "entity_type", "entity_id", "role") NULLS NOT DISTINCT}
+             ]
+    end
+
+    test "renders a unique index that leaves out rows with nil in one column" do
+      op = %{
+        op: :create_index,
+        table: "employee",
+        index: "employee_workspace_id_employeeNumber_$uidx",
+        columns: ["workspace_id", "employeeNumber"],
+        not_null: ["employeeNumber"],
+        nulls_distinct: false,
+        unique: true
+      }
+
+      assert statements(op) == [
+               ~s(CREATE UNIQUE INDEX "employee_workspace_id_employeeNumber_$uidx" ) <>
+                 ~s{ON "hologram_data"."employee" ("workspace_id", "employeeNumber") } <>
+                 ~s{NULLS NOT DISTINCT WHERE "employeeNumber" IS NOT NULL}
+             ]
+    end
+
+    test "renders a unique index that leaves out rows with nil in any of two columns" do
+      op = %{
+        op: :create_index,
+        table: "item",
+        index: "item_workspace_id_team_id_number_$uidx",
+        columns: ["workspace_id", "team_id", "number"],
+        not_null: ["team_id", "number"],
+        nulls_distinct: false,
+        unique: true,
+        concurrently: true
+      }
+
+      assert statements(op) == [
+               ~s(CREATE UNIQUE INDEX CONCURRENTLY "item_workspace_id_team_id_number_$uidx" ) <>
+                 ~s{ON "hologram_data"."item" ("workspace_id", "team_id", "number") } <>
+                 ~s{NULLS NOT DISTINCT WHERE "team_id" IS NOT NULL AND "number" IS NOT NULL}
              ]
     end
   end

@@ -671,8 +671,17 @@ defmodule Hologram.Migration.Diff do
 
   defp frees_column?(_op), do: false
 
-  defp key_ops(kind, entity_type, keys) do
-    Enum.map(keys, &%{op: kind, entity_type: entity_type, fields: &1})
+  # A delete names a key by its fields alone, since two keys can't share them.
+  defp key_ops(:add_unique, entity_type, keys) do
+    Enum.map(keys, fn {fields, opts} ->
+      %{op: :add_unique, entity_type: entity_type, fields: fields, opts: opts}
+    end)
+  end
+
+  defp key_ops(:delete_unique, entity_type, keys) do
+    Enum.map(keys, fn {fields, _opts} ->
+      %{op: :delete_unique, entity_type: entity_type, fields: fields}
+    end)
   end
 
   # A deleted and an added member of the same type look like a rename - only when each
@@ -1090,12 +1099,12 @@ defmodule Hologram.Migration.Diff do
     {(delete_ops -- held) ++ ops ++ (add_ops -- held), Enum.map(asked, &elem(&1, 0))}
   end
 
-  defp rebuilt_key?(fields, old_entry, new_entry) do
+  defp rebuilt_key?({fields, _opts} = key, old_entry, new_entry) do
     deleted_names =
       (member_names(old_entry.attributes) -- member_names(new_entry.attributes)) ++
         (member_names(old_entry.relationships) -- member_names(new_entry.relationships))
 
-    fields in new_entry.uniques and names_any?(fields, deleted_names)
+    key in new_entry.uniques and names_any?(fields, deleted_names)
   end
 
   defp relationship_update_op(entity_type, old_by_name, {name, new_type, new_opts}) do
