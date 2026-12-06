@@ -211,6 +211,34 @@ defmodule Hologram.DB.Mapper do
   end
 
   @doc """
+  Returns the name a unique index takes while it is retired: kept enforcing the old rules while
+  the index replacing it is built, then dropped.
+
+  The given name ends in the kind `$uidx`, which every derived unique index name does. The
+  retired name ends in `$old_uidx` instead, a kind no rule derives, so it is told by its ending
+  alone (see retired_index?/1). One over the PostgreSQL identifier limit is cut the way
+  fit_identifier/3 cuts a lone piece: the part before the kind is cut at a character boundary,
+  then followed by a digest of the whole uncut retired name and the kind. It is worked out from
+  the name alone, since the migration renderer and the answer to a refused key both have only
+  the name.
+  """
+  @spec retired_index_name(String.t()) :: String.t()
+  def retired_index_name("$uidx"), do: fit_identifier([], [], "$old_uidx")
+
+  def retired_index_name(name) do
+    true = String.ends_with?(name, "_$uidx")
+    prefix = binary_part(name, 0, byte_size(name) - byte_size("_$uidx"))
+
+    fit_identifier([], [prefix], "$old_uidx")
+  end
+
+  @doc """
+  Returns whether the given index name is a retired unique index's (see retired_index_name/1).
+  """
+  @spec retired_index?(String.t()) :: boolean
+  def retired_index?(name), do: name == "$old_uidx" or String.ends_with?(name, "_$old_uidx")
+
+  @doc """
   Returns the join table definitions derived from the given entity type module's to-many
   relationships, sorted by relationship name.
 

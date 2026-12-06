@@ -1471,6 +1471,74 @@ defmodule Hologram.DB.MapperTest do
     end
   end
 
+  describe "retired_index?/1" do
+    test "is true for a retired index name" do
+      assert retired_index?("tasks_kind_slug_$old_uidx") == true
+    end
+
+    test "is true for a retired name cut to fit" do
+      name = retired_index_name("#{String.duplicate("a", 57)}_$uidx")
+
+      assert retired_index?(name) == true
+    end
+
+    test "is true for the bare kind" do
+      assert retired_index?("$old_uidx") == true
+    end
+
+    test "is false for a unique index name" do
+      assert retired_index?("tasks_kind_slug_$uidx") == false
+    end
+
+    test "is false for a name holding the kind not at its end" do
+      assert retired_index?("tasks_$old_uidx_slug_$uidx") == false
+    end
+
+    test "is false for a name ending in the kind without the underscore before it" do
+      assert retired_index?("tasks$old_uidx") == false
+    end
+  end
+
+  describe "retired_index_name/1" do
+    test "swaps the unique index kind for the retired one" do
+      assert retired_index_name("tasks_kind_slug_$uidx") == "tasks_kind_slug_$old_uidx"
+    end
+
+    test "keeps a kind appearing earlier in the name" do
+      assert retired_index_name("blog_post_tags_$join_tag_$uidx") ==
+               "blog_post_tags_$join_tag_$old_uidx"
+    end
+
+    test "returns a retired name of exactly 63 bytes uncut" do
+      prefix = String.duplicate("a", 53)
+
+      assert retired_index_name("#{prefix}_$uidx") == "#{prefix}_$old_uidx"
+    end
+
+    test "cuts a retired name over the limit, keeping a digest of the whole name and the kind" do
+      name = retired_index_name("#{String.duplicate("a", 57)}_$uidx")
+
+      assert name == String.duplicate("a", 44) <> "_3e14f6b3_$old_uidx"
+      assert byte_size(name) == 63
+    end
+
+    test "gives cut names that differ only in their cut part different digests" do
+      first = retired_index_name("#{String.duplicate("a", 50)}_first__$uidx")
+      second = retired_index_name("#{String.duplicate("a", 50)}_second_$uidx")
+
+      assert first != second
+    end
+
+    test "cuts at a character boundary" do
+      assert retired_index_name("#{String.duplicate("ż", 28)}_$uidx") ==
+               String.duplicate("ż", 22) <> "_7f512e53_$old_uidx"
+    end
+
+    test "swaps the bare kind" do
+      assert retired_index_name("$uidx") == "$old_uidx"
+    end
+  end
+
   describe "system_schema/0" do
     test "returns the schema of the bookkeeping tables" do
       assert system_schema() == "hologram_system"
