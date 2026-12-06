@@ -665,7 +665,11 @@ describe("Client", () => {
   });
 
   describe("fetchPage()", () => {
-    let fetchStub, onNotPageStub, onSuccessStub, originalInstanceId;
+    let fetchStub,
+      onNotPageStub,
+      onSuccessStub,
+      originalInstanceId,
+      originalSync;
 
     const pageModule = Type.alias("MyPage");
 
@@ -684,6 +688,11 @@ describe("Client", () => {
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
 
+      // The request names the tab's build, read from here: a test file before this one can leave
+      // it set to settings without one.
+      originalSync = globalThis.Hologram.sync;
+      globalThis.Hologram.sync = null;
+
       IdentityTracker.init("1.tag-1");
     });
 
@@ -691,6 +700,7 @@ describe("Client", () => {
       sinon.restore();
       App.subscriptionReceiptRegistry.entries.clear();
       App.instanceId = originalInstanceId;
+      globalThis.Hologram.sync = originalSync;
 
       IdentityTracker.documentPeriod = null;
       IdentityTracker.period = null;
