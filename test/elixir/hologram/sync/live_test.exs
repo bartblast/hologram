@@ -213,6 +213,20 @@ defmodule Hologram.Sync.LiveTest do
       assert parts[nil].moved == %{}
     end
 
+    # Logged by a migration dropping the field, and read under the same model when a later file of
+    # the deploy declares it again.
+    test "moves a row an update dropped an attribute of that its read rule reads", context do
+      project = create!(PolicyModule17)
+
+      effects = [
+        effect(:update, PolicyModule17, project.id, %{}, old_data: %{"public" => false})
+      ]
+
+      parts = parts(effects, context.sessions, context.edges, @synced, @place)
+
+      assert unpacked(parts[nil].moved) == %{PolicyModule17 => ids([project])}
+    end
+
     test "moves a row an update wrote, when its read rule reads a time every update moves",
          context do
       project = create!(PolicyModule17)
@@ -812,6 +826,21 @@ defmodule Hologram.Sync.LiveTest do
                    "server_updated_seq",
                    "updated_at"
                  ])
+             }
+    end
+
+    test "names what an update dropped as written", context do
+      project = create!(PolicyModule17, public: true)
+
+      effects = [
+        effect(:update, PolicyModule17, project.id, %{}, old_data: %{"name" => "dropped"})
+      ]
+
+      parts = parts(effects, context.sessions, context.edges, @synced, @place)
+
+      assert parts[nil].written == %{
+               project.id =>
+                 MapSet.new(["name", "server_updated_at", "server_updated_seq", "updated_at"])
              }
     end
 

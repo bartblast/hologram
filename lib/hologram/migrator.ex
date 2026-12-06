@@ -23,6 +23,8 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
+  alias Hologram.Migration.Value.FillLog
+  alias Hologram.Migration.Value.RemovalLog
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Reflection
@@ -138,9 +140,10 @@ defmodule Hologram.Migrator do
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
   renderer refuses is refused with no file applied.
 
-  The entity types the files leave are added to the oplog's enum of them before the first file
-  applies, outside of any file's transaction, since a file that makes rows logs them in its own. The
-  ones of a file that then fails stay, which is harmless.
+  The entity types the files leave, and the ones of the given model, are added to the oplog's enum of
+  them before the first file applies, outside of any file's transaction, since a file that makes or
+  removes rows or values logs them in its own. The ones of a file that then fails stay, which is
+  harmless.
 
   The registry of reconciled schema objects is deliberately left alone - it is schema
   reconciliation's record of what it created, and a migration-managed database has no use for it.
@@ -149,12 +152,15 @@ defmodule Hologram.Migrator do
   def apply_pending(migrations, pre_model, context) do
     {renders, post_model} =
       Enum.map_reduce(migrations, pre_model, fn migration, model ->
-        render = Renderer.render(migration.ops, model)
+        render =
+          migration.ops
+          |> Renderer.render(model)
+          |> Map.put(:pre_model, model)
 
         {render, render.post_model}
       end)
 
-    add_oplog_entity_types(renders)
+    add_oplog_entity_types(pre_model, renders)
 
     migrations
     |> Enum.zip(renders)
@@ -704,6 +710,8 @@ defmodule Hologram.Migrator do
   # the parameter of an UPDATE that matches no row. Asked before the fill: under a unique
   # index that stands, a fill making rows repeat a key would fail in PostgreSQL - and so would
   # one writing a row that already repeats the key of an invalid one that still checks writes.
+  # The filled rows' ids are kept for their log entries, so a role that may not create temporary
+  # tables can't turn a column required over rows holding nil - see FillLog.create_filled!/0.
   defp apply_op(%{op: :alter_column, fill: value} = op, later_ops) do
     if nulls?(op) do
       drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
@@ -755,6 +763,7 @@ defmodule Hologram.Migrator do
 
       check_filled!(op)
       FillCheck.check!(op, on_page: fill_companions_writer(op))
+      FillLog.keep_filled_ids!(op.fill_number)
       FillCheck.drop_filled_ids!()
       log_row_fill(op, count)
     end
@@ -782,6 +791,7 @@ defmodule Hologram.Migrator do
       FillCheck.fill_nulls!(op)
       check_filled!(op)
       FillCheck.check!(op, on_page: fill_companions_writer(op))
+      FillLog.keep_filled_ids!(op.fill_number)
       FillCheck.drop_filled_ids!()
     end
   end
@@ -895,11 +905,12 @@ defmodule Hologram.Migrator do
     end
   end
 
-  # Of every file's model, so a type one file creates and a later one renames or deletes is among them.
-  defp add_oplog_entity_types(renders) do
-    renders
-    |> Enum.flat_map(fn render ->
-      render.post_model
+  # Of every file's model, so a type one file creates and a later one renames or deletes is among
+  # them, and of the model before the first, which the entries of what that file removes name.
+  defp add_oplog_entity_types(pre_model, renders) do
+    [pre_model | Enum.map(renders, & &1.post_model)]
+    |> Enum.flat_map(fn model ->
+      model
       |> Mapper.derive_from_model!()
       |> Map.keys()
     end)
@@ -914,6 +925,18 @@ defmodule Hologram.Migrator do
     mapping = Mapper.derive_from_model!(render.post_model)
 
     lock_tables!(render, mapping)
+
+    # What the file removes is logged before its ops run, since this is the one point where every
+    # value it removes is still there, under the names of the model before it, which the entries
+    # name. That model is recorded only then: a file removing nothing names it nowhere, and a fresh
+    # database would otherwise record the empty model.
+    if render.removals != [] do
+      pre_digest = Model.digest(render.pre_model)
+
+      ModelHistory.record_model(pre_digest, render.pre_model, context.hologram_version)
+
+      RemovalLog.log!(render.removals, Mapper.derive_from_model!(render.pre_model), pre_digest)
+    end
 
     render.transactional
     |> Enum.map(&put_grant_id_page_size(&1, page_size))
@@ -949,9 +972,14 @@ defmodule Hologram.Migrator do
     )
 
     # The log names a row's type and fields by the model the file leaves, so the entries of the rows
-    # this file made are read from them here, once every op has run. They name that model by its ID, so
-    # they come after the record of it.
-    RowCreate.log!(render.created_rows, mapping, Model.digest(render.post_model))
+    # this file filled and made, and of the pairs its widenings made, are read from them here, once
+    # every op has run. They name that model by its ID, so they come after the record of it. The
+    # fills' go first: they leave the rows the creates made to their create entries, which RowCreate
+    # tells until its log! ends.
+    post_digest = Model.digest(render.post_model)
+
+    FillLog.log!(render.filled, render.widened, mapping, post_digest)
+    RowCreate.log!(render.created_rows, mapping, post_digest)
 
     :applied
   end
@@ -1419,8 +1447,13 @@ defmodule Hologram.Migrator do
 
     table = ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(op.table)})
     column = Mapper.quote_identifier(op.column)
-    statement = "UPDATE #{table} SET #{set_sql} WHERE #{column} IS NULL"
+    update = ~s|UPDATE #{table} SET #{set_sql} WHERE #{column} IS NULL RETURNING "id"|
 
+    # The filled rows' ids are kept in the same statement, since nothing tells them apart after.
+    statement =
+      ~s|WITH "$filled" AS (#{update}) #{FillLog.insert_filled(op.fill_number)} FROM "$filled"|
+
+    FillLog.create_filled!()
     FillCheck.query_fill!(op, statement, Enum.map(assignments, &elem(&1, 1)))
   end
 

@@ -498,13 +498,21 @@ defmodule Hologram.Sync.Search do
   end
 
   # A create makes the whole row and a delete removes it, so they touch every name. An update
-  # touches the fields in its new data and the ones in @update_system_names. No rule reads
-  # server_updated_seq, but a stand-in can. Names are matched as the log spells them, so nothing
-  # read from it becomes an atom.
+  # touches the fields in its new and old data and the ones in @update_system_names: the old data
+  # of an update a migration logged by dropping fields names them, and a deploy whose files declare
+  # them again reads it under the same model. An app update's old data holds only references its
+  # new data names too. No rule reads server_updated_seq, but a stand-in can. Names are matched as
+  # the log spells them, so nothing read from it becomes an atom.
   defp touches?(%{op: op}, data, _names) when op in @whole_row_ops and is_map(data), do: true
 
-  defp touches?(%{op: :update}, data, names) when is_map(data) do
-    Enum.any?(names, &(&1 in @update_system_names or Map.has_key?(data, Atom.to_string(&1))))
+  defp touches?(%{op: :update} = effect, data, names) when is_map(data) do
+    old_data = if is_map(effect.old_data), do: effect.old_data, else: %{}
+
+    Enum.any?(names, fn name ->
+      key = Atom.to_string(name)
+
+      name in @update_system_names or Map.has_key?(data, key) or Map.has_key?(old_data, key)
+    end)
   end
 
   defp touches?(%{op: op}, data, _names) when op in @pair_ops and is_map(data), do: false

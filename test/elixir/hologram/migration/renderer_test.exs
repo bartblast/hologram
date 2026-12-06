@@ -4752,4 +4752,472 @@ defmodule Hologram.Migration.RendererTest do
                model(%{MyApp.Task => %{roles: [{:editor, [granted_to: :creator]}]}})
     end
   end
+
+  describe "render/2, the removals" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{
+            attributes: [{:code, :integer, [optional: true]}, {:title, :string, []}],
+            relationships: [{:place, MyApp.Place, [optional: true]}]
+          }
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp removed(kind, name, line) do
+      %{op: kind, entity_type: MyApp.Task, name: name, line: line}
+    end
+
+    defp renamed(name, to, line) do
+      %{op: :rename_attribute, entity_type: MyApp.Task, from: name, to: to, line: line}
+    end
+
+    defp removals(ops, pre_model), do: render(ops, pre_model).removals
+
+    test "names a dropped attribute's column as it stood before the file", %{
+      pre_model: pre_model
+    } do
+      assert removals([removed(:delete_attribute, :code, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "names a column renamed and then dropped by its name before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [renamed(:code, :number, 3), removed(:delete_attribute, :number, 4)]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "follows two columns swapping names to their names before the file", %{
+      pre_model: pre_model
+    } do
+      pre_model =
+        put_in(
+          pre_model.entity_types[MyApp.Task].attributes,
+          [{:code, :integer, [optional: true]}, {:rank, :integer, [optional: true]}]
+        )
+
+      ops = [
+        renamed(:code, :swap, 3),
+        renamed(:rank, :code, 4),
+        renamed(:swap, :rank, 5),
+        removed(:delete_attribute, :code, 6)
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "rank"}
+             ]
+    end
+
+    test "names a column dropped from a renamed table under the table's name before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Job, name: :code, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "leaves out a column the file added and dropped again", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :rank,
+          type: :integer,
+          opts: [optional: true],
+          line: 3
+        },
+        renamed(:rank, :position, 4),
+        removed(:delete_attribute, :position, 5)
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names a column dropped and added again in one chunk once", %{pre_model: pre_model} do
+      ops = [
+        removed(:delete_attribute, :code, 3),
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :code,
+          type: :integer,
+          opts: [optional: true],
+          line: 4
+        }
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "leaves out the column of a to-one widened to a to-many", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Task,
+          name: :place,
+          changes: [type: [MyApp.Place], optional: false],
+          line: 3
+        }
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names a dropped to-one's column", %{pre_model: pre_model} do
+      assert removals([removed(:delete_relationship, :place, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "place_id"}
+             ]
+    end
+
+    test "names a dropped attribute's companion columns too", %{pre_model: pre_model} do
+      assert removals([removed(:delete_attribute, :title, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "title"},
+               %{op: :drop_column, table: "my_app_task", column: "title_$search"},
+               %{op: :drop_column, table: "my_app_task", column: "title_$sort"}
+             ]
+    end
+
+    test "names a deleted entity type's table as it stood before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3},
+        %{op: :delete_entity_type, entity_type: MyApp.Job, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :drop_table, table: "my_app_task"}]
+    end
+
+    # The rename puts the drops in chunks of their own, so the column's drop renders on its own.
+    test "names a deleted entity type's table in place of its columns dropped before", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        removed(:delete_attribute, :code, 3),
+        renamed(:title, :name, 4),
+        %{op: :delete_entity_type, entity_type: MyApp.Task, line: 5}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :drop_table, table: "my_app_task"}]
+    end
+
+    test "keeps a to-one's column dropped ahead of the type it pointed at", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        removed(:delete_relationship, :place, 3),
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "place_id"},
+               %{op: :drop_table, table: "my_app_place"}
+             ]
+    end
+
+    test "leaves out the table of an entity type the file created and deleted again", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Stop, line: 3},
+        %{op: :delete_entity_type, entity_type: MyApp.Stop, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names the join table of a deleted to-many", %{pre_model: pre_model} do
+      pre_model =
+        put_in(
+          pre_model.entity_types[MyApp.Task].relationships,
+          [{:places, [MyApp.Place], []}]
+        )
+
+      assert removals([removed(:delete_relationship, :places, 3)], pre_model) == [
+               %{op: :drop_table, table: "my_app_task_places_$join"}
+             ]
+    end
+
+    test "names the role grant store emptied on a user entity type change" do
+      pre_model = model(%{UserEntity => %{}, MyApp.Member => %{}})
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :delete_rows, table: "hologram_role_grant"}]
+    end
+
+    test "names the role grant store dropped with the user entity type once" do
+      pre_model = model(%{UserEntity => %{}, MyApp.Member => %{}})
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :delete_entity_type, entity_type: UserEntity, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_table, table: "hologram_role_grant"},
+               %{op: :drop_table, table: Mapper.table_name(UserEntity)}
+             ]
+    end
+  end
+
+  describe "render/2, the filled columns" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Task => %{attributes: [{:code, :integer, [optional: true]}]}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp added(name, opts, line) do
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: name,
+        type: :integer,
+        opts: opts,
+        line: line
+      }
+    end
+
+    defp converted(line) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :code,
+        changes: [type: :string],
+        line: line
+      }
+    end
+
+    defp filled(ops, pre_model), do: render(ops, pre_model).filled
+
+    defp tightened(changes, line) do
+      %{op: :update_attribute, entity_type: MyApp.Task, name: :code, changes: changes, line: line}
+    end
+
+    test "names a constant fill of an added column, whose rows held nil", %{pre_model: pre_model} do
+      assert filled([added(:rank, [optional: true, backfill: 3], 3)], pre_model) == [
+               %{column: "rank", number: 1, old_nil: true, scope: :all, table: "my_app_task"}
+             ]
+    end
+
+    test "names a computed fill of every row of an added column", %{pre_model: pre_model} do
+      ops = [added(:rank, [optional: true, backfill: %Value{term: {:name, [:code]}}], 3)]
+
+      assert filled(ops, pre_model) == [
+               %{column: "rank", number: 1, old_nil: true, scope: :all, table: "my_app_task"}
+             ]
+    end
+
+    test "names a type change of a column standing before the file as writing its values", %{
+      pre_model: pre_model
+    } do
+      assert filled([converted(3)], pre_model) == [
+               %{
+                 column: "code",
+                 number: 1,
+                 old_nil: false,
+                 scope: :non_null,
+                 table: "my_app_task"
+               }
+             ]
+    end
+
+    test "leaves out an added column without a backfill", %{pre_model: pre_model} do
+      assert filled([added(:rank, [optional: true], 3)], pre_model) == []
+    end
+
+    # The diff applies an add ahead of a type change in one chunk.
+    test "numbers the steps in the order they apply", %{pre_model: pre_model} do
+      ops = [converted(3), added(:rank, [optional: true, backfill: 3], 4)]
+
+      numbered =
+        ops
+        |> filled(pre_model)
+        |> Enum.map(&{&1.number, &1.column})
+
+      assert numbered == [
+               {1, "rank"},
+               {2, "code"}
+             ]
+    end
+
+    test "names a filled column by the name the file leaves", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :rank, to: :position, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5}
+      ]
+
+      assert filled(ops, pre_model) == [
+               %{column: "position", number: 1, old_nil: true, scope: :all, table: "my_app_job"}
+             ]
+    end
+
+    test "leaves out a column the file fills and drops again", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :rank, line: 4}
+      ]
+
+      assert filled(ops, pre_model) == []
+    end
+
+    test "leaves out the columns of a table the file drops", %{pre_model: pre_model} do
+      ops = [converted(3), %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}]
+
+      assert filled(ops, pre_model) == []
+    end
+
+    test "names a value given on turning a column required, numbered on its op", %{
+      pre_model: pre_model
+    } do
+      ops = [tightened([optional: false, backfill: 7], 3)]
+      rendered = render(ops, pre_model)
+
+      assert rendered.filled == [
+               %{column: "code", number: 1, old_nil: true, scope: :ids, table: "my_app_task"}
+             ]
+
+      assert [%{op: :alter_column, fill_number: 1}] = rendered.transactional
+    end
+
+    test "names a computed fill of the rows holding nil, numbered on its op", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        added(:rank, [optional: true], 3),
+        tightened([optional: false, backfill: %Value{term: {:name, [:rank]}}], 4)
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.filled == [
+               %{column: "code", number: 1, old_nil: true, scope: :ids, table: "my_app_task"}
+             ]
+
+      assert [%{fill_number: 1}] = Enum.filter(rendered.transactional, &(&1.op == :fill_column))
+    end
+
+    test "numbers a fill of the rows holding nil among the other steps", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        tightened([optional: false, backfill: 7], 4)
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert Enum.map(rendered.filled, &{&1.number, &1.column, &1.scope}) == [
+               {1, "rank", :all},
+               {2, "code", :ids}
+             ]
+
+      assert [%{fill_number: 2}] = Enum.filter(rendered.transactional, &Map.has_key?(&1, :fill))
+    end
+  end
+
+  describe "render/2, the widened to-ones" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{relationships: [{:place, MyApp.Place, [optional: true]}]}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp widened(ops, pre_model), do: render(ops, pre_model).widened
+
+    defp widened_place(line) do
+      %{
+        op: :update_relationship,
+        entity_type: MyApp.Task,
+        name: :place,
+        changes: [type: [MyApp.Place]],
+        line: line
+      }
+    end
+
+    test "names the join table a widening fills", %{pre_model: pre_model} do
+      assert widened([widened_place(3)], pre_model) == [
+               %{join_table: "my_app_task_place_$join", link_numbers: []}
+             ]
+    end
+
+    test "names the join table by the name the file leaves", %{pre_model: pre_model} do
+      ops = [
+        widened_place(3),
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :place, to: :spots, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5}
+      ]
+
+      assert widened(ops, pre_model) == [
+               %{join_table: "my_app_job_spots_$join", link_numbers: []}
+             ]
+    end
+
+    test "names the creates whose link the widening moves", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Task,
+          name: :place,
+          changes: [optional: false, backfill: %Value{term: {:create, []}}],
+          line: 3
+        },
+        widened_place(4)
+      ]
+
+      assert widened(ops, pre_model) == [
+               %{join_table: "my_app_task_place_$join", link_numbers: [1]}
+             ]
+    end
+
+    test "names the column of a widened to-one whose join table the file drops as removed", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        widened_place(3),
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :place, line: 4}
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.widened == []
+      assert rendered.removals == [%{op: :drop_column, table: "my_app_task", column: "place_id"}]
+    end
+
+    test "names only the table of a widened to-one whose table the file drops", %{
+      pre_model: pre_model
+    } do
+      ops = [widened_place(3), %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.widened == []
+      assert rendered.removals == [%{op: :drop_table, table: "my_app_task"}]
+    end
+  end
 end
