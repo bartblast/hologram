@@ -20,7 +20,7 @@ defmodule HologramEcosystemTests.MixProject do
       {:ex_money_sql, "~> 2.0"},
       {:hologram,
        git: "https://github.com/bartblast/hologram.git",
-       ref: "23d9769ccd78b23bfac4dc8ef409fdfc5d6662b5"},
+       ref: "b81d6d87f0a5868bdbf1b2f59b5848c260d71275"},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"},
       {:wallaby, "~> 0.30", only: :test}
