@@ -4978,4 +4978,112 @@ defmodule Hologram.Migration.RendererTest do
              ]
     end
   end
+
+  describe "render/2, the filled columns" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Task => %{attributes: [{:code, :integer, [optional: true]}]}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp added(name, opts, line) do
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: name,
+        type: :integer,
+        opts: opts,
+        line: line
+      }
+    end
+
+    defp converted(line) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :code,
+        changes: [type: :string],
+        line: line
+      }
+    end
+
+    defp filled(ops, pre_model), do: render(ops, pre_model).filled
+
+    test "names a constant fill of an added column, whose rows held nil", %{pre_model: pre_model} do
+      assert filled([added(:rank, [optional: true, backfill: 3], 3)], pre_model) == [
+               %{column: "rank", number: 1, old_nil: true, scope: :all, table: "my_app_task"}
+             ]
+    end
+
+    test "names a computed fill of every row of an added column", %{pre_model: pre_model} do
+      ops = [added(:rank, [optional: true, backfill: %Value{term: {:name, [:code]}}], 3)]
+
+      assert filled(ops, pre_model) == [
+               %{column: "rank", number: 1, old_nil: true, scope: :all, table: "my_app_task"}
+             ]
+    end
+
+    test "names a type change of a column standing before the file as writing its values", %{
+      pre_model: pre_model
+    } do
+      assert filled([converted(3)], pre_model) == [
+               %{
+                 column: "code",
+                 number: 1,
+                 old_nil: false,
+                 scope: :non_null,
+                 table: "my_app_task"
+               }
+             ]
+    end
+
+    test "leaves out an added column without a backfill", %{pre_model: pre_model} do
+      assert filled([added(:rank, [optional: true], 3)], pre_model) == []
+    end
+
+    # The diff applies an add ahead of a type change in one chunk.
+    test "numbers the steps in the order they apply", %{pre_model: pre_model} do
+      ops = [converted(3), added(:rank, [optional: true, backfill: 3], 4)]
+
+      numbered =
+        ops
+        |> filled(pre_model)
+        |> Enum.map(&{&1.number, &1.column})
+
+      assert numbered == [
+               {1, "rank"},
+               {2, "code"}
+             ]
+    end
+
+    test "names a filled column by the name the file leaves", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :rank, to: :position, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5}
+      ]
+
+      assert filled(ops, pre_model) == [
+               %{column: "position", number: 1, old_nil: true, scope: :all, table: "my_app_job"}
+             ]
+    end
+
+    test "leaves out a column the file fills and drops again", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :rank, line: 4}
+      ]
+
+      assert filled(ops, pre_model) == []
+    end
+
+    test "leaves out the columns of a table the file drops", %{pre_model: pre_model} do
+      ops = [converted(3), %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}]
+
+      assert filled(ops, pre_model) == []
+    end
+  end
 end

@@ -14,7 +14,9 @@ defmodule Hologram.DB.Oplog do
   # read afresh like any other.
   #
   # A migration dropping fields logs an update per row that held a value in them, with an empty
-  # new_data and those values in old_data.
+  # new_data and those values in old_data. One filling or converting fields logs an update per row
+  # it wrote, with the values the row holds once it's done, and only the old references it knows
+  # were nil.
 
   alias Hologram.Auth.Context
   alias Hologram.DB.Authority
@@ -88,8 +90,8 @@ defmodule Hologram.DB.Oplog do
 
   An effect of a create or an update carries the `:seq` the statement writing the row took, so
   the row's number names its entry in the log. An edge or a delete has no row number to match and
-  takes a serial here, and so does an update a migration makes by dropping fields (see
-  `append_encoded/2`).
+  takes a serial here, and so does an update a migration makes by dropping, filling or converting
+  fields (see `append_encoded/2`).
 
   An `:update` may carry `:old_data` too, the value each to-one reference it changed held before it,
   keyed by field - what points a reader at the rows the move took the row away from. An update
@@ -160,8 +162,11 @@ defmodule Hologram.DB.Oplog do
   authority is the migration's.
 
   An update a migration makes by dropping fields has an empty `:new_data` and the values the fields
-  held in its `:old_data`. It carries no `:seq` and takes a serial here: the row keeps its number,
-  since the migration isn't a write its revisions record.
+  held in its `:old_data`. One it makes by filling or converting fields has the values the row holds
+  once the migration is done in its `:new_data`, and nil in its `:old_data` for each to-one it filled
+  that the migration added, the only old references it still knows. Neither carries a `:seq`, each
+  takes a serial here: the row keeps its number, since the migration isn't a write its revisions
+  record.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
   def append_encoded([], _data_model_digest), do: :ok

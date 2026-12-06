@@ -1090,7 +1090,8 @@ defmodule Hologram.DB.SchemaReconciler do
   # An update has only its changed to-one references in old_data, which is what points sync at the
   # rows a move took a row away from, so it's NULL for an update that changed none. An update a
   # migration made by dropping fields is the exception: its new_data is empty and its old_data holds
-  # the values the dropped fields held.
+  # the values the dropped fields held. So is one a migration made by filling fields, whose old_data
+  # holds only the references it knows were nil, the ones of to-ones the migration added.
   #
   # The oplog's replica_id and write_batch_seq columns name the batch of client writes that wrote the
   # row, by the replica_id and seq of its write_batch row. Both are NULL for a change made outside a
@@ -1303,7 +1304,7 @@ defmodule Hologram.DB.SchemaReconciler do
       """,
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
-      'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any, the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
+      'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
       """,
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost

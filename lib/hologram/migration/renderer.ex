@@ -18,6 +18,8 @@ defmodule Hologram.Migration.Renderer do
   # What the walk knows of the names the file's objects had before it - see track_names/2.
   @initial_names %{
     columns: %{},
+    fill_count: 0,
+    filled: [],
     new_columns: MapSet.new(),
     new_tables: MapSet.new(),
     removals: [],
@@ -63,7 +65,11 @@ defmodule Hologram.Migration.Renderer do
   stood before it, under the table and column names it had then, for the log entries of the values
   it held - all but a widened to-one's column, whose values move to the join table - and the role
   grant store when the file empties it. A dropped table's removal takes the place of its columns'
-  and its rows' the file removed before it.
+  and its rows' the file removed before it. :filled names each step that writes a column's values,
+  numbered in the order they apply, under the names the file leaves, for the log entries of the rows it
+  wrote: the :scope of rows it writes, :all for a constant or computed fill of every row and
+  :non_null for a type change, and :old_nil, whether every row held nil before it because the file
+  added the column. A column or table the file drops again takes its steps with it.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -1321,6 +1327,7 @@ defmodule Hologram.Migration.Renderer do
     %{
       added_columns: Enum.reverse(walked.added),
       created_rows: Enum.reverse(walked.created),
+      filled: Enum.reverse(walked.names.filled),
       removals: Enum.reverse(walked.names.removals),
       tail: tail,
       transactional:
@@ -1337,7 +1344,18 @@ defmodule Hologram.Migration.Renderer do
   # the drop of a column a widening moved to a join table. A drop forgets the object, so one the
   # same chunk drops and adds again counts as made by the file from its add on.
   defp track_names(%{op: :add_column} = op, names) do
-    %{names | new_columns: MapSet.put(names.new_columns, {op.table, op.column})}
+    names = %{names | new_columns: MapSet.put(names.new_columns, {op.table, op.column})}
+
+    if Map.get(op, :backfill) == nil, do: names, else: put_filled(names, op, :all)
+  end
+
+  defp track_names(%{op: :alter_column, before: %{type: from}, after: %{type: to}} = op, names)
+       when from != to do
+    put_filled(names, op, :non_null)
+  end
+
+  defp track_names(%{op: :fill_column, nulls_only: false} = op, names) do
+    put_filled(names, op, :all)
   end
 
   # Emptying a table removes its rows the way dropping it does, unless the file made the table.
@@ -1377,6 +1395,7 @@ defmodule Hologram.Migration.Renderer do
     %{
       names
       | columns: Map.delete(names.columns, column),
+        filled: Enum.reject(names.filled, &({&1.table, &1.column} == column)),
         new_columns: MapSet.delete(names.new_columns, column),
         removals: removals,
         widened: MapSet.delete(names.widened, column)
@@ -1406,6 +1425,7 @@ defmodule Hologram.Migration.Renderer do
     %{
       names
       | columns: Map.reject(names.columns, fn {column, _origin} -> on_table?.(column) end),
+        filled: Enum.reject(names.filled, &(&1.table == op.table)),
         new_columns: MapSet.reject(names.new_columns, on_table?),
         new_tables: MapSet.delete(names.new_tables, op.table),
         removals: removals,
@@ -1423,6 +1443,10 @@ defmodule Hologram.Migration.Renderer do
     %{
       names
       | columns: Map.put(columns, to, origin),
+        filled:
+          Enum.map(names.filled, fn filled ->
+            if {filled.table, filled.column} == from, do: %{filled | column: op.to}, else: filled
+          end),
         new_columns: MapSet.new(names.new_columns, rename),
         widened: MapSet.new(names.widened, rename)
     }
@@ -1442,6 +1466,8 @@ defmodule Hologram.Migration.Renderer do
     %{
       names
       | columns: Map.new(names.columns, fn {column, origin} -> {rename.(column), origin} end),
+        filled:
+          Enum.map(names.filled, &if(&1.table == op.from, do: %{&1 | table: op.to}, else: &1)),
         new_columns: MapSet.new(names.new_columns, rename),
         new_tables: new_tables,
         tables: Map.put(tables, op.to, origin),
@@ -1454,6 +1480,22 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp track_names(_op, names), do: names
+
+  # A step writing the given scope of a column's rows: :all of them, or the :non_null ones a type
+  # change converts. The old value of a column the file added was nil in every row.
+  defp put_filled(names, op, scope) do
+    number = names.fill_count + 1
+
+    filled = %{
+      column: op.column,
+      number: number,
+      old_nil: MapSet.member?(names.new_columns, {op.table, op.column}),
+      scope: scope,
+      table: op.table
+    }
+
+    %{names | fill_count: number, filled: [filled | names.filled]}
+  end
 
   defp put_link_kept(%{op: :create_rows, number: number} = op, created_rows) do
     created = Enum.find(created_rows, &(&1.number == number))

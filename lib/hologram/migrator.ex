@@ -23,6 +23,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
+  alias Hologram.Migration.Value.FillLog
   alias Hologram.Migration.Value.RemovalLog
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
@@ -956,9 +957,13 @@ defmodule Hologram.Migrator do
     )
 
     # The log names a row's type and fields by the model the file leaves, so the entries of the rows
-    # this file made are read from them here, once every op has run. They name that model by its ID, so
-    # they come after the record of it.
-    RowCreate.log!(render.created_rows, mapping, Model.digest(render.post_model))
+    # this file filled and made are read from them here, once every op has run. They name that model
+    # by its ID, so they come after the record of it. The fills' go first: they leave the rows the
+    # creates made to their create entries, which RowCreate tells until its log! ends.
+    post_digest = Model.digest(render.post_model)
+
+    FillLog.log!(render.filled, mapping, post_digest)
+    RowCreate.log!(render.created_rows, mapping, post_digest)
 
     :applied
   end

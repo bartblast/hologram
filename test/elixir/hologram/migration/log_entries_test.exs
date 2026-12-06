@@ -12,6 +12,7 @@ defmodule Hologram.Migration.LogEntriesTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
 
   @context %{
     otp_app: "hologram",
@@ -61,6 +62,12 @@ defmodule Hologram.Migration.LogEntriesTest do
 
     inserted
   end
+
+  # The Elixir fn of a fill, called on each row.
+  @spec shout(String.t() | nil) :: String.t() | nil
+  def shout(nil), do: nil
+
+  def shout(nick), do: String.upcase(nick)
 
   defp attribute(entity, name, type, opts) do
     %{op: :add_attribute, entity_type: entity, name: name, type: type, opts: opts, line: 4}
@@ -160,6 +167,12 @@ defmodule Hologram.Migration.LogEntriesTest do
         write_batch_seq: write_batch_seq,
         written_at: written_at
       }
+    end
+  end
+
+  defp fills do
+    for entry <- log(), entry.op == "update" do
+      {entry.entity_type, entry.entity_id, entry.new_data, entry.old_data}
     end
   end
 
@@ -760,6 +773,199 @@ defmodule Hologram.Migration.LogEntriesTest do
                  {"delete", "Hologram.Auth.RoleGrant", ^grant_id, _grant_data},
                  {"delete", "Acme.User", ^user_id, _user_data}
                ] = entries()
+      end)
+    end
+  end
+
+  describe "run/3, a fill" do
+    test "logs an update per row with the constant an added field takes, under the model after the file",
+         %{scratch: scratch} = context do
+      ops = [attribute(MyApp.User, :mood, :string, backfill: "calm")]
+      post_model = Model.fold(context.first_model, ops)
+
+      route(scratch, fn ->
+        first_id = insert_row("my_app_user", nick: "zoe")
+        second_id = insert_row("my_app_user", nick: nil)
+        numbers = row_numbers("my_app_user")
+
+        assert apply_file(context, ops) == :ok
+
+        assert [first, second] = Enum.sort_by(log(), & &1.entity_id)
+
+        assert %{
+                 actor_id: nil,
+                 authority: "migration",
+                 data_model_digest: digest,
+                 entity_type: "MyApp.User",
+                 new_data: %{"mood" => "calm"},
+                 old_data: nil,
+                 op: "update",
+                 seq: seq,
+                 server_written_at: written_at,
+                 written_at: written_at
+               } = first
+
+        assert [first.entity_id, second.entity_id] == Enum.sort([first_id, second_id])
+        assert %{new_data: %{"mood" => "calm"}, data_model_digest: ^digest} = second
+        assert second.written_at == written_at
+        assert digest == Model.digest(post_model)
+        refute seq == 1_000_000
+
+        assert row_numbers("my_app_user") == numbers
+      end)
+    end
+
+    test "logs every row of a computed fill with the value it left",
+         %{scratch: scratch} = context do
+      ops = [
+        attribute(MyApp.Trip, :label, :string,
+          optional: true,
+          backfill: %Value{term: {:name, [:code]}}
+        )
+      ]
+
+      route(scratch, fn ->
+        named_id = insert_row("my_app_trip", code: "a")
+        unnamed_id = insert_row("my_app_trip", code: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        assert Enum.sort(fills()) ==
+                 Enum.sort([
+                   {"MyApp.Trip", named_id, %{"label" => "a"}, nil},
+                   {"MyApp.Trip", unnamed_id, %{"label" => nil}, nil}
+                 ])
+      end)
+    end
+
+    test "logs every row of an Elixir fn fill, with null where it returned nil",
+         %{scratch: scratch} = context do
+      ops = [
+        attribute(MyApp.User, :loud, :string,
+          optional: true,
+          backfill: %Value{term: {:function, __MODULE__, :shout, [:nick]}, args: [:nick]}
+        )
+      ]
+
+      route(scratch, fn ->
+        named_id = insert_row("my_app_user", nick: "zoe")
+        unnamed_id = insert_row("my_app_user", nick: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        assert Enum.sort(fills()) ==
+                 Enum.sort([
+                   {"MyApp.User", named_id, %{"loud" => "ZOE"}, nil},
+                   {"MyApp.User", unnamed_id, %{"loud" => nil}, nil}
+                 ])
+      end)
+    end
+
+    test "logs the rows holding a value of a type change, with the converted values",
+         %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Trip,
+          name: :seats,
+          changes: [type: :string],
+          line: 9
+        }
+      ]
+
+      route(scratch, fn ->
+        held_id = insert_row("my_app_trip", seats: 4)
+        insert_row("my_app_trip", seats: nil)
+
+        assert apply_file(context, ops) == :ok
+
+        assert fills() == [{"MyApp.Trip", held_id, %{"seats" => "4"}, nil}]
+      end)
+    end
+
+    test "logs a nil old reference for a to-one the file adds and fills",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+        trip_id = insert_row("my_app_trip", code: "a")
+
+        ops = [to_one(MyApp.Trip, :guide, MyApp.User, optional: true, backfill: id_text(user_id))]
+
+        assert apply_file(context, ops) == :ok
+
+        assert fills() == [
+                 {"MyApp.Trip", trip_id, %{"guide_id" => id_text(user_id)}, %{"guide_id" => nil}}
+               ]
+      end)
+    end
+
+    test "logs a field filled then renamed under the name the file leaves",
+         %{scratch: scratch} = context do
+      ops = [
+        attribute(MyApp.User, :mood, :string, backfill: "calm"),
+        rename_attribute(MyApp.User, :mood, :temper)
+      ]
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+
+        assert apply_file(context, ops) == :ok
+
+        assert fills() == [{"MyApp.User", user_id, %{"temper" => "calm"}, nil}]
+      end)
+    end
+
+    test "logs one update per row for all the fields the file fills on its type",
+         %{scratch: scratch} = context do
+      ops = [
+        attribute(MyApp.User, :mood, :string, backfill: "calm"),
+        attribute(MyApp.User, :rank, :integer, backfill: 3)
+      ]
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+
+        assert apply_file(context, ops) == :ok
+
+        assert fills() == [{"MyApp.User", user_id, %{"mood" => "calm", "rank" => 3}, nil}]
+      end)
+    end
+
+    test "leaves the rows a create of the file made to their create entries",
+         %{scratch: scratch} = context do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Plan, line: 5},
+        attribute(MyApp.Plan, :label, :string, optional: true),
+        to_one(MyApp.Trip, :plan, MyApp.Plan,
+          optional: true,
+          backfill: %Value{term: {:create, [label: {:name, [:code]}]}}
+        ),
+        attribute(MyApp.Plan, :copy, :string,
+          optional: true,
+          backfill: %Value{term: {:name, [:label]}}
+        )
+      ]
+
+      route(scratch, fn ->
+        insert_row("my_app_trip", code: "a")
+
+        assert apply_file(context, ops) == :ok
+
+        assert [{"create", "MyApp.Plan", _plan_id, %{"copy" => "a", "label" => "a"}}] =
+                 for(
+                   entry <- log(),
+                   entry.entity_type == "MyApp.Plan",
+                   do: {entry.op, entry.entity_type, entry.entity_id, entry.new_data}
+                 )
+      end)
+    end
+
+    test "logs nothing for an empty table", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        assert apply_file(context, [attribute(MyApp.User, :mood, :string, backfill: "calm")]) ==
+                 :ok
+
+        assert log() == []
       end)
     end
   end
