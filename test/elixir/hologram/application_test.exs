@@ -5,6 +5,8 @@ defmodule Hologram.ApplicationTest do
   import Hologram.Test.Stubs
   import Mox
 
+  alias Hologram.Sync.FinalSeq
+
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
   use_module_stub :chunk_registry
@@ -81,12 +83,19 @@ defmodule Hologram.ApplicationTest do
     test "starts the dev supervisor without live reload when no Mix project is loaded" do
       original_hologram_env = System.get_env("HOLOGRAM_ENV")
 
+      # The dev app's dispatcher publishes a final seq and the digest of the sync tokens for the
+      # default instance, which the app's stop leaves behind for the tests after this one.
+      published_before = FinalSeq.published()
+      sync_tokens_digest_before = FinalSeq.sync_tokens_digest()
+
       on_exit(fn ->
         if original_hologram_env do
           System.put_env("HOLOGRAM_ENV", original_hologram_env)
         else
           System.delete_env("HOLOGRAM_ENV")
         end
+
+        FinalSeq.publish(published_before, sync_tokens_digest_before)
       end)
 
       # A release built as dev, run the way its error message advises.
