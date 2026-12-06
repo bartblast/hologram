@@ -4752,4 +4752,144 @@ defmodule Hologram.Migration.RendererTest do
                model(%{MyApp.Task => %{roles: [{:editor, [granted_to: :creator]}]}})
     end
   end
+
+  describe "render/2, the removals" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{
+            attributes: [{:code, :integer, [optional: true]}, {:title, :string, []}],
+            relationships: [{:place, MyApp.Place, [optional: true]}]
+          }
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp removed(kind, name, line) do
+      %{op: kind, entity_type: MyApp.Task, name: name, line: line}
+    end
+
+    defp renamed(name, to, line) do
+      %{op: :rename_attribute, entity_type: MyApp.Task, from: name, to: to, line: line}
+    end
+
+    defp removals(ops, pre_model), do: render(ops, pre_model).removals
+
+    test "names a dropped attribute's column as it stood before the file", %{
+      pre_model: pre_model
+    } do
+      assert removals([removed(:delete_attribute, :code, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "names a column renamed and then dropped by its name before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [renamed(:code, :number, 3), removed(:delete_attribute, :number, 4)]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "follows two columns swapping names to their names before the file", %{
+      pre_model: pre_model
+    } do
+      pre_model =
+        put_in(
+          pre_model.entity_types[MyApp.Task].attributes,
+          [{:code, :integer, [optional: true]}, {:rank, :integer, [optional: true]}]
+        )
+
+      ops = [
+        renamed(:code, :swap, 3),
+        renamed(:rank, :code, 4),
+        renamed(:swap, :rank, 5),
+        removed(:delete_attribute, :code, 6)
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "rank"}
+             ]
+    end
+
+    test "names a column dropped from a renamed table under the table's name before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Job, name: :code, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "leaves out a column the file added and dropped again", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :rank,
+          type: :integer,
+          opts: [optional: true],
+          line: 3
+        },
+        renamed(:rank, :position, 4),
+        removed(:delete_attribute, :position, 5)
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names a column dropped and added again in one chunk once", %{pre_model: pre_model} do
+      ops = [
+        removed(:delete_attribute, :code, 3),
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :code,
+          type: :integer,
+          opts: [optional: true],
+          line: 4
+        }
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "leaves out the column of a to-one widened to a to-many", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Task,
+          name: :place,
+          changes: [type: [MyApp.Place], optional: false],
+          line: 3
+        }
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names a dropped to-one's column", %{pre_model: pre_model} do
+      assert removals([removed(:delete_relationship, :place, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "place_id"}
+             ]
+    end
+
+    test "names a dropped attribute's companion columns too", %{pre_model: pre_model} do
+      assert removals([removed(:delete_attribute, :title, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "title"},
+               %{op: :drop_column, table: "my_app_task", column: "title_$search"},
+               %{op: :drop_column, table: "my_app_task", column: "title_$sort"}
+             ]
+    end
+  end
 end

@@ -15,6 +15,16 @@ defmodule Hologram.Migration.Renderer do
   # The ops that take an object away - a widening keeps them until its data has moved.
   @drop_ops [:drop_column, :drop_foreign_key, :drop_index]
 
+  # What the walk knows of the names the file's objects had before it - see track_names/2.
+  @initial_names %{
+    columns: %{},
+    new_columns: MapSet.new(),
+    new_tables: MapSet.new(),
+    removals: [],
+    tables: %{},
+    widened: MapSet.new()
+  }
+
   # A name-keyed diff cannot express a rename - it sees a name gone and a name new - so
   # these ops render by pairing the names the mapper derives before and after them.
   @rename_ops [
@@ -49,7 +59,9 @@ defmodule Hologram.Migration.Renderer do
   backfill, which is what their log entries are written from at its end: the number its
   :create_rows op carries, the :link column pointing at them, the :pairs_table joining them
   to their source rows once the file widens that link and the :target_table holding them,
-  each nil when the file leaves none.
+  each nil when the file leaves none. :removals names each column the file drops that stood
+  before it, under the table and column names it had then, for the log entries of the values it
+  held - all but a widened to-one's, whose values move to the join table.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -1285,8 +1297,19 @@ defmodule Hologram.Migration.Renderer do
   # the link stays too: a source row whose link the file drops or widens is left unchanged,
   # so it can't take a serial.
   defp walk_ops(physical_ops) do
-    initial = %{added: [], born: MapSet.new(), created: [], pending: [], transactional: []}
-    walked = Enum.reduce(physical_ops, initial, &walk_op/2)
+    initial = %{
+      added: [],
+      born: MapSet.new(),
+      created: [],
+      names: @initial_names,
+      pending: [],
+      transactional: []
+    }
+
+    walked =
+      Enum.reduce(physical_ops, initial, fn op, walked ->
+        %{walk_op(op, walked) | names: track_names(op, walked.names)}
+      end)
 
     tail =
       walked.pending
@@ -1296,6 +1319,7 @@ defmodule Hologram.Migration.Renderer do
     %{
       added_columns: Enum.reverse(walked.added),
       created_rows: Enum.reverse(walked.created),
+      removals: Enum.reverse(walked.names.removals),
       tail: tail,
       transactional:
         walked.transactional
@@ -1303,6 +1327,102 @@ defmodule Hologram.Migration.Renderer do
         |> Enum.map(&put_link_kept(&1, walked.created))
     }
   end
+
+  # The removals name what the file drops as the database stood before it, which is how the log
+  # entries for the dropped values are read at the file's start. Each table and column maps to the
+  # name it had then, a name missing from the map being its own. A table or column the file made
+  # had no name then, so its drop removes nothing that stood before the file, and neither does
+  # the drop of a column a widening moved to a join table. A drop forgets the object, so one the
+  # same chunk drops and adds again counts as made by the file from its add on.
+  defp track_names(%{op: :add_column} = op, names) do
+    %{names | new_columns: MapSet.put(names.new_columns, {op.table, op.column})}
+  end
+
+  defp track_names(%{op: :create_table} = op, names) do
+    %{names | new_tables: MapSet.put(names.new_tables, op.table)}
+  end
+
+  defp track_names(%{op: :drop_column} = op, names) do
+    column = {op.table, op.column}
+
+    made? =
+      MapSet.member?(names.new_tables, op.table) or MapSet.member?(names.new_columns, column)
+
+    removals =
+      if made? or MapSet.member?(names.widened, column) do
+        names.removals
+      else
+        removal = %{
+          op: :drop_column,
+          table: Map.get(names.tables, op.table, op.table),
+          column: Map.get(names.columns, column, op.column)
+        }
+
+        [removal | names.removals]
+      end
+
+    %{
+      names
+      | columns: Map.delete(names.columns, column),
+        new_columns: MapSet.delete(names.new_columns, column),
+        removals: removals,
+        widened: MapSet.delete(names.widened, column)
+    }
+  end
+
+  defp track_names(%{op: :drop_table} = op, names) do
+    on_table? = fn {table, _column} -> table == op.table end
+
+    %{
+      names
+      | columns: Map.reject(names.columns, fn {column, _origin} -> on_table?.(column) end),
+        new_columns: MapSet.reject(names.new_columns, on_table?),
+        new_tables: MapSet.delete(names.new_tables, op.table),
+        tables: Map.delete(names.tables, op.table),
+        widened: MapSet.reject(names.widened, on_table?)
+    }
+  end
+
+  defp track_names(%{op: :rename_column} = op, names) do
+    from = {op.table, op.from}
+    to = {op.table, op.to}
+    rename = &if(&1 == from, do: to, else: &1)
+    {origin, columns} = Map.pop(names.columns, from, op.from)
+
+    %{
+      names
+      | columns: Map.put(columns, to, origin),
+        new_columns: MapSet.new(names.new_columns, rename),
+        widened: MapSet.new(names.widened, rename)
+    }
+  end
+
+  defp track_names(%{op: :rename_table} = op, names) do
+    rename = fn
+      {table, column} when table == op.from -> {op.to, column}
+      column -> column
+    end
+
+    {origin, tables} = Map.pop(names.tables, op.from, op.from)
+
+    new_tables =
+      MapSet.new(names.new_tables, &if(&1 == op.from, do: op.to, else: &1))
+
+    %{
+      names
+      | columns: Map.new(names.columns, fn {column, origin} -> {rename.(column), origin} end),
+        new_columns: MapSet.new(names.new_columns, rename),
+        new_tables: new_tables,
+        tables: Map.put(tables, op.to, origin),
+        widened: MapSet.new(names.widened, rename)
+    }
+  end
+
+  defp track_names(%{op: :widen_to_many} = op, names) do
+    %{names | widened: MapSet.put(names.widened, {op.table, op.column})}
+  end
+
+  defp track_names(_op, names), do: names
 
   defp put_link_kept(%{op: :create_rows, number: number} = op, created_rows) do
     created = Enum.find(created_rows, &(&1.number == number))
