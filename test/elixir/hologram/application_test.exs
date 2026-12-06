@@ -75,6 +75,9 @@ defmodule Hologram.ApplicationTest do
       :ok = Supervisor.stop(pid)
     end
 
+    # In dev the database runs schema reconciliation at boot, so this test needs the suite's
+    # database gateway running, which the database unit then yields to.
+    @tag :database
     test "starts the dev supervisor without live reload when no Mix project is loaded" do
       original_hologram_env = System.get_env("HOLOGRAM_ENV")
 
