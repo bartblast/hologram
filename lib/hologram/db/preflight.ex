@@ -439,9 +439,10 @@ defmodule Hologram.DB.Preflight do
   # cannot drift. An add carrying its backfill, a tightening carrying its fill, a plain
   # index and a safe cast never are; the keys a fill or a cast could make repeat are asked
   # about as it applies (check_fill!/1, check_cast!/1), and the rows a create backfill makes
-  # are too (check_created_keys!/2). A migration's in-transaction unique index sits on a table
-  # the file creates and no op above has made rows in, so its clause never counts a row there;
-  # it stays for parity with check_op!/3.
+  # are too (check_created_keys!/2). A migration's in-transaction unique index mostly sits on a
+  # table the file creates and no op above has made rows in, where its clause counts no row, but
+  # one replacing a key whose columns the file writes builds on a standing table at the end of the
+  # transaction, and its clause counts the rows those writes left.
   defp refusable?(%{op: :add_column} = op) do
     not op.definition.null and not Map.has_key?(op, :backfill)
   end

@@ -46,6 +46,11 @@ defmodule Hologram.Migration.TailBuildTest do
   VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')
   """
 
+  @insert_kind_task """
+  INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "kind", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+  VALUES (gen_random_uuid(), $1, $2, now(), now(), 0, now(), 0, now(), '{}')
+  """
+
   # The value of Hologram.Migrator's @advisory_lock_key, hardcoded for the same reason as in
   # the contention suite: the key is frozen, so a test that followed a change to it would
   # hide what it exists to catch.
@@ -122,6 +127,10 @@ defmodule Hologram.Migration.TailBuildTest do
     {:ok, _result} = try_insert_task(slug)
   end
 
+  defp insert_task(slug, kind) do
+    {:ok, _result} = Connection.query(@insert_kind_task, [slug, kind])
+  end
+
   # A task with an optional kind and slug, each of its own file's key tests.
   defp kind_and_slug_file do
     migration("20260813091522000", [
@@ -140,6 +149,28 @@ defmodule Hologram.Migration.TailBuildTest do
         name: :slug,
         type: :string,
         opts: [optional: true],
+        line: 5
+      }
+    ])
+  end
+
+  # The key of slug_kind_key_file/0 gaining a condition on its slug, with every task left without
+  # a kind given "plain".
+  defp loosened_key_file do
+    migration("20260813150000000", [
+      %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+      %{
+        op: :add_unique,
+        entity_type: MyApp.Task,
+        fields: [:slug, :kind],
+        opts: [when: [slug: {:!=, nil}]],
+        line: 4
+      },
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :kind,
+        changes: [optional: false, backfill: "plain"],
         line: 5
       }
     ])
@@ -471,6 +502,71 @@ defmodule Hologram.Migration.TailBuildTest do
 
       assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
       assert index_flags(observer, "my_app_task_slug_kind_$uidx") == :absent
+      assert retired_indexes(observer) == []
+    end
+
+    # A key gaining a condition in a file that then fills its column: the rows the fill gives a
+    # kind repeat the old key, which counts a nil slug as a value, and not the new one, which
+    # leaves rows without a slug out. The new index builds inside the file's transaction, with
+    # the old one dropped, so the old rules never meet the fill.
+    test "builds a replaced key's index in the file when the file writes the key's columns", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+      loosened = loosened_key_file()
+
+      keyed_model = Model.fold(Model.empty(), create.ops ++ keyed.ops)
+      full_model = Model.fold(keyed_model, loosened.ops)
+
+      index = "my_app_task_slug_kind_$uidx"
+
+      route(scratch, fn ->
+        :ok = run([create, keyed], keyed_model, @context)
+
+        insert_task(nil, nil)
+        insert_task(nil, "plain")
+
+        :ok = run([create, keyed, loosened], full_model, @context)
+      end)
+
+      assert index_flags(observer, index) == %{unique: true, valid: true}
+      assert index_definition(observer, index) =~ "WHERE (slug IS NOT NULL)"
+      assert retired_indexes(observer) == []
+    end
+
+    test "refuses a file whose writes of a replaced key's columns repeat the new key", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+      loosened = loosened_key_file()
+
+      keyed_model = Model.fold(Model.empty(), create.ops ++ keyed.ops)
+      full_model = Model.fold(keyed_model, loosened.ops)
+
+      index = "my_app_task_slug_kind_$uidx"
+
+      route(scratch, fn ->
+        :ok = run([create, keyed], keyed_model, @context)
+
+        insert_task("alpha", nil)
+        insert_task("alpha", "plain")
+
+        expected_msg =
+          ~s{found 1 duplicate key in "my_app_task" over ("slug", "kind") - } <>
+            "a unique index cannot be built while rows repeat a key - " <>
+            "update the rows or drop the unique declaration"
+
+        assert_error RuntimeError, expected_msg, fn ->
+          run([create, keyed, loosened], full_model, @context)
+        end
+      end)
+
+      assert index_flags(observer, index) == %{unique: true, valid: true}
+      refute index_definition(observer, index) =~ "WHERE"
       assert retired_indexes(observer) == []
     end
 

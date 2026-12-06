@@ -2285,6 +2285,253 @@ defmodule Hologram.Migration.RendererTest do
     end
   end
 
+  describe "render/2, a replaced key whose columns the file writes" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:grade, :enum, [values: [:a, :b]]},
+              {:kind, :string, []},
+              {:seats, :integer, []},
+              {:slug, :string, [optional: true]}
+            ],
+            uniques: [{[:kind, :slug], []}, {[:grade, :seats], []}]
+          },
+          MyApp.User => %{
+            attributes: [{:handle, :string, []}, {:name, :string, []}],
+            uniques: [{[:handle, :name], []}]
+          }
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp loosened_key_ops(later_ops) do
+      [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 4
+        }
+        | later_ops
+      ]
+    end
+
+    defp reordered_key_ops(entity_type, fields, later_ops) do
+      [
+        %{op: :delete_unique, entity_type: entity_type, fields: fields, line: 3},
+        %{
+          op: :add_unique,
+          entity_type: entity_type,
+          fields: Enum.reverse(fields),
+          opts: [],
+          line: 4
+        }
+        | later_ops
+      ]
+    end
+
+    defp slug_fill(backfill) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :slug,
+        changes: [optional: false, backfill: backfill],
+        line: 5
+      }
+    end
+
+    defp assert_built_in_transaction(result, dropped_index, built_index) do
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert result.tail == []
+
+      assert %{op: :drop_index} =
+               Enum.find(result.transactional, &(&1[:index] == dropped_index))
+
+      assert %{op: :create_index, unique: true} = build = List.last(result.transactional)
+      assert build.index == built_index
+      refute Map.has_key?(build, :concurrently)
+
+      build
+    end
+
+    test "drops the old index and builds the new one at the end of the transaction after a fill",
+         %{pre_model: pre_model} do
+      fill = slug_fill(%Value{term: {:coalesce, [{:name, [:slug]}, {:name, [:kind]}]}})
+
+      result = render(loosened_key_ops([fill]), pre_model)
+
+      assert %{op: :fill_column, column: "slug"} =
+               Enum.find(result.transactional, &(&1.op == :fill_column))
+
+      build =
+        assert_built_in_transaction(
+          result,
+          "my_app_task_kind_slug_$uidx",
+          "my_app_task_kind_slug_$uidx"
+        )
+
+      assert build.not_null == ["slug"]
+    end
+
+    test "does the same after a constant fill of a tightening", %{pre_model: pre_model} do
+      result = render(loosened_key_ops([slug_fill("none")]), pre_model)
+
+      assert %{fill: "none"} =
+               Enum.find(result.transactional, &(&1.op == :alter_column and &1.column == "slug"))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_kind_slug_$uidx",
+        "my_app_task_kind_slug_$uidx"
+      )
+    end
+
+    test "does the same after a type change", %{pre_model: pre_model} do
+      retype = %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :seats,
+        changes: [type: :string],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:grade, :seats], [retype]), pre_model)
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_grade_seats_$uidx",
+        "my_app_task_seats_grade_$uidx"
+      )
+    end
+
+    test "does the same after an enum rebuild", %{pre_model: pre_model} do
+      delete_value = %{
+        op: :delete_enum_value,
+        entity_type: MyApp.Task,
+        attribute: :grade,
+        value: :b,
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:grade, :seats], [delete_value]), pre_model)
+
+      assert Enum.any?(result.transactional, &(&1.op == :rebuild_enum_type))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_grade_seats_$uidx",
+        "my_app_task_seats_grade_$uidx"
+      )
+    end
+
+    test "does the same after a create backfill making rows in the table", %{
+      pre_model: pre_model
+    } do
+      extract = %{
+        op: :add_relationship,
+        entity_type: MyApp.Task,
+        name: :owner,
+        type: MyApp.User,
+        opts: [
+          optional: true,
+          backfill: %Value{term: {:create, [handle: {:name, [:kind]}, name: {:name, [:kind]}]}}
+        ],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.User, [:handle, :name], [extract]), pre_model)
+
+      assert Enum.any?(result.transactional, &(&1.op == :create_rows))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_user_handle_name_$uidx",
+        "my_app_user_name_handle_$uidx"
+      )
+    end
+
+    test "does the same after a create backfill linking rows through a key's column" do
+      pre_model =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}],
+            relationships: [{:owner, MyApp.User, [optional: true]}],
+            uniques: [{[:owner, :kind], []}]
+          },
+          MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}
+        })
+
+      tighten = %{
+        op: :update_relationship,
+        entity_type: MyApp.Task,
+        name: :owner,
+        changes: [
+          optional: false,
+          backfill: %Value{term: {:create, [name: {:name, [:kind]}]}}
+        ],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:owner, :kind], [tighten]), pre_model)
+
+      assert %{table: "my_app_task", column: "owner_id"} =
+               Enum.find(result.transactional, &(&1.op == :create_rows))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_owner_id_kind_$uidx",
+        "my_app_task_kind_owner_id_$uidx"
+      )
+    end
+
+    test "still retires the old index after a backfilled add to the table", %{
+      pre_model: pre_model
+    } do
+      add = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :code,
+        type: :string,
+        opts: [backfill: "none"],
+        line: 5
+      }
+
+      result = render(loosened_key_ops([add]), pre_model)
+
+      assert %{op: :retire_index, index: "my_app_task_kind_slug_$uidx"} =
+               Enum.find(result.transactional, &(&1.op == :retire_index))
+
+      assert [
+               %{op: :create_index, index: "my_app_task_kind_slug_$uidx", concurrently: true},
+               %{op: :drop_index, index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "builds the new index as a later table rename leaves it", %{pre_model: pre_model} do
+      ops =
+        loosened_key_ops([
+          slug_fill("none"),
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 6}
+        ])
+
+      result = render(ops, pre_model)
+
+      build =
+        assert_built_in_transaction(
+          result,
+          "my_app_task_kind_slug_$uidx",
+          "my_app_chore_kind_slug_$uidx"
+        )
+
+      assert build.table == "my_app_chore"
+    end
+  end
+
   describe "render/2" do
     test "renders an entity creation as its table with columns and constraints" do
       ops = [

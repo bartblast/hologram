@@ -46,7 +46,9 @@ defmodule Hologram.Migration.Renderer do
   go concurrently, which PostgreSQL forbids inside a transaction. A unique index the tail
   replaces with one over the same columns is retired rather than dropped in the transaction
   (:retire_index renames it to its retired name), so it keeps enforcing its key while the new
-  one builds, and the tail drops it concurrently after every build. :added_columns names
+  one builds, and the tail drops it concurrently after every build - unless the transactional
+  ops write the key's columns after the drop, where the old index would check those writes too:
+  it is dropped then, and the new one built at the end of the transaction. :added_columns names
   each column the transactional ops add, as the file leaves it, for the companion fill
   that runs after them. :created_rows names where the file leaves the rows of each create
   backfill, which is what their log entries are written from at its end: the number its
@@ -1292,6 +1294,14 @@ defmodule Hologram.Migration.Renderer do
   # its index is dropped as before, and so is one whose column or table a later op drops, which
   # takes the index with it.
   #
+  # A file that writes the key's columns after the drop - a fill or a type change of one, an enum
+  # rebuild over one, or a create backfill making rows in the table or linking them through one -
+  # would have those writes checked under the old rules by a retired index, which refuses valid
+  # files, as a key gaining a condition with a fill writing rows the condition leaves out does.
+  # Its index is dropped as before, and the new one builds at the end of the transaction instead
+  # of in the tail, as the file leaves it: the table is held from the drop on, so no other session
+  # meets it without an index, at the cost of keeping it held for the build too.
+  #
   # The added columns are the same: their companions fill after every op has run, so each
   # is named as the file leaves it, and one the file drops again has nothing to fill. So are
   # the link and the target table of each create backfill, for the log entries of the rows
@@ -1311,18 +1321,23 @@ defmodule Hologram.Migration.Renderer do
 
     walked =
       Enum.reduce(physical_ops, initial, fn op, acc ->
-        follow_indexes(op, walk_op(op, acc))
+        op
+        |> follow_indexes(walk_op(op, acc))
+        |> note_key_writes(op)
       end)
 
-    builds =
-      walked.pending
-      |> Enum.reverse()
-      |> Enum.map(&Map.put(&1, :concurrently, true))
-
-    retired =
+    {written, unwritten} =
       walked.retiring
       |> Enum.reverse()
-      |> Enum.filter(&replaced?(&1, builds))
+      |> Enum.split_with(& &1.written?)
+
+    {moved_builds, tail_builds} =
+      walked.pending
+      |> Enum.reverse()
+      |> Enum.split_with(fn build -> Enum.any?(written, &replaced_by?(&1, build)) end)
+
+    builds = Enum.map(tail_builds, &Map.put(&1, :concurrently, true))
+    retired = Enum.filter(unwritten, &replaced?(&1, builds))
 
     retired_drops =
       Enum.map(
@@ -1340,6 +1355,7 @@ defmodule Hologram.Migration.Renderer do
       walked.transactional
       |> Enum.reverse()
       |> retire_drops(retired)
+      |> Kernel.++(moved_builds)
       |> Enum.map(&put_link_kept(&1, walked.created))
 
     %{
@@ -1425,12 +1441,46 @@ defmodule Hologram.Migration.Renderer do
 
   defp follow_indexes(_op, walked), do: walked
 
-  defp replaced?(retiring, builds) do
-    columns = MapSet.new(retiring.columns)
+  # A write of a key's columns, following renames, as the walk meets it after the key's drop.
+  defp note_key_writes(walked, op) do
+    written = written_columns(op)
 
-    Enum.any?(builds, fn build ->
-      build.unique and build.table == retiring.table and MapSet.new(build.columns) == columns
-    end)
+    %{walked | retiring: Enum.map(walked.retiring, &note_key_write(&1, written))}
+  end
+
+  defp note_key_write(retiring, written) do
+    if Enum.any?(written, &writes_key?(&1, retiring)),
+      do: %{retiring | written?: true},
+      else: retiring
+  end
+
+  # A backfilled add writes a column no index the database held before the file is over, and
+  # leaves the key's values alone.
+  defp written_columns(%{op: :alter_column} = op) do
+    if Map.has_key?(op, :fill) or op.before.type != op.after.type,
+      do: [{op.table, op.column}],
+      else: []
+  end
+
+  defp written_columns(%{op: :create_rows} = op),
+    do: [{op.entry.table, :rows}, {op.table, op.column}]
+
+  defp written_columns(%{op: :fill_column} = op), do: [{op.table, op.column}]
+
+  defp written_columns(%{op: :rebuild_enum_type} = op), do: op.columns
+
+  defp written_columns(_op), do: []
+
+  defp writes_key?({table, :rows}, retiring), do: table == retiring.table
+
+  defp writes_key?({table, column}, retiring),
+    do: table == retiring.table and column in retiring.columns
+
+  defp replaced?(retiring, builds), do: Enum.any?(builds, &replaced_by?(retiring, &1))
+
+  defp replaced_by?(retiring, build) do
+    build.unique and build.table == retiring.table and
+      MapSet.new(build.columns) == MapSet.new(retiring.columns)
   end
 
   defp retire_drops(transactional, retired) do
@@ -1497,7 +1547,8 @@ defmodule Hologram.Migration.Renderer do
           index: op.index,
           position: length(walked.transactional),
           retired: Mapper.retired_index_name(op.index),
-          table: index.table
+          table: index.table,
+          written?: false
         }
 
         %{keep_op(op, walked) | retiring: [retiring | walked.retiring]}
