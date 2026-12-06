@@ -36,6 +36,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.Test.Fixtures.Entity.Module54
   alias Hologram.Test.Fixtures.Entity.Module58
   alias Hologram.Test.Fixtures.Entity.Module65
+  alias Hologram.Test.Fixtures.Entity.Module68
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyModule17
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyModule19
@@ -842,19 +843,20 @@ defmodule Hologram.DB.EntityOperationsTest do
     test "stores the strings of a key that hold exactly their share of the index entry" do
       {:ok, owner} = create(Module1.new())
 
-      two_strings = Module53.new(a: incompressible_string(1335), b: incompressible_string(1335))
+      two_strings =
+        keyed(Module53, a: incompressible_string(1335), b: incompressible_string(1335))
 
       string_enum_reference =
-        Module53.new(c: incompressible_string(2657), kind: :x, owner_id: owner.id)
+        keyed(Module53, c: incompressible_string(2657), kind: :x, owner_id: owner.id)
 
       three_strings =
-        Module53.new(
+        keyed(Module53,
           d: incompressible_string(886),
           e: incompressible_string(886),
           f: incompressible_string(886)
         )
 
-      enum_string = Module53.new(kind: :y, slug: incompressible_string(2673))
+      enum_string = keyed(Module53, kind: :y, slug: incompressible_string(2673))
 
       assert {:ok, _entity} = create(two_strings)
       assert {:ok, _entity} = create(string_enum_reference)
@@ -870,7 +872,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       max_bytes = Validator.unique_string_max_bytes(Module54)
 
       four_padded_strings =
-        Module54.new(
+        keyed(Module54,
           n1: 1,
           n2: 2,
           n3: 3,
@@ -883,7 +885,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         )
 
       two_padded_strings =
-        Module54.new(
+        keyed(Module54,
           n1: 5,
           n2: 6,
           n3: 7,
@@ -976,41 +978,63 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     test "returns the violation from the write itself on every field of a taken key" do
-      {:ok, _entity} = create(Module53.new(a: "key_a", b: "key_b"))
+      {:ok, _entity} = create(keyed(Module53, a: "key_a", b: "key_b"))
 
-      assert create(Module53.new(a: "key_a", b: "key_b")) ==
+      assert create(keyed(Module53, a: "key_a", b: "key_b")) ==
                {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
     end
 
     test "names a key's to-one by its reference field" do
       {:ok, owner} = create(Module1.new())
-      {:ok, _entity} = create(Module53.new(c: "key_c", kind: :x, owner_id: owner.id))
+      {:ok, _entity} = create(keyed(Module53, c: "key_c", kind: :x, owner_id: owner.id))
 
       key = [:c, :kind, :owner_id]
 
-      assert create(Module53.new(c: "key_c", kind: :x, owner_id: owner.id)) ==
+      assert create(keyed(Module53, c: "key_c", kind: :x, owner_id: owner.id)) ==
                {:error, %{c: [unique: key], kind: [unique: key], owner_id: [unique: key]}}
     end
 
     test "stores rows sharing all but one field of a key" do
-      {:ok, _entity} = create(Module53.new(a: "shared_a", b: "one"))
+      {:ok, _entity} = create(keyed(Module53, a: "shared_a", b: "one"))
 
-      assert {:ok, _entity} = create(Module53.new(a: "shared_a", b: "other"))
+      assert {:ok, _entity} = create(keyed(Module53, a: "shared_a", b: "other"))
     end
 
-    # Nil is the absence of a value, so a row holding it in a key repeats nothing.
-    test "admits any number of rows holding nil in a field of a key" do
-      {:ok, _entity} = create(Module53.new(a: "nil_key"))
+    # Nil counts as a value in a key, as it does in the key's index.
+    test "returns the violation from the write itself for a key repeated through nil" do
+      {:ok, _entity} = create(keyed(Module53, a: nil, b: "nil_key"))
 
-      assert {:ok, _entity} = create(Module53.new(a: "nil_key"))
+      assert create(keyed(Module53, a: nil, b: "nil_key")) ==
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
+    end
+
+    test "returns the violation from the write itself for a key holding nil in every field" do
+      {:ok, _entity} = create(keyed(Module53, a: nil, b: nil))
+
+      assert create(keyed(Module53, a: nil, b: nil)) ==
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
+    end
+
+    test "stores rows holding nil in the same field of a key and different values in the others" do
+      {:ok, _entity} = create(keyed(Module53, a: nil, b: "nil_one"))
+
+      assert {:ok, _entity} = create(keyed(Module53, a: nil, b: "nil_other"))
+    end
+
+    # No write is attempted, so the key is asked about - and the nil compares as a value there too.
+    test "reports a key repeated through nil beside a value violation of another field" do
+      {:ok, _entity} = create(keyed(Module53, a: nil, b: "nil_beside"))
+
+      assert create(keyed(Module53, a: nil, b: "nil_beside", title: 123)) ==
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]], title: [type: :string]}}
     end
 
     # Whichever of the two indexes PostgreSQL refuses first, the other key is asked about after
     # the fact - and b, which both keys hold, carries both reasons.
     test "reports a second taken key the write did not reach" do
-      {:ok, _entity} = create(Module53.new(a: "two_a", b: "two_b", d: "two_d"))
+      {:ok, _entity} = create(keyed(Module53, a: "two_a", b: "two_b", d: "two_d"))
 
-      assert create(Module53.new(a: "two_a", b: "two_b", d: "two_d")) ==
+      assert create(keyed(Module53, a: "two_a", b: "two_b", d: "two_d")) ==
                {:error,
                 %{
                   a: [unique: [:a, :b]],
@@ -1020,18 +1044,18 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     test "reports a taken unique value and a taken key holding it together" do
-      {:ok, _entity} = create(Module53.new(kind: :y, slug: "both_taken"))
+      {:ok, _entity} = create(keyed(Module53, kind: :y, slug: "both_taken"))
 
-      assert create(Module53.new(kind: :y, slug: "both_taken")) ==
+      assert create(keyed(Module53, kind: :y, slug: "both_taken")) ==
                {:error,
                 %{kind: [unique: [:kind, :slug]], slug: [:unique, {:unique, [:kind, :slug]}]}}
     end
 
     # No write is attempted for values the declarations refuse, so the key is asked about.
     test "reports a taken key beside a value violation of another field" do
-      {:ok, _entity} = create(Module53.new(a: "beside_a", b: "beside_b"))
+      {:ok, _entity} = create(keyed(Module53, a: "beside_a", b: "beside_b"))
 
-      assert create(Module53.new(a: "beside_a", b: "beside_b", title: 123)) ==
+      assert create(keyed(Module53, a: "beside_a", b: "beside_b", title: 123)) ==
                {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]], title: [type: :string]}}
     end
 
@@ -1049,9 +1073,9 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       key = [:flag, :held_at, :kind, :owner_id]
 
-      {:ok, _entity} = create(Module53.new(values))
+      {:ok, _entity} = create(keyed(Module53, values))
 
-      assert create(Module53.new([title: 123] ++ values)) ==
+      assert create(keyed(Module53, [title: 123] ++ values)) ==
                {:error,
                 %{
                   flag: [unique: key],
@@ -1066,7 +1090,9 @@ defmodule Hologram.DB.EntityOperationsTest do
     test "leaves a key alone when its to-one names no row" do
       missing_id = Entity.generate_id()
 
-      assert create(Module53.new(c: "missing_owner", kind: :x, owner_id: missing_id, title: 123)) ==
+      assert create(
+               keyed(Module53, c: "missing_owner", kind: :x, owner_id: missing_id, title: 123)
+             ) ==
                {:error, %{owner_id: [:not_found], title: [type: :string]}}
     end
 
@@ -1092,9 +1118,70 @@ defmodule Hologram.DB.EntityOperationsTest do
 
     # A value that broke its declaration cannot be compared with another row's.
     test "leaves a key alone when one of its fields carries a value violation" do
-      {:ok, _entity} = create(Module53.new(a: "broken_a", b: "broken_b"))
+      {:ok, _entity} = create(keyed(Module53, a: "broken_a", b: "broken_b"))
 
-      assert create(Module53.new(a: "broken_a", b: 123)) == {:error, %{b: [type: :string]}}
+      assert create(keyed(Module53, a: "broken_a", b: 123)) == {:error, %{b: [type: :string]}}
+    end
+
+    # Module68's key leaves out the rows holding nil in number, whatever their workspace.
+    test "stores any number of rows holding nil in the field a key's condition names" do
+      {:ok, workspace} = create(Module1.new())
+
+      for _index <- 1..3 do
+        assert {:ok, _entity} = create(Module68.new(workspace_id: workspace.id, number: nil))
+      end
+    end
+
+    test "returns the violation from the write itself for a key with a condition holding a value" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _entity} = create(Module68.new(workspace_id: workspace.id, number: 1))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module68.new(workspace_id: workspace.id, number: 1)) ==
+               {:error, %{number: [unique: key], workspace_id: [unique: key]}}
+    end
+
+    test "returns the violation from the write itself for a key repeated through nil in a field " <>
+           "its condition doesn't name" do
+      {:ok, _entity} = create(Module68.new(workspace_id: nil, number: 70_001))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module68.new(workspace_id: nil, number: 70_001)) ==
+               {:error, %{number: [unique: key], workspace_id: [unique: key]}}
+    end
+
+    # No write is attempted, so the key is asked about, and it leaves the row out.
+    test "admits a row holding nil in the field a key's condition names, asked beside a value " <>
+           "violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _entity} = create(Module68.new(workspace_id: workspace.id, number: nil))
+
+      assert create(Module68.new(workspace_id: workspace.id, number: nil, title: 123)) ==
+               {:error, %{title: [type: :string]}}
+    end
+
+    test "reports a key with a condition holding a value, asked beside a value violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _entity} = create(Module68.new(workspace_id: workspace.id, number: 2))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module68.new(workspace_id: workspace.id, number: 2, title: 123)) ==
+               {:error,
+                %{number: [unique: key], title: [type: :string], workspace_id: [unique: key]}}
+    end
+
+    test "reports a key repeated through nil in a field its condition doesn't name, asked beside " <>
+           "a value violation" do
+      {:ok, _entity} = create(Module68.new(workspace_id: nil, number: 70_002))
+
+      key = [:workspace_id, :number]
+
+      assert create(Module68.new(workspace_id: nil, number: 70_002, title: 123)) ==
+               {:error,
+                %{number: [unique: key], title: [type: :string], workspace_id: [unique: key]}}
     end
 
     test "returns the violation from the write itself when a unique reference's target is taken" do
@@ -3019,23 +3106,23 @@ defmodule Hologram.DB.EntityOperationsTest do
 
     # The key's fields the update leaves alone carry the reason too: the key is what is taken.
     test "returns the violation from the write itself on every field of a taken key" do
-      {:ok, _first} = create(Module53.new(a: "update_a", b: "update_b"))
-      {:ok, second} = create(Module53.new(a: "update_a", b: "update_free"))
+      {:ok, _first} = create(keyed(Module53, a: "update_a", b: "update_b"))
+      {:ok, second} = create(keyed(Module53, a: "update_a", b: "update_free"))
 
       assert update(Module53, second.id, b: "update_b") ==
                {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
     end
 
     test "updates a field of a key to a value that leaves the key free" do
-      {:ok, _first} = create(Module53.new(a: "free_a", b: "free_b"))
-      {:ok, second} = create(Module53.new(a: "free_a", b: "free_c"))
+      {:ok, _first} = create(keyed(Module53, a: "free_a", b: "free_b"))
+      {:ok, second} = create(keyed(Module53, a: "free_a", b: "free_c"))
 
       assert update(Module53, second.id, b: "free_d") == :ok
     end
 
     # The index excludes the row from its own comparison, and so does the advisory question.
     test "updates a field of a key to its own current value" do
-      {:ok, entity} = create(Module53.new(a: "own_a", b: "own_b"))
+      {:ok, entity} = create(keyed(Module53, a: "own_a", b: "own_b"))
 
       assert update(Module53, entity.id, %{b: "own_b", title: "renamed"}) == :ok
 
@@ -3046,42 +3133,63 @@ defmodule Hologram.DB.EntityOperationsTest do
     # No write is attempted, so the key is asked about - with the changed value beside the one
     # the stored row keeps.
     test "reports a taken key beside a value violation of another field" do
-      {:ok, _first} = create(Module53.new(a: "stored_a", b: "stored_b"))
-      {:ok, second} = create(Module53.new(a: "stored_a", b: "stored_free"))
+      {:ok, _first} = create(keyed(Module53, a: "stored_a", b: "stored_b"))
+      {:ok, second} = create(keyed(Module53, a: "stored_a", b: "stored_free"))
 
       assert update(Module53, second.id, %{b: "stored_b", title: 123}) ==
                {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]], title: [type: :string]}}
     end
 
-    # Each of these stops at the bad title, so the key is asked about advisorily - and is free:
-    # a stored nil, a field set to nil and a row that is not there all repeat nothing.
-    test "admits a key whose stored field holds nil, asked beside a value violation" do
-      {:ok, _first} = create(Module53.new(b: "advisory_nil_b"))
-      {:ok, second} = create(Module53.new(b: "advisory_nil_free"))
+    # Each of these stops at the bad title, so the key is asked about advisorily, and nil compares
+    # as a value: a stored nil and a field set to nil both repeat a key.
+    test "reports a key whose stored field holds nil, asked beside a value violation" do
+      {:ok, _first} = create(keyed(Module53, a: nil, b: "advisory_nil_b"))
+      {:ok, second} = create(keyed(Module53, a: nil, b: "advisory_nil_free"))
 
       assert update(Module53, second.id, %{b: "advisory_nil_b", title: 123}) ==
-               {:error, %{title: [type: :string]}}
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]], title: [type: :string]}}
     end
 
-    test "admits a key one of whose fields is set to nil, asked beside a value violation" do
-      {:ok, _first} = create(Module53.new(a: "set_nil_a"))
-      {:ok, second} = create(Module53.new(a: "set_nil_a", b: "set_nil_b"))
+    test "reports a key one of whose fields is set to nil, asked beside a value violation" do
+      {:ok, _first} = create(keyed(Module53, a: "set_nil_a", b: nil))
+      {:ok, second} = create(keyed(Module53, a: "set_nil_a", b: "set_nil_b"))
 
       assert update(Module53, second.id, %{b: nil, title: 123}) ==
-               {:error, %{title: [type: :string]}}
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]], title: [type: :string]}}
     end
 
+    # A row that is not there reads nil in every field, which must not match the rows holding nil.
     test "admits a key for a row that is not there, asked beside a value violation" do
-      {:ok, _first} = create(Module53.new(a: "no_row_a", b: "no_row_b"))
+      {:ok, _first} = create(keyed(Module53, a: nil, b: "no_row_b"))
 
       assert update(Module53, Entity.generate_id(), %{b: "no_row_b", title: 123}) ==
                {:error, %{title: [type: :string]}}
     end
 
+    test "doesn't count the row's own key holding nil as taken, asked beside a value violation" do
+      {:ok, entity} = create(keyed(Module53, a: nil, b: "own_nil_b"))
+
+      assert update(Module53, entity.id, %{a: nil, b: "own_nil_b", title: 123}) ==
+               {:error, %{title: [type: :string]}}
+    end
+
     # A moved field of a key is compared at the value the move leaves it with, not the one stored.
     test "reports a key a counter's move would repeat, asked beside a value violation" do
-      {:ok, _first} = create(Module54.new(count: 3, name: "moved"))
-      {:ok, second} = create(Module54.new(count: 2, name: "moved"))
+      {:ok, _first} = create(keyed(Module54, count: 3, name: "moved"))
+      {:ok, second} = create(keyed(Module54, count: 2, name: "moved"))
+
+      assert update(Module54, second.id, %{s1: 123}, deltas: %{count: 1}) ==
+               {:error,
+                %{
+                  count: [unique: [:name, :count]],
+                  name: [unique: [:name, :count]],
+                  s1: [type: :string]
+                }}
+    end
+
+    test "reports a key a counter's move repeats beside a stored nil, asked beside a value violation" do
+      {:ok, _first} = create(keyed(Module54, count: 3, name: nil))
+      {:ok, second} = create(keyed(Module54, count: 2, name: nil))
 
       assert update(Module54, second.id, %{s1: 123}, deltas: %{count: 1}) ==
                {:error,
@@ -3093,8 +3201,8 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     test "admits a key a counter's move leaves free, asked beside a value violation" do
-      {:ok, _first} = create(Module54.new(count: 2, name: "moved_free"))
-      {:ok, second} = create(Module54.new(count: 2, name: "other"))
+      {:ok, _first} = create(keyed(Module54, count: 2, name: "moved_free"))
+      {:ok, second} = create(keyed(Module54, count: 2, name: "other"))
 
       assert update(Module54, second.id, %{name: "moved_free", s1: 123}, deltas: %{count: 1}) ==
                {:error, %{s1: [type: :string]}}
@@ -3103,32 +3211,137 @@ defmodule Hologram.DB.EntityOperationsTest do
     # The moved value is added up where it cannot overflow, so a move past what the column holds
     # is a key nothing repeats, not an error of the question's own.
     test "admits a key a counter's move takes past what the column holds" do
-      {:ok, entity} = create(Module54.new(count: 9_223_372_036_854_775_807, name: "past"))
+      {:ok, entity} = create(keyed(Module54, count: 9_223_372_036_854_775_807, name: "past"))
 
       assert update(Module54, entity.id, %{s1: 123}, deltas: %{count: 1}) ==
                {:error, %{s1: [type: :string]}}
     end
 
     test "returns the violation from the write itself for a key a counter's move repeats" do
-      {:ok, _first} = create(Module54.new(count: 3, name: "moved_write"))
-      {:ok, second} = create(Module54.new(count: 2, name: "moved_write"))
+      {:ok, _first} = create(keyed(Module54, count: 3, name: "moved_write"))
+      {:ok, second} = create(keyed(Module54, count: 2, name: "moved_write"))
 
       assert update(Module54, second.id, %{}, deltas: %{count: 1}) ==
                {:error, %{count: [unique: [:name, :count]], name: [unique: [:name, :count]]}}
     end
 
     test "asks about no key the changes leave alone" do
-      {:ok, _first} = create(Module53.new(a: "alone_a", b: "alone_b"))
-      {:ok, second} = create(Module53.new(a: "alone_a", b: "alone_free"))
+      {:ok, _first} = create(keyed(Module53, a: "alone_a", b: "alone_b"))
+      {:ok, second} = create(keyed(Module53, a: "alone_a", b: "alone_free"))
 
       assert update(Module53, second.id, %{title: 123}) == {:error, %{title: [type: :string]}}
     end
 
-    test "admits a key whose stored field holds nil" do
-      {:ok, _first} = create(Module53.new(b: "nil_stored_b"))
-      {:ok, second} = create(Module53.new(b: "nil_stored_free"))
+    test "returns the violation from the write itself for a key whose stored field holds nil" do
+      {:ok, _first} = create(keyed(Module53, a: nil, b: "nil_stored_b"))
+      {:ok, second} = create(keyed(Module53, a: nil, b: "nil_stored_free"))
 
-      assert update(Module53, second.id, b: "nil_stored_b") == :ok
+      assert update(Module53, second.id, b: "nil_stored_b") ==
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
+    end
+
+    test "returns the violation from the write itself for a key one of whose fields is set to nil" do
+      {:ok, _first} = create(keyed(Module53, a: "nil_set_a", b: nil))
+      {:ok, second} = create(keyed(Module53, a: "nil_set_a", b: "nil_set_b"))
+
+      assert update(Module53, second.id, b: nil) ==
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
+    end
+
+    test "updates another field of a row whose key holds nil" do
+      {:ok, _first} = create(keyed(Module53, a: nil, b: "nil_kept_b"))
+      {:ok, second} = create(keyed(Module53, a: nil, b: "nil_kept_free"))
+
+      assert update(Module53, second.id, title: "renamed") == :ok
+    end
+
+    test "updates a field of a key whose other stored field holds nil to a value no row holds" do
+      {:ok, _first} = create(keyed(Module53, a: nil, b: "nil_other_b"))
+      {:ok, second} = create(keyed(Module53, a: nil, b: "nil_other_free"))
+
+      assert update(Module53, second.id, b: "nil_other_new") == :ok
+    end
+
+    test "admits a key whose other stored field holds nil and that no row holds, asked beside a " <>
+           "value violation" do
+      {:ok, _first} = create(keyed(Module53, a: nil, b: "nil_other_advisory_b"))
+      {:ok, second} = create(keyed(Module53, a: nil, b: "nil_other_advisory_free"))
+
+      assert update(Module53, second.id, %{b: "nil_other_advisory_new", title: 123}) ==
+               {:error, %{title: [type: :string]}}
+    end
+
+    test "returns the violation from the write itself for a row given the value a key with a " <>
+           "condition holds" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module68.new(workspace_id: workspace.id, number: 1))
+      {:ok, second} = create(Module68.new(workspace_id: workspace.id, number: nil))
+
+      key = [:workspace_id, :number]
+
+      assert update(Module68, second.id, number: 1) ==
+               {:error, %{number: [unique: key], workspace_id: [unique: key]}}
+    end
+
+    test "frees a key with a condition for a row that leaves it by holding nil" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, first} = create(Module68.new(workspace_id: workspace.id, number: 1))
+      {:ok, _other} = create(Module68.new(workspace_id: workspace.id, number: nil))
+
+      assert update(Module68, first.id, number: nil) == :ok
+      assert {:ok, _second} = create(Module68.new(workspace_id: workspace.id, number: 1))
+    end
+
+    test "updates another field of a row outside a key's condition" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module68.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module68.new(workspace_id: workspace.id, number: nil))
+
+      assert update(Module68, second.id, title: "renamed") == :ok
+    end
+
+    test "moves a row outside a key's condition to where another such row is" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, other_workspace} = create(Module1.new())
+      {:ok, _first} = create(Module68.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module68.new(workspace_id: other_workspace.id, number: nil))
+
+      assert update(Module68, second.id, workspace_id: workspace.id) == :ok
+    end
+
+    # Each of these stops at the bad title, so the key is asked about advisorily.
+    test "reports a row given the value a key with a condition holds, asked beside a value " <>
+           "violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module68.new(workspace_id: workspace.id, number: 3))
+      {:ok, second} = create(Module68.new(workspace_id: workspace.id, number: nil))
+
+      key = [:workspace_id, :number]
+
+      assert update(Module68, second.id, %{number: 3, title: 123}) ==
+               {:error,
+                %{number: [unique: key], title: [type: :string], workspace_id: [unique: key]}}
+    end
+
+    test "admits a row leaving a key's condition, asked beside a value violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, _first} = create(Module68.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module68.new(workspace_id: workspace.id, number: 4))
+
+      assert update(Module68, second.id, %{number: nil, title: 123}) ==
+               {:error, %{title: [type: :string]}}
+    end
+
+    # The stored nil in number leaves the row out of the key, so it matches no row holding nil.
+    test "admits a row outside a key's condition moved to where another such row is, asked " <>
+           "beside a value violation" do
+      {:ok, workspace} = create(Module1.new())
+      {:ok, other_workspace} = create(Module1.new())
+      {:ok, _first} = create(Module68.new(workspace_id: workspace.id, number: nil))
+      {:ok, second} = create(Module68.new(workspace_id: other_workspace.id, number: nil))
+
+      assert update(Module68, second.id, %{title: 123, workspace_id: workspace.id}) ==
+               {:error, %{title: [type: :string]}}
     end
 
     test "returns the violation from the write itself when a unique reference's new target is taken" do

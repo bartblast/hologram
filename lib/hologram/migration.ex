@@ -360,8 +360,14 @@ defmodule Hologram.Migration do
   A key declared with `unique` is a member of its entity type like any other: `add_unique`
   and `delete_unique` take the key's fields in declared order. A key follows a rename of a
   field it names, and stands in the way of deleting one - the file deletes the key first.
+  A key that leaves out the entities holding nil in some of its fields carries the condition
+  its entity type declares, written the same way, with bare names:
+  `add_unique [:workspace, :employee_number], when: employee_number != nil`. `delete_unique`
+  names a key by its fields alone, and a changed condition is a `delete_unique` followed by an
+  `add_unique`.
   """
 
+  alias Hologram.Entity.Expression, as: EntityExpression
   alias Hologram.Migration.CallCheck
   alias Hologram.Migration.FieldAccess
   alias Hologram.Migration.FieldAccess.Definitions
@@ -418,6 +424,7 @@ defmodule Hologram.Migration do
     add_role: 1,
     add_role: 2,
     add_unique: 1,
+    add_unique: 2,
     create_entity_type: 1,
     create_role: 1,
     create_role: 2,
@@ -1169,6 +1176,24 @@ defmodule Hologram.Migration do
         op: :add_unique,
         entity_type: unquote(entity_type),
         fields: unquote(fields),
+        opts: [],
+        line: unquote(line)
+      }
+    end
+  end
+
+  # The condition is lowered as written, with the bare names an entity type's key takes, and
+  # nothing of it evaluated.
+  defp member_op({:add_unique, meta, [fields, opts]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+    lowered = EntityExpression.unique_opts(opts, fields, :add_unique, %{caller | line: line})
+
+    quote do
+      %{
+        op: :add_unique,
+        entity_type: unquote(entity_type),
+        fields: unquote(fields),
+        opts: unquote(lowered),
         line: unquote(line)
       }
     end
@@ -1270,6 +1295,14 @@ defmodule Hologram.Migration do
         line: unquote(line)
       }
     end
+  end
+
+  defp member_op({:delete_unique, meta, [_fields, opts]}, _entity_type, caller) do
+    Expression.compile_error!(
+      "delete_unique takes no options - it names a key by its fields alone, and the key's condition goes with it, like delete_unique [:workspace, :number], got: #{Macro.to_string(opts)}",
+      opts,
+      %{caller | line: statement_line(meta, caller)}
+    )
   end
 
   defp member_op({:rename_attribute, meta, [old, new]}, entity_type, caller) do
@@ -1425,7 +1458,7 @@ defmodule Hologram.Migration do
   defp refuse_bare_field_names!({op, _meta, args} = statement, caller) when is_list(args) do
     names =
       cond do
-        op in @field_list_ops and match?([fields] when is_list(fields), args) ->
+        op in @field_list_ops and match?([fields | _opts] when is_list(fields), args) ->
           hd(args)
 
         Map.has_key?(@field_name_positions, op) ->
@@ -1457,7 +1490,12 @@ defmodule Hologram.Migration do
 
   # The options an op doesn't lower reach the compiler as written, which would tell of an undefined
   # variable rather than of the option. Ones from a call are judged evaluated (see
-  # Value.validate_ops!/4).
+  # Value.validate_ops!/4). A key's options are judged by its own op, which names what a key takes.
+  defp refuse_old_clients_get!({op, _meta, [_fields, _opts]} = statement, _caller)
+       when op in @field_list_ops do
+    statement
+  end
+
   defp refuse_old_clients_get!({op, meta, [_first | _rest] = args} = statement, caller)
        when is_atom(op) do
     opts = List.last(args)

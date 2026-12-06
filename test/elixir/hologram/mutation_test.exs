@@ -191,6 +191,21 @@ defmodule Hologram.MutationTest do
     }
   end
 
+  # The data of a Module53 create whose keys the given values leave unique, as keyed/2 fills them.
+  defp keyed_data(values) do
+    entity = keyed(Module53, values)
+
+    %{
+      "a" => entity.a,
+      "b" => entity.b,
+      "c" => entity.c,
+      "d" => entity.d,
+      "e" => entity.e,
+      "held_at" => Codec.encode_wire(entity.held_at, :datetime),
+      "slug" => entity.slug
+    }
+  end
+
   # Scoped to one batch by its own replica: the oplog is shared, and what these ask about is
   # the effects of the batch under test rather than everything the table happens to hold.
   defp oplog_rows(replica_id) do
@@ -3600,13 +3615,13 @@ defmodule Hologram.MutationTest do
 
     # The batch is refused whole, naming the write and the key on each of its fields.
     test "refuses a duplicate of a key" do
-      %{a: "taken_a", b: "taken_b"}
-      |> Module53.new()
+      Module53
+      |> keyed(a: "taken_a", b: "taken_b")
       |> DB.create!()
 
       writes = [
-        create_write(Module53, Entity.generate_id(), %{"a" => "free_a", "b" => "free_b"}),
-        create_write(Module53, Entity.generate_id(), %{"a" => "taken_a", "b" => "taken_b"})
+        create_write(Module53, Entity.generate_id(), keyed_data(a: "free_a", b: "free_b")),
+        create_write(Module53, Entity.generate_id(), keyed_data(a: "taken_a", b: "taken_b"))
       ]
 
       assert run(envelope(writes), server()) ==
@@ -3616,13 +3631,13 @@ defmodule Hologram.MutationTest do
     end
 
     test "refuses an update that leaves a row repeating a key" do
-      %{a: "held_a", b: "held_b"}
-      |> Module53.new()
+      Module53
+      |> keyed(a: "held_a", b: "held_b")
       |> DB.create!()
 
       row =
-        %{a: "held_a", b: "spare_b"}
-        |> Module53.new()
+        Module53
+        |> keyed(a: "held_a", b: "spare_b")
         |> DB.create!()
 
       write =

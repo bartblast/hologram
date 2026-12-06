@@ -376,6 +376,58 @@ defmodule Hologram.Migration.Value.SQLTest do
     end
   end
 
+  describe "filled_repeat_statement/6" do
+    @table "my_app_trip"
+
+    test "skips the keys holding NULL in any column when every column is not-null" do
+      statement =
+        filled_repeat_statement(
+          @table,
+          ["owner_id", "rank"],
+          "rank",
+          ["owner_id", "rank"],
+          "$1",
+          ""
+        )
+
+      assert statement ==
+               ~s|SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "$r0"."owner_id" AS "$k0", | <>
+                 ~s|COALESCE("$r0"."rank", $1) AS "$k1", "$r0"."rank" IS NULL AS "$filled" | <>
+                 ~s|FROM "hologram_data"."my_app_trip" AS "$r0" ) AS "$keys" | <>
+                 ~s|WHERE "$k0" IS NOT NULL AND "$k1" IS NOT NULL GROUP BY "$k0", "$k1" | <>
+                 ~s|HAVING COUNT(*) > 1 AND COUNT(*) FILTER (WHERE "$filled") > 0) AS duplicates|
+    end
+
+    test "skips the keys holding NULL in a not-null column, the filled one read after the fill" do
+      statement =
+        filled_repeat_statement(
+          @table,
+          ["owner_id", "rank"],
+          "rank",
+          ["rank"],
+          ~s|"$a0".v|,
+          "LEFT JOIN x"
+        )
+
+      assert statement ==
+               ~s|SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "$r0"."owner_id" AS "$k0", | <>
+                 ~s|COALESCE("$r0"."rank", "$a0".v) AS "$k1", "$r0"."rank" IS NULL AS "$filled" | <>
+                 ~s|FROM "hologram_data"."my_app_trip" AS "$r0" LEFT JOIN x) AS "$keys" | <>
+                 ~s|WHERE "$k1" IS NOT NULL GROUP BY "$k0", "$k1" | <>
+                 ~s|HAVING COUNT(*) > 1 AND COUNT(*) FILTER (WHERE "$filled") > 0) AS duplicates|
+    end
+
+    test "compares nulls as values with no not-null columns" do
+      statement = filled_repeat_statement(@table, ["owner_id", "rank"], "rank", [], "$1", "")
+
+      assert statement ==
+               ~s|SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "$r0"."owner_id" AS "$k0", | <>
+                 ~s|COALESCE("$r0"."rank", $1) AS "$k1", "$r0"."rank" IS NULL AS "$filled" | <>
+                 ~s|FROM "hologram_data"."my_app_trip" AS "$r0" ) AS "$keys" GROUP BY "$k0", "$k1" | <>
+                 ~s|HAVING COUNT(*) > 1 AND COUNT(*) FILTER (WHERE "$filled") > 0) AS duplicates|
+    end
+  end
+
   describe "filled_revision_sql/3" do
     test "gives the newest of the listed revision and the times, or NULL when it's the one there" do
       assert filled_revision_sql(~s("$u"), "title", ["a", "b"]) ==

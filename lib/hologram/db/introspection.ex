@@ -41,7 +41,9 @@ defmodule Hologram.DB.Introspection do
   (%{columns:, constraint:}, nil when the table has none), :foreign_keys (owning column
   name to %{references:, on_delete:, constraint:}), and :indexes (index name to
   %{columns:, nulls_distinct:, unique:} in index column order, primary-key-backing
-  indexes excluded - they are implied by the constraint). A non-unique index with
+  indexes excluded - they are implied by the constraint). A unique index whose predicate only
+  asks IS NOT NULL of some of its key columns, joined with AND, carries :not_null, those columns
+  in index column order, and the predicate doesn't make it non-plain. A non-unique index with
   ASC NULLS FIRST columns also carries :nulls_first, those column names in index column
   order. An index that isn't a plain btree over whole columns with default options - a
   predicate, an expression, INCLUDE columns, another access method, a descending column
@@ -151,24 +153,81 @@ defmodule Hologram.DB.Introspection do
     end)
   end
 
-  defp index_entry([_table, index, columns, nulls_first, nulls_distinct, unique | reason_flags]) do
-    non_plain =
+  defp index_entry([
+         _table,
+         index,
+         columns,
+         nulls_first,
+         nulls_distinct,
+         unique,
+         predicate | flags
+       ]) do
+    reasons =
       @non_plain_reasons
-      |> Enum.zip(reason_flags)
+      |> Enum.zip(flags)
       |> Enum.filter(fn {_reason, flag} -> flag end)
       |> Enum.map(fn {reason, _flag} -> reason end)
 
+    {not_null, non_plain} =
+      case unique && not_null_columns(predicate, columns) do
+        not_null when is_list(not_null) -> {not_null, List.delete(reasons, :predicate)}
+        _not_a_condition -> {[], reasons}
+      end
+
     definition =
       %{columns: columns, nulls_distinct: nulls_distinct, unique: unique}
+      |> put_present(:not_null, not_null)
       |> put_present(:nulls_first, nulls_first)
       |> put_present(:non_plain, non_plain)
 
     {index, definition}
   end
 
+  # The columns a predicate asks IS NOT NULL of, in the index's column order, when that is all it
+  # asks and each is one of the index's key columns - nil otherwise. pg_get_expr prints one check
+  # as ("a" IS NOT NULL) and several as (("a" IS NOT NULL) AND (b IS NOT NULL)), quoting a name
+  # only when it isn't a lowercase identifier or is a reserved word, with a quote inside doubled.
+  # An index over expressions alone has no key columns, and its column list reads nil.
+  defp not_null_columns(nil, _columns), do: nil
+
+  defp not_null_columns(_predicate, nil), do: nil
+
+  defp not_null_columns(predicate, columns) do
+    checks =
+      predicate
+      |> split_checks()
+      |> Enum.map(&check_column/1)
+
+    if checks != [] and Enum.all?(checks, &(&1 in columns)),
+      do: Enum.filter(columns, &(&1 in checks))
+  end
+
+  # A check split_checks/1 left whole: a column name holding ") AND (" splits too,
+  # and its halves then match nothing here, which reads the predicate as no condition at all.
+  defp check_column(check) do
+    trimmed =
+      check
+      |> String.trim_leading("(")
+      |> String.trim_trailing(")")
+
+    case Regex.run(~r/\A(?:([a-z_][a-z0-9_]*)|"((?:[^"]|"")+)") IS NOT NULL\z/s, trimmed) do
+      [_whole, bare] -> bare
+      [_whole, "", quoted] -> String.replace(quoted, ~s(""), ~s("))
+      nil -> nil
+    end
+  end
+
   defp put_present(map, _key, value) when value in [nil, []], do: map
 
   defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  defp split_checks(predicate) do
+    case Regex.run(~r/\A\((.*)\)\z/s, predicate) do
+      [_whole, "(" <> _rest = inner] -> String.split(inner, ") AND (")
+      [_whole, inner] -> [inner]
+      nil -> []
+    end
+  end
 
   # Each reason flag is one way an index differs from the plain btree over whole columns the
   # mapper derives. The column list alone can't tell: it reads only the key columns indkey
@@ -196,6 +255,7 @@ defmodule Hologram.DB.Introspection do
            END,
            NOT i.indnullsnotdistinct,
            i.indisunique,
+           pg_get_expr(i.indpred, i.indrelid),
            EXISTS (SELECT 1
                    FROM unnest(i.indcollation::oid[], i.indkey::int2[]) AS k(collation_oid, attnum)
                    JOIN pg_catalog.pg_attribute a

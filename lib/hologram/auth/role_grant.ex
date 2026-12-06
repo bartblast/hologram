@@ -205,7 +205,7 @@ defmodule Hologram.Auth.RoleGrant do
   Returns the keys declared with unique for the role grant entity type.
   Empty - the store's own unique index is the framework's, derived beside its table rather than declared.
   """
-  @spec __uniques__() :: list(list(atom))
+  @spec __uniques__() :: list({list(atom), keyword})
   def __uniques__, do: []
 
   @doc false

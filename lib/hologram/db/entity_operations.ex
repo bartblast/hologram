@@ -523,8 +523,9 @@ defmodule Hologram.DB.EntityOperations do
 
   # A key is worth asking about when the write sets or moves at least one of its fields - an
   # update leaving all of them alone cannot make the row repeat it - and every field it touches
-  # could be compared: none carries a violation of its value, and none is set to nil, since a
-  # row with nil in a key repeats nothing. One the write already answered for is answered.
+  # could be compared: none carries a violation of its value. A field set to nil is compared too,
+  # since nil counts as a value in a key, unless the key's condition names it: the row is then
+  # outside the key. One the write already answered for is answered.
   defp advisory_key_candidate?(key, values, deltas, violations) do
     touched_fields =
       Enum.filter(key.fields, &(Map.has_key?(values, &1) or Map.has_key?(deltas, &1)))
@@ -533,8 +534,8 @@ defmodule Hologram.DB.EntityOperations do
 
     touched_fields != [] and
       Enum.all?(touched_fields, &comparable?(violations, &1)) and
-      not Enum.any?(key.fields, &(Map.has_key?(values, &1) and is_nil(values[&1]))) and
-      Enum.all?(key.fields, &(reason not in Map.get(violations, &1, [])))
+      Enum.all?(key.fields, &(reason not in Map.get(violations, &1, []))) and
+      not Enum.any?(key.condition_fields, &(Map.fetch(values, &1) == {:ok, nil}))
   end
 
   # A to-one reference is worth asking about only when it names something to look for: nil is a
@@ -876,16 +877,27 @@ defmodule Hologram.DB.EntityOperations do
 
   # The keys the entity type declares with unique, each as the fields a violation names - an
   # attribute by its name, a to-one by its `<name>_id` reference field - beside the columns that
-  # hold them, in declared order.
+  # hold them, in declared order, and the fields its condition leaves a row out of the key for
+  # when they hold nil, named the same way.
   defp declared_keys(entity_type, columns) do
-    Enum.map(entity_type.__uniques__(), fn names ->
-      key_columns =
-        Enum.map(names, fn name ->
-          Enum.find(columns, &(&1.source in [{:attribute, name}, {:relationship, name}]))
-        end)
+    Enum.map(entity_type.__uniques__(), fn {names, opts} ->
+      key_columns = Enum.map(names, &key_column(columns, &1))
 
-      %{columns: key_columns, fields: Enum.map(key_columns, &field_name/1)}
+      condition_fields =
+        opts
+        |> Keyword.get(:when, [])
+        |> Enum.map(fn {name, _predicate} -> field_name(key_column(columns, name)) end)
+
+      %{
+        columns: key_columns,
+        condition_fields: condition_fields,
+        fields: Enum.map(key_columns, &field_name/1)
+      }
     end)
+  end
+
+  defp key_column(columns, name) do
+    Enum.find(columns, &(&1.source in [{:attribute, name}, {:relationship, name}]))
   end
 
   defp field_name(%{source: :system, name: name}), do: String.to_existing_atom(name)
@@ -1022,45 +1034,43 @@ defmodule Hologram.DB.EntityOperations do
 
   # Whether another row holds the key the write would leave the row with: the values it sets,
   # beside the stored row's own for the fields it leaves alone, and the stored ones plus the
-  # amount for the fields it moves. The stored values are read in the statement itself, so a row
-  # that is not there, or holds NULL in one of them, compares to nothing and the answer is no -
-  # which is the index's own: nulls never repeat a key. A moved value is added up as a numeric,
-  # so a move past what the column holds answers no rather than raising. The row itself is
-  # excluded, as in unique_value_taken?/5.
+  # amount for the fields it moves. Nil counts as a value, as in the key's index: a field set to
+  # nil matches the rows holding NULL there, and so does a stored NULL in a column that can hold
+  # one. A column that can't hold NULL needs no NULL branch. Nor does one the key's condition
+  # names: a stored NULL there leaves the row outside the key, so it matches nothing. The stored
+  # values are read in the statement itself, and it asks then whether the row is there at all,
+  # since a row that isn't there reads NULL in every column and would match the rows holding
+  # NULL - the answer for it is no. A moved value is added up as a numeric, so a move past what the column holds answers
+  # no rather than raising. The row itself is excluded, as in unique_value_taken?/5.
   # sobelow_skip ["SQL.Query"]
   defp key_taken?(table, key, values, deltas, id) do
     qualified_table = qualified_table(table)
 
     # The id is bound first, so the values number from 2 whichever fields the write gives. Both
     # lists are built back to front.
-    {conditions, params} =
+    {conditions, params, reads_stored?} =
       key.columns
       |> Enum.zip(key.fields)
-      |> Enum.reduce({[], [Codec.encode(id, :id)]}, fn {column, field}, {conditions, params} ->
-        quoted_column = Mapper.quote_identifier(column.name)
-        stored = ~s|(SELECT #{quoted_column} FROM #{qualified_table} WHERE "id" = $1)|
-        placeholder = "$#{length(params) + 1}"
-
-        case {Map.fetch(values, field), Map.fetch(deltas, field)} do
-          {{:ok, value}, _delta} ->
-            condition = "#{quoted_column} = #{placeholder}"
-
-            {[condition | conditions], [Codec.encode(value, column.type) | params]}
-
-          {:error, {:ok, amount}} ->
-            moved = "#{stored}::numeric + #{placeholder}::#{column.sql_type}"
-
-            {["#{quoted_column} = #{moved}" | conditions],
-             [Codec.encode(amount, column.type) | params]}
-
-          {:error, :error} ->
-            {["#{quoted_column} = #{stored}" | conditions], params}
-        end
+      |> Enum.reduce({[], [Codec.encode(id, :id)], false}, fn {column, field}, acc ->
+        put_key_condition(
+          acc,
+          column,
+          {field, key.condition_fields},
+          values,
+          deltas,
+          qualified_table
+        )
       end)
+
+    row_condition =
+      if reads_stored?,
+        do: [~s|EXISTS (SELECT 1 FROM #{qualified_table} WHERE "id" = $1)|],
+        else: []
 
     key_condition =
       conditions
       |> Enum.reverse()
+      |> Kernel.++(row_condition)
       |> Enum.join(" AND ")
 
     statement =
@@ -1071,6 +1081,49 @@ defmodule Hologram.DB.EntityOperations do
       {:error, error} -> raise error
     end
   end
+
+  # One column's condition of key_taken?/5, with its parameter when it binds one, and whether it
+  # reads the stored row.
+  defp put_key_condition(
+         {conditions, params, reads_stored?},
+         column,
+         {field, condition_fields},
+         values,
+         deltas,
+         table
+       ) do
+    quoted_column = Mapper.quote_identifier(column.name)
+    stored = ~s|(SELECT #{quoted_column} FROM #{table} WHERE "id" = $1)|
+    placeholder = "$#{length(params) + 1}"
+
+    case {Map.fetch(values, field), Map.fetch(deltas, field)} do
+      {{:ok, nil}, _delta} ->
+        {["#{quoted_column} IS NULL" | conditions], params, reads_stored?}
+
+      {{:ok, value}, _delta} ->
+        condition = "#{quoted_column} = #{placeholder}"
+
+        {[condition | conditions], [Codec.encode(value, column.type) | params], reads_stored?}
+
+      {:error, {:ok, amount}} ->
+        moved = "#{stored}::numeric + #{placeholder}::#{column.sql_type}"
+
+        {["#{quoted_column} = #{moved}" | conditions],
+         [Codec.encode(amount, column.type) | params], true}
+
+      {:error, :error} ->
+        nullable? = column.null and field not in condition_fields
+        {[stored_condition(quoted_column, stored, nullable?) | conditions], params, true}
+    end
+  end
+
+  # A stored NULL matches a NULL only when the column can hold one the key counts. The OR keeps
+  # to forms the key's index serves.
+  defp stored_condition(quoted_column, stored, true = _nullable?) do
+    "(#{quoted_column} = #{stored} OR (#{quoted_column} IS NULL AND #{stored} IS NULL))"
+  end
+
+  defp stored_condition(quoted_column, stored, false), do: "#{quoted_column} = #{stored}"
 
   # The row holds none when it's a new struct a caller asks about before it's stored.
   defp later_updated_at(nil = _held_at, written_at), do: written_at
