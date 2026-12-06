@@ -3199,7 +3199,7 @@ describe("Tabs", () => {
 
       it("passes over a marker until the group has said what its foreign read means", async () => {
         const marker = {cursor: "place-9", scope: "all"};
-        const resync = {reason: "somebody else is signed in"};
+        const resync = {reason: "somebody else is logged in"};
         const group = nextGroup();
 
         await holdLeaderLock(group);
@@ -3262,7 +3262,7 @@ describe("Tabs", () => {
 
         Tabs.receive({
           event: "sync_resync",
-          frame: {reason: "somebody else is signed in"},
+          frame: {reason: "somebody else is logged in"},
           kind: "frame",
         });
 

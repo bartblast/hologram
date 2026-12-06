@@ -91,7 +91,7 @@ defmodule Hologram.Sync.Recheck do
   anonymous user, and a user id in any spelling but the one Hologram generates reads as an anonymous
   one.
 
-  Only a reader of the row given to `run/2` may be asked: a signed-in user left out of the call is
+  Only a reader of the row given to `run/2` may be asked: a logged-in user left out of the call is
   given what a reader no operation's rules admit answers, which needn't be theirs. Raises for an
   anonymous user when none was given.
   """

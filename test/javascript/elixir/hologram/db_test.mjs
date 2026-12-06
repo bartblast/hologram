@@ -3292,7 +3292,7 @@ describe("Elixir_Hologram_DB", () => {
 
   describe("a delete of a user", () => {
     const REFUSAL =
-      "cannot delete MyApp.User - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id";
+      "cannot delete MyApp.User - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and log out each of their sessions with delete_user_id";
 
     const user = Type.alias(USER);
 
@@ -3909,7 +3909,7 @@ describe("Elixir_Hologram_DB", () => {
   // What such an action reads now is the new user's, and its batch is the previous user's.
   describe("a write by an action whose user changed while it was suspended", () => {
     const message = (verb) =>
-      `${verb} was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action`;
+      `${verb} was called after the logged-in user changed while this action was suspended - writes made for the new user belong in a new action`;
 
     const noOpts = Type.list([]);
 

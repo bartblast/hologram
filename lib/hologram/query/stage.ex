@@ -286,6 +286,7 @@ defmodule Hologram.Query.Stage do
       {:or, alternatives} -> Enum.any?(alternatives, &names_actor?/1)
       {check, {_asked, _chain}} when check in @new_row_checks -> false
       {quantifier, {_source, inner}} when quantifier in @quantifiers -> names_actor?(inner)
+      {:logged_in} -> true
       {_name, _operator, value} -> value == {:actor}
     end)
   end
@@ -671,9 +672,12 @@ defmodule Hologram.Query.Stage do
   end
 
   # Whether data-form predicates hold the actor leaf anywhere - as a value, an operand, a
-  # membership element, inside a disjunction or a quantifier's condition. No attribute value is a
-  # one-element tuple, so the leaf can't be anything else.
+  # membership element, inside a disjunction or a quantifier's condition - or ask whether a user is
+  # logged in, which asks about the acting user too. No attribute value is a one-element tuple, so
+  # neither can be anything else.
   defp actor_value?({:actor}), do: true
+
+  defp actor_value?({:logged_in}), do: true
 
   defp actor_value?(list) when is_list(list), do: Enum.any?(list, &actor_value?/1)
 
@@ -818,6 +822,9 @@ defmodule Hologram.Query.Stage do
         [name, operand_name(operand)]
         |> Enum.map(&resolved_name(&1, prefixes))
         |> Enum.flat_map(&name_relationships/1)
+
+      {:logged_in} ->
+        []
     end)
   end
 
@@ -904,7 +911,8 @@ defmodule Hologram.Query.Stage do
 
   # One alternative says what its predicates say alone, and an empty one says nothing at all - it
   # would make the disjunction hold for every row - so neither is a disjunction, and every executor
-  # is spared both shapes. The lowering never produces either.
+  # is spared both shapes. The lowering never produces either. An alternative asking whether a user
+  # is logged in says something, so it counts as non-empty.
   defp disjunction!(scope, alternatives, name_hints) do
     if length(alternatives) < 2 do
       raise MisuseError,
@@ -913,8 +921,8 @@ defmodule Hologram.Query.Stage do
     end
 
     Enum.each(alternatives, fn alternative ->
-      named =
-        if new_row_top?(scope), do: Enum.reject(alternative, &new_row_check?/1), else: alternative
+      asked = Enum.reject(alternative, &(&1 == {:logged_in}))
+      named = if new_row_top?(scope), do: Enum.reject(asked, &new_row_check?/1), else: asked
 
       if alternative == [] or not filterable_predicates?(named) do
         raise MisuseError,
@@ -1655,7 +1663,7 @@ defmodule Hologram.Query.Stage do
     {source_type, hops} = source_start!(scope, source)
     related_type = validate_source!(hops, source_type)
 
-    if not filterable_predicates?(predicates) do
+    if not filterable_predicates?(Enum.reject(predicates, &(&1 == {:logged_in}))) do
       raise MisuseError,
         message:
           "a quantifier's condition is a list of name and value pairs, got: #{inspect(predicates)}"
@@ -1781,6 +1789,9 @@ defmodule Hologram.Query.Stage do
 
       {name, operator, operand} ->
         [{resolved_name(name, prefixes), operator, resolved_operand(operand, prefixes)}]
+
+      {:logged_in} ->
+        []
     end)
   end
 
@@ -1948,6 +1959,10 @@ defmodule Hologram.Query.Stage do
         else
           attribute_triples!(scope, entry, name_hints)
         end
+
+      # Whether a user is logged in reads no row, so it stands at any scope as it is.
+      {:logged_in} ->
+        [{:logged_in}]
 
       entry ->
         attribute_triples!(scope, entry, name_hints)
