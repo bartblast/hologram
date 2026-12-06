@@ -7,7 +7,8 @@ defmodule Hologram.DB.SetLock do
   # delete or an update of the owner itself - the joining row's foreign key check waits on it
   # anyway. When it reached the owner through a share-locked read - a task's update resting on
   # none(member <- project.members, ...) - nothing stops a member being inserted into that project
-  # between the evaluation and the write, under read committed.
+  # between the evaluation and the write, under read committed - which every pool connection runs
+  # its transactions under (see Hologram.DB.apply_session_settings/1).
   #
   # So the set is locked by name. The write resting on the answer takes an advisory transaction lock
   # named by the row the set belongs to, exclusively, before it reads the set - and every write that
