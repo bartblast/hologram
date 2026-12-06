@@ -106,6 +106,30 @@ defmodule Hologram.Migration.LogEntriesTest do
      %{"relationship" => "riders", "target_id" => id_text(user_id)}}
   end
 
+  # Inserts the given number of trips, each holding the given user as its rider, in one statement
+  # each, and returns the trip ids in the order of the table.
+  defp insert_riding_trips(count, user_id) do
+    moment = "'#{DateTime.to_iso8601(@old_moment)}'"
+
+    {:ok, _result} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_trip" ("id", "created_at", "server_created_at", | <>
+          ~s|"server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", | <>
+          ~s|"$revisions") SELECT gen_random_uuid(), #{moment}, #{moment}, 1000000, #{moment}, | <>
+          ~s|1000000, #{moment}, '{}' FROM generate_series(1, $1)|,
+        [count]
+      )
+
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_trip_riders_$join" ("source_id", "target_id") | <>
+          ~s|SELECT "id", $1 FROM "hologram_data"."my_app_trip" RETURNING "source_id"|,
+        [user_id]
+      )
+
+    Enum.sort(for [id] <- rows, do: id)
+  end
+
   defp insert_row(table, values) do
     columns = Enum.map_join(values, fn {name, _value} -> ~s(, "#{name}") end)
     params = Enum.map(values, fn {_name, value} -> value end)
@@ -1251,6 +1275,99 @@ defmodule Hologram.Migration.LogEntriesTest do
                ] = entries()
 
         assert owner_id == id_text(user_id)
+      end)
+    end
+  end
+
+  describe "run/3, several pending files" do
+    # Both files fill step 1 on the trips, so the later file would also log the trip the earlier one
+    # filled if the earlier file's filled ids carried over, and the later file fills the plan the
+    # earlier one's create made, which it would leave out if the earlier file's created ids did.
+    test "log each file under the model before it and its fills once",
+         %{create: create, first_model: first_model, scratch: scratch} do
+      file =
+        migration("20260813110000000", [
+          rename_attribute(MyApp.User, :nick, :handle),
+          tighten(MyApp.Trip, :seats, 0),
+          %{op: :create_entity_type, entity_type: MyApp.Plan, line: 5},
+          attribute(MyApp.Plan, :label, :string, optional: true),
+          attribute(MyApp.Plan, :note, :string, optional: true),
+          to_one(MyApp.Trip, :plan, MyApp.Plan,
+            optional: true,
+            backfill: %Value{term: {:create, [label: {:name, [:code]}]}}
+          )
+        ])
+
+      later_file =
+        migration("20260813142237000", [
+          delete_attribute(MyApp.User, :handle),
+          tighten(MyApp.Trip, :code, "none"),
+          tighten(MyApp.Plan, :note, "none")
+        ])
+
+      model = Model.fold(first_model, file.ops)
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "zoe")
+        seated_id = insert_row("my_app_trip", code: "a", seats: nil)
+        coded_id = insert_row("my_app_trip", code: nil, seats: 2)
+
+        assert run([create, file, later_file], Model.fold(model, later_file.ops), @context) ==
+                 :ok
+
+        {:ok, %{rows: [[plan_id]]}} =
+          Connection.query(~s|SELECT "id" FROM "hologram_data"."my_app_plan"|)
+
+        assert [removal] = Enum.filter(log(), &(&1.op == "update" and &1.new_data == %{}))
+
+        assert %{entity_id: ^user_id, old_data: %{"handle" => "zoe"}} = removal
+        assert removal.data_model_digest == Model.digest(model)
+
+        fills =
+          for entry <- log(),
+              entry.op == "update",
+              entry.new_data != %{},
+              not Map.has_key?(entry.new_data, "plan_id"),
+              do: {entry.entity_type, entry.entity_id, entry.new_data}
+
+        assert Enum.sort(fills) ==
+                 Enum.sort([
+                   {"MyApp.Plan", plan_id, %{"note" => "none"}},
+                   {"MyApp.Trip", coded_id, %{"code" => "none"}},
+                   {"MyApp.Trip", seated_id, %{"seats" => 0}}
+                 ])
+      end)
+    end
+  end
+
+  describe "run/3, more rows than a page" do
+    test "logs a delete_relationship per pair of a deleted to-many",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", [])
+        trip_ids = insert_riding_trips(1001, user_id)
+
+        assert apply_file(context, [delete_relationship(MyApp.Trip, :riders)]) == :ok
+
+        assert entries() == Enum.map(trip_ids, &pair_removal(&1, user_id))
+      end)
+    end
+
+    test "logs each pair of a deleted entity type once, ahead of its row's delete",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", [])
+        trip_ids = insert_riding_trips(1001, user_id)
+
+        assert apply_file(context, [delete_entity_type(MyApp.Trip)]) == :ok
+
+        old_data = Map.merge(old_times(), %{"code" => nil, "owner_id" => nil, "seats" => nil})
+
+        assert entries() ==
+                 Enum.flat_map(
+                   trip_ids,
+                   &[pair_removal(&1, user_id), {"delete", "MyApp.Trip", &1, old_data}]
+                 )
       end)
     end
   end
