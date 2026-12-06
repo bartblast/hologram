@@ -4899,6 +4899,7 @@ describe("Hologram", () => {
         assetPathEntries,
         executeActionStub,
         frames,
+        mountActorKeyChanges,
         pageModule,
         sandbox,
         warnStub;
@@ -4929,11 +4930,12 @@ describe("Hologram", () => {
         globalThis.Hologram.assetManifest = {};
 
         actorKeyChanges = 0;
+        mountActorKeyChanges = 1;
 
         Hologram.dataLayer = {
           actorKeyChanges: () => actorKeyChanges,
           ingestMountData: () => {
-            actorKeyChanges += 1;
+            actorKeyChanges += mountActorKeyChanges;
           },
           pageAnswers: () => [],
           pageCounts: () => [],
@@ -5014,6 +5016,63 @@ describe("Hologram", () => {
           warnStub,
           "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
           ":later_page_action",
+        );
+      });
+
+      it("runs what the page dispatched while it was shown when the tab took up its user before the mount", async () => {
+        // The tab takes up the page's user while the page's code loads, from the stream or a
+        // handshake, so the mount itself moves the count no further.
+        mountActorKeyChanges = 0;
+
+        await Hologram.loadNewPage("/target", {
+          ...payloadFor("user-change-early"),
+          pageModule: serialized(pageModule),
+        });
+
+        runFrames();
+
+        const epoch = Hologram.domEpoch;
+        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+
+        actorKeyChanges = 1;
+
+        // Dispatched after the tab took up the page's user.
+        Hologram.enqueueAction(actionNamed("later_page_action"), epoch);
+
+        ScriptRegistry.statuses.set("user-change-early", "loaded");
+        MountGate.settle();
+        runFrames();
+
+        assert.equal(actorKeyChanges, 1);
+
+        sinon.assert.calledTwice(executeActionStub);
+
+        sinon.assert.calledWithExactly(
+          executeActionStub.firstCall,
+          actionNamed("page_action"),
+          epoch,
+          0,
+        );
+
+        sinon.assert.calledWithExactly(
+          executeActionStub.secondCall,
+          actionNamed("later_page_action"),
+          epoch,
+          1,
+        );
+
+        sinon.assert.notCalled(warnStub);
+
+        // Another change of user after the mount drops what the page dispatched before it.
+        actorKeyChanges = 2;
+        Hologram.enqueueAction(actionNamed("last_page_action"), epoch, 0);
+
+        sinon.assert.calledTwice(executeActionStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+          ":last_page_action",
         );
       });
     });
@@ -7769,6 +7828,7 @@ describe("Hologram", () => {
         reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: () =>
@@ -7827,6 +7887,7 @@ describe("Hologram", () => {
         stopped.returns(true);
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: saving,
@@ -7845,6 +7906,7 @@ describe("Hologram", () => {
         const stopped = sinon.stub().returns(false);
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: saving,
@@ -8104,6 +8166,7 @@ describe("Hologram", () => {
         Hologram.readBootData();
 
         dataLayer = {
+          actorKeyChanges: () => 0,
           closeBatch: sinon.spy(),
           discardBatch: sinon.spy(),
           ingestMountData: sinon.spy(),
@@ -11145,6 +11208,7 @@ describe("Hologram", () => {
           originalAssetManifest = globalThis.Hologram.assetManifest;
 
           dataLayer = {
+            actorKeyChanges: () => 0,
             ingestMountData: sinon.spy(),
             pageAnswers: () => [],
             pageCounts: () => [],
@@ -11240,6 +11304,7 @@ describe("Hologram", () => {
           restoreCounts = sinon.spy();
 
           Hologram.dataLayer = {
+            actorKeyChanges: () => 0,
             pageAnswers: () => [],
             pageCounts: () => [],
             restoreAnswers: () => {},

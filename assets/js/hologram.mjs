@@ -212,11 +212,17 @@ export default class Hologram {
 
   static #isInitiated = false;
 
+  // The epoch the next mount runs under and the count of changes of the logged-in user when that
+  // epoch began: {epoch, actorKeyChanges}, noted where a navigation starts the epoch its page
+  // mounts under (see #noteMountEpochStart). Null until a navigation notes one.
+  static #mountEpochStart = null;
+
   // The change of user the last mount made, when it took up a page the server rendered for another
-  // user: {epoch, before, after}, the mounted page's epoch and the count of changes of the logged-in
-  // user before and after the mount took in its data. What that page's own scripts dispatched during
-  // the transition was stamped before the mount moved the count, and still runs (see
-  // #isOfCurrentUser). Null when the last mount changed no user.
+  // user: {epoch, before, after}, the mounted page's epoch, the count of changes of the logged-in
+  // user when that epoch began and the count once the mount took in its data. What that page's own
+  // scripts dispatched during the transition was stamped before the count moved, by the mount or by
+  // the tab taking up the page's user while its code loaded, and still runs (see #isOfCurrentUser).
+  // Null when the user didn't change since the epoch began.
   static #mountedUserChange = null;
 
   // True while #runActions walks the queue. A running action can enqueue another one synchronously
@@ -2385,6 +2391,7 @@ export default class Hologram {
       // otherwise an action armed before this point would settle against state that has been
       // replaced underneath it.
       $.registryEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
+      $.#noteMountEpochStart($.registryEpoch);
     } catch (error) {
       // The document's first mount stepped aside for this popstate (see mountDocument).
       if (Hologram.virtualDocument === null && popstate === $.#popstateCount) {
@@ -2851,8 +2858,8 @@ export default class Hologram {
 
   // Whether an action stamped with the given epoch and count of changes of the logged-in user was
   // dispatched for the user the tab follows now. It was when no user change happened since, and when
-  // the only one since is the mount that took up the page it was dispatched for (see
-  // #mountedUserChange).
+  // the only change since is the tab taking up the user of the page it was dispatched for, during
+  // that page's transition (see #mountedUserChange).
   static #isOfCurrentUser(epoch, actorKeyChanges) {
     const current = $.#actorKeyChanges();
 
@@ -3194,9 +3201,15 @@ export default class Hologram {
 
     // The mount data can say the page was rendered for another user than the one the tab had - a
     // login made outside Hologram - and taking it in moves the count of changes of the logged-in
-    // user. What the page's own scripts dispatched during the transition was dispatched for that
-    // page, so it is recorded as of the user the mount takes up (see #isOfCurrentUser).
-    const actorKeyChangesBefore = $.#actorKeyChanges();
+    // user. The tab can also have taken up that user while the page's code loaded, from the stream
+    // or a handshake. What the page's own scripts dispatched during the transition was dispatched
+    // for that page, so it is recorded as of the user the mount takes up (see #isOfCurrentUser),
+    // counting from when the page's epoch began. A mount whose epoch no navigation noted counts
+    // from here.
+    const actorKeyChangesBefore =
+      $.#mountEpochStart?.epoch === epoch
+        ? $.#mountEpochStart.actorKeyChanges
+        : $.#actorKeyChanges();
 
     if ($.#shouldLoadMountData) {
       mountData = Hologram.#loadMountData(isPageModuleRegistered);
@@ -3494,6 +3507,12 @@ export default class Hologram {
     }
   }
 
+  // Notes the count of changes of the logged-in user as the given epoch, the one a navigation's
+  // page mounts under, begins (see #mountEpochStart).
+  static #noteMountEpochStart(epoch) {
+    $.#mountEpochStart = {epoch: epoch, actorKeyChanges: $.#actorKeyChanges()};
+  }
+
   static #onReady(callback) {
     if (
       document.readyState === "interactive" ||
@@ -3639,6 +3658,7 @@ export default class Hologram {
     // level. What the destination's script dispatches from here on carries that epoch and waits
     // for the mount, while everything armed before this line belongs to the page being left.
     $.domEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
+    $.#noteMountEpochStart($.domEpoch);
 
     const pageModule = Deserializer.deserialize(payload.pageModule);
     const isPageModuleRegistered = $.#isPageModuleRegistered(pageModule);
