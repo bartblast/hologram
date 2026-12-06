@@ -17,6 +17,7 @@ defmodule Hologram.Migration.Value.RowCreate do
   alias Hologram.DB.Revisions
   alias Hologram.Entity
   alias Hologram.Migration.Value.FillCheck
+  alias Hologram.Migration.Value.LogRows
   alias Hologram.Migration.Value.SQL
 
   # Each qualifying source row with the id of the row made for it. Named in pg_temp for the reason
@@ -64,7 +65,7 @@ defmodule Hologram.Migration.Value.RowCreate do
     if logged?() do
       reads = Enum.flat_map(created_rows, &log_reads(&1, created_rows, mapping))
 
-      Enum.each(reads, &log_pages!(&1, data_model_digest, nil))
+      Enum.each(reads, &log_read!(&1, data_model_digest))
 
       {:ok, _result} = Connection.query("DROP TABLE #{@logged}")
     end
@@ -131,7 +132,7 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # The columns EntityOperations logs of a row it creates, which are the fields the app declared.
   defp create_read(created, mapping) do
-    {entity_type, entry} = table_entry(mapping, created.target_table)
+    {entity_type, entry} = LogRows.table_entry(mapping, created.target_table)
 
     columns = Enum.filter(entry.columns, &Revisions.settable?/1)
 
@@ -154,23 +155,8 @@ defmodule Hologram.Migration.Value.RowCreate do
         "#{sql} AS #{Mapper.quote_identifier(column)}"
       end)
 
-    {~s|SELECT #{selected} FROM #{qualified(op.table)} AS "$r0" | <>
+    {~s|SELECT #{selected} FROM #{LogRows.qualified(op.table)} AS "$r0" | <>
        ~s|JOIN #{@created} AS "$c" ON "$c"."source_id" = "$r0"."id" #{joins}|, params}
-  end
-
-  defp field_name(%{source: {:attribute, name}}), do: Atom.to_string(name)
-
-  defp field_name(%{source: {:relationship, name}}), do: "#{name}_id"
-
-  defp json(nil, _column), do: nil
-
-  # Stored and logged as the same label, which the running code may hold no atom for.
-  defp json(label, %{type: :enum}), do: label
-
-  defp json(value, %{type: type}) do
-    value
-    |> Codec.decode(type)
-    |> Codec.encode_json(type)
   end
 
   # The source rows' serials come from the statement that takes them.
@@ -239,7 +225,7 @@ defmodule Hologram.Migration.Value.RowCreate do
   # pointing at it. Its revision can be above the stamp already, from a node whose clock ran ahead. GREATEST
   # keeps that from going down.
   defp link_statement(%{link_kept: false} = op, _stamp) do
-    {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
+    {~s|UPDATE #{LogRows.qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id" | <>
        ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id" | <>
        ~s|RETURNING "$c"."source_id", "$c"."id", NULL::bigint AS "link_seq"|, []}
@@ -256,7 +242,7 @@ defmodule Hologram.Migration.Value.RowCreate do
            ~s|GREATEST($4::int8, #{stored} + 1))|, [op.column, stamp]}
       end
 
-    {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
+    {~s|UPDATE #{LogRows.qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id", "server_updated_at" = $2, | <>
        ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}#{revision} | <>
        ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id" | <>
@@ -282,7 +268,9 @@ defmodule Hologram.Migration.Value.RowCreate do
       new_data:
         read.columns
         |> Enum.zip(values)
-        |> Map.new(fn {column, value} -> {field_name(column), json(value, column)} end),
+        |> Map.new(fn {column, value} ->
+          {LogRows.field_name(column), LogRows.json(value, column)}
+        end),
       old_data: read.old_data,
       seq: seq,
       server_written_at: written_at,
@@ -290,22 +278,13 @@ defmodule Hologram.Migration.Value.RowCreate do
     }
   end
 
-  # sobelow_skip ["SQL.Query"]
-  defp log_pages!(read, data_model_digest, after_id) do
-    {:ok, %{rows: rows}} =
-      Connection.query(read.sql, [read.number, after_id, @page_size])
-
-    rows
-    |> Enum.map(&log_effect(&1, read))
-    |> Oplog.append_encoded(data_model_digest)
-
-    if length(rows) == @page_size do
-      [last_id | _rest] = List.last(rows)
-
-      log_pages!(read, data_model_digest, last_id)
-    end
-
-    :ok
+  defp log_read!(read, data_model_digest) do
+    LogRows.append_pages!(
+      read.sql,
+      [read.number],
+      fn rows -> Enum.map(rows, &log_effect(&1, read)) end,
+      data_model_digest
+    )
   end
 
   defp log_reads(created, created_rows, mapping) do
@@ -355,7 +334,7 @@ defmodule Hologram.Migration.Value.RowCreate do
       ~s|SELECT "$w"."source_id" AS "$source_id", "$w"."written_at", "$j"."source_id", | <>
         ~s|"$j"."target_id" | <>
         ~s|FROM #{@logged} AS "$w" | <>
-        ~s|JOIN #{qualified(join_table.name)} AS "$j" ON "$j"."source_id" = "$w"."id" | <>
+        ~s|JOIN #{LogRows.qualified(join_table.name)} AS "$j" ON "$j"."source_id" = "$w"."id" | <>
         ~s|WHERE "$w"."number" = $1 AND ($2::uuid IS NULL OR "$w"."source_id" > $2::uuid)| <>
         ~s|#{not_linked} ORDER BY "$w"."source_id" LIMIT $3|
 
@@ -367,7 +346,7 @@ defmodule Hologram.Migration.Value.RowCreate do
   defp owned_pair_reads(%{target_table: nil}, _created_rows, _mapping), do: []
 
   defp owned_pair_reads(created, created_rows, mapping) do
-    {entity_type, entry} = table_entry(mapping, created.target_table)
+    {entity_type, entry} = LogRows.table_entry(mapping, created.target_table)
 
     Enum.map(entry.join_tables, &owned_pair_read(entity_type, &1, created, created_rows))
   end
@@ -418,15 +397,13 @@ defmodule Hologram.Migration.Value.RowCreate do
       else: new_count
   end
 
-  defp qualified(table), do: ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(table)})
-
   # The source rows a row is made for, as a FROM clause with its condition. A created to-one is nil
   # in all of them when the op adds it, so the condition covers both kinds of op.
   defp qualifying(%{given_sql: {[_value | _values], _joins, _params}} = op),
     do: unlinked(op, "NOT ")
 
   defp qualifying(op) do
-    {~s|FROM #{qualified(op.table)} AS "$r0" WHERE #{unset(op)}|, []}
+    {~s|FROM #{LogRows.qualified(op.table)} AS "$r0" WHERE #{unset(op)}|, []}
   end
 
   # sobelow_skip ["SQL.Query"]
@@ -445,7 +422,7 @@ defmodule Hologram.Migration.Value.RowCreate do
     selected = Enum.map_join(columns, &~s(, "$t".#{Mapper.quote_identifier(&1.name)}))
 
     ~s|SELECT "$w"."source_id" AS "$source_id", "$w"."written_at", #{id}, #{seq}#{selected} | <>
-      ~s|FROM #{page_sql()} JOIN #{qualified(table)} AS "$t" ON "$t"."id" = #{id} ORDER BY "$w"."source_id"|
+      ~s|FROM #{page_sql()} JOIN #{LogRows.qualified(table)} AS "$t" ON "$t"."id" = #{id} ORDER BY "$w"."source_id"|
   end
 
   @spec refuse!(%{atom => any}, String.t()) :: no_return
@@ -491,7 +468,7 @@ defmodule Hologram.Migration.Value.RowCreate do
     if before_link, do: before_link.({source_ids, params})
 
     Connection.query!(
-      ~s|UPDATE #{qualified(op.table)} AS "$r0" SET #{Mapper.quote_identifier(op.column)} = NULL| <>
+      ~s|UPDATE #{LogRows.qualified(op.table)} AS "$r0" SET #{Mapper.quote_identifier(op.column)} = NULL| <>
         ~s|#{revision} WHERE "$r0"."id" IN (#{source_ids})|,
       params
     )
@@ -501,16 +478,12 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp store_skipped_times!(_op, _before_link), do: :ok
 
-  defp table_entry(mapping, table) do
-    Enum.find(mapping, fn {_entity_type, entry} -> entry.table == table end)
-  end
-
   # The source rows pointing at no row whose given values are all nil, or with "NOT " the others.
   defp unlinked(op, negation) do
     {values, joins, params} = op.given_sql
     all_nil = Enum.map_join(values, " AND ", fn {_column, sql} -> "#{sql} IS NULL" end)
 
-    {~s|FROM #{qualified(op.table)} AS "$r0" #{joins} WHERE #{unset(op)} AND #{negation}(#{all_nil})|,
+    {~s|FROM #{LogRows.qualified(op.table)} AS "$r0" #{joins} WHERE #{unset(op)} AND #{negation}(#{all_nil})|,
      params}
   end
 
@@ -518,14 +491,14 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # The link the write changes on a source row, as an update's entry holds it.
   defp update_read(created, mapping) do
-    {entity_type, entry} = table_entry(mapping, created.link.table)
+    {entity_type, entry} = LogRows.table_entry(mapping, created.link.table)
     link = Enum.find(entry.columns, &(&1.name == created.link.column))
 
     %{
       columns: [link],
       entity_type: entity_type,
       number: created.number,
-      old_data: %{field_name(link) => nil},
+      old_data: %{LogRows.field_name(link) => nil},
       op: :update,
       sql: read_sql(entry.table, ~s("$w"."source_id"), ~s("$w"."link_seq"), [link])
     }
@@ -547,7 +520,7 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp value_checks(:relationship, column, quoted) do
     [
-      {~s|#{quoted} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM #{qualified(column.references)} | <>
+      {~s|#{quoted} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM #{LogRows.qualified(column.references)} | <>
          ~s|AS "$t" WHERE "$t"."id" = #{quoted})|, column, :missing}
     ]
   end
