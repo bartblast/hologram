@@ -185,6 +185,9 @@ defmodule Hologram.DB.PreflightNotNullTest do
   end
 
   describe "check_invalid_unique_indexes!/3" do
+    # Marking an index invalid writes to pg_catalog.pg_index, which only a superuser can.
+    @describetag :requires_superuser
+
     test "passes an invalid index whose rows repeat a key only outside the condition" do
       create_shaped_table!(["b"])
       set_index_invalid!()
