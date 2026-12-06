@@ -128,14 +128,19 @@ defmodule Hologram.DB.Reset do
   Hologram.DB.Config.resolve!/2), so its schema can be built from nothing. Returns the outcome.
 
   A missing database is created. A present one loses the hologram_data and hologram_system
-  schemas and nothing else, so tables of an Ecto repo sharing it stay. Refuses, changing
-  nothing, while another client is connected to the database, when its marker says it belongs
-  to another app, another env, or the migrator - the given app and env are the current ones -
-  or when it has more than one row, when it has Hologram schemas but no marker and its host isn't
-  this machine (localhost, 127.0.0.1 or ::1, see Hologram.DB.Config.local_host?/1), since the
-  reset can't tell a dev database from a production one then, when its encoding isn't UTF8, since the boot after the reset
-  would refuse to claim it, when something outside the two schemas depends on them, which the drop
-  would take along, or when the database name is longer than PostgreSQL's 63 bytes.
+  schemas and nothing else, so tables of an Ecto repo sharing it stay.
+
+  Refuses, changing nothing:
+
+    * while another client is connected to the database,
+    * when its marker says it belongs to another app, another env, or the migrator - the given
+      app and env are the current ones - or when the marker has more than one row,
+    * when it has Hologram schemas but no marker and its host isn't this machine (localhost,
+      127.0.0.1 or ::1, see Hologram.DB.Config.local_host?/1), since the reset can't tell a dev
+      database from a production one then,
+    * when its encoding isn't UTF8, since the boot after the reset would refuse to claim it,
+    * when something outside the two schemas depends on them, which the drop would take along,
+    * when the database name is longer than PostgreSQL's 63 bytes.
 
   Runs in the dev and test envs only.
   """
