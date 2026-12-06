@@ -4,7 +4,6 @@ defmodule Hologram.Migrator do
   require Logger
 
   alias Hologram.Auth.RoleGrant
-  alias Hologram.DatabaseError
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
@@ -1301,8 +1300,6 @@ defmodule Hologram.Migrator do
     end)
   end
 
-  defp deadlock?(%DatabaseError{code: :deadlock_detected}), do: true
-
   defp deadlock?(%Postgrex.Error{postgres: %{code: :deadlock_detected}}), do: true
 
   defp deadlock?(_error), do: false
@@ -1781,11 +1778,12 @@ defmodule Hologram.Migrator do
     if managed_at_running_layout?(context), do: log_changed_files(migrations, context)
   end
 
-  # The deadlock comes as a DatabaseError when the file called a public function of the data layer.
+  # The deadlock comes as a Postgrex.Error, raised by a statement or by
+  # raise_deadlock_match_errors/1 from the MatchError holding it.
   defp rerun_on_deadlock(migration, fun) do
     Connection.transaction(fun)
   rescue
-    error in [DatabaseError, Postgrex.Error] ->
+    error in Postgrex.Error ->
       if deadlock?(error) do
         Logger.warning(
           "Hologram: migration #{migration.version} was stopped by a deadlock, running it again"
