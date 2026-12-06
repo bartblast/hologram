@@ -1483,7 +1483,10 @@ defmodule Hologram.Migration.ExtractTest do
         creates = entries("create", "MyApp.User")
         assert length(creates) == 1201
         assert List.last(creates).seq < hd(logged).seq
-        assert length(log()) == 2402
+
+        # And the street each trip held, which the file drops.
+        assert length(entries("update", "MyApp.Trip")) == 1202
+        assert length(log()) == 3604
       end)
     end
 
@@ -1501,7 +1504,11 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
+
+        assert [
+                 %{entity_type: "MyApp.Trip", op: "update", old_data: %{"street" => "Main"}},
+                 %{entity_type: "MyApp.Address", op: "create"}
+               ] = log()
       end)
     end
 

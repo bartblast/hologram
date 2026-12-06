@@ -878,7 +878,9 @@ defmodule Hologram.MigratorTest do
 
       model = apply_pending([create], Model.empty(), @context)
 
-      insert_task_rows([~s('old')], "note")
+      # Holding no value: dropping one logs an update under an entity type the sandbox's
+      # transaction added to the oplog's enum, which it can't commit for the update to use.
+      insert_task_rows(["NULL"], "note")
       seed_task_revisions(~s({"note": 2}))
 
       replace =

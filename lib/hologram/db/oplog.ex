@@ -12,6 +12,9 @@ defmodule Hologram.DB.Oplog do
   # update's to-one references held before it is read from here too. It is never sent either: it
   # names the rows a move took the row away from, which are rows to look at again, and those are
   # read afresh like any other.
+  #
+  # A migration dropping fields logs an update per row that held a value in them, with an empty
+  # new_data and those values in old_data.
 
   alias Hologram.Auth.Context
   alias Hologram.DB.Authority
@@ -85,7 +88,8 @@ defmodule Hologram.DB.Oplog do
 
   An effect of a create or an update carries the `:seq` the statement writing the row took, so
   the row's number names its entry in the log. An edge or a delete has no row number to match and
-  takes a serial here.
+  takes a serial here, and so does an update a migration makes by dropping fields (see
+  `append_encoded/2`).
 
   An `:update` may carry `:old_data` too, the value each to-one reference it changed held before it,
   keyed by field - what points a reader at the rows the move took the row away from. An update
@@ -148,10 +152,16 @@ defmodule Hologram.DB.Oplog do
   compiled module here that could say how to encode them. The `:relationship` and the `:target_id` of
   a relationship op are in the one of the two its op fills (see `data/1`).
 
-  The given data model digest is the one of the model the migration leaves, which the running model
-  can be past. The caller has recorded that model already, in the same transaction, and this raises
+  The given data model digest is the one of the model the entries name, which the running model can
+  be past: the model the migration leaves, or, for the entries of what it removes, the model before
+  it, since those are written before its ops run, while every removed value is still there. The
+  caller has recorded whichever model it names already, in the same transaction, and this raises
   when it isn't recorded. The entries carry no actor, no batch of client writes and no job, and their
   authority is the migration's.
+
+  An update a migration makes by dropping fields has an empty `:new_data` and the values the fields
+  held in its `:old_data`. It carries no `:seq` and takes a serial here: the row keeps its number,
+  since the migration isn't a write its revisions record.
   """
   @spec append_encoded(list(map), String.t()) :: :ok
   def append_encoded([], _data_model_digest), do: :ok

@@ -23,6 +23,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
+  alias Hologram.Migration.Value.RemovalLog
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Reflection
@@ -135,9 +136,10 @@ defmodule Hologram.Migrator do
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
   renderer refuses is refused with no file applied.
 
-  The entity types the files leave are added to the oplog's enum of them before the first file
-  applies, outside of any file's transaction, since a file that makes rows logs them in its own. The
-  ones of a file that then fails stay, which is harmless.
+  The entity types the files leave, and the ones of the given model, are added to the oplog's enum of
+  them before the first file applies, outside of any file's transaction, since a file that makes or
+  removes rows or values logs them in its own. The ones of a file that then fails stay, which is
+  harmless.
 
   The registry of reconciled schema objects is deliberately left alone - it is schema
   reconciliation's record of what it created, and a migration-managed database has no use for it.
@@ -146,12 +148,15 @@ defmodule Hologram.Migrator do
   def apply_pending(migrations, pre_model, context) do
     {renders, post_model} =
       Enum.map_reduce(migrations, pre_model, fn migration, model ->
-        render = Renderer.render(migration.ops, model)
+        render =
+          migration.ops
+          |> Renderer.render(model)
+          |> Map.put(:pre_model, model)
 
         {render, render.post_model}
       end)
 
-    add_oplog_entity_types(renders)
+    add_oplog_entity_types(pre_model, renders)
 
     migrations
     |> Enum.zip(renders)
@@ -884,11 +889,12 @@ defmodule Hologram.Migrator do
     end
   end
 
-  # Of every file's model, so a type one file creates and a later one renames or deletes is among them.
-  defp add_oplog_entity_types(renders) do
-    renders
-    |> Enum.flat_map(fn render ->
-      render.post_model
+  # Of every file's model, so a type one file creates and a later one renames or deletes is among
+  # them, and of the model before the first, which the entries of what that file removes name.
+  defp add_oplog_entity_types(pre_model, renders) do
+    [pre_model | Enum.map(renders, & &1.post_model)]
+    |> Enum.flat_map(fn model ->
+      model
       |> Mapper.derive_from_model!()
       |> Map.keys()
     end)
@@ -903,6 +909,18 @@ defmodule Hologram.Migrator do
     mapping = Mapper.derive_from_model!(render.post_model)
 
     lock_tables!(render, mapping)
+
+    # What the file removes is logged before its ops run, since this is the one point where every
+    # value it removes is still there, under the names of the model before it, which the entries
+    # name. That model is recorded only then: a file removing nothing names it nowhere, and a fresh
+    # database would otherwise record the empty model.
+    if render.removals != [] do
+      pre_digest = Model.digest(render.pre_model)
+
+      ModelHistory.record_model(pre_digest, render.pre_model, context.hologram_version)
+
+      RemovalLog.log!(render.removals, Mapper.derive_from_model!(render.pre_model), pre_digest)
+    end
 
     render.transactional
     |> Enum.map(&put_grant_id_page_size(&1, page_size))
