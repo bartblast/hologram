@@ -671,6 +671,77 @@ defmodule Hologram.Migration.RowsTest do
       assert migrate(body, MyApp.Trip, %{guide_id: "ann"}) == %{guide_id: "ann"}
     end
 
+    test "moves a row whose reference a fill writes into the given list of the row it points at" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Stop do
+            update_relationship :alternate_trip, optional: false, backfill: fn trip_id -> trip_id end
+          end
+
+          update_entity_type MyApp.Trip do
+            add_attribute :alternate_count, :integer,
+              backfill: fn id -> MyApp.Stop |> filter(alternate_trip_id == ^id) |> count() end
+          end
+          """,
+          """
+
+          update_entity_type MyApp.Stop do
+            add_relationship :alternate_trip, MyApp.Trip, optional: true
+          end
+
+          update_entity_type MyApp.Trip do
+            add_relationship :first_stop, MyApp.Stop, optional: true
+          end
+          """
+        )
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{id: "stop", alternate_trip_id: nil}],
+        {MyApp.Stop, :alternate_trip} => [],
+        :id => "trip"
+      }
+
+      stop = %{id: "stop", alternate_trip_id: "trip"}
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               {MyApp.Stop, :trip} => [stop],
+               {MyApp.Stop, :alternate_trip} => [stop],
+               :alternate_count => 1,
+               :id => "trip"
+             }
+
+      # The same stop given twice joins the list once.
+      twice = Map.put(row, :first_stop, %{id: "stop", trip_id: "trip", alternate_trip_id: nil})
+
+      assert %{alternate_count: 1, first_stop: %{alternate_trip_id: "trip"}} =
+               twice_migrated = Rows.migrate(context, MyApp.Trip, twice)
+
+      assert [%{id: "stop"}] = twice_migrated[{MyApp.Stop, :alternate_trip}]
+
+      # Each copy of a trip given twice holds the stop.
+      trip_twice =
+        Map.put(row, :first_stop, %{
+          id: "stop",
+          trip_id: "trip",
+          alternate_trip_id: nil,
+          trip: %{{MyApp.Stop, :alternate_trip} => [], :id => "trip"}
+        })
+
+      assert %{alternate_count: 1, first_stop: %{trip: %{alternate_count: 1}}} =
+               Rows.migrate(context, MyApp.Trip, trip_twice)
+
+      # A list can't hold the only copy of the row it's nested under.
+      nested_only = Map.delete(trip_twice, {MyApp.Stop, :trip})
+
+      assert_raise ArgumentError,
+                   "the update_relationship op at line 5 points :alternate_trip of a " <>
+                     "MyApp.Stop row at the MyApp.Trip row nested under it, which gives " <>
+                     "{MyApp.Stop, :alternate_trip}, so the list would hold the row it's " <>
+                     "nested under - give the list in another place of the row",
+                   fn -> Rows.migrate(context, MyApp.Trip, nested_only) end
+    end
+
     test "fills a nil reference of a to-one turned required with an Elixir fn" do
       body = """
       def fallback(nil), do: "0Xq8x4bWZi7mIgbB9A3dBQ"

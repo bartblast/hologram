@@ -931,12 +931,104 @@ defmodule Hologram.Migration.Rows do
         {key, value}
       end
 
-    Enum.reduce(filled, graph, fn {key, value}, graph ->
+    target = filled_target(post_model, op)
+
+    filled
+    |> Enum.sort()
+    |> Enum.reduce(graph, fn {key, value}, graph ->
       graph
       |> update_in([:nodes, key], &put_filled(&1, op, field, value))
       |> put_chunk_typed(key, field, fill)
+      |> repoint(key, op, target, value)
     end)
   end
+
+  # The type a filled to-one points at, or nil for a filled attribute.
+  defp filled_target(post_model, %{op: op} = member_op)
+       when op in [:add_relationship, :update_relationship] do
+    {_name, target, _opts} = member(post_model, member_op)
+    target
+  end
+
+  defp filled_target(_post_model, _op), do: nil
+
+  # A row whose to-one a fill writes joins the list of rows pointing at each copy of the row it
+  # points at now, where that list is complete and doesn't hold it already, given in another place
+  # of the row. The row pointed at no row before, as a fill of a to-one writes only a nil or new
+  # reference.
+  defp repoint(graph, _key, _slot, nil, _value), do: graph
+
+  defp repoint(graph, key, op, target, value) do
+    slot = {op.entity_type, op.name}
+
+    for {holder, node} <- Enum.sort(graph.nodes),
+        value != nil,
+        node.type == target and row_id(node) == value,
+        complete_list?(graph, node, slot),
+        not listed?(graph, holder, slot, key),
+        reduce: graph do
+      graph ->
+        case unnesting_copy(graph, key, holder) do
+          nil -> refuse_nesting!(op, target, slot)
+          copy -> put_pointing(graph, holder, slot, copy)
+        end
+    end
+  end
+
+  # A copy of the row, given in another place, that doesn't hold the given row nested under it,
+  # as the output nests each row of a list under the row holding it.
+  defp unnesting_copy(graph, key, holder) do
+    id = row_id(graph.nodes[key])
+    type = graph.nodes[key].type
+
+    copies =
+      for {copy, node} <- Enum.sort(graph.nodes),
+          copy == key or (id != nil and node.type == type and row_id(node) == id),
+          do: copy
+
+    Enum.find(copies, &(not nests?(graph, &1, holder, %{})))
+  end
+
+  defp refuse_nesting!(op, target, slot) do
+    raise ArgumentError,
+          "the #{op.op} op at line #{op.line} points #{inspect(op.name)} of a " <>
+            "#{inspect(op.entity_type)} row at the #{inspect(target)} row nested under it, " <>
+            "which gives #{inspect(slot)}, so the list would hold the row it's nested under - " <>
+            "give the list in another place of the row"
+  end
+
+  defp nests?(_graph, key, key, _seen), do: true
+
+  defp nests?(graph, key, nested, seen) do
+    if Map.has_key?(seen, key) or not Map.has_key?(graph.nodes, key) do
+      false
+    else
+      seen = Map.put(seen, key, true)
+
+      Enum.any?(graph.nodes[key].slots, fn
+        {_slot, {:one, nil}} -> false
+        {_slot, {:one, one}} -> nests?(graph, one, nested, seen)
+        {_slot, {:many, keys}} -> Enum.any?(keys, &nests?(graph, &1, nested, seen))
+      end)
+    end
+  end
+
+  # As put_pointing/4 has it.
+  defp complete_list?(graph, node, {type, _ref} = slot),
+    do: Map.has_key?(node.slots, slot) or type in graph.created_types
+
+  defp listed?(graph, holder, slot, key) do
+    id = row_id(graph.nodes[key])
+
+    case graph.nodes[holder].slots[slot] do
+      {:many, keys} -> Enum.any?(keys, &(&1 == key or same_row?(graph.nodes[&1], id)))
+      _unknown -> false
+    end
+  end
+
+  defp same_row?(nil, _id), do: false
+  defp same_row?(_node, nil), do: false
+  defp same_row?(node, id), do: row_id(node) == id
 
   # A create backfill makes a row of the to-one's target for each row of the op's type whose
   # reference it fills, as `Hologram.Migration.Value.RowCreate` does: on an update only where the
