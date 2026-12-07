@@ -872,6 +872,32 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "raises for a list a row doesn't give of a type created, deleted and renamed to again" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :code, :string
+      end
+
+      delete_entity_type MyApp.Badge
+
+      rename_entity_type MyApp.Tag, MyApp.Badge
+
+      update_entity_type MyApp.Badge do
+        add_relationship :trip, MyApp.Trip, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_attribute :badge_count, :integer,
+          backfill: fn id -> MyApp.Badge |> filter(trip_id == ^id) |> count() end
+      end
+      """
+
+      assert_raise ArgumentError,
+                   "the add_attribute op at line 17 reads {MyApp.Badge, :trip} of a MyApp.Trip " <>
+                     "row, which the row doesn't give - give it in the row",
+                   fn -> migrate(body, MyApp.Trip, %{id: "paris"}) end
+    end
+
     test "gives :deleted for a row of a deleted type, and leaves out its rows nested elsewhere" do
       body = "delete_entity_type MyApp.Stop\n"
 

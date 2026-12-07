@@ -554,7 +554,8 @@ defmodule Hologram.Migration.Rows do
         {key, drop_slots(node, fn slot -> match?({^deleted, _ref}, slot) end)}
       end
 
-    %{graph | nodes: nodes}
+    # A type renamed to its name later holds rows the table had before the migration.
+    %{graph | nodes: nodes, created_types: MapSet.delete(graph.created_types, deleted)}
   end
 
   defp apply_step(
