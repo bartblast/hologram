@@ -119,6 +119,7 @@ defmodule Hologram.Migration.Generator do
   def finalize_draft(finalized, current_model, timestamp, opts) do
     dir = Keyword.fetch!(opts, :dir)
     draft_path = Path.join(dir, "draft.ex")
+    refuse_stranded_draft!(draft_path)
     source = File.read!(draft_path)
 
     version = next_version(dir, after_newest(timestamp, finalized), finalized)
@@ -1281,27 +1282,61 @@ defmodule Hologram.Migration.Generator do
   end
 
   # Writes the verified finalized migration in place of the draft and compiles it there, so its path
-  # and source are the file's. A compile failing there puts the draft back.
+  # and source are the file's. A compile failing there puts the draft back. The draft is moved aside
+  # before its text is checked against the verified one: a save before the move fails the check,
+  # and a save after it lands in a new draft.ex, which stays.
   defp install_finalized(path, text, draft_path, source) do
-    # A draft that can't be removed stays, so the new file goes, leaving one of the two.
-    try do
-      File.write!(path, text)
-      File.rm!(draft_path)
-    catch
-      kind, reason ->
-        File.rm(path)
+    aside_path = aside_path(draft_path)
+    File.rename!(draft_path, aside_path)
 
-        :erlang.raise(kind, reason, __STACKTRACE__)
+    migration =
+      try do
+        if File.read!(aside_path) != source do
+          raise "#{Path.relative_to_cwd(draft_path)} changed while it was being finalized - " <>
+                  "finalize it again"
+        end
+
+        File.write!(path, text)
+        compile_migration_file(path)
+      catch
+        kind, reason ->
+          File.rm(path)
+          put_back_draft(aside_path, draft_path)
+
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+
+    File.rm(aside_path)
+
+    migration
+  end
+
+  # A draft saved since it was moved aside is newer than the one put back, so it stays: a link,
+  # unlike a rename, fails on a file already there.
+  defp put_back_draft(aside_path, draft_path) do
+    case File.ln(aside_path, draft_path) do
+      :ok ->
+        File.rm(aside_path)
+
+      {:error, :eexist} ->
+        File.rm(aside_path)
+
+      # A filesystem without hard links.
+      {:error, _reason} ->
+        unless File.exists?(draft_path), do: File.rename(aside_path, draft_path)
     end
+  end
 
-    try do
-      compile_migration_file(path)
-    catch
-      kind, reason ->
-        File.rm(path)
-        File.write!(draft_path, source)
+  defp aside_path(draft_path), do: draft_path <> ".finalizing"
 
-        :erlang.raise(kind, reason, __STACKTRACE__)
+  # A draft moved aside by a finalize that stopped before putting it back would be overwritten by
+  # this one's move.
+  defp refuse_stranded_draft!(draft_path) do
+    aside_path = aside_path(draft_path)
+
+    if File.exists?(aside_path) do
+      raise "#{Path.relative_to_cwd(aside_path)} is a draft an earlier finalize moved aside and " <>
+              "didn't put back - keep what you need from it, delete it and finalize again"
     end
   end
 

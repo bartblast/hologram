@@ -622,14 +622,14 @@ defmodule Hologram.Migration.DraftWriterTest do
     end
 
     @tag :database
-    test "removes the renamed file when the draft can't be removed" do
-      opts = opts!("finalize_rm_fails")
+    test "leaves no renamed file beside a draft it can't read" do
+      opts = opts!("finalize_unreadable")
       draft_path = file_path(opts, "draft.ex")
 
       write_draft(opts, "create_entity_type MyApp.Memo")
 
       # Formatting the renamed text turns the draft into a directory holding a file, which can't be
-      # removed.
+      # read.
       format = fn text ->
         File.rm!(draft_path)
 
@@ -648,6 +648,62 @@ defmodule Hologram.Migration.DraftWriterTest do
 
       assert File.ls!(opts[:dir]) == ["draft.ex"]
       assert File.ls!(draft_path) == ["kept"]
+    end
+
+    @tag :database
+    test "keeps a draft saved while it was being finalized and installs nothing" do
+      opts = opts!("finalize_draft_saved")
+      draft_path = file_path(opts, "draft.ex")
+
+      write_draft(opts, "create_entity_type MyApp.Memo")
+      saved = draft_source(opts, "create_entity_type MyApp.Note")
+
+      # Formatting the renamed text saves the draft anew, as an editor might during the check.
+      format = fn text ->
+        File.write!(draft_path, saved)
+        text
+      end
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      assert_raise RuntimeError, ~r/draft\.ex changed while it was being finalized/, fn ->
+        finalize_draft(tasks_history(), current, @timestamp, [{:format, format} | opts])
+      end
+
+      assert File.read!(draft_path) == saved
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(opts[:namespace], V20260813091522123)
+      refute :code.is_loaded(module)
+    end
+
+    test "refuses to finalize beside a draft a stopped finalize left aside" do
+      opts = opts!("finalize_stranded")
+      draft_path = file_path(opts, "draft.ex")
+
+      write_draft(opts, "create_entity_type MyApp.Memo")
+      File.write!(draft_path <> ".finalizing", "stranded")
+
+      assert_raise RuntimeError,
+                   ~r/draft\.ex\.finalizing is a draft an earlier finalize moved aside/,
+                   fn ->
+                     finalize_draft(
+                       tasks_history(),
+                       model(%{MyApp.Memo => %{}}),
+                       @timestamp,
+                       opts
+                     )
+                   end
+
+      assert File.read!(draft_path <> ".finalizing") == "stranded"
+
+      file_names =
+        opts[:dir]
+        |> File.ls!()
+        |> Enum.sort()
+
+      assert file_names == ["draft.ex", "draft.ex.finalizing"]
     end
 
     @tag :database
