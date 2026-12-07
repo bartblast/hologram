@@ -187,6 +187,25 @@ describe("Client", () => {
       assert.strictEqual(result, "?amount=0");
     });
 
+    it("skips params whose value is nil", () => {
+      const params = Type.map([
+        [Type.atom("category"), Type.nil()],
+        [Type.atom("page"), Type.integer(2)],
+      ]);
+
+      const result = Client.buildPageQueryString(params);
+
+      assert.strictEqual(result, "?page=2");
+    });
+
+    it("returns empty string when every param is nil", () => {
+      const params = Type.map([[Type.atom("category"), Type.nil()]]);
+
+      const result = Client.buildPageQueryString(params);
+
+      assert.strictEqual(result, "");
+    });
+
     it("handles empty string value", () => {
       const params = Type.map([[Type.atom("search"), Type.bitstring("")]]);
 
