@@ -341,15 +341,17 @@ defmodule Hologram.Template.Nesting do
   defp check_in_context(tag_name, attrs, [parent | _rest] = ancestors, _context) do
     cond do
       # Rule 3: text-only elements. plaintext and image are checked before the template rule, since
-      # the parser reads them inside template content the same way as anywhere else in HTML.
-      parent.namespace == :html and text_only_parent?(parent.tag) ->
+      # the parser reads them inside template content the same way as anywhere else in HTML. A
+      # <title> is one only in HTML, see html_context_known?/1.
+      parent.namespace == :html and text_only_parent?(parent.tag) and
+          (parent.tag != "title" or html_context_known?(ancestors)) ->
         {:error, 0, "reads it as text"}
 
       tag_name == "plaintext" ->
         plaintext_error()
 
       # Rule 3b.
-      tag_name == "image" and in_html_document?(ancestors) ->
+      tag_name == "image" and html_context_known?(ancestors) ->
         {:error, 0, "renames it to <img>, use <img>"}
 
       true ->
@@ -618,10 +620,11 @@ defmodule Hologram.Template.Nesting do
     ancestor.namespace == :html and ancestor.tag == tag_name
   end
 
-  # Whether the stack shows the element sits in an HTML document. A template for a part of an SVG
-  # image can't see the <svg> another template puts it in, so its root looks like HTML.
-  defp in_html_document?(ancestors) do
-    Enum.any?(ancestors, &(html?(&1, "html") or html?(&1, "body")))
+  # Whether the stack shows the element sits in HTML: it reaches the <html> or the <body>, or an SVG
+  # or MathML element whose HTML integration point the element is in. A template for a part of an
+  # SVG image can't see the <svg> another template puts it in, so its root looks like HTML.
+  defp html_context_known?(ancestors) do
+    Enum.any?(ancestors, &(html?(&1, "html") or html?(&1, "body") or &1.namespace != :html))
   end
 
   defp plaintext_error do

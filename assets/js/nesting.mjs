@@ -754,10 +754,12 @@ export default class Nesting {
     const parent = ancestors[0];
 
     // Rule 3: text-only elements. plaintext and image are checked before the template rule, since
-    // the parser reads them inside template content the same way as anywhere else in HTML.
+    // the parser reads them inside template content the same way as anywhere else in HTML. A
+    // <title> is one only in HTML, see #isHtmlContextKnown().
     if (
       parent.namespace === "html" &&
-      Nesting.#TEXT_ONLY_PARENTS.has(parent.tag)
+      Nesting.#TEXT_ONLY_PARENTS.has(parent.tag) &&
+      (parent.tag !== "title" || Nesting.#isHtmlContextKnown(ancestors))
     ) {
       return Nesting.#error(0, "reads it as text");
     }
@@ -767,7 +769,7 @@ export default class Nesting {
     }
 
     // Rule 3b.
-    if (tagName === "image" && Nesting.#isInHtmlDocument(ancestors)) {
+    if (tagName === "image" && Nesting.#isHtmlContextKnown(ancestors)) {
       return Nesting.#error(0, "renames it to <img>, use <img>");
     }
 
@@ -1113,12 +1115,15 @@ export default class Nesting {
     return ancestor.namespace === "html" && ancestor.tag === tagName;
   }
 
-  // Whether the stack shows the element sits in an HTML document. A template for a part of an SVG
-  // image can't see the <svg> another template puts it in, so its root looks like HTML.
-  static #isInHtmlDocument(ancestors) {
+  // Whether the stack shows the element sits in HTML: it reaches the <html> or the <body>, or an SVG
+  // or MathML element whose HTML integration point the element is in. A template for a part of an
+  // SVG image can't see the <svg> another template puts it in, so its root looks like HTML.
+  static #isHtmlContextKnown(ancestors) {
     return ancestors.some(
       (ancestor) =>
-        Nesting.#isHtml(ancestor, "html") || Nesting.#isHtml(ancestor, "body"),
+        Nesting.#isHtml(ancestor, "html") ||
+        Nesting.#isHtml(ancestor, "body") ||
+        ancestor.namespace !== "html",
     );
   }
 

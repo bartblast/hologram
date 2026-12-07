@@ -176,6 +176,20 @@ defmodule Hologram.Template.NestingTest do
       assert check_element("image", [], ancestors(~w(svg))) == :ok
     end
 
+    test "image in HTML that an SVG foreignObject in the stack starts" do
+      assert check_element("image", [], ancestors(~w(svg foreignObject div))) ==
+               {:error, 0, "renames it to <img>, use <img>"}
+    end
+
+    test "an element inside a title in a stack that doesn't reach html or body" do
+      assert check_element("span", [], ancestors(~w(g title))) == :ok
+    end
+
+    test "an element inside a title in HTML that an SVG foreignObject in the stack starts" do
+      assert check_element("span", [], ancestors(~w(svg foreignObject div title))) ==
+               {:error, 0, "reads it as text"}
+    end
+
     test "nothing below noscript is checked" do
       assert check_element("tr", [], ancestors(~w(body noscript div))) == :ok
       assert check_element("plaintext", [], ancestors(~w(body noscript))) == :ok

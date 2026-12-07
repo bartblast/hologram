@@ -257,6 +257,34 @@ describe("Nesting", () => {
       assert.isNull(Nesting.checkElement("image", [], ancestors(["svg"])));
     });
 
+    it("image in HTML that an SVG foreignObject in the stack starts", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "image",
+          [],
+          ancestors(["svg", "foreignObject", "div"]),
+        ),
+        error(0, "renames it to <img>, use <img>"),
+      );
+    });
+
+    it("an element inside a title in a stack that doesn't reach html or body", () => {
+      assert.isNull(
+        Nesting.checkElement("span", [], ancestors(["g", "title"])),
+      );
+    });
+
+    it("an element inside a title in HTML that an SVG foreignObject in the stack starts", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "span",
+          [],
+          ancestors(["svg", "foreignObject", "div", "title"]),
+        ),
+        error(0, "reads it as text"),
+      );
+    });
+
     it("nothing below noscript is checked", () => {
       assert.isNull(
         Nesting.checkElement("tr", [], ancestors(["body", "noscript", "div"])),
