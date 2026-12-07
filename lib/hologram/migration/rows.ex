@@ -1629,17 +1629,32 @@ defmodule Hologram.Migration.Rows do
   end
 
   # A row holding only its id stands in for the row of its type and id the graph holds elsewhere,
-  # as one the row it points from nests, whether a to-one points at it or a list holds it.
-  defp behind_stub(graph, %{fields: %{id: id} = fields, slots: slots} = stub)
-       when map_size(fields) == 1 and map_size(slots) == 0 do
+  # as one the row it points from nests, whether a to-one points at it or a list holds it. The id
+  # is the one the row shows, or the one the graph gave the row it stands in for.
+  defp behind_stub(graph, stub) do
+    case stub_id(stub) do
+      nil -> stub
+      id -> find_other_row(graph, stub, id) || stub
+    end
+  end
+
+  defp find_other_row(graph, stub, id) do
     graph.nodes
     |> Enum.sort()
-    |> Enum.find_value(stub, fn {_key, node} ->
+    |> Enum.find_value(fn {_key, node} ->
       if node != stub and node.type == stub.type and row_id(node) == id, do: node
     end)
   end
 
-  defp behind_stub(_graph, node), do: node
+  defp stub_id(%{fields: %{id: id} = fields, slots: slots})
+       when map_size(fields) == 1 and map_size(slots) == 0,
+       do: id
+
+  defp stub_id(%{fields: fields, internal: %{id: id} = internal, slots: slots})
+       when map_size(fields) == 0 and map_size(internal) == 1 and map_size(slots) == 0,
+       do: id
+
+  defp stub_id(_node), do: nil
 
   # The row of the given type and id the graph holds first.
   defp find_row(graph, entity_type, id) do

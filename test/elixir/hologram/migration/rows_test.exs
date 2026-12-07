@@ -2076,6 +2076,19 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "reads a field of the row a widened to-one lists, given as the row it's nested under without an id" do
+      body = """
+      update_entity_type MyApp.Stop do
+        update_relationship :trip, type: [MyApp.Trip]
+        add_attribute :trip_title, :string, optional: true, backfill: most_common(trip, title)
+      end
+      """
+
+      row = %{{MyApp.Stop, :trip} => [%{place: "Louvre"}], :title => "Paris"}
+
+      assert migrate(body, MyApp.Trip, row) == %{title: "Paris"}
+    end
+
     test "links a row the file made, retargeted and widened, to the row of the new target the graph holds" do
       body = """
       create_entity_type MyApp.Badge do
