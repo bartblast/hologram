@@ -1062,6 +1062,26 @@ defmodule Hologram.Migration.RowsTest do
   end
 
   describe "migrate/3 type changes" do
+    test "leaves a value alone when the chunk changes its type and back" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :starts_on, type: :datetime
+        update_attribute :starts_on, type: :date
+      end
+      """
+
+      base_extra = """
+      update_entity_type MyApp.Trip do
+        add_attribute :starts_on, :date, optional: true
+      end
+      """
+
+      context = context(body, base_extra)
+      row = %{starts_on: ~D[2026-08-13], title: "Paris"}
+
+      assert Rows.migrate(context, MyApp.Trip, row) == row
+    end
+
     test "casts a value the way its column is cast, for each pair of types" do
       cases = [
         {:integer, :float, 3, 3.0},

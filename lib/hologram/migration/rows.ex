@@ -687,6 +687,11 @@ defmodule Hologram.Migration.Rows do
     end)
   end
 
+  # A chunk that leaves the type it found, as a pair of ops changing it and back does, runs no
+  # cast.
+  defp cast_row(graph, key, _value, op, {type, _opts}, type),
+    do: %{graph | chunk_typed: MapSet.put(graph.chunk_typed, {key, op.name})}
+
   defp cast_row(graph, key, value, op, {from_type, from_opts}, to_type) do
     wire = Codec.encode_wire(value, from_type)
 
