@@ -4,8 +4,9 @@ defmodule Hologram.Migrator.Dev do
   # The dev database follows the finalized migrations and the migration draft. This module builds
   # it from the finalized migrations at boot and on live reload, tells whether it matches the code,
   # and keeps the answer for the parts of the dev server that ask without a database read of their
-  # own. The draft applies only in a generator run (see run/5), never at boot or on reload: the
-  # finalized migrations are what production runs at boot.
+  # own. The draft applies only in a generator run (see run/5) and after a reset (see
+  # apply_draft/5), never at boot or on reload: the finalized migrations are what production runs
+  # at boot.
 
   require Logger
 
@@ -97,6 +98,34 @@ defmodule Hologram.Migrator.Dev do
   def boot(migrations, draft, model, context) do
     Connection.with_timeout(:infinity, fn ->
       Migrator.with_boot_lock(fn -> boot_locked(migrations, draft, model, context) end)
+    end)
+  end
+
+  @doc """
+  Applies the migration draft to the connected dev database - what mix holo.db.reset does once the
+  boot built the database from the finalized migrations - and returns what happened. Takes what
+  `run/5` takes and runs its steps up to the amend, under the same generator key: first the
+  finalized migrations, as `refresh!/3` applies them, then the draft ops past the ones the
+  database applied. Writes nothing to the draft, and compacts nothing.
+
+    * `:done` - the database applied draft ops
+    * `:nothing_to_do` - there were no draft ops to apply
+    * `{:question, path, line}` - the draft has a question to answer at the line of its file at the
+      path, and none of its ops applied
+    * `{:failed, reason}`, `:out_of_step` and `:rebuild_needed` - as for `run/5`
+
+  Options: `:dir`, the directory of the draft (required).
+  """
+  @spec apply_draft(
+          list(%{atom => any}),
+          %{atom => any} | nil,
+          %{atom => any},
+          %{atom => any},
+          keyword
+        ) :: run_result
+  def apply_draft(migrations, draft, model, context, opts) do
+    with_exits_trapped(fn ->
+      run_on_session(&apply_draft_generator/5, migrations, draft, model, context, opts)
     end)
   end
 
@@ -333,6 +362,35 @@ defmodule Hologram.Migrator.Dev do
       true
     else
       false
+    end
+  end
+
+  # The run's steps up to the amend: past them the database applied the finalized migrations and
+  # the draft's ops, unless a step returns why not. Returns {:applied, whether it applied draft ops}.
+  defp apply_draft_steps(migrations, draft, model, context, opts) do
+    with :ok <- draft_file_compiled(draft, opts),
+         :ok <- run_refresh(migrations, model, context),
+         :mismatch <- status(migrations, draft, model, context),
+         :ok <- draft_question(draft, opts) do
+      {:applied, draft != nil and apply_draft_rest(migrations, draft, applied_count(), context)}
+    end
+  end
+
+  # A run that applied draft ops stores the status they leave.
+  defp apply_draft_generator(migrations, draft, model, context, opts) do
+    case apply_draft_steps(migrations, draft, model, context, opts) do
+      {:applied, true} ->
+        status(migrations, draft, model, context)
+        :done
+
+      {:applied, false} ->
+        :nothing_to_do
+
+      :in_step ->
+        :nothing_to_do
+
+      result ->
+        result
     end
   end
 
@@ -793,11 +851,7 @@ defmodule Hologram.Migrator.Dev do
   # with that, and one that raises ends it with the reason (see run/5). draft.ex is checked again
   # after the draft's ops apply, which can take a while, so a save meanwhile gets no sections.
   defp run_generator(migrations, draft, model, context, opts) do
-    with :ok <- draft_file_compiled(draft, opts),
-         :ok <- run_refresh(migrations, model, context),
-         :mismatch <- status(migrations, draft, model, context),
-         :ok <- draft_question(draft, opts),
-         applied? = draft != nil and apply_draft_rest(migrations, draft, applied_count(), context),
+    with {:applied, applied?} <- apply_draft_steps(migrations, draft, model, context, opts),
          :ok <- draft_file_compiled(draft, opts) do
       migrations
       |> Generator.amend(draft, model, opts)

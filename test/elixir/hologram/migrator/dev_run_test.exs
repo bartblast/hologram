@@ -1,5 +1,6 @@
 defmodule Hologram.Migrator.DevRunTest do
   # The generator run: the dev database, the migration draft and the data model brought in step.
+  # Also the draft applied after a reset, which runs the generator run's steps up to the amend.
   #
   # The scratch tier, since the run holds the generator key and takes the migration lock on a
   # session of its own, and applies the draft the way the dev database does.
@@ -66,7 +67,7 @@ defmodule Hologram.Migrator.DevRunTest do
   end
 
   # The dev database applying the whole of a draft of the given ops.
-  defp apply_draft(ops, model) do
+  defp apply_whole_draft(ops, model) do
     ops
     |> draft()
     |> Migrator.apply_draft_ops!(ops, model, @context)
@@ -361,7 +362,7 @@ defmodule Hologram.Migrator.DevRunTest do
       text = draft.source_code <> "\n# Saved since.\n"
 
       route(scratch, fn ->
-        apply_draft(ops, model)
+        apply_whole_draft(ops, model)
         write_draft(opts, text)
 
         assert {:failed, reason} = run([@create], draft, model_after(ops), @context, opts)
@@ -399,7 +400,7 @@ defmodule Hologram.Migrator.DevRunTest do
       current_model = model_after([title, tighten, add_attribute(:note, 5)])
 
       route(scratch, fn ->
-        apply_draft([title], model)
+        apply_whole_draft([title], model)
         insert_task()
 
         assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
@@ -540,7 +541,7 @@ defmodule Hologram.Migrator.DevRunTest do
       ops = [add_attribute(:title, 3), add_attribute(:note, 4)]
 
       route(scratch, fn ->
-        apply_draft(applied_ops, model)
+        apply_whole_draft(applied_ops, model)
 
         current_model = model_after(ops)
 
@@ -708,7 +709,7 @@ defmodule Hologram.Migrator.DevRunTest do
       ops = [add_attribute(:note, 3)]
 
       route(scratch, fn ->
-        apply_draft(applied_ops, model)
+        apply_whole_draft(applied_ops, model)
 
         current_model = model_after(ops)
 
@@ -732,6 +733,103 @@ defmodule Hologram.Migrator.DevRunTest do
         })
 
         assert run([@create], nil, model, @context, opts) == :rebuild_needed
+      end)
+    end
+  end
+
+  describe "apply_draft/5" do
+    test "applies the pending finalized migrations, then the draft, and writes nothing", %{
+      scratch: scratch
+    } do
+      opts = opts!("apply_draft")
+      add_title = migration("20260814091522000", [add_attribute(:title, 3)])
+      ops = [add_attribute(:note, 3)]
+      draft = saved_draft(opts, ops)
+
+      route(scratch, fn ->
+        assert apply_draft(
+                 [@create, add_title],
+                 draft,
+                 model_after(add_title.ops ++ ops),
+                 @context,
+                 opts
+               ) ==
+                 :done
+
+        assert MapSet.member?(Migrator.applied_versions(), add_title.version)
+        assert column_exists?("title")
+        assert draft_ops() == [:add_attribute]
+        assert column_exists?("note")
+      end)
+
+      assert read_draft(opts) == draft.source_code
+      assert stored_status() == :in_step
+    end
+
+    test "applies the draft without writing what the model adds past it", %{scratch: scratch} do
+      opts = opts!("apply_draft_no_amend")
+      ops = [add_attribute(:title, 3)]
+      draft = saved_draft(opts, ops)
+      current_model = model_after([add_attribute(:title, 3), add_attribute(:note, 4)])
+
+      route(scratch, fn ->
+        assert apply_draft([@create], draft, current_model, @context, opts) == :done
+        assert draft_ops() == [:add_attribute]
+        refute column_exists?("note")
+      end)
+
+      assert read_draft(opts) == draft.source_code
+      assert stored_status() == :mismatch
+    end
+
+    test "returns :nothing_to_do when there's no draft", %{scratch: scratch} do
+      opts = opts!("apply_draft_none")
+      current_model = model_after([add_attribute(:title, 3)])
+
+      route(scratch, fn ->
+        assert apply_draft([@create], nil, current_model, @context, opts) == :nothing_to_do
+        assert draft_ops() == nil
+      end)
+
+      refute draft_written?(opts)
+    end
+
+    test "returns the first question the draft holds and applies none of its ops", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("apply_draft_question")
+      add_title = migration("20260814091522000", [add_attribute(:title, 3)])
+
+      draft =
+        saved_draft(opts, [
+          add_attribute(:note, 3),
+          %{op: :resolve!, kind: :delete_attribute, payload: [], line: 5}
+        ])
+
+      route(scratch, fn ->
+        assert apply_draft([@create, add_title], draft, model, @context, opts) ==
+                 {:question, draft_path(opts), 5}
+
+        assert column_exists?("title")
+        assert draft_ops() == nil
+        refute column_exists?("note")
+      end)
+
+      assert read_draft(opts) == draft.source_code
+    end
+
+    test "fails with the database's error when the draft fails to apply", %{scratch: scratch} do
+      opts = opts!("apply_draft_fails")
+      ops = [create_note(3)]
+      draft = saved_draft(opts, ops)
+
+      route(scratch, fn ->
+        put_note_table_in_the_way()
+
+        assert {:failed, reason} = apply_draft([@create], draft, model_after(ops), @context, opts)
+        assert reason =~ "my_app_note"
+        assert draft_ops() == nil
       end)
     end
   end
