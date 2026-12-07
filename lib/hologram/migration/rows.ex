@@ -736,8 +736,8 @@ defmodule Hologram.Migration.Rows do
   defp target(target), do: target
 
   # The rows a retargeted link held are left where they are, and the link holds rows of the new
-  # target by their ids, as its column keeps them: the ones the graph holds, else rows of only the id. A row of the old target no longer holds the rows
-  # pointing at it by the link.
+  # target by their ids, as its column keeps them: the ones the graph holds, else rows of only the
+  # id. A row of the old target no longer holds the rows pointing at it by the link.
   defp retarget_rows(graph, op, old_target, target) do
     graph =
       Enum.reduce(graph.nodes, graph, fn
