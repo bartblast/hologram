@@ -696,7 +696,9 @@ defmodule Hologram.Template.Renderer do
   # WARNING: must match the client renderer's expression case (renderer.mjs). These clauses come
   # before the script and style one, which stringifies the value first. Trusted HTML inside an
   # element whose content is text is refused by the element clause.
-  def render_tree({:expression, {%TrustedHTML{html: html}}}, _env, server_struct) do
+  def render_tree({:expression, {%TrustedHTML{html: html}}}, env, server_struct) do
+    validate_trusted_html_nesting(html, env)
+
     {{:trusted_html, html}, %{}, server_struct}
   end
 
@@ -1682,10 +1684,10 @@ defmodule Hologram.Template.Renderer do
       "since the browser's HTML parser #{explanation}"
   end
 
-  defp nesting_message("text", module, ancestors, index, explanation) do
+  defp nesting_message("text" <> _rest = node_description, module, ancestors, index, explanation) do
     ancestor = Enum.at(ancestors, index)
 
-    "text rendered by #{nesting_writer(module)} can't be directly inside the <#{ancestor.tag}> " <>
+    "#{node_description} rendered by #{nesting_writer(module)} can't be directly inside the <#{ancestor.tag}> " <>
       "rendered by #{nesting_writer(ancestor.module)}, since the browser's HTML parser #{explanation}"
   end
 
@@ -2448,6 +2450,94 @@ defmodule Hologram.Template.Renderer do
         raise Hologram.MisuseError,
           message: nesting_message("text", env.parent_module, ancestors, index, explanation)
     end
+  end
+
+  # Refuses trusted HTML whose nodes the browser's HTML parser would put somewhere other than where
+  # they are when it parses the page, because of the elements the trusted HTML sits in. Every node of
+  # the tree that reaches the page is checked against the elements above it, its parents in the
+  # tree in front of the outer ones, and only an error about an outer element counts: what's wrong
+  # inside the string itself the parser has already settled, the same way on the server and in the
+  # client, and the hydration check stays the backstop for anything else. Trusted HTML inside an
+  # element that refuses it altogether is left to the element clause, and with no known parent
+  # nothing can be moved, since the nodes the check refuses with no ancestors are dropped from
+  # trusted HTML.
+  #
+  # WARNING: must match the client renderer's #validateTrustedHtmlNesting (renderer.mjs).
+  defp validate_trusted_html_nesting(_html, %Env{ancestors: ancestors})
+       when ancestors in [nil, []],
+       do: :ok
+
+  defp validate_trusted_html_nesting(_html, %Env{tag_name: tag_name})
+       when tag_name in @trusted_html_refused_parents,
+       do: :ok
+
+  defp validate_trusted_html_nesting(html, %Env{ancestors: [parent | _rest] = ancestors} = env) do
+    html
+    |> HTMLNormalizer.page_nodes(parent.tag, parent.context)
+    |> validate_trusted_html_nodes([], ancestors, env.parent_module)
+  end
+
+  defp validate_trusted_html_nodes(nodes, inner_ancestors, outer_ancestors, module) do
+    Enum.each(nodes, &validate_trusted_html_node(&1, inner_ancestors, outer_ancestors, module))
+  end
+
+  defp validate_trusted_html_node({:comment, _text}, _inner_ancestors, _outer_ancestors, _module),
+    do: :ok
+
+  defp validate_trusted_html_node(
+         {tag_name, attrs, children},
+         inner_ancestors,
+         outer_ancestors,
+         module
+       ) do
+    ancestors = inner_ancestors ++ outer_ancestors
+
+    tag_name
+    |> Nesting.check_element(attrs, ancestors)
+    |> raise_trusted_html_nesting_error("<#{tag_name}>", inner_ancestors, ancestors, module)
+
+    # The outer ancestors are never empty, see validate_trusted_html_nesting/2.
+    [parent | _ancestors] = ancestors
+    namespace = HTMLNormalizer.element_namespace(tag_name, parent.context)
+
+    entry = %{
+      tag: tag_name,
+      namespace: namespace,
+      context: HTMLNormalizer.children_context(tag_name, attrs, namespace),
+      module: module
+    }
+
+    validate_trusted_html_nodes(children, [entry | inner_ancestors], outer_ancestors, module)
+  end
+
+  defp validate_trusted_html_node(text, inner_ancestors, outer_ancestors, module) do
+    ancestors = inner_ancestors ++ outer_ancestors
+
+    text
+    |> Nesting.check_text(ancestors)
+    |> raise_trusted_html_nesting_error("text", inner_ancestors, ancestors, module)
+  end
+
+  # An error about an element of the trusted HTML itself doesn't count, see
+  # validate_trusted_html_nesting/2. A nil index, which names no element, is only given for a
+  # <plaintext>, which trusted HTML drops.
+  defp raise_trusted_html_nesting_error(:ok, _description, _inner_ancestors, _ancestors, _module),
+    do: :ok
+
+  defp raise_trusted_html_nesting_error(
+         {:error, index, explanation},
+         description,
+         inner_ancestors,
+         ancestors,
+         module
+       ) do
+    if is_integer(index) and index >= length(inner_ancestors) do
+      raise Hologram.MisuseError,
+        message:
+          nesting_message("#{description} in trusted HTML", module, ancestors, index, explanation)
+    end
+
+    :ok
   end
 
   # The browser reads all that a script or a style element holds as text, so any other node in it would

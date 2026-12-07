@@ -480,6 +480,13 @@ export default class Renderer {
         // stringified. Trusted HTML inside an element whose content is text is refused by
         // #renderElement.
         if ($.#isTrustedHtml(value)) {
+          $.#validateTrustedHtmlNesting(
+            value,
+            parentTagName,
+            parentModule,
+            ancestors,
+          );
+
           return $.#trustedHtmlVnode(value, parentModule);
         }
 
@@ -2894,7 +2901,10 @@ export default class Renderer {
     }
 
     const ancestor = ancestors[error.index];
-    const inside = nodeDescription === "text" ? "directly inside" : "inside";
+
+    const inside = nodeDescription.startsWith("text")
+      ? "directly inside"
+      : "inside";
 
     return (
       `${nodeDescription} rendered by ${writer} can't be ${inside} the <${ancestor.tag}> ` +
@@ -4678,6 +4688,153 @@ export default class Renderer {
     if (error !== null) {
       Interpreter.raiseMisuseError(
         $.#nestingMessage("text", parentModule, ancestors, error),
+      );
+    }
+  }
+
+  // Based on validate_trusted_html_nesting/2
+  //
+  // Refuses trusted HTML whose nodes the browser's HTML parser would put somewhere other than where
+  // they are when it parses the page, because of the elements the trusted HTML sits in. Every node
+  // of the tree that reaches the page is checked against the elements above it, its parents in the
+  // tree in front of the outer ones, and only an error about an outer element counts: what's wrong
+  // inside the string itself the parser has already settled, the same way on the server and in the
+  // client, and the hydration check stays the backstop for anything else. Trusted HTML inside an
+  // element that refuses it altogether is left to #renderElement, and with no known parent nothing
+  // can be moved, since the nodes the check refuses with no ancestors are dropped from trusted
+  // HTML. The parse is shared with the one that puts the HTML in the page (see
+  // Vdom.trustedHtmlParseCache).
+  //
+  // WARNING: must match validate_trusted_html_nesting/2 on the server.
+  // Deps: [:maps.get/2]
+  static #validateTrustedHtmlNesting(
+    trustedHtml,
+    parentTagName,
+    parentModule,
+    ancestors,
+  ) {
+    if (
+      ancestors === null ||
+      ancestors.length === 0 ||
+      TRUSTED_HTML_REFUSED_PARENTS.has(parentTagName)
+    ) {
+      return;
+    }
+
+    const html = Bitstring.toText(
+      Erlang_Maps["get/2"](Type.atom("html"), trustedHtml),
+    );
+
+    $.#validateTrustedHtmlNodes(
+      Vdom.parsedTrustedHtmlForAncestor(html, ancestors[0]),
+      [],
+      ancestors,
+      parentModule,
+    );
+  }
+
+  // Based on validate_trusted_html_nodes/4
+  static #validateTrustedHtmlNodes(
+    nodes,
+    innerAncestors,
+    outerAncestors,
+    module,
+  ) {
+    for (const node of nodes) {
+      $.#validateTrustedHtmlNode(node, innerAncestors, outerAncestors, module);
+    }
+  }
+
+  // Based on validate_trusted_html_node/4
+  static #validateTrustedHtmlNode(
+    node,
+    innerAncestors,
+    outerAncestors,
+    module,
+  ) {
+    const ancestors = [...innerAncestors, ...outerAncestors];
+
+    if (
+      node.nodeType === Node.TEXT_NODE ||
+      node.nodeType === Node.CDATA_SECTION_NODE
+    ) {
+      $.#raiseTrustedHtmlNestingError(
+        Nesting.checkText(node.data, ancestors),
+        "text",
+        innerAncestors,
+        ancestors,
+        module,
+      );
+
+      return;
+    }
+
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return;
+    }
+
+    const tagName = node.localName;
+
+    const attrs = Array.from(node.attributes).map((attribute) => [
+      attribute.name,
+      attribute.value,
+    ]);
+
+    $.#raiseTrustedHtmlNestingError(
+      Nesting.checkElement(tagName, attrs, ancestors),
+      `<${tagName}>`,
+      innerAncestors,
+      ancestors,
+      module,
+    );
+
+    // The outer ancestors are never empty, see #validateTrustedHtmlNesting.
+    const namespace = Nesting.elementNamespace(tagName, ancestors[0].context);
+
+    const entry = {
+      tag: tagName,
+      namespace,
+      context: Nesting.childrenContext(tagName, attrs, namespace),
+      module,
+    };
+
+    const children =
+      tagName === "template" && namespace === "html"
+        ? node.content.childNodes
+        : node.childNodes;
+
+    $.#validateTrustedHtmlNodes(
+      children,
+      [entry, ...innerAncestors],
+      outerAncestors,
+      module,
+    );
+  }
+
+  // Based on raise_trusted_html_nesting_error/5
+  //
+  // An error about an element of the trusted HTML itself doesn't count, see
+  // #validateTrustedHtmlNesting. A null index, which names no element, is only given for a
+  // <plaintext>, which trusted HTML drops.
+  static #raiseTrustedHtmlNestingError(
+    error,
+    description,
+    innerAncestors,
+    ancestors,
+    module,
+  ) {
+    if (
+      error !== null &&
+      error.index !== null &&
+      error.index >= innerAncestors.length
+    ) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage(
+          `${description} in trusted HTML`,
+          module,
+          ancestors,
+          error,
+        ),
       );
     }
   }

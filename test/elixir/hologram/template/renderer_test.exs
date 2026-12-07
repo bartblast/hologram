@@ -4545,6 +4545,135 @@ defmodule Hologram.Template.RendererTest do
               @server} = render_tree(node, @env, @server)
     end
 
+    test "an element in trusted HTML placed into an element a template wrote" do
+      # <p>{trust_html("<div>a</div>")}</p>
+      node = {:element, "p", [], [expression: {%TrustedHTML{html: "<div>a</div>"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "trusted HTML a component renders into an element another template wrote" do
+      # <p><Module133 body={trust_html("<div>a</div>")} /></p>, where Module133 is {@body}
+      node =
+        {:element, "p", [],
+         [
+           {:component, Module133, [{"body", [expression: {%TrustedHTML{html: "<div>a</div>"}}]}],
+            []}
+         ]}
+
+      assert_error Hologram.MisuseError,
+                   "<div> in trusted HTML rendered by Hologram.Test.Fixtures.Template.Renderer.Module133 can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "a stray paragraph end tag in trusted HTML placed into a paragraph" do
+      # <p>{trust_html("a</p>b")}</p>
+      node = {:element, "p", [], [expression: {%TrustedHTML{html: "a</p>b"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<p> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an element deeper in trusted HTML that closes an element a template wrote" do
+      # <p>{trust_html("<b><div>a</div></b>")}</p>
+      node = {:element, "p", [], [expression: {%TrustedHTML{html: "<b><div>a</div></b>"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "table rows in trusted HTML placed directly into a table render" do
+      # <table>{trust_html("<tr><td>a</td></tr>")}</table>
+      node =
+        {:element, "table", [], [expression: {%TrustedHTML{html: "<tr><td>a</td></tr>"}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "table", [], [{:trusted_html, "<tr><td>a</td></tr>"}]}, %{}, @server}
+    end
+
+    test "a hidden input starting trusted HTML rows placed into a tbody renders" do
+      # <tbody>{trust_html(~s(<input type="hidden"><tr><td>a</td></tr>))}</tbody>
+      html = ~s(<input type="hidden"><tr><td>a</td></tr>)
+      node = {:element, "tbody", [], [expression: {%TrustedHTML{html: html}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "tbody", [], [{:trusted_html, html}]}, %{}, @server}
+    end
+
+    test "a problem inside trusted HTML itself isn't raised" do
+      # <div>{trust_html("<table><form></form></table>")}</div>
+      html = "<table><form></form></table>"
+      node = {:element, "div", [], [expression: {%TrustedHTML{html: html}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "div", [], [{:trusted_html, html}]}, %{}, @server}
+    end
+
+    test "text in trusted HTML placed directly into a table" do
+      # <table>{trust_html("abc")}</table>
+      node = {:element, "table", [], [expression: {%TrustedHTML{html: "abc"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "text in trusted HTML rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an HTML element in trusted HTML placed into an SVG element" do
+      # <svg>{trust_html("<p>a</p>")}</svg>
+      node = {:element, "svg", [], [expression: {%TrustedHTML{html: "<p>a</p>"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<p> in trusted HTML rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an HTML element in trusted HTML that breaks out of the SVG it starts with" do
+      # <svg>{trust_html("<g></g><p>a</p>")}</svg>
+      node = {:element, "svg", [], [expression: {%TrustedHTML{html: "<g></g><p>a</p>"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<p> in trusted HTML rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "inline content in trusted HTML placed into a paragraph renders" do
+      # <p>{trust_html("<b>a</b> b")}</p>
+      node = {:element, "p", [], [expression: {%TrustedHTML{html: "<b>a</b> b"}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "p", [], [{:trusted_html, "<b>a</b> b"}]}, %{}, @server}
+    end
+
+    test "an element deeper in trusted HTML that a cell keeps renders" do
+      # <table>{trust_html("<tbody><tr><td><div>a</div></td></tr></tbody>")}</table>
+      html = "<tbody><tr><td><div>a</div></td></tr></tbody>"
+      node = {:element, "table", [], [expression: {%TrustedHTML{html: html}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "table", [], [{:trusted_html, html}]}, %{}, @server}
+    end
+
+    test "the nodes trusted HTML drops aren't checked" do
+      # <table>{trust_html("<script>a</script><!-- b -->")}</table>
+      html = "<script>a</script><!-- b -->"
+      node = {:element, "table", [], [expression: {%TrustedHTML{html: html}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "table", [], [{:trusted_html, html}]}, %{}, @server}
+    end
+
+    test "trusted HTML with no known parent isn't checked" do
+      # {trust_html("<tr><td>a</td></tr>")}
+      node = {:expression, {%TrustedHTML{html: "<tr><td>a</td></tr>"}}}
+
+      assert render_tree(node, @env, @server) ==
+               {{:trusted_html, "<tr><td>a</td></tr>"}, %{}, @server}
+    end
+
     test "a hologram-fill marker isn't checked" do
       # <table><hologram-fill name="boot_data" /></table>
       node =

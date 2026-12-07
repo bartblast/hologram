@@ -153,8 +153,9 @@ defmodule Hologram.Template.HTMLNormalizer do
   Returns the given trusted HTML the way the browser's parser reads it when the client inserts it
   under a parent with the given tag name, in the given context (see `t:context/0`), so the markup
   around it on the page stays as the template wrote it: unclosed elements are closed and stray end
-  tags dropped. Content that isn't valid where it's placed - a <div> inside a <p> - can still be
-  moved by the browser when it parses the page, which the client reports at hydration.
+  tags dropped. Content that isn't valid where it's placed - a <div> inside a <p> - is refused
+  when rendering (see `page_nodes/3`), and what the browser moves anyway when it parses the page
+  the client reports at hydration.
 
   What would behave differently on a first page than after a client update is dropped or
   neutralized: script, plaintext and noscript elements (see `@dropped_elements`), and the
@@ -177,31 +178,43 @@ defmodule Hologram.Template.HTMLNormalizer do
       "<p>text</p>"
   """
   @spec normalize(String.t(), String.t() | nil, context) :: String.t()
-  def normalize(html, parent_tag_name, context)
+  def normalize(html, parent_tag_name, context) do
+    wrappers = wrappers(parent_tag_name, context)
 
-  def normalize(html, parent_tag_name, context)
-      when context in [:html, :mathml_text] and parent_tag_name in @mode_wrapped_parents do
-    wrappers = Enum.map(@mode_wrappers[parent_tag_name], &{&1, context})
-    normalize_in_wrappers(html, wrappers)
-  end
+    # Content the parser puts outside the wrappers sits in HTML content, see parse_in_wrappers/2.
+    outer_context = if wrappers == [], do: context, else: :html
 
-  def normalize(html, _parent_tag_name, context) when context in [:html, :mathml_text] do
     html
-    |> parse()
-    |> print_nodes(context, nil)
+    |> parse_in_wrappers(wrappers)
+    |> print_unwrapped(wrappers, outer_context)
     |> IO.iodata_to_binary()
   end
 
-  def normalize(html, _parent_tag_name, :svg) do
-    normalize_in_wrappers(html, [{"svg", :svg}])
-  end
+  # WARNING: must match the nodes Vdom.parseTrustedHtml() returns in the client (vdom.mjs).
+  @doc """
+  Returns the nodes the given trusted HTML puts on the page under a parent with the given tag name,
+  in the given context (see `t:context/0`), as `LazyHTML.to_tree/1` gives them: the tree
+  `normalize/3` prints, with what it drops left out at every depth. The nodes the parser puts
+  outside the wrappers the content is parsed in are siblings of the rest, as they are on the page.
+  A template's content is its children.
 
-  def normalize(html, _parent_tag_name, :math) do
-    normalize_in_wrappers(html, [{"math", :math}])
-  end
+  ## Examples
 
-  def normalize(html, _parent_tag_name, :annotation_xml) do
-    normalize_in_wrappers(html, [{"math", :math}, {"annotation-xml", :annotation_xml}])
+      iex> page_nodes("<tr><td>a</td></tr>", "table", :html)
+      [{"tbody", [], [{"tr", [], [{"td", [], ["a"]}]}]}]
+
+      iex> page_nodes("<g></g><p>a</p>", "svg", :svg)
+      [{"g", [], []}, {"p", [], ["a"]}]
+  """
+  @spec page_nodes(String.t(), String.t() | nil, context) :: [LazyHTML.Tree.html_node()]
+  def page_nodes(html, parent_tag_name, context) do
+    wrappers = wrappers(parent_tag_name, context)
+    {wrapper_tag_names, _contexts} = Enum.unzip(wrappers)
+
+    html
+    |> parse_in_wrappers(wrappers)
+    |> unwrap(wrapper_tag_names)
+    |> reject_dropped_nodes()
   end
 
   @doc """
@@ -255,7 +268,7 @@ defmodule Hologram.Template.HTMLNormalizer do
   # the wrapper: a stray end tag for a wrapper ends it early, so what follows becomes its siblings,
   # an HTML start tag such as <div> breaks out of an <svg> or a <math> wrapper the same way, and
   # what a table can't hold is moved before it.
-  defp normalize_in_wrappers(html, wrappers) do
+  defp parse_in_wrappers(html, wrappers) do
     {wrapper_tag_names, _contexts} = Enum.unzip(wrappers)
 
     opening = Enum.map(wrapper_tag_names, &"<#{&1}>")
@@ -268,8 +281,6 @@ defmodule Hologram.Template.HTMLNormalizer do
     [opening, html, closing]
     |> IO.iodata_to_binary()
     |> parse()
-    |> print_unwrapped(wrappers, :html)
-    |> IO.iodata_to_binary()
   end
 
   # Parses the given HTML in the body of a document, as the browser parses a page. Lexbor's fragment
@@ -369,4 +380,41 @@ defmodule Hologram.Template.HTMLNormalizer do
       print_nodes(following_nodes, context, nil)
     ]
   end
+
+  defp reject_dropped_nodes(nodes) do
+    nodes
+    |> Enum.reject(&dropped_node?/1)
+    |> Enum.map(fn
+      {tag_name, attrs, children} -> {tag_name, attrs, reject_dropped_nodes(children)}
+      comment_or_text -> comment_or_text
+    end)
+  end
+
+  # The nodes of a parsed tree inside the given wrappers, outermost first, with the nodes around
+  # each wrapper at its level. A wrapper is the first element with its tag name at its level, as in
+  # print_unwrapped/3.
+  defp unwrap(nodes, []), do: nodes
+
+  defp unwrap(nodes, [tag_name | inner_tag_names]) do
+    {preceding_nodes, [{^tag_name, _attrs, children} | following_nodes]} =
+      Enum.split_while(nodes, &(not match?({^tag_name, _attrs, _children}, &1)))
+
+    preceding_nodes ++ unwrap(children, inner_tag_names) ++ following_nodes
+  end
+
+  # The wrappers content for a parent with the given tag name, in the given context, is parsed in,
+  # each with the context its content sits in. See parse_in_wrappers/2.
+  defp wrappers(parent_tag_name, context)
+       when context in [:html, :mathml_text] and parent_tag_name in @mode_wrapped_parents do
+    Enum.map(@mode_wrappers[parent_tag_name], &{&1, context})
+  end
+
+  defp wrappers(_parent_tag_name, context) when context in [:html, :mathml_text], do: []
+
+  defp wrappers(_parent_tag_name, :svg), do: [{"svg", :svg}]
+
+  defp wrappers(_parent_tag_name, :math), do: [{"math", :math}]
+
+  defp wrappers(_parent_tag_name, :annotation_xml),
+    do: [{"math", :math}, {"annotation-xml", :annotation_xml}]
 end

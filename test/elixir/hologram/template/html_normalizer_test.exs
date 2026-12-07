@@ -513,6 +513,72 @@ defmodule Hologram.Template.HTMLNormalizerTest do
     end
   end
 
+  describe "page_nodes/3" do
+    test "elements, text and comments" do
+      assert page_nodes(~s(<p class="a">b</p>c<!-- d -->), "div", :html) ==
+               [{"p", [{"class", "a"}], ["b"]}, "c", {:comment, " d "}]
+    end
+
+    test "unclosed elements are closed and stray end tags dropped" do
+      assert page_nodes("<div><b>bold</i>", "div", :html) == [{"div", [], [{"b", [], ["bold"]}]}]
+    end
+
+    test "a stray </p> end tag opens an empty paragraph" do
+      assert page_nodes("a</p>b", "p", :html) == ["a", {"p", [], []}, "b"]
+    end
+
+    test "rows under a table parent get the tbody the browser adds" do
+      assert page_nodes("<tr><td>a</td></tr>", "table", :html) ==
+               [{"tbody", [], [{"tr", [], [{"td", [], ["a"]}]}]}]
+    end
+
+    test "rows under a tbody parent stay rows" do
+      assert page_nodes("<tr><td>a</td></tr>", "tbody", :html) ==
+               [{"tr", [], [{"td", [], ["a"]}]}]
+    end
+
+    test "text a table can't hold is put before the rest" do
+      assert page_nodes("<tr></tr>abc", "table", :html) == [
+               "abc",
+               {"tbody", [], [{"tr", [], []}]}
+             ]
+    end
+
+    test "a hidden input under a tbody parent stays where it is" do
+      assert page_nodes(~s(<input type="hidden"><tr></tr>), "tbody", :html) ==
+               [{"input", [{"type", "hidden"}], []}, {"tr", [], []}]
+    end
+
+    test "a template's content is its children" do
+      assert page_nodes("<template><tr></tr></template>", "div", :html) ==
+               [{"template", [], [{"tr", [], []}]}]
+    end
+
+    test "SVG content" do
+      assert page_nodes(~s(<circle r="1"/><foreignObject></foreignObject>), "svg", :svg) ==
+               [{"circle", [{"r", "1"}], []}, {"foreignObject", [], []}]
+    end
+
+    test "an HTML element breaking out of SVG content is a sibling of the rest" do
+      assert page_nodes("<g><p>a</p></g>", "svg", :svg) == [{"g", [], []}, {"p", [], ["a"]}]
+    end
+
+    test "annotation-xml content" do
+      assert page_nodes("<svg></svg><mi>x</mi>", "annotation-xml", :annotation_xml) ==
+               [{"svg", [], []}, {"mi", [], ["x"]}]
+    end
+
+    test "leaves out what normalize/3 drops, at every depth" do
+      html = "<script>a</script><div><noscript>b</noscript><!--hologram-html-->c</div>"
+
+      assert page_nodes(html, "div", :html) == [{"div", [], ["c"]}]
+    end
+
+    test "empty content" do
+      assert page_nodes("", "div", :html) == []
+    end
+  end
+
   test "range_end_marker/0" do
     assert range_end_marker() == "/hologram-html"
   end
