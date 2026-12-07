@@ -3199,14 +3199,14 @@ export default class Renderer {
   //
   // isJsonScript is settled here, since an element can carry two types and attrs holds only the last
   // of two same-named attributes, while the server prints both.
-  static #renderAttributesAndProps(attrsDom, tagName) {
+  static #renderAttributesAndProps(attrsDom, tagName, isNestingChecked) {
     const attrs = {};
     const props = {};
     const scriptTypes = [];
 
     // Every attribute the element renders with, in order and duplicates included, as [name, value]
     // pairs for the nesting check, which reads them as the server's render_tree_attributes/2 gives
-    // them.
+    // them. Left empty when the element isn't checked.
     const nestingAttrs = [];
 
     if (attrsDom.data.length === 0) {
@@ -3259,7 +3259,10 @@ export default class Renderer {
       if (valueText !== null) {
         // A checked attribute whose value is falsy is left out, as the server leaves it out. A value
         // that isn't valid UTF-8 has no text, but the attribute is there all the same.
-        if (!(isControlledCheckedAttr && valueText === false)) {
+        if (
+          isNestingChecked &&
+          !(isControlledCheckedAttr && valueText === false)
+        ) {
           nestingAttrs.push([
             name,
             typeof valueText === "string" ? valueText : "",
@@ -3653,7 +3656,11 @@ export default class Renderer {
       isJsonScript,
       nestingAttrs,
       props: propsVdom,
-    } = Renderer.#renderAttributesAndProps(attrsDom, currentTagName);
+    } = Renderer.#renderAttributesAndProps(
+      attrsDom,
+      currentTagName,
+      ancestors !== null,
+    );
 
     // Read right after the other attributes, before the children render, so that a $key which can't
     // be a key raises where render_tree_attributes/2 raises on the server - also on an element that
