@@ -4577,6 +4577,16 @@ defmodule Hologram.Template.RendererTest do
                    fn -> render_tree(node, @env, @server) end
     end
 
+    test "a form in trusted HTML placed directly into a form" do
+      # <form>{trust_html("<form><span>a</span></form>")}</form>
+      node =
+        {:element, "form", [], [expression: {%TrustedHTML{html: "<form><span>a</span></form>"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<form> in trusted HTML rendered by a template can't be inside the <form> rendered by a template, since the browser's HTML parser drops the inner <form> start tag",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
     test "an element deeper in trusted HTML that closes an element a template wrote" do
       # <p>{trust_html("<b><div>a</div></b>")}</p>
       node = {:element, "p", [], [expression: {%TrustedHTML{html: "<b><div>a</div></b>"}}]}

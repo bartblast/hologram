@@ -14820,6 +14820,30 @@ describe("Renderer", () => {
       );
     });
 
+    it("a form in trusted HTML placed directly into a form", () => {
+      // <form>{trust_html("<form><span>a</span></form>")}</form>
+      const node = element("form", [
+        expressionNode(trustedHtml("<form><span>a</span></form>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<form> in trusted HTML rendered by a template can't be inside the <form> rendered by a template, since the browser's HTML parser drops the inner <form> start tag",
+      );
+    });
+
+    it("a form in trusted HTML placed into a div renders", () => {
+      // <div>{trust_html("<form><span>a</span></form>")}</div>
+      const result = render(
+        element("div", [
+          expressionNode(trustedHtml("<form><span>a</span></form>")),
+        ]),
+      );
+
+      assert.equal(result.children.length, 1);
+    });
+
     it("table rows in trusted HTML placed directly into a table render", () => {
       // <table>{trust_html("<tr><td>a</td></tr>")}</table>
       const html = "<tr><td>a</td></tr>";
