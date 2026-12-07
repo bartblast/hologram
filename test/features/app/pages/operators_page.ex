@@ -48,7 +48,7 @@ defmodule HologramFeatureTests.OperatorsPage do
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <h2><code>Overridable General Operators</code></h2>
       <button id="unary+" $click="unary+"> unary + </button>
       <button id="unary-" $click="unary-"> unary - </button>
@@ -75,8 +75,8 @@ defmodule HologramFeatureTests.OperatorsPage do
       <button id="..//" $click="..//"> ..// </button>
       <button id="<>" $click="<>"> &lt;&gt; </button>
       <button id="|>" $click="|>"> |&gt; </button>
-    </p>
-    <p>
+    </div>
+    <div>
       <h2><code>Special Form Operators</code></h2>
       <button id="^" $click="^"> ^ </button>
       <button id=". (remote call)" $click=". (remote call)"> . (remote call) </button>
@@ -87,8 +87,8 @@ defmodule HologramFeatureTests.OperatorsPage do
       <button id="& (local function)" $click="& (local function)"> &amp; (local function) </button>
       <button id="& (anonymous function)" $click="& (anonymous function)"> &amp; (anonymous function) </button>
       <button id="::" $click="::"> :: </button>
-    </p>
-    <p>
+    </div>
+    <div>
       <h2><code>Comparison Operators</code></h2>
       <button id="==" $click="=="> == </button>
       <button id="===" $click="==="> === </button>
@@ -104,12 +104,12 @@ defmodule HologramFeatureTests.OperatorsPage do
       <button id=">=" $click=">="> &gt;= </button>
       <button id="< (non-text binaries)" $click="< (non-text binaries)"> &lt; (non-text binaries) </button>
       <button id="< (atoms above U+FFFF)" $click="< (atoms above U+FFFF)"> &lt; (atoms above U+FFFF) </button>
-    </p>
-    <p>
+    </div>
+    <div>
       <h2><code>Custom and Overriden Operators</code></h2>
       <button id="+++ (custom)" $click="+++ (custom)"> +++ (custom) </button>
       <button id="+ (overriden)" $click="+ (overriden)"> + (overriden) </button>
-    </p>
+    </div>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>

@@ -16,10 +16,10 @@ defmodule HologramFeatureTests.Events.DragSourcePage do
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <div $ref={:task_preview, 42} id="preview">Preview</div>
-    </p>
-    <p>
+    </div>
+    <div>
       <div
         $data_transfer={
           data: %{"application/x-task" => "42", "text/plain" => "Buy milk", "text/uri-list" => nil},
@@ -34,15 +34,15 @@ defmodule HologramFeatureTests.Events.DragSourcePage do
         <a href="https://example.com" id="item_link">Link</a>
         <span $data_transfer={data: %{"application/x-tag" => "urgent"}} draggable="true" id="chip">urgent</span>
       </div>
-    </p>
-    <p>
+    </div>
+    <div>
       <div $data_transfer={drop_effect: :move} $drag_over="dragged_over" $drop="dropped" id="zone">
         <span id="zone_child">Zone child</span>
         <div $data_transfer={drop_effect: :link} $drop="dropped" id="inner_zone">
           <span id="inner_zone_child">Inner zone child</span>
         </div>
       </div>
-    </p>
+    </div>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>

@@ -16,13 +16,13 @@ defmodule HologramFeatureTests.Events.SelectPage do
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <form>
         <input $select="selected_in_text_input" type="text" id="text_input" value="Hologram 1 Hologram" />
         <br /><br >
         <textarea $select="selected_in_textarea" id="textarea">Hologram 2 Hologram</textarea>
       </form>
-    </p>
+    </div>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>

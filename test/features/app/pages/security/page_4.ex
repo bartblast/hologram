@@ -13,16 +13,16 @@ defmodule HologramFeatureTests.Security.Page4 do
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       Div #1 (rendered server-side):<br />
       <div id="div_1" class="abc {~s'"><script>window.xss1 = true</script><div class="'} xyz">Text</div>
-    </p>
+    </div>
 
     {%if @show_div_2?}
-      <p>
+      <div>
         Div #2 (rendered client-side):<br />
         <div id="div_2" class="abc {~s'"><script>window.xss2 = true</script><div class="'} xyz">Text</div>
-      </p>
+      </div>
     {/if}
 
     <p>

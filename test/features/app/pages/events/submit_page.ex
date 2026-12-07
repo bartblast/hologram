@@ -16,7 +16,7 @@ defmodule HologramFeatureTests.Events.SubmitPage do
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <form $submit="handle_form_submit">
         <input type="text" name="empty_text" />
         <br /><br />
@@ -55,7 +55,7 @@ defmodule HologramFeatureTests.Events.SubmitPage do
         
         <button type="submit">Submit</button>
       </form>
-    </p>
+    </div>
 
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
