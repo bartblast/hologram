@@ -60,8 +60,10 @@ defmodule Hologram.Migration.Generator do
 
   The test file is written once the migration has passed those, so a discarded migration
   leaves none. It holds no tests, only the `use Hologram.Test.MigrationCase` line and a
-  comment showing `up/2`, `down/2` and a round trip on the first entity type the migration
-  touches, since a draft's backfills don't exist yet.
+  comment showing `up/2`, `down/2` and a round trip, since a draft's backfills don't exist yet.
+  The comment's entity type is the first one the migration's ops touch, then its questions, that
+  stands both before and after it, so both functions take it; else the first one they touch;
+  else the model's first; and `MyApp.SomeType` when the model has none.
   """
   @spec generate(list(%{atom => any}), %{atom => any}, DateTime.t(), keyword) ::
           :nothing_to_do | {:ok, String.t(), non_neg_integer} | {:error, {:unresolved, list}}
@@ -270,8 +272,8 @@ defmodule Hologram.Migration.Generator do
 
   # The entity type the starting test file's comment shows: the first one the plan touches that
   # exists on both sides of the migration, so up/2 and down/2 both take it, else the first one it
-  # touches, else the first one the model has. A generated plan renames no type: a rename is a
-  # question until answered.
+  # touches, else the first one the model has, else a placeholder. The ops are scanned before the
+  # questions. A generated plan renames no type: a rename is a question until answered.
   defp example_type(plan, replayed, current_model) do
     touched =
       plan.ops
@@ -286,7 +288,7 @@ defmodule Hologram.Migration.Generator do
       current_model.entity_types
       |> Map.keys()
       |> Enum.sort()
-      |> List.first(EntityType)
+      |> List.first(MyApp.SomeType)
   end
 
   # Generated text is formatted text: a long payload wraps here rather than the first

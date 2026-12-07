@@ -116,6 +116,28 @@ defmodule Hologram.Migration.RowsTest do
       end
     end
 
+    test "raises for a constant backfill breaking the attribute's rules" do
+      assert_raise Hologram.CompileError,
+                   ~r/the backfill of :code .* must be at most 2 characters/,
+                   fn ->
+                     context("""
+                     update_entity_type MyApp.Trip do
+                       add_attribute :code, :string, max_length: 2, backfill: "abcdef"
+                     end
+                     """)
+                   end
+    end
+
+    test "raises for an old_clients_get constant of the wrong type" do
+      assert_raise Hologram.CompileError, ~r/old_clients_get.* :note/, fn ->
+        context("""
+        update_entity_type MyApp.Trip do
+          delete_attribute :note, old_clients_get: 5
+        end
+        """)
+      end
+    end
+
     test "raises for a version no migration has" do
       base = compile_migration(@base_version, @base)
 
@@ -801,7 +823,7 @@ defmodule Hologram.Migration.RowsTest do
       other_trip = %{{MyApp.Stop, :trip} => [%{trip: %{id: "other"}}], :id => "trip"}
 
       assert_raise ArgumentError,
-                   ~r/:id of a MyApp.Trip row is "other", but .* says "trip"/,
+                   ~r/:id of the MyApp.Trip row under :trip of a MyApp.Stop row is "other", .* says "trip"/,
                    fn ->
                      Rows.migrate(context, MyApp.Trip, other_trip)
                    end
@@ -835,7 +857,7 @@ defmodule Hologram.Migration.RowsTest do
                    end
     end
 
-    test "takes a nested row of a list that is the row holding it" do
+    test "merges a nested row of a list into the row holding it, which it is" do
       body = """
       update_entity_type MyApp.Trip do
         rename_attribute :title, :name
@@ -845,9 +867,74 @@ defmodule Hologram.Migration.RowsTest do
       row = %{{MyApp.Stop, :trip} => [%{trip: %{title: "Paris"}}], :id => "trip"}
 
       assert migrate(body, MyApp.Trip, row) == %{
-               {MyApp.Stop, :trip} => [%{trip: %{name: "Paris"}}],
-               :id => "trip"
+               {MyApp.Stop, :trip} => [%{}],
+               :id => "trip",
+               :name => "Paris"
              }
+    end
+
+    test "fills the row holding a list once when a row of the list nests it" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, optional: false, backfill: title
+      end
+      """
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{place: "Lyon", trip: %{id: "trip"}}],
+        :id => "trip",
+        :note => nil,
+        :title => "Paris"
+      }
+
+      assert migrate(body, MyApp.Trip, row) == %{
+               {MyApp.Stop, :trip} => [%{place: "Lyon"}],
+               :id => "trip",
+               :note => "Paris",
+               :title => "Paris"
+             }
+    end
+
+    test "raises for a nested row of a list disagreeing with the row holding it" do
+      context =
+        context("update_entity_type MyApp.Tag do\n  rename_attribute :label, :name\nend\n")
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{trip: %{note: "kept", title: "Other"}}],
+        :id => "trip",
+        :note => nil,
+        :title => "Paris"
+      }
+
+      assert_raise ArgumentError,
+                   ~r/:(note|title) of the MyApp.Trip row under :trip of a MyApp.Stop row is "(kept|Other)", but the row holding the list, which it is, says (nil|"Paris")/,
+                   fn -> Rows.migrate(context, MyApp.Trip, row) end
+    end
+
+    test "names no generated id when a nested row of a list disagrees with the row holding it" do
+      context =
+        context("update_entity_type MyApp.Tag do\n  rename_attribute :label, :name\nend\n")
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{trip: %{guide_id: nil}}],
+        :guide => %{name: "Ann"},
+        :id => "trip"
+      }
+
+      assert_raise ArgumentError,
+                   ~r/:guide_id .* is nil, but the row holding the list, which it is, points at a row given without an :id$/,
+                   fn -> Rows.migrate(context, MyApp.Trip, row) end
+    end
+
+    test "raises for a nested row of a list giving rows of its own" do
+      context =
+        context("update_entity_type MyApp.Tag do\n  rename_attribute :label, :name\nend\n")
+
+      row = %{{MyApp.Stop, :trip} => [%{trip: %{tags: []}}], :id => "trip"}
+
+      assert_raise ArgumentError,
+                   ~r/gives :tags, but it is the row holding the list, so its nested rows are given there/,
+                   fn -> Rows.migrate(context, MyApp.Trip, row) end
     end
 
     test "takes a reference and the row it's nested in that agree" do
@@ -1010,7 +1097,8 @@ defmodule Hologram.Migration.RowsTest do
     test "casts before it fills the nils the op makes required" do
       body = """
       update_entity_type MyApp.Trip do
-        update_attribute :note, type: :integer, optional: false, backfill: 7
+        update_attribute :note, type: :integer
+        update_attribute :note, optional: false, backfill: 7
       end
       """
 
@@ -1546,7 +1634,7 @@ defmodule Hologram.Migration.RowsTest do
       create_entity_type MyApp.Address do
         add_attribute :street, :string, optional: true
 
-        add_relationship :trip, MyApp.Trip
+        add_relationship :trip, MyApp.Trip, optional: true
       end
 
       update_entity_type MyApp.Trip do

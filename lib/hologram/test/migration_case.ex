@@ -1,13 +1,22 @@
 defmodule Hologram.Test.MigrationCase do
   @moduledoc """
-  Case template for testing what a migration does to rows, with no database:
+  Case template for testing what a migration does to rows, with no database. For a migration that
+  splits the title of a trip into an area and a name:
+
+      update_entity_type MyApp.Trip do
+        add_attribute :area, :string, min_length: 0, backfill: coalesce(at(split(title, ": "), 0), "")
+        add_attribute :name, :string, min_length: 0, backfill: coalesce(at(split(title, ": "), 1), "")
+        delete_attribute :title, old_clients_get: area <> ": " <> name
+      end
+
+  the test file could read:
 
       defmodule MyApp.Migrations.V20260813091500945Test do
         use Hologram.Test.MigrationCase, migration: MyApp.Migrations.V20260813091500945
 
-        test "city is the part of the destination before the comma" do
-          assert up(MyApp.Trip, %{destination: "Paris, France", notes: "x"}) ==
-                   %{city: "Paris", notes: "x"}
+        test "area and name are the parts of the title around the colon" do
+          assert up(MyApp.Trip, %{title: "EU: Paris", note: "x"}) ==
+                   %{area: "EU", name: "Paris", note: "x"}
         end
 
         test "old tabs get the title made of area and name" do
@@ -36,13 +45,17 @@ defmodule Hologram.Test.MigrationCase do
   A row is a plain map of its fields by atom, with values as the app sees them: enum values as
   atoms, ids and uuids as strings, `Date`, `DateTime` and `Time` structs. Give only the fields a case
   needs. The output holds the fields given, renamed and cast, plus the ones the migration adds, and
-  loses the ones it deletes.
+  loses the ones it deletes. One system field can change: a row a `create(...)` backfill links to
+  the row it makes, and that gives `:server_updated_at`, gets the time of the link there, which is
+  new on every run, so leave the field out of such a row when comparing it whole.
 
   A to-one is given as its reference, `<name>_id`, or as the related row under `<name>`: a map, or
   nil. A to-many is a list of rows under its name. The rows of another type whose to-one points at
   the row, which a fn reads with `Type |> filter(ref_id == ^id)`, go in a list under `{Type, :ref}`.
   Rows nested this way go through the migration too, so a nested row is given as the model has
-  its type at the same point.
+  its type at the same point. A row in a `{Type, :ref}` list that gives the row under `:ref` gives
+  the row holding the list again: in `up/2` its fields merge into that row and come out there. One
+  that disagrees with that row, or gives rows of its own, raises `ArgumentError`.
 
   In `up/2`, a row given without an `:id`, and a row a `create(...)` backfill makes, gets one the
   test never sees, so references and lists of rows pointing at it work. The output leaves those ids
@@ -53,7 +66,14 @@ defmodule Hologram.Test.MigrationCase do
   Both functions raise `ArgumentError` for a type the model doesn't have at that point, a field the
   type doesn't have there (`:id` and the system fields are always allowed), and a field a backfill
   or an `old_clients_get:` reads that the row doesn't give, so a row written for the wrong side of
-  the migration fails at once.
+  the migration fails at once. The one exception is a type the migration deletes: `down/2` gives
+  `:withheld` for its rows, spelled as the model has it right before the migration, without
+  checking their fields.
+
+  Both raise `Hologram.CompileError` for a constant backfill or default that doesn't suit the
+  member's type or rules, an `old_clients_get:` constant of the wrong type, and a backfill on an op
+  that also changes the member's type, since the migrator refuses such a file whatever the rows
+  hold.
 
   `up/2` raises `RuntimeError` where the migration itself would fail on the row: a required member
   left nil, a filled value breaking the attribute's rules or too long for its unique indexes, a
@@ -139,7 +159,8 @@ defmodule Hologram.Test.MigrationCase do
   @doc """
   Returns what a tab built right before the migration gets for the given row of the given entity
   type, under the names the tab knows, or `:withheld` when such a tab isn't given the row. The type
-  and the row are spelled as the model has them right after the migration.
+  and the row are spelled as the model has them right after the migration, except a type the
+  migration deletes, spelled as before it, whose rows are withheld with their fields unchecked.
 
   See the module docs for the shape of a row and what raises.
   """

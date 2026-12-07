@@ -43,6 +43,20 @@ defmodule Hologram.Test.MigrationCaseTest do
              %{area: "EU", name: "Paris", note: "x"}
   end
 
+  # The moduledoc's example file, of the same migration.
+  test "the module docs' example passes" do
+    context = context(@split)
+    row = %{area: "EU", name: "Paris"}
+
+    assert MigrationCase.up(context, MyApp.Trip, %{title: "EU: Paris", note: "x"}) ==
+             %{area: "EU", name: "Paris", note: "x"}
+
+    assert MigrationCase.down(context, MyApp.Trip, row) == %{title: "EU: Paris"}
+
+    assert MigrationCase.up(context, MyApp.Trip, MigrationCase.down(context, MyApp.Trip, row)) ==
+             row
+  end
+
   test "up gives :deleted for a row of a type the migration deletes" do
     context = context("delete_entity_type MyApp.Trip")
 

@@ -36,11 +36,11 @@ defmodule Hologram.Migration.Rows do
   # already in the type the current chunk leaves them, which no op of the chunk casts again. It also
   # holds the types the migration creates, which hold no rows but the ones it makes, the ids of the
   # rows its create backfills make, and the rows they link, each with the key of the row made under
-  # it and the time it was made. A row
-  # of it holds its type, the fields it gives back, the ones only the graph reads - an id given to a
-  # row that has none, a reference worked out from a nested row - and its nested rows by
-  # relationship name or `{Type, ref}`, each `{:one, key}` (the key nil for a nil row) or
-  # `{:many, keys}`.
+  # it and the time it was made, and, while rows are put, the rows nested under the `ref` of a row
+  # in a `{Type, ref}` list, to merge into the row holding the list. A row of it holds its type,
+  # the fields it gives back, the ones only the graph reads - an id given to a row that has none, a
+  # reference worked out from a nested row - and its nested rows by relationship name or
+  # `{Type, ref}`, each `{:one, key}` (the key nil for a nil row) or `{:many, keys}`.
 
   # The ops that change no stored value.
   @passing_ops [
@@ -68,8 +68,10 @@ defmodule Hologram.Migration.Rows do
   from every earlier migration, the model right after it, and its steps (see
   `Hologram.Migration.History.chunk_steps/2`).
 
-  Raises `Hologram.MisuseError` when a migration at or before it is a draft, and `ArgumentError`
-  when none has the version.
+  Raises `Hologram.MisuseError` when a migration at or before it is a draft, `ArgumentError`
+  when none has the version, and `Hologram.CompileError` where the migrator refuses the file
+  whatever its rows hold, such as a constant backfill breaking its attribute's rules (see
+  `Hologram.Migration.Value.Check.validate_ops!/2`).
   """
   @spec context(list(%{atom => any}), String.t()) :: context
   def context(migrations, version) do
@@ -83,6 +85,9 @@ defmodule Hologram.Migration.Rows do
 
         # Folded as a file, for the file's own checks, which folding it op by op leaves out.
         post_model = Model.fold(model, migration.ops)
+
+        # The constants and defaults it fills or sends old tabs, judged as the renderer judges them.
+        Check.validate_ops!(migration.ops, model)
 
         # Each computed fill's byte bound, as the migrator renders it.
         bounded = %{migration | ops: Check.put_byte_bounds(migration.ops, model)}
@@ -104,16 +109,18 @@ defmodule Hologram.Migration.Rows do
   `:deleted` when the migration deletes the type. The type and the row are spelled as the model
   right before the migration has them. A row a create backfill makes comes out under the to-one
   that made it, and in the list of rows pointing at each row of the graph its to-ones point at,
-  without the id and times it's given.
+  without the id and times it's given. A row nested under `ref` in a `{Type, ref}` list is the row
+  holding the list, so its fields merge into that row and come out there.
 
   Raises `ArgumentError` for a type that model doesn't have, a field its type doesn't have there,
-  a field a fill reads that the row doesn't give, or a row under a retargeted link that gives no
-  id. Raises `RuntimeError` where the migrator would refuse the migration over the row: a
-  required member left nil, an Elixir fn backfill returning a value of the wrong type, a filled
-  value breaking the attribute's rules or its unique indexes' byte bound, a value the column's
-  cast refuses, an enum value deleted while the row holds it, or a to-many turned to-one. Neither
-  unique keys across rows nor a reference to a row no table holds, filled or retargeted, are
-  checked. What an Elixir fn backfill raises goes through.
+  a field a fill reads that the row doesn't give, a row nested under `ref` in a `{Type, ref}` list
+  that disagrees with the row holding the list or gives rows of its own, or a row under a
+  retargeted link that gives no id. Raises `RuntimeError` where the migrator would refuse the
+  migration over the row: a required member left nil, an Elixir fn backfill returning a value of
+  the wrong type, a filled value breaking the attribute's rules or its unique indexes' byte bound,
+  a value the column's cast refuses, an enum value deleted while the row holds it, or a to-many
+  turned to-one. Neither unique keys across rows nor a reference to a row no table holds, filled
+  or retargeted, are checked. What an Elixir fn backfill raises goes through.
   """
   @spec migrate(context, module, row) :: row | :deleted
   def migrate(context, entity_type, row) when is_map(row) do
@@ -126,6 +133,7 @@ defmodule Hologram.Migration.Rows do
           generated: MapSet.new(),
           linked: [],
           made_ids: MapSet.new(),
+          merges: %{},
           next: 0,
           nodes: %{}
         },
@@ -160,8 +168,9 @@ defmodule Hologram.Migration.Rows do
   # key. The implied fields are what the place the row is nested in says of it: the id the
   # reference to it gives, or the reference to the row holding a list of rows pointing at it. A row
   # that doesn't give one holds it for the graph alone, as it does an id when it has none, so
-  # references and lists of rows pointing at it work.
-  defp put_row(graph, model, entity_type, row, implied) do
+  # references and lists of rows pointing at it work. A row in a `{Type, ref}` list is given the
+  # `ref` and the key of the row holding the list, which the row nested under its `ref` is.
+  defp put_row(graph, model, entity_type, row, implied, holder \\ nil) do
     entry = fetch_entity_type!(model, entity_type)
     key = graph.next
 
@@ -202,47 +211,110 @@ defmodule Hologram.Migration.Rows do
     fields = Map.new(values, fn {:value, field, value} -> {field, value} end)
     valued = %{fields: fields, internal: internal, slots: %{}, type: entity_type}
 
-    {node, filled} =
-      Enum.reduce(nested, {valued, %{graph | next: key + 1}}, fn
+    {node, nested_graph} =
+      nested
+      |> Enum.reduce({valued, %{graph | next: key + 1}}, fn
+        {{:one, _target, name}, _field, value}, {node, graph}
+        when is_tuple(holder) and elem(holder, 0) == name ->
+          {node, put_merge(graph, node, name, elem(holder, 1), value)}
+
         {{:one, target, name}, _field, value}, {node, graph} ->
           put_one(node, graph, model, target, name, value)
 
         {{:many, target}, field, value}, {node, graph} ->
-          put_many(node, graph, model, target, field, value)
+          put_many(node, graph, model, target, field, value, key)
       end)
+      |> then(fn {node, graph} -> apply_merges(node, graph, model, key) end)
 
-    {key, put_in(filled.nodes[key], node)}
+    {key, put_in(nested_graph.nodes[key], node)}
   end
 
-  # A nested to-one row is the row its reference points at: the reference given goes with the row,
-  # and one not given is worked out from the row, for the graph alone. A row in a `{Type, ref}` list
-  # points by `ref` at the row holding the list, so its nested `ref` row is that one.
-  defp put_one(node, graph, model, target, name, value) when is_map(value) or is_nil(value) do
-    reference_field = reference_field(name)
+  # A row in a `{Type, ref}` list points by `ref` at the row holding the list, so the row nested
+  # under its `ref` is that one: it's merged into it once the holding row is put, rather than made
+  # a second row of the same id.
+  defp put_merge(graph, node, name, holder_key, row) when is_map(row) do
+    %{
+      graph
+      | merges:
+          Map.update(
+            graph.merges,
+            holder_key,
+            [{node.type, name, row}],
+            &[{node.type, name, row} | &1]
+          )
+    }
+  end
 
-    case {Map.fetch(node.internal, reference_field), value} do
-      {{:ok, _holding_id}, nil} ->
-        raise ArgumentError,
-              "#{inspect(name)} of a #{inspect(node.type)} row is nil, but the row is in a list " <>
-                "of the row it points at by #{inspect(name)}"
+  defp put_merge(_graph, node, name, _holder_key, nil) do
+    raise ArgumentError,
+          "#{inspect(name)} of a #{inspect(node.type)} row is nil, but the row is in a list " <>
+            "of the row it points at by #{inspect(name)}"
+  end
 
-      {{:ok, holding_id}, row} ->
-        {nested, graph} = put_row(graph, model, target, row, %{id: holding_id})
+  defp put_merge(_graph, node, name, _holder_key, value), do: refuse_one!(node, name, value)
 
-        {put_in(node.slots[name], {:one, nested}), graph}
+  defp apply_merges(node, graph, model, key) do
+    case Map.pop(graph.merges, key) do
+      {nil, _merges} ->
+        {node, graph}
 
-      {:error, _row} ->
-        put_given_one(node, graph, model, target, name, value)
+      {merges, rest} ->
+        node =
+          merges
+          |> Enum.reverse()
+          |> Enum.reduce(node, &merge_row(&2, graph, model, &1))
+
+        {node, %{graph | merges: rest}}
     end
   end
 
-  defp put_one(node, _graph, _model, _target, name, value) do
-    raise ArgumentError,
-          "#{inspect(name)} of a #{inspect(node.type)} row is a to-one, given as a row or nil, " <>
-            "got: #{inspect(value)}"
+  # Merges the fields a row nested under `ref` gives into the row holding the list it's in, raising
+  # for one that disagrees with what the holding row says.
+  defp merge_row(node, graph, model, {pointing_type, ref, row}) do
+    entry = fetch_entity_type!(model, node.type)
+    known = own_fields(%{graph | generated: MapSet.new()}, node)
+
+    Enum.reduce(row, node, fn {field, value}, node ->
+      if field_kind(model, entry, node.type, field) != :value do
+        raise ArgumentError,
+              "the #{inspect(node.type)} row under #{inspect(ref)} of a " <>
+                "#{inspect(pointing_type)} row gives #{inspect(field)}, but it is the row " <>
+                "holding the list, so its nested rows are given there"
+      end
+
+      case Map.fetch(known, field) do
+        {:ok, ^value} ->
+          %{
+            node
+            | fields: Map.put(node.fields, field, value),
+              internal: Map.delete(node.internal, field)
+          }
+
+        {:ok, holding} ->
+          refuse_merge!(graph, node, {pointing_type, ref}, field, value, holding)
+
+        :error ->
+          put_in(node.fields[field], value)
+      end
+    end)
   end
 
-  defp put_given_one(node, graph, model, target, name, value) do
+  defp refuse_merge!(graph, node, {pointing_type, ref}, field, value, holding) do
+    # An id the graph gave a row that has none is no value the test knows.
+    says =
+      if holding in graph.generated,
+        do: "points at a row given without an :id",
+        else: "says #{inspect(holding)}"
+
+    raise ArgumentError,
+          "#{inspect(field)} of the #{inspect(node.type)} row under #{inspect(ref)} of a " <>
+            "#{inspect(pointing_type)} row is #{inspect(value)}, but the row holding the list, " <>
+            "which it is, #{says}"
+  end
+
+  # A nested to-one row is the row its reference points at: the reference given goes with the row,
+  # and one not given is worked out from the row, for the graph alone.
+  defp put_one(node, graph, model, target, name, value) when is_map(value) or is_nil(value) do
     reference_field = reference_field(name)
 
     case {Map.fetch(node.fields, reference_field), value} do
@@ -270,19 +342,27 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
+  defp put_one(node, _graph, _model, _target, name, value), do: refuse_one!(node, name, value)
+
+  defp refuse_one!(node, name, value) do
+    raise ArgumentError,
+          "#{inspect(name)} of a #{inspect(node.type)} row is a to-one, given as a row or nil, " <>
+            "got: #{inspect(value)}"
+  end
+
   # The rows of a list under `{Type, ref}` point at the row holding it by their reference.
-  defp put_many(node, graph, model, target, field, rows) when is_list(rows) do
-    implied =
+  defp put_many(node, graph, model, target, field, rows, key) when is_list(rows) do
+    {implied, holder} =
       case field do
-        {_type, ref} -> %{reference_field(ref) => row_id(node)}
-        _to_many -> %{}
+        {_type, ref} -> {%{reference_field(ref) => row_id(node)}, {ref, key}}
+        _to_many -> {%{}, nil}
       end
 
     {keys, graph} =
       Enum.map_reduce(rows, graph, fn
         row, graph when is_map(row) ->
           refuse_unnamed_holder!(node, target, field, row)
-          put_row(graph, model, target, row, implied)
+          put_row(graph, model, target, row, implied, holder)
 
         row, _graph ->
           raise ArgumentError,
@@ -293,7 +373,7 @@ defmodule Hologram.Migration.Rows do
     {put_in(node.slots[field], {:many, keys}), graph}
   end
 
-  defp put_many(node, _graph, _model, _target, field, value) do
+  defp put_many(node, _graph, _model, _target, field, value, _key) do
     raise ArgumentError,
           "#{inspect(field)} of a #{inspect(node.type)} row is a list of rows, got: " <>
             inspect(value)
@@ -1242,8 +1322,7 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
-  # The row of the given type and id the graph holds first, as a row nested in a list of the row it
-  # points at is that row again.
+  # The row of the given type and id the graph holds first.
   defp find_row(graph, entity_type, id) do
     case find_key(graph, entity_type, id) do
       nil -> nil
