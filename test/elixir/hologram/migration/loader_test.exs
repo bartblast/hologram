@@ -94,6 +94,49 @@ defmodule Hologram.Migration.LoaderTest do
     end
   end
 
+  describe "draft/1" do
+    test "returns the draft among the given modules" do
+      draft = compile_migration("draft", "create_entity_type MyApp.Note")
+      finalized = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
+
+      assert %{version: :draft, module: ^draft} = draft([finalized, draft])
+    end
+
+    test "returns nil when none of the given modules is a draft" do
+      finalized = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
+
+      assert draft([finalized]) == nil
+    end
+
+    test "refuses two drafts, naming both files" do
+      first = compile_migration("draft", "create_entity_type MyApp.Note")
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      second = Module.concat(random_module(), "Draft")
+
+      second_code = """
+      defmodule #{inspect(second)} do
+        use Hologram.Migration
+
+        create_entity_type MyApp.Tag
+      end
+      """
+
+      second_path = "apps/my_other_app/app/migrations/draft.ex"
+      Code.compile_string(second_code, second_path)
+
+      expected_msg =
+        "the project has 2 migration drafts, and it can have one - " <>
+          "#{inspect(first)} (app/migrations/draft.ex), " <>
+          "#{inspect(second)} (#{second_path}) - " <>
+          "move their ops into one of them and delete the others"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        draft([first, second])
+      end
+    end
+  end
+
   describe "validate_no_draft!/2" do
     setup do
       [

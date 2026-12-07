@@ -36,12 +36,43 @@ defmodule Hologram.Migration.Loader do
   @doc """
   Returns the migration the project's migration draft, `app/migrations/draft.ex`, defines, in the
   shape `from_modules!/1` gives, with :draft as its version - or nil when the project has no draft.
+  Raises when the project has more than one (see `draft/1`).
   """
   @spec draft() :: %{atom => any} | nil
   def draft do
-    Reflection.list_migrations()
-    |> Enum.map(&migration/1)
-    |> Enum.find(&draft?/1)
+    draft(Reflection.list_migrations())
+  end
+
+  @doc """
+  Returns the migration draft among the given migration modules, in the shape `from_modules!/1`
+  gives - or nil when none of them is a draft.
+
+  A project has at most one draft, but an umbrella's apps each have their own migrations
+  directory, so each could hold one. Raises Hologram.CompileError naming every draft's module and
+  file then, rather than applying and checking one of them only.
+  """
+  @spec draft(list(module)) :: %{atom => any} | nil
+  def draft(modules) do
+    drafts =
+      modules
+      |> Enum.map(&migration/1)
+      |> Enum.filter(&draft?/1)
+      |> Enum.sort_by(& &1.path)
+
+    case drafts do
+      [] ->
+        nil
+
+      [draft] ->
+        draft
+
+      drafts ->
+        raise Hologram.CompileError,
+          message:
+            "the project has #{length(drafts)} migration drafts, and it can have one - " <>
+              Enum.map_join(drafts, ", ", &"#{inspect(&1.module)} (#{&1.path})") <>
+              " - move their ops into one of them and delete the others"
+    end
   end
 
   @doc """
