@@ -610,39 +610,51 @@ defmodule Hologram.Mutation.Translation.Fill do
 
   # A chunk that changes the column's type takes no default, whatever types its ops go through,
   # see retyped_default?/3. One that keeps it, through another type on the way, fills the default
-  # it leaves, cast to its type by the chunk's later ops like any value of the op's type.
+  # it leaves, cast to its type by the chunk's later ops like any value of the op's type, and an op
+  # on the way that retypes fills nothing the chunk doesn't leave.
   defp declared_default(%{op: :update_attribute} = op, pre_model, post_model, chunk_model) do
-    {_name, _from_type, from_opts} = member(pre_model, op.entity_type, :attribute, op.name)
+    {_name, from_type, from_opts} = member(pre_model, op.entity_type, :attribute, op.name)
+    declared = member(post_model, op.entity_type, :attribute, op.name)
+    chunk_declared = member(chunk_model, op.entity_type, :attribute, op.name)
 
-    {name, to_type, to_opts} =
-      declared = member(post_model, op.entity_type, :attribute, op.name)
-
-    {declared, chunk?} =
-      case member(chunk_model, op.entity_type, :attribute, op.name) do
-        {_name, ^to_type, _opts} = chunk_declared ->
-          {chunk_declared, false}
-
-        {_name, chunk_type, chunk_opts} = chunk_declared ->
-          cond do
-            column_type(chunk_type) == column_type(to_type) ->
-              {chunk_declared, true}
-
-            chunk_opts[:optional] != true and chunk_opts[:default] != nil ->
-              {{name, to_type, Keyword.put(to_opts, :default, chunk_opts[:default])}, false}
-
-            true ->
-              {declared, false}
-          end
-
-        nil ->
-          {declared, false}
-      end
-
-    if from_opts[:optional] == true,
-      do: default_fill(op, declared, nulls_only: true, chunk_default: chunk?)
+    with true <- from_opts[:optional] == true,
+         {declared, chunk?} <- chunk_declared(chunk_declared, declared, from_type) do
+      default_fill(op, declared, nulls_only: true, chunk_default: chunk?)
+    else
+      _not_tightened_or_none -> nil
+    end
   end
 
   defp declared_default(_op, _pre_model, _post_model, _chunk_model), do: nil
+
+  # The declaration the op fills a nil by, and whether it's the one the chunk leaves, in its type.
+  defp chunk_declared(
+         {_name, to_type, _opts} = chunk_declared,
+         {_to_name, to_type, _to_opts},
+         _from
+       ) do
+    {chunk_declared, false}
+  end
+
+  defp chunk_declared({_name, chunk_type, chunk_opts} = chunk_declared, declared, from_type) do
+    {name, to_type, to_opts} = declared
+
+    cond do
+      column_type(chunk_type) == column_type(to_type) ->
+        {chunk_declared, true}
+
+      chunk_opts[:optional] != true and chunk_opts[:default] != nil ->
+        {{name, to_type, Keyword.put(to_opts, :default, chunk_opts[:default])}, false}
+
+      from_type == to_type ->
+        {declared, false}
+
+      true ->
+        nil
+    end
+  end
+
+  defp chunk_declared(nil, declared, _from_type), do: {declared, false}
 
   # An id and a uuid share their column's type, so the migrator fills a tightening between them with
   # the declared default.
