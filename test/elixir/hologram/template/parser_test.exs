@@ -42,6 +42,8 @@ defmodule Hologram.Template.ParserTest do
       |> Tokenizer.tokenize()
       |> parse()
 
+    assert length(tags) == length(lines)
+
     Enum.zip(tags, lines)
   end
 
