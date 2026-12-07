@@ -229,6 +229,30 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
+  Returns the steps of the given ops of one chunk, applied in order to the given model, and the
+  model the chunk leaves. Each step is the op, the model before and after it, and the model the
+  chunk leaves (see `t:step/0`).
+  """
+  @spec chunk_steps(list(%{atom => any}), %{atom => any}) :: {list(step), %{atom => any}}
+  def chunk_steps(ops, model) do
+    {steps, chunk_model} =
+      Enum.map_reduce(ops, model, fn op, pre_model ->
+        post_model = Model.fold_op(pre_model, op)
+
+        {{op, pre_model, post_model}, post_model}
+      end)
+
+    {Enum.map(steps, &Tuple.insert_at(&1, tuple_size(&1), chunk_model)), chunk_model}
+  end
+
+  @doc """
+  Returns the ops of the given migrations, by the chunk each is rendered in, in order.
+  """
+  @spec chunks(list(%{atom => any})) :: list(list(%{atom => any}))
+  def chunks(migrations),
+    do: for(migration <- migrations, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops)
+
+  @doc """
   Returns the answer kept under the given key, working it out with the given function when nothing
   is kept: `{:keep, answer}` keeps it for good, `{:pass, answer}` shares it for a moment. The key's
   third element is the current data model's digest, which a kept answer is kept for.
@@ -278,17 +302,6 @@ defmodule Hologram.Migration.History do
     end
   end
 
-  defp chunk_steps(ops, model) do
-    {steps, chunk_model} =
-      Enum.map_reduce(ops, model, fn op, pre_model ->
-        post_model = Model.fold_op(pre_model, op)
-
-        {{op, pre_model, post_model}, post_model}
-      end)
-
-    {Enum.map(steps, &Tuple.insert_at(&1, tuple_size(&1), chunk_model)), chunk_model}
-  end
-
   # Kept under every version the digest stands for: another digest can share the latest one and
   # differ in the earlier ones, which the answer depends on.
   defp cached_point(current_digest, versions, history) do
@@ -307,10 +320,6 @@ defmodule Hologram.Migration.History do
       _unplaced -> :error
     end
   end
-
-  # The ops of the given migrations, by the chunk each is rendered in.
-  defp chunks(migrations),
-    do: for(migration <- migrations, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops)
 
   # Whether every name of the model at the earlier point still stands for the same at the latest.
   defp agrees?(earlier, latest, history) do
