@@ -521,6 +521,64 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    test "acts on an exit signal of a process its caller was linked to before it, sent while it ran, once that process is gone",
+         %{scratch: scratch} do
+      add_title = add_title("20260814091522000")
+
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, optional: true, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      # As a formatter plugin can rewrite it when finalize formats the file.
+      rewrite = &String.replace(&1, "String.upcase(title)", "title |> String.upcase()")
+
+      applied = compiled_migration("draft", body)
+      finalized = compiled_migration("20260815091522000", rewrite.(body))
+      model = fold([@create, add_title])
+      migrations = [@create, add_title, finalized]
+      test_pid = self()
+
+      route(scratch, fn ->
+        boot([@create, add_title], nil, model, @context)
+        Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
+
+        {pid, monitor_ref} =
+          spawn_monitor(fn ->
+            parent =
+              spawn_link(fn ->
+                receive do
+                  :stop -> exit(:shutdown)
+                end
+              end)
+
+            # The parent stops while the refresh compares the fns, and is gone before it returns.
+            format = fn text ->
+              if Process.alive?(parent) do
+                parent_ref = Process.monitor(parent)
+                send(parent, :stop)
+
+                receive do
+                  {:DOWN, ^parent_ref, :process, _pid, _reason} -> :ok
+                end
+              end
+
+              rewrite.(text)
+            end
+
+            route(scratch, fn ->
+              refresh!(migrations, fold(migrations), Map.put(@context, :format, format))
+            end)
+
+            send(test_pid, :went_on)
+          end)
+
+        assert_receive {:DOWN, ^monitor_ref, :process, ^pid, :shutdown}, 30_000
+        refute_received :went_on
+      end)
+    end
+
     test "applies nothing to a database schema reconciliation manages", %{scratch: scratch} do
       route(scratch, fn ->
         SchemaReconciler.ensure_managed!(%{otp_app: "hologram", env: "dev"})

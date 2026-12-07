@@ -723,13 +723,15 @@ defmodule Hologram.Migrator.Dev do
     |> Path.join("draft.ex")
   end
 
-  # An exit signal from a process still alive was sent to stop this one, as a supervisor stops its
-  # child, so it's acted on as it would have been untrapped. The rest come from sessions gone.
-  defp drop_trapped_exits do
+  # An exit signal from a process linked before the trap, as the caller's parent or supervisor, or
+  # from one still alive, was sent to stop this one, so it's acted on as it would have been
+  # untrapped, whether its sender is gone by now or not. The rest come from what the trapped
+  # function linked and is gone: the sessions it opened.
+  defp drop_trapped_exits(earlier_links) do
     receive do
       {:EXIT, pid, reason} ->
-        if reason != :normal and Process.alive?(pid), do: exit(reason)
-        drop_trapped_exits()
+        if reason != :normal and (pid in earlier_links or Process.alive?(pid)), do: exit(reason)
+        drop_trapped_exits(earlier_links)
     after
       0 -> :ok
     end
@@ -1284,6 +1286,7 @@ defmodule Hologram.Migrator.Dev do
   # the call that finds the session gone raises or exits in the caller. The boot runs in its
   # supervisor, which traps exits already.
   defp with_exits_trapped(fun) do
+    {:links, earlier_links} = Process.info(self(), :links)
     trapping? = Process.flag(:trap_exit, true)
 
     try do
@@ -1291,7 +1294,7 @@ defmodule Hologram.Migrator.Dev do
     after
       if not trapping? do
         Process.flag(:trap_exit, false)
-        drop_trapped_exits()
+        drop_trapped_exits(earlier_links)
       end
     end
   end
