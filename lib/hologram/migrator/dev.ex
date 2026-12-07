@@ -313,7 +313,8 @@ defmodule Hologram.Migrator.Dev do
       stays as written, and the next run applies it. Also when draft.ex isn't the text the given
       draft compiled from - saved since, deleted since, or there with no draft given since it
       fails to compile - or can't be read: the run then applies no draft ops and writes nothing,
-      or, found after it applied the draft's ops, writes nothing
+      or, found after it applied the draft's ops, writes nothing. Or when draft.ex.compacting is
+      there, a draft a run moved aside to compact it and didn't put back
     * `:out_of_step` and `:rebuild_needed` - as `status/4` says, which only a reset fixes
 
   On a session of its own holding the generator key, and taking the migration lock for what it
@@ -324,7 +325,8 @@ defmodule Hologram.Migrator.Dev do
   A run that applied draft ops compacts the draft to the end state of what it changes (see
   `Hologram.Migration.Compactor`) and records the compacted draft as the one the database applied.
   A compacted draft that fails to compile or doesn't produce the model is written back as it was,
-  with a warning logged.
+  with a warning logged. A draft.ex saved while the run applies it stays as saved, uncompacted, and
+  so does the draft the database records, with a warning logged.
 
   No shadow database verifies the draft: the dev database applying it is the check, and finalizing
   it verifies the chain. The status the run leaves is stored for `stored_status/0`. A run that was
@@ -443,7 +445,8 @@ defmodule Hologram.Migrator.Dev do
   # The run's steps up to the amend: past them the database applied the finalized migrations and
   # the draft's ops, unless a step returns why not. Returns {:applied, whether it applied draft ops}.
   defp apply_draft_steps(migrations, draft, model, context, opts) do
-    with :ok <- draft_file_compiled(draft, opts),
+    with :ok <- stranded_draft(opts),
+         :ok <- draft_file_compiled(draft, opts),
          :ok <- run_refresh(migrations, model, context),
          :mismatch <- status(migrations, draft, model, context),
          :ok <- draft_question(draft, opts) do
@@ -508,8 +511,8 @@ defmodule Hologram.Migrator.Dev do
   # the draft it leaves. The compacted draft is written and compiled, and kept when the finalized
   # migrations and it produce the model, as the steps did. Then it's recorded as the draft the
   # database applied, with no op applied: the rows went through the steps already, and the rules
-  # merge only steps that leave the rows as the merged lines do. Anything failing on the way writes
-  # back the draft as it was, and is logged as a warning: the draft still holds what it did.
+  # merge only steps that leave the rows as the merged lines do. Anything failing on the way leaves
+  # the draft as it was, and is logged as a warning: the draft still holds what it did.
   defp compact_draft(_migrations, %{source_code: nil} = draft, _model, _context, _opts), do: draft
 
   defp compact_draft(migrations, draft, model, context, opts) do
@@ -528,7 +531,7 @@ defmodule Hologram.Migrator.Dev do
         keep_compacted(migrations, draft, format.(compacted_source), model, context, opts)
     end
   rescue
-    error -> restore_uncompacted(draft, error, opts)
+    error -> uncompacted(draft, error, opts)
   end
 
   defp compute_status(migrations, draft, model, context) do
@@ -673,6 +676,9 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  # Where compacting moves draft.ex aside while it writes the compacted text.
+  defp compacting_path(opts), do: draft_path(opts) <> ".compacting"
+
   defp draft_exists?(opts) do
     opts
     |> draft_path()
@@ -775,11 +781,40 @@ defmodule Hologram.Migrator.Dev do
       |> Enum.any?(&match?({:edited, _version, _path}, &1))
   end
 
+  # draft.ex is moved aside before its text is checked against the draft's, so a save before the
+  # move is seen, and one after it lands in a new draft.ex, which the compacted text, written only
+  # where no file is, never replaces. A save keeps the draft uncompacted, the database's record
+  # included, which holds the ops that ran.
   defp keep_compacted(migrations, draft, compacted_source, model, context, opts) do
     path = draft_path(opts)
-    File.write!(path, compacted_source)
+    aside_path = compacting_path(opts)
+    File.rename!(path, aside_path)
 
-    compacted = Generator.compile_draft(path)
+    with true <- File.read(aside_path) == {:ok, draft.source_code} || :saved_before,
+         :ok <- write_new_file(path, compacted_source, aside_path) do
+      install_compacted(migrations, draft, compacted_source, model, context, opts)
+    else
+      :saved_before ->
+        Generator.put_back_draft(aside_path, path)
+        saved_while_compacting(draft, path)
+
+      :saved_after ->
+        File.rm(aside_path)
+        saved_while_compacting(draft, path)
+    end
+  end
+
+  # Past the compacted text's write, with the draft as it was aside.
+  defp install_compacted(migrations, draft, compacted_source, model, context, opts) do
+    compacted =
+      opts
+      |> draft_path()
+      |> Generator.compile_draft()
+
+    # The compile reads draft.ex again, so a save since the write would compile in its place.
+    if compacted.source_code != compacted_source do
+      raise "#{Path.relative_to_cwd(draft_path(opts))} changed while the compacted text compiled"
+    end
 
     if not produces?(migrations, compacted.ops, model) do
       raise "the finalized migrations and the compacted draft don't produce the data model"
@@ -787,11 +822,15 @@ defmodule Hologram.Migrator.Dev do
 
     Migrator.with_migration_lock(fn -> Migrator.replace_draft_row(compacted, model, context) end)
 
+    opts
+    |> compacting_path()
+    |> File.rm()
+
     compacted
   rescue
-    error -> restore_uncompacted(draft, error, opts)
+    error -> restore_uncompacted(draft, compacted_source, error, opts)
   catch
-    :exit, reason -> restore_uncompacted(draft, reason, opts)
+    :exit, reason -> restore_uncompacted(draft, compacted_source, reason, opts)
   end
 
   # Stores the status the run leaves, and repairs the indexes when it's in step. The status the
@@ -908,17 +947,39 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
-  defp restore_uncompacted(draft, reason, opts) do
+  # The draft as it was goes back in place of the compacted text, unless draft.ex was saved since.
+  # The compacted text is moved aside too before it's checked, and the draft put back where no file
+  # is, so a save at any point stays.
+  defp restore_uncompacted(draft, compacted_source, reason, opts) do
     path = draft_path(opts)
-    File.write!(path, draft.source_code)
-    Generator.compile_draft(path)
+    aside_path = compacting_path(opts)
+    compacted_path = path <> ".compacted"
 
-    Logger.warning(
-      "Hologram: compacting #{Path.relative_to_cwd(path)} failed, so it stays as written: " <>
-        error_message(reason)
-    )
+    case File.rename(path, compacted_path) do
+      :ok ->
+        if File.read(compacted_path) == {:ok, compacted_source} do
+          File.rm(compacted_path)
+          Generator.put_back_draft(aside_path, path)
+          Generator.compile_draft(path)
+          uncompacted(draft, reason, opts)
+        else
+          Generator.put_back_draft(compacted_path, path)
+          File.rm(aside_path)
+          saved_while_compacting(draft, path)
+        end
 
-    draft
+      {:error, _reason} ->
+        Generator.put_back_draft(aside_path, path)
+        uncompacted(draft, reason, opts)
+    end
+  end
+
+  # What a write that failed midway left at the path, unless a save replaced it.
+  defp remove_partial_file(path, text) do
+    with {:ok, partial} <- File.read(path),
+         true <- String.starts_with?(text, partial) do
+      File.rm(path)
+    end
   end
 
   # A raise, a throw or an exit inside, like the session's when PostgreSQL restarts, ends the run
@@ -1013,11 +1074,61 @@ defmodule Hologram.Migrator.Dev do
     _error -> false
   end
 
+  # A draft moved aside by a compaction that stopped before it put it back, as when the VM was
+  # killed midway, is the only copy of the draft.
+  defp stranded_draft(opts) do
+    aside_path = compacting_path(opts)
+
+    if File.exists?(aside_path) do
+      {:failed,
+       "#{Path.relative_to_cwd(aside_path)} is a draft a run moved aside to compact it and " <>
+         "didn't put back - keep what you need from it, delete it and run again"}
+    else
+      :ok
+    end
+  end
+
+  defp saved_while_compacting(draft, path) do
+    Logger.warning(
+      "Hologram: #{Path.relative_to_cwd(path)} was saved while the run applied it, so it stays as " <>
+        "saved, not compacted - run again to apply it"
+    )
+
+    draft
+  end
+
   defp take_generator_key? do
     {:ok, %{rows: [[taken?]]}} =
       Connection.query("SELECT pg_try_advisory_lock($1)", [@generator_lock_key])
 
     taken?
+  end
+
+  defp uncompacted(draft, reason, opts) do
+    Logger.warning(
+      "Hologram: compacting #{Path.relative_to_cwd(draft_path(opts))} failed, so it stays as " <>
+        "written: " <> error_message(reason)
+    )
+
+    draft
+  end
+
+  # Writes the text to a new file at the path, unless draft.ex was saved there after it was moved
+  # aside to the given path.
+  defp write_new_file(path, text, aside_path) do
+    case File.write(path, text, [:exclusive]) do
+      :ok ->
+        :ok
+
+      {:error, :eexist} ->
+        :saved_after
+
+      {:error, reason} ->
+        remove_partial_file(path, text)
+        Generator.put_back_draft(aside_path, path)
+
+        raise File.Error, reason: reason, action: "write to file", path: path
+    end
   end
 
   # The session Hologram.Migrator.with_migration_connection/1 opens is linked to its caller, so a

@@ -174,6 +174,31 @@ defmodule Hologram.Migration.Generator do
   end
 
   @doc """
+  Puts the draft moved aside to the given path back at the given draft path, and returns :ok. A
+  draft saved at the draft path since it was moved aside is newer than the one put back, so it
+  stays and the one aside goes.
+  """
+  @spec put_back_draft(String.t(), String.t()) :: :ok
+  def put_back_draft(aside_path, draft_path) do
+    # A link, unlike a rename, fails on a file already there.
+    case File.ln(aside_path, draft_path) do
+      :ok ->
+        File.rm(aside_path)
+
+      {:error, :eexist} ->
+        File.rm(aside_path)
+
+      # A filesystem without hard links.
+      {:error, _reason} ->
+        if File.exists?(draft_path),
+          do: File.rm(aside_path),
+          else: File.rename(aside_path, draft_path)
+    end
+
+    :ok
+  end
+
+  @doc """
   Returns the text of the migration module with the given name expressing the given plan,
   formatted with the given function.
 
@@ -1309,22 +1334,6 @@ defmodule Hologram.Migration.Generator do
     File.rm(aside_path)
 
     migration
-  end
-
-  # A draft saved since it was moved aside is newer than the one put back, so it stays: a link,
-  # unlike a rename, fails on a file already there.
-  defp put_back_draft(aside_path, draft_path) do
-    case File.ln(aside_path, draft_path) do
-      :ok ->
-        File.rm(aside_path)
-
-      {:error, :eexist} ->
-        File.rm(aside_path)
-
-      # A filesystem without hard links.
-      {:error, _reason} ->
-        unless File.exists?(draft_path), do: File.rename(aside_path, draft_path)
-    end
   end
 
   defp aside_path(draft_path), do: draft_path <> ".finalizing"

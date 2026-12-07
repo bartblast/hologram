@@ -109,6 +109,17 @@ defmodule Hologram.Migrator.DevRunTest do
     exists?
   end
 
+  # The given draft text with the given code and a raise added to its module body, which run as it
+  # compiles.
+  defp fail_compile(text, code) do
+    String.replace(text, "use Hologram.Migration\n", """
+    use Hologram.Migration
+
+      #{code}
+      raise "compiling failed"
+    """)
+  end
+
   defp index_exists?(index) do
     {:ok, %{rows: [[exists?]]}} =
       Connection.query(
@@ -690,6 +701,176 @@ defmodule Hologram.Migrator.DevRunTest do
         assert column_exists?("heading")
         assert stored_status() == :in_step
       end)
+    end
+
+    test "keeps a draft.ex saved before the compacted text is written, uncompacted", %{
+      scratch: scratch
+    } do
+      opts = opts!("saved_before_compacting")
+      path = draft_path(opts)
+      saved = "# Saved during the run.\n"
+
+      # The save lands as the compacted text is formatted, right before it's written.
+      saving_opts =
+        Keyword.put(opts, :format, fn text ->
+          File.write!(path, saved)
+          text
+        end)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        File.write!(path, append_block(read_draft(opts), "rename_attribute :title, :heading"))
+        draft = Generator.compile_draft(path)
+
+        log =
+          capture_log(fn ->
+            assert run(
+                     [@create],
+                     draft,
+                     model_after([add_attribute(:heading, 3)]),
+                     @context,
+                     saving_opts
+                   ) == :done
+          end)
+
+        assert log =~ "#{Path.relative_to_cwd(path)} was saved while the run applied it"
+        assert draft_ops() == [:add_attribute, :rename_attribute]
+        assert column_exists?("heading")
+      end)
+
+      assert read_draft(opts) == saved
+      refute File.exists?(path <> ".compacting")
+    end
+
+    test "keeps a draft.ex saved before compacting fails", %{scratch: scratch} do
+      opts = opts!("saved_before_compacting_fails")
+      path = draft_path(opts)
+      saved = "# Saved during the run.\n"
+
+      saving_opts =
+        Keyword.put(opts, :format, fn _text ->
+          File.write!(path, saved)
+          raise "formatting failed"
+        end)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        File.write!(path, append_block(read_draft(opts), "rename_attribute :title, :heading"))
+        draft = Generator.compile_draft(path)
+
+        log =
+          capture_log(fn ->
+            assert run(
+                     [@create],
+                     draft,
+                     model_after([add_attribute(:heading, 3)]),
+                     @context,
+                     saving_opts
+                   ) == :done
+          end)
+
+        assert log =~ "compacting #{Path.relative_to_cwd(path)} failed, so it stays as written"
+        assert draft_ops() == [:add_attribute, :rename_attribute]
+      end)
+
+      assert read_draft(opts) == saved
+    end
+
+    test "puts the draft back when the compacted draft fails to compile", %{scratch: scratch} do
+      opts = opts!("compacted_fails_to_compile")
+      path = draft_path(opts)
+
+      failing_opts = Keyword.put(opts, :format, &fail_compile(&1, ""))
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        text = append_block(read_draft(opts), "rename_attribute :title, :heading")
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        log =
+          capture_log(fn ->
+            assert run(
+                     [@create],
+                     draft,
+                     model_after([add_attribute(:heading, 3)]),
+                     @context,
+                     failing_opts
+                   ) == :done
+          end)
+
+        assert log =~ "compacting #{Path.relative_to_cwd(path)} failed, so it stays as written"
+        assert read_draft(opts) == text
+        assert draft_ops() == [:add_attribute, :rename_attribute]
+      end)
+
+      refute File.exists?(path <> ".compacting")
+      refute File.exists?(path <> ".compacted")
+    end
+
+    test "keeps a draft.ex saved while the compacted draft compiles", %{scratch: scratch} do
+      opts = opts!("saved_while_compacted_compiles")
+      path = draft_path(opts)
+      saved = "# Saved during the run.\n"
+
+      # The compacted draft's compile saves draft.ex, then fails.
+      saving_opts =
+        Keyword.put(
+          opts,
+          :format,
+          &fail_compile(&1, "File.write!(__ENV__.file, #{inspect(saved)})")
+        )
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        File.write!(path, append_block(read_draft(opts), "rename_attribute :title, :heading"))
+        draft = Generator.compile_draft(path)
+
+        log =
+          capture_log(fn ->
+            assert run(
+                     [@create],
+                     draft,
+                     model_after([add_attribute(:heading, 3)]),
+                     @context,
+                     saving_opts
+                   ) == :done
+          end)
+
+        assert log =~ "#{Path.relative_to_cwd(path)} was saved while the run applied it"
+        assert draft_ops() == [:add_attribute, :rename_attribute]
+      end)
+
+      assert read_draft(opts) == saved
+      refute File.exists?(path <> ".compacting")
+      refute File.exists?(path <> ".compacted")
+    end
+
+    test "fails and touches nothing when a compaction left a draft moved aside", %{
+      scratch: scratch
+    } do
+      opts = opts!("stranded_compacting")
+      aside_path = draft_path(opts) <> ".compacting"
+      File.write!(aside_path, "# The draft.\n")
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+        assert reason =~ "#{Path.relative_to_cwd(aside_path)} is a draft a run moved aside"
+        refute column_exists?("title")
+      end)
+
+      refute draft_written?(opts)
+      assert File.read!(aside_path) == "# The draft.\n"
     end
 
     test "applies pending finalized migrations before the draft", %{scratch: scratch} do
