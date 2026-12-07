@@ -6,9 +6,9 @@ export default class Config {
 
   // How many bytes the JSON of a batch's writes may take. A write that would take the batch over it
   // is refused in the action that makes it.
-  // IMPORTANT: @max_batch_size in Hologram.Mutation.Body is the hand-ported twin, pinned on both
+  // IMPORTANT: @max_batch_size in Hologram.WriteBatch.Body is the hand-ported twin, pinned on both
   // tiers - always update both together ("max_batch_size/0" in
-  // test/elixir/hologram/mutation/body_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
+  // test/elixir/hologram/write_batch/body_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
   static maxBatchSize = 8_000_000;
 
   // How long a mutation POST may go unanswered before the client gives up on it, on top of the time
@@ -21,7 +21,7 @@ export default class Config {
 
   // The slowest upload a mutation POST waits for, so a big batch on a slow connection goes through
   // instead of being given up on and resent forever. The server's own floor is about 1,000 (see
-  // Hologram.Mutation.Body), and this one is above it since a lower number makes a dead connection
+  // Hologram.WriteBatch.Body), and this one is above it since a lower number makes a dead connection
   // hold the queue longer (33 minutes for 8 MB at this one).
   static mutationUploadBytesPerSecond = 4_000;
 }

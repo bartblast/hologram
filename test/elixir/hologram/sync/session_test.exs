@@ -24,7 +24,6 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Entity.Model
   alias Hologram.Migration.Value
   alias Hologram.MisuseError
-  alias Hologram.Mutation.Record
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query
@@ -76,6 +75,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Sync.Lens.Related.Module4, as: RelatedRegion
   alias Hologram.Test.Fixtures.Sync.Lens.Related.Module5, as: RelatedItem
   alias Hologram.Test.Fixtures.Sync.Lens.Related.Module6, as: PlaceMember
+  alias Hologram.WriteBatch.Record
 
   use_module_stub :query_cache
   use_module_stub :sync_page_types

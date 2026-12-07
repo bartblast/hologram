@@ -11,7 +11,6 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
-  alias Hologram.Mutation.Record
   alias Hologram.Policy
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -31,6 +30,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Sync.Rules
   alias Hologram.Sync.Session, as: SyncSession
   alias Hologram.Template.Renderer
+  alias Hologram.WriteBatch.Record
 
   # Read only when the host app enables the test seams - see maybe_delay_attach/1.
   @attach_delay_cookie "hologram_sse_attach_delay_ms"

@@ -12,7 +12,7 @@ defmodule Hologram.Auth.Context do
   #
   # The guarantee is about where identity comes from, not about what server code is able to
   # call: the actor always traces to an authenticated session, and nothing a client sends -
-  # params, mutation args, envelopes - ever becomes it. Server code is trusted by
+  # params, write args, envelopes - ever becomes it. Server code is trusted by
   # construction and can read and write past every policy by claiming trust, so
   # neither setter is a boundary against it. Shipping no act-as-user API keeps impersonation
   # off the app-facing surface, which is a surface decision, not an enforced one.

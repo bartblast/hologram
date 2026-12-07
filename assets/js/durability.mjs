@@ -91,7 +91,7 @@ const VERSION = 1;
 export default class Durability {
   // How far ahead of the device clock another bundle's clock may be and still be taken up. The
   // number is the server's, which refuses a write stamped further ahead of its own clock: see
-  // @clock_allowance_ms in Hologram.Mutation.
+  // @clock_allowance_ms in Hologram.WriteBatch.
   static CLOCK_ALLOWANCE_MS = 300_000;
 
   // How long a piece of work waits for a connection to another bundle's database.

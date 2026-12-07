@@ -450,7 +450,7 @@ export default class Model {
   }
 
   // The fields a client may write, which is what a create's data carries and what the server's
-  // Hologram.Mutation.Envelope.settable_fields/1 admits - the declared attributes plus a to-one's
+  // Hologram.WriteBatch.Envelope.settable_fields/1 admits - the declared attributes plus a to-one's
   // reference field. Three kinds are left out and each for its own reason: the system attributes
   // are the framework's to fill, a server-only attribute is one this client was never shown, and a
   // job's framework fields are who it runs as and what the worker records. A to-many is not a field

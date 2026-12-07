@@ -6,7 +6,7 @@ defmodule Hologram.Job.Ref do
   # The attempt is part of it because a run that lost its lock can still be going when the job's next
   # attempt starts.
   #
-  # Process-local and not inherited, like the batch in `Hologram.Mutation.Ref`: an effect written by a
+  # Process-local and not inherited, like the batch in `Hologram.WriteBatch.Ref`: an effect written by a
   # process the job starts names no job.
 
   @type t :: %{attempt: pos_integer, id: String.t(), type: module}

@@ -43,7 +43,6 @@ defmodule Hologram.Sync.Session do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.Model
-  alias Hologram.Mutation.Record
   alias Hologram.Policy.Edges
   alias Hologram.Query.Window
   alias Hologram.Reflection
@@ -70,6 +69,7 @@ defmodule Hologram.Sync.Session do
   alias Hologram.Sync.Sessions
   alias Hologram.Sync.Subscription
   alias Hologram.Sync.Verdicts
+  alias Hologram.WriteBatch.Record
 
   # How soon a session waiting for the dispatcher's first edge asks again, doubling up to the last.
   # The first round waits on the saves running as the node starts, so it usually ends in moments,
@@ -160,7 +160,7 @@ defmodule Hologram.Sync.Session do
   the process identifying the replica already reads the database for it. A first arrival's fill
   reads the number again with its rows, and never names one below this. `:unread` when that
   process couldn't read it, and the session reads it itself through `:read_applied_seq`, which
-  defaults to `Hologram.Mutation.Record.highest_confirmed_seq/1`, once it has joined the node's
+  defaults to `Hologram.WriteBatch.Record.highest_confirmed_seq/1`, once it has joined the node's
   sessions and before it tells anything: every batch confirmed before that read is in the rows read
   after it, and one confirmed after reaches the session as a batch, whose own number raises it.
 

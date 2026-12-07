@@ -13,7 +13,6 @@ defmodule Hologram.ControllerMutationTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
-  alias Hologram.Mutation.Body
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
@@ -23,8 +22,9 @@ defmodule Hologram.ControllerMutationTest do
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module19
   alias Hologram.Test.Fixtures.Entity.Module20
-  alias Hologram.Test.Fixtures.Mutation.Module1, as: MutationModule1
-  alias Hologram.Test.Fixtures.Mutation.Module2, as: MutationModule2
+  alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
+  alias Hologram.Test.Fixtures.WriteBatch.Module2, as: WriteBatchModule2
+  alias Hologram.WriteBatch.Body
 
   defmodule LiveReloadStub do
     use GenServer
@@ -76,14 +76,14 @@ defmodule Hologram.ControllerMutationTest do
     :ok
   end
 
-  # An update Mutation.Module1 grants its author - refused with :entity_not_found while the row
+  # An update WriteBatch.Module1 grants its author - refused with :entity_not_found while the row
   # it names is absent, and landing once it exists.
   # Stamped a minute ahead - inside the clock allowance - so the update is newer than a row created
   # within that minute after it is built, and an evaluation of it lands rather than losing the merge.
   defp authored_write(id) do
     %{
       "op" => "update",
-      "entity_type" => inspect(MutationModule1),
+      "entity_type" => inspect(WriteBatchModule1),
       "entity_id" => id,
       "new_data" => %{"priority" => 9},
       "stamp" => (System.os_time(:millisecond) + 60_000) * 1000
@@ -178,7 +178,7 @@ defmodule Hologram.ControllerMutationTest do
   defp public_write(id, opts \\ []) do
     %{
       "op" => "create",
-      "entity_type" => inspect(MutationModule2),
+      "entity_type" => inspect(WriteBatchModule2),
       "entity_id" => id,
       "new_data" => %{"public" => true},
       "stamp" => Keyword.get(opts, :stamp, System.os_time(:microsecond))
@@ -218,7 +218,7 @@ defmodule Hologram.ControllerMutationTest do
                "replacement_values" => %{}
              }
 
-      assert EntityOperations.get(MutationModule2, id) != nil
+      assert EntityOperations.get(WriteBatchModule2, id) != nil
     end
 
     test "names the identity on a batch it applies" do
@@ -294,7 +294,7 @@ defmodule Hologram.ControllerMutationTest do
                "replacement_values" => %{}
              }
 
-      assert EntityOperations.get(MutationModule2, id) != nil
+      assert EntityOperations.get(WriteBatchModule2, id) != nil
     end
 
     # A visitor's token keeps verifying after they sign in, so a tab that hasn't heard of the login
@@ -314,7 +314,7 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.status == 409
       assert conn.resp_body == "Conflict"
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "leaves a user's batch unapplied once the session has signed out" do
@@ -329,7 +329,7 @@ defmodule Hologram.ControllerMutationTest do
 
       assert conn.status == 409
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     # Before the token: a refused token makes the client replace a pair that's fine.
@@ -350,7 +350,7 @@ defmodule Hologram.ControllerMutationTest do
 
       assert conn.status == 409
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "answers a refused batch with the write and the reason" do
@@ -384,7 +384,7 @@ defmodule Hologram.ControllerMutationTest do
       # The world changes between the two posts - a second evaluation would find the row and land
       # the update - so an answer that still refuses is one the record replayed.
       %{id: id, author_id: user.id, priority: 5}
-      |> MutationModule1.new()
+      |> WriteBatchModule1.new()
       |> DB.create!()
 
       second = post_batch(raw, session_of(user.id))
@@ -404,7 +404,7 @@ defmodule Hologram.ControllerMutationTest do
                "rejection_reason" => Serializer.serialize!(:entity_not_found)
              }
 
-      assert EntityOperations.get(MutationModule1, id).priority == 5
+      assert EntityOperations.get(WriteBatchModule1, id).priority == 5
     end
 
     test "answers a signed-in user's batch from its record once the signing key has changed" do
@@ -639,7 +639,7 @@ defmodule Hologram.ControllerMutationTest do
 
       assert conn.halted == true
       assert conn.status == 409
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "answers a conflict while the stream hasn't recorded a logout" do
@@ -651,7 +651,7 @@ defmodule Hologram.ControllerMutationTest do
       conn = post_batch(envelope([public_write(id)]))
 
       assert conn.status == 409
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "refuses a batch carrying no replica token" do
@@ -663,7 +663,7 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "refuses a batch whose replica token is not genuine" do
@@ -682,7 +682,7 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "refuses a batch naming a replica its token does not vouch for" do
@@ -699,7 +699,7 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "refuses a batch whose replica belongs to another user" do
@@ -719,7 +719,7 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
 
     test "refuses a batch whose replica belongs to another session" do
@@ -738,7 +738,7 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
 
-      assert EntityOperations.get(MutationModule2, id) == nil
+      assert EntityOperations.get(WriteBatchModule2, id) == nil
     end
   end
 end

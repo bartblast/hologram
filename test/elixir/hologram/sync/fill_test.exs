@@ -8,7 +8,6 @@ defmodule Hologram.Sync.FillTest do
   alias Hologram.DB
   alias Hologram.DB.Connection
   alias Hologram.Entity
-  alias Hologram.Mutation.Record
   alias Hologram.Query.Stage
   alias Hologram.Sync.FillTest.EagerNote
   alias Hologram.Sync.FillTest.LazyLabel
@@ -22,6 +21,7 @@ defmodule Hologram.Sync.FillTest do
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyModule3
+  alias Hologram.WriteBatch.Record
 
   @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
 

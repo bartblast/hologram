@@ -13,8 +13,6 @@ defmodule Hologram.Controller do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
-  alias Hologram.Mutation
-  alias Hologram.Mutation.Body, as: MutationBody
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -37,6 +35,8 @@ defmodule Hologram.Controller do
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
+  alias Hologram.WriteBatch
+  alias Hologram.WriteBatch.Body, as: WriteBatchBody
   alias Phoenix.Controller
   alias Plug.Conn.WrapperError
 
@@ -640,7 +640,7 @@ defmodule Hologram.Controller do
     # the browser as a reset connection, and before the session is fetched, since the upload can
     # take minutes and a session kept on the server may change meanwhile. The wait for the data model
     # goes between them, since a save can come during the upload, and the wait can be long too.
-    {outcome, value, conn_after_read} = MutationBody.read(initial_conn)
+    {outcome, value, conn_after_read} = WriteBatchBody.read(initial_conn)
 
     maybe_await_model()
 
@@ -2029,12 +2029,12 @@ defmodule Hologram.Controller do
     |> Plug.Conn.halt()
   end
 
-  # Transport only: what a batch becomes is Hologram.Mutation's, the spelling of its answer
+  # Transport only: what a batch becomes is Hologram.WriteBatch's, the spelling of its answer
   # included - so that a repeated batch is answered with what its first arrival produced, only the
   # grants it names read again.
   defp send_mutation_response(conn) do
     response =
-      case Mutation.run(conn.body_params, Server.from(conn)) do
+      case WriteBatch.run(conn.body_params, Server.from(conn)) do
         {:ok, answer} ->
           Controller.json(conn, answer)
 
