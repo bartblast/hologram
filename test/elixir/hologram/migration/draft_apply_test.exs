@@ -122,10 +122,61 @@ defmodule Hologram.Migration.DraftApplyTest do
       end)
     end
 
-    test "leaves the database and the draft row as they were when an op fails", %{
+    test "takes back the draft's transactional changes when writing the draft row fails", %{
       model: model,
       scratch: scratch
     } do
+      first_ops = [
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :priority,
+          type: :integer,
+          opts: [optional: true],
+          line: 3
+        }
+      ]
+
+      rest_ops = [
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :note,
+          type: :string,
+          opts: [optional: true],
+          line: 4
+        }
+      ]
+
+      first_model = Model.fold(model, first_ops)
+      post_model = Model.fold(first_model, rest_ops)
+
+      # PostgreSQL text holds no NUL byte, so the row write fails once the ops applied.
+      unwritable_draft =
+        draft(first_ops ++ rest_ops, "defmodule MyApp.Migrations.Draft do\0end\n")
+
+      route(scratch, fn ->
+        apply_draft_ops!(draft(first_ops), first_ops, model, @context)
+        row = draft_row()
+
+        error = catch_error(apply_draft_ops!(unwritable_draft, rest_ops, first_model, @context))
+
+        assert %MatchError{
+                 term: {:error, %Postgrex.Error{postgres: %{code: :character_not_in_repertoire}}}
+               } = error
+
+        refute "note" in table_columns("my_app_task")
+        post_digest = Model.digest(post_model)
+        assert ModelHistory.fetch_model(post_digest) == :error
+        assert draft_row() == row
+      end)
+    end
+
+    test "leaves the database's transactional changes and the draft row as they were when an op fails",
+         %{
+           model: model,
+           scratch: scratch
+         } do
       first_ops = [
         %{
           op: :add_attribute,
