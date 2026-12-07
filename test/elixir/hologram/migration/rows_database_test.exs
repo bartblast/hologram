@@ -57,8 +57,9 @@ defmodule Hologram.Migration.RowsDatabaseTest do
 
   # Runs the migration of the given body on the given rows of the given type, both with the
   # migrator and with Rows, and asserts each row comes out the same. The tables are read in the
-  # shape Rows gives, so each row Rows gives must first hold the given fields, no more and no less.
-  defp assert_agrees(scratch, body, entity_type, rows, fields) do
+  # shape Rows gives, so each row Rows gives must first hold the fields given for it, no more and no
+  # less: a field, or `{field, fields}` for the rows nested under it.
+  defp assert_agrees(scratch, body, entity_type, rows, fields_by_row) do
     base = compile_migration(@base_version, @base)
     migration = compile_migration(@version, body)
     [base_migration, _migration] = migrations = Loader.from_modules!([base, migration])
@@ -69,10 +70,9 @@ defmodule Hologram.Migration.RowsDatabaseTest do
     context = Rows.context(migrations, @version)
     expected = Enum.map(rows, &Rows.migrate(context, entity_type, &1))
 
-    for shape <- expected do
-      keys = Map.keys(shape)
-      assert Enum.sort(keys) == Enum.sort(fields)
-    end
+    expected
+    |> Enum.zip(fields_by_row)
+    |> Enum.each(fn {shape, fields} -> assert_fields(shape, fields) end)
 
     actual =
       route(scratch, fn ->
@@ -93,6 +93,22 @@ defmodule Hologram.Migration.RowsDatabaseTest do
     # Strict, so an integer where the tables hold a float fails.
     assert actual === expected
   end
+
+  defp assert_fields(nil, _fields), do: :ok
+
+  defp assert_fields(rows, fields) when is_list(rows),
+    do: Enum.each(rows, &assert_fields(&1, fields))
+
+  defp assert_fields(row, fields) do
+    keys = Enum.map(fields, &field_key/1)
+    row_keys = Map.keys(row)
+    assert Enum.sort(row_keys) == Enum.sort(keys)
+
+    for {key, nested} <- fields, is_list(nested), do: assert_fields(row[key], nested)
+  end
+
+  defp field_key({key, nested}) when is_list(nested), do: key
+  defp field_key(key), do: key
 
   defp column(mapping, entity_type, name) do
     Enum.find(mapping[entity_type].columns, &(&1.name == name))
@@ -351,9 +367,9 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       :note,
       :seats,
       :status,
-      :guide,
-      :tags,
-      {MyApp.Stop, :trip},
+      {:guide, [:id, :name]},
+      {:tags, [:id, :label]},
+      {{MyApp.Stop, :trip}, [:id, :place]},
       :code,
       :kind,
       :banner,
@@ -366,7 +382,7 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       :loud
     ]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows, fields)
+    assert_agrees(scratch, body, MyApp.Trip, rows, [fields, fields])
   end
 
   test "makes rows with create backfills", %{scratch: scratch} do
@@ -396,7 +412,14 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       %{id: generate_id(), title: "Rome", note: nil, guide: nil}
     ]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows, [:id, :title, :guide, :address, :leader])
+    made = [address: [:street, :city, :country], leader: [:name]]
+
+    fields_by_row = [
+      [:id, :title, {:guide, [:id, :name]} | made],
+      [:id, :title, {:guide, [:name]} | made]
+    ]
+
+    assert_agrees(scratch, body, MyApp.Trip, rows, fields_by_row)
   end
 
   test "keeps a row made through a temporary to-one among the rows pointing at its source", %{
@@ -428,9 +451,9 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       %{id: generate_id(), title: "Rome", note: nil}
     ]
 
-    fields = [:id, :title, :note, :street, {MyApp.Address, :trip}]
+    fields = [:id, :title, :note, :street, {{MyApp.Address, :trip}, [:street, :city, :trip_id]}]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows, fields)
+    assert_agrees(scratch, body, MyApp.Trip, rows, [fields, fields])
   end
 
   test "casts a changed type, maps a renamed enum value and widens a to-one", %{
@@ -456,6 +479,8 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       %{id: generate_id(), title: "Oslo", seats: 0, status: nil, guide: nil}
     ]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows, [:id, :title, :seats, :status, :guide])
+    fields = [:id, :title, :seats, :status, {:guide, [:id, :name]}]
+
+    assert_agrees(scratch, body, MyApp.Trip, rows, [fields, fields, fields])
   end
 end
