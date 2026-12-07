@@ -91,7 +91,9 @@ defmodule Hologram.Migrator.Dev do
   `Hologram.Migrator.ensure_managed!/1`), then applies what `refresh!/3` applies and records the
   data model (see `Hologram.DB.ModelHistory`). When the status is `:in_step`, it repairs the
   indexes the model derives (see `Hologram.Migrator.repair_indexes/1`), and a repair that raises is
-  logged as an error. A database schema reconciliation manages is left as it is, `:rebuild_needed`.
+  logged as an error and stores and returns `:mismatch` in its place, so requests stay paused until
+  a run repairs the index. A database schema reconciliation manages is left as it is,
+  `:rebuild_needed`.
 
   Raises on what the production boot refuses about whose database it is: another app's or env's,
   Hologram schemas without a marker, system tables at a newer layout than the running one, a virgin
@@ -251,7 +253,8 @@ defmodule Hologram.Migrator.Dev do
   `Hologram.Migrator.repair_indexes/1`), as `boot/4` does when the database is in step, and
   returns :ok: for the caller to run once `refresh!/3` and `status/4` find it in step, so an index
   a finalized migration's apply failed to build after it committed is built then. On a session of
-  its own, under the migration lock. A repair that raises is logged as an error.
+  its own, under the migration lock. A repair that raises is logged as an error, and the status
+  stored for the model is replaced with `:mismatch`, as `boot/4` replaces it.
 
   The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
   take the caller down: the call that finds the session gone raises or exits in the caller.
@@ -505,11 +508,9 @@ defmodule Hologram.Migrator.Dev do
 
     status = status(migrations, draft, model, context)
 
-    if status == :in_step do
-      repair_logged(model)
-    end
-
-    status
+    if status == :in_step and repair_logged(model) == :failed,
+      do: :mismatch,
+      else: status
   end
 
   # Returns :rebuild_needed for a database schema reconciliation manages, left as it is.
@@ -1205,6 +1206,10 @@ defmodule Hologram.Migrator.Dev do
     |> Migrator.repair_indexes()
   end
 
+  # A repair that raises leaves the database without an index the model derives, so it stores a
+  # mismatch, as a run's does (see repair_in_run!/1): requests stay paused rather than run without
+  # the index, and the next run, reload or boot repairs again, storing the in-step status when it
+  # succeeds.
   defp repair_logged(model) do
     repair_indexes!(model)
   rescue
@@ -1212,6 +1217,10 @@ defmodule Hologram.Migrator.Dev do
       Logger.error(
         "Hologram: repairing the indexes of the dev database failed: " <> Exception.message(error)
       )
+
+      store_failed_repair(model)
+
+      :failed
   end
 
   defp produces?(migrations, draft_ops, model) do

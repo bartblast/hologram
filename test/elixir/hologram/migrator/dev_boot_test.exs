@@ -722,6 +722,33 @@ defmodule Hologram.Migrator.DevBootTest do
                  "Hologram: repairing the indexes of the dev database failed: found 1 duplicate key"
 
         refute index_exists?(@slug_index)
+        assert stored_status() == :mismatch
+
+        {:ok, _result} = Connection.query(~s{DELETE FROM "hologram_data"."my_app_task"})
+
+        assert status(migrations, nil, model, @context) == :in_step
+        assert repair_indexes(model) == :ok
+        assert index_exists?(@slug_index)
+        assert stored_status() == :in_step
+      end)
+    end
+
+    test "boot/4 returns and stores a mismatch when the repair raises", %{scratch: scratch} do
+      migrations = [@create, unique_slug("20260814091522000")]
+      model = fold(migrations)
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+        drop_index(@slug_index)
+        insert_slug_task("taken")
+        insert_slug_task("taken")
+
+        log = capture_log(fn -> assert boot(migrations, nil, model, @context) == :mismatch end)
+
+        assert log =~
+                 "Hologram: repairing the indexes of the dev database failed: found 1 duplicate key"
+
+        assert stored_status() == :mismatch
       end)
     end
   end
