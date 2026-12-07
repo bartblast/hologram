@@ -96,6 +96,28 @@ defmodule Hologram.TemplateTest do
                    fn -> Code.compile_string(code, "lib/my_app/location_single_line.ex") end
     end
 
+    test "invalid HTML nesting is located in the file" do
+      code = """
+      defmodule Hologram.Test.Fixtures.Template.LocationHTMLNesting do
+        import Hologram.Template
+
+        def template do
+          ~HOLO\"\"\"
+          <p>
+            <form></form>
+          </p>
+          \"\"\"
+        end
+      end
+      """
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "<form> can't be inside <p>, since the browser's HTML parser closes the <p> before it: " <>
+                     "<p> on line 6 and <form> on line 7 of lib/my_app/location_html_nesting.ex " <>
+                     "(Hologram.Test.Fixtures.Template.LocationHTMLNesting)",
+                   fn -> Code.compile_string(code, "lib/my_app/location_html_nesting.ex") end
+    end
+
     test "colocated template is located in its .holo file" do
       test_dir = Path.join([Reflection.tmp_dir(), "tests", "hologram", "template_test"])
       clean_dir(test_dir)

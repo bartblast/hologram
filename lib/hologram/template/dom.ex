@@ -8,11 +8,17 @@ defmodule Hologram.Template.DOM do
   alias Hologram.Template.EventModifiers
   alias Hologram.Template.Helpers
   alias Hologram.Template.HTMLNormalizer
+  alias Hologram.Template.Nesting
   alias Hologram.Template.Parser
   alias Hologram.TemplateSyntaxError
 
   # The refs that name the window and the document, which a template can't give an element.
   @built_in_refs [:window, :document]
+
+  # The tags that look like elements but render no element of their own here: <window> and
+  # <document> render nothing, <slot> renders content another template places, and <hologram-fill>
+  # is printed as whatever HTML fills it.
+  @html_nesting_unknown_tags ["document", "hologram-fill", "slot", "window"]
 
   # The elements whose text the HTML parser reads as it is written, without decoding entities in it,
   # unless they are SVG or MathML elements.
@@ -72,6 +78,8 @@ defmodule Hologram.Template.DOM do
     # The code below is built from fragments that pair up only when the tags do, so tags that don't
     # are refused here, with a message about the template rather than about the generated code.
     validate_nesting(tags, lines, source)
+
+    validate_html_nesting(tags, lines, source)
 
     # The keys name places in this template, so they are built from the hash of the template as
     # written, before any of them has been added to it.
@@ -170,6 +178,52 @@ defmodule Hologram.Template.DOM do
   defp append_code(code_acc, code, _last_tag_type) do
     code_acc <> code
   end
+
+  # Checks the tag against the open elements, and returns the open elements its next tag sits in.
+  #
+  # The stack holds the open tags, innermost first: an element as the ancestor Nesting takes, with
+  # the line it starts on, a component, dynamic tag or tag in @html_nesting_unknown_tags as
+  # {:unknown, context}, and a public comment as :public_comment. Blocks leave no entry: the tags in
+  # an {%if} branch, an {%else} branch or a loop are closed inside it, so each branch starts from
+  # the elements the block sits in, as do the tags after the block.
+  defp check_html_nesting({{:start_tag, {tag_name, attributes}}, line}, stack, source) do
+    [html_nesting_entry(tag_name, attributes, line, stack, source) | stack]
+  end
+
+  defp check_html_nesting({{:self_closing_tag, {tag_name, attributes}}, line}, stack, source) do
+    html_nesting_entry(tag_name, attributes, line, stack, source)
+
+    stack
+  end
+
+  defp check_html_nesting({{:end_tag, _tag_name}, _line}, [_entry | rest], _source), do: rest
+
+  defp check_html_nesting({:public_comment_start, _line}, stack, _source) do
+    [:public_comment | stack]
+  end
+
+  defp check_html_nesting({:public_comment_end, _line}, [_entry | rest], _source), do: rest
+
+  defp check_html_nesting({{:text, text}, line}, stack, source) do
+    # The browser reads whitespace written as entities as whitespace, which it keeps where only
+    # whitespace is kept.
+    decoded_text = HtmlEntities.decode(text)
+
+    with {:ok, ancestors} <- known_nesting_ancestors(stack),
+         {:error, index, explanation} <- Nesting.check_text(decoded_text, ancestors) do
+      parent = Enum.at(ancestors, index)
+
+      raise_syntax_error(
+        "text can't be directly inside <#{parent.tag}>, since the browser's HTML parser #{explanation}",
+        [{"<#{parent.tag}>", parent.line}, {"text", line}],
+        source
+      )
+    end
+
+    stack
+  end
+
+  defp check_html_nesting(_tag_with_line, stack, _source), do: stack
 
   # Closes the innermost open entry with the given closer, or refuses the closer when it can't.
   # Each stack item is an entry with the line it was opened on.
@@ -327,6 +381,22 @@ defmodule Hologram.Template.DOM do
 
   defp drop_attribute?(_spread), do: false
 
+  # The normalized name and the namespace of an element opened in the given context, and the context
+  # its children sit in.
+  defp element_contexts(tag_name, attributes, context) do
+    normalized_tag_name = Helpers.normalize_tag_name(tag_name)
+    namespace = HTMLNormalizer.element_namespace(normalized_tag_name, context)
+
+    children_context =
+      HTMLNormalizer.children_context(
+        normalized_tag_name,
+        literal_attributes(attributes),
+        namespace
+      )
+
+    {normalized_tag_name, namespace, children_context}
+  end
+
   # Escapes the text for a double-quoted string in the generated code, so that the string's value is
   # the text exactly. Besides the characters that mean something in such a string, those are the line
   # break and bidirectional formatting characters Elixir refuses in one unless they are escaped. A
@@ -360,6 +430,39 @@ defmodule Hologram.Template.DOM do
 
   defp bind_loop_item_pattern(pattern) do
     {:=, [], [pattern, {@loop_item_var, [], nil}]}
+  end
+
+  # The context the children of the innermost open tag sit in. A component's or dynamic tag's
+  # content is taken to sit where the tag does, as in open_tag/3, and so is a public comment's.
+  defp html_nesting_context(stack) do
+    Enum.find_value(stack, :html, fn
+      %{context: context} -> context
+      {:unknown, context} -> context
+      :public_comment -> nil
+    end)
+  end
+
+  # Checks the element against the open elements, and returns the entry it opens for its children.
+  defp html_nesting_entry(tag_name, attributes, line, stack, source) do
+    context = html_nesting_context(stack)
+
+    with true <- is_binary(tag_name) and Helpers.tag_type(tag_name) == :element,
+         {normalized_tag_name, namespace, children_context}
+         when normalized_tag_name not in @html_nesting_unknown_tags <-
+           element_contexts(tag_name, attributes, context) do
+      entry = %{
+        tag: normalized_tag_name,
+        namespace: namespace,
+        context: children_context,
+        line: line
+      }
+
+      validate_element_nesting(entry, attributes, stack, source)
+
+      entry
+    else
+      _unknown -> {:unknown, context}
+    end
   end
 
   # The accumulator holds the index of the next keyed element and the stack of tags and blocks open
@@ -442,6 +545,17 @@ defmodule Hologram.Template.DOM do
   end
 
   defp generator?(_qualifier), do: false
+
+  # The open elements known here, innermost first, cut at the innermost component or dynamic tag:
+  # its content is slot content another template places, or sits in an element only the render
+  # knows. Nothing inside a public comment is checked, since the browser reads its content as text.
+  defp known_nesting_ancestors(stack) do
+    if :public_comment in stack do
+      :skip
+    else
+      {:ok, Enum.take_while(stack, &is_map/1)}
+    end
+  end
 
   # The attributes whose values are known from the source, each with its value as a string.
   defp literal_attributes(attributes) do
@@ -568,6 +682,23 @@ defmodule Hologram.Template.DOM do
 
   defp matches_closer?(_entry, _closer), do: false
 
+  # The attributes as Nesting takes them, each with its value as a string, or nil when an expression
+  # gives it. Spreads are left out, since what they give is only known at render time.
+  defp nesting_attributes(attributes) do
+    Enum.flat_map(attributes, fn
+      {name, value_parts} when is_binary(name) -> [{name, nesting_attribute_value(value_parts)}]
+      _spread -> []
+    end)
+  end
+
+  defp nesting_attribute_value(value_parts) do
+    if Enum.all?(value_parts, &match?({:text, _text}, &1)) do
+      value_parts
+      |> Enum.map_join(fn {:text, text} -> text end)
+      |> HtmlEntities.decode()
+    end
+  end
+
   # Wraps implicit keyword list.
   # {a: 1, b: 2} is not valid Elixir code, although {123, a: 1, b: 2} is allowed.
   defp normalize_implicit_keyword_list(templ_expr) do
@@ -613,15 +744,8 @@ defmodule Hologram.Template.DOM do
   defp open_tag(tag_name, attributes, context) do
     # A component's name is a module alias, so <SCRIPT> is a component rather than a script element.
     if Helpers.tag_type(tag_name) == :element do
-      normalized_tag_name = Helpers.normalize_tag_name(tag_name)
-      namespace = HTMLNormalizer.element_namespace(normalized_tag_name, context)
-
-      children_context =
-        HTMLNormalizer.children_context(
-          normalized_tag_name,
-          literal_attributes(attributes),
-          namespace
-        )
+      {normalized_tag_name, namespace, children_context} =
+        element_contexts(tag_name, attributes, context)
 
       text_mode =
         cond do
@@ -1109,6 +1233,43 @@ defmodule Hologram.Template.DOM do
       [{describe_entry_opener(top), top_line}],
       source
     )
+  end
+
+  defp validate_element_nesting(entry, attributes, stack, source) do
+    with {:ok, ancestors} <- known_nesting_ancestors(stack) do
+      case Nesting.check_element(entry.tag, nesting_attributes(attributes), ancestors) do
+        :ok ->
+          :ok
+
+        {:error, nil, explanation} ->
+          raise_syntax_error(
+            "<#{entry.tag}> can't be used, since the browser's HTML parser #{explanation}",
+            [{"<#{entry.tag}>", entry.line}],
+            source
+          )
+
+        {:error, index, explanation} ->
+          ancestor = Enum.at(ancestors, index)
+
+          raise_syntax_error(
+            "<#{entry.tag}> can't be inside <#{ancestor.tag}>, since the browser's HTML parser #{explanation}",
+            [{"<#{ancestor.tag}>", ancestor.line}, {"<#{entry.tag}>", entry.line}],
+            source
+          )
+      end
+    end
+  end
+
+  # Checks that the elements written in the template are each kept by the browser's HTML parser where
+  # the template puts them, as far as this template alone tells. Expressions are left to the render,
+  # which knows their values.
+  defp validate_html_nesting(tags, lines, source) do
+    _open_tags =
+      tags
+      |> Enum.zip(lines)
+      |> Enum.reduce([], &check_html_nesting(&1, &2, source))
+
+    :ok
   end
 
   # Checks that every start tag, block and public comment is closed by its own closer, and every
