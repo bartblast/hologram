@@ -40,7 +40,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Write markup the browser's HTML parser keeps as written. Invalid nesting in one template fails the build with `Hologram.TemplateSyntaxError`. Invalid nesting that only appears once templates are put together, like a component rendering a `<div>` inside another template's `<p>`, raises `Hologram.MisuseError` while rendering, on the server and in the browser.
 - Never put a block element like `<div>`, `<ul>`, `<form>`, `<table>` or `<h2>` in a `<p>`, or a component that renders one. Use a `<div>` instead.
 - Table rows go in `<tbody>`, `<thead>` or `<tfoot>`, cells in `<tr>`, `<col>` in `<colgroup>`. Hologram doesn't add the `<tbody>` the browser would, so `<tr>` directly in `<table>` fails the build. No text other than whitespace directly in `<table>`, `<tbody>`, `<thead>`, `<tfoot>` or `<tr>`.
-- HTML elements inside `<svg>` go in a `<foreignObject>`. `<textarea>`, `<title>` and `<iframe>` hold text and expressions, never elements. Don't use `<plaintext>`.
+- HTML elements inside `<svg>` go in a `<foreignObject>`. `<textarea>`, `<iframe>` and `<title>` (outside `<svg>`) hold text and expressions, never elements or HTML comments. Don't use `<plaintext>`.
 - Never write the same attribute twice on a tag. It fails the build. Element attribute names count regardless of case. Event bindings and spreads don't count.
 - Tag names can be dynamic: `<{@module} cid="my_id" title="Hello" />` renders a component when the expression yields a component module, `<{@tag} class="heading">` renders an HTML element when it yields a string, anything else raises `ArgumentError`.
 - Pair a dynamic tag with a spread when the props are data too: `<{widget.module} ...{widget.props} />`.

@@ -444,7 +444,7 @@ The rules that catch people most often:
 - Table rows go in a `<tbody>`, `<thead>` or `<tfoot>`, cells in a `<tr>` and `<col>` in a `<colgroup>`. The browser adds a missing `<tbody>` on its own, but Hologram doesn't, so a `<tr>` directly in a `<table>` fails the build and asks for the `<tbody>`.
 - Text other than whitespace can't go directly in a `<table>`, `<tbody>`, `<thead>`, `<tfoot>` or `<tr>`. Put it in a cell or a `<caption>`.
 - Inside `<svg>`, HTML elements like `<div>`, `<p>` or `<span>` end the `<svg>` element. Put them in a `<foreignObject>`.
-- The browser reads the content of `<textarea>`, `<title>` and `<iframe>` as text, so they can hold text and expressions, but no elements. `<plaintext>` can't be used at all.
+- The browser reads the content of `<textarea>`, `<iframe>` and `<title>` as text, so they can hold text and expressions, but no elements or HTML comments. A `<title>` inside `<svg>` is the exception: it can hold elements. `<plaintext>` can't be used at all.
 
 #### Accessing Props and State
 
