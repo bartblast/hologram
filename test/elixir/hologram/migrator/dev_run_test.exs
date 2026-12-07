@@ -1153,6 +1153,36 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
     end
 
+    # A cast of "01" and "1" makes them one key, which only the unique index tells: the index an
+    # earlier apply left unbuilt is built first, so the cast meets it and refuses.
+    test "builds the indexes the applied draft ops derive before it applies the rest", %{
+      scratch: scratch
+    } do
+      opts = opts!("builds_applied_indexes")
+      slug_model = model_after([unique_slug(3)])
+
+      integer_model = model_after([%{unique_slug(3) | type: :integer}])
+
+      route(scratch, fn ->
+        assert run([@create], nil, slug_model, @context, opts) == :done
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
+        drop_index(@slug_index)
+        insert_slug_task("01")
+        insert_slug_task("1")
+
+        assert {:failed, reason} = run([@create], draft, integer_model, @context, opts)
+        assert reason =~ ~s{1 key over ("slug") would repeat once converted}
+
+        assert index_exists?(@slug_index)
+        assert length(Migrator.draft_row().ops) == length(draft.ops)
+      end)
+    end
+
     test "converges the given plan's indexes when it leaves the database in step", %{
       scratch: scratch
     } do

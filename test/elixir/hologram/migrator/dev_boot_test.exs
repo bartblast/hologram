@@ -481,6 +481,46 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    # A cast of "01" and "1" makes them one key, which only the unique index tells: the index an
+    # earlier apply left unbuilt is built first, so the cast meets it and refuses.
+    test "builds the indexes the applied migrations derive before it applies the pending ones", %{
+      scratch: scratch
+    } do
+      migrations = [@create, unique_slug("20260814091522000")]
+
+      update =
+        migration("20260815091522000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :slug,
+            changes: [type: :integer],
+            line: 3
+          }
+        ])
+
+      # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
+      pending_migrations = migrations ++ [update]
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, fold(migrations), @context)
+        drop_index(@slug_index)
+        insert_slug_task("01")
+        insert_slug_task("1")
+
+        log =
+          capture_log(fn ->
+            assert refresh!(pending_migrations, fold(pending_migrations), @context) == :ok
+          end)
+
+        assert log =~ "Hologram: applying the migrations to the dev database failed"
+        assert log =~ ~s{1 key over ("slug") would repeat once converted}
+
+        refute update.version in applied_versions()
+        assert index_exists?(@slug_index)
+      end)
+    end
+
     # On live reload the caller is the reload task, which a session exiting with it would take
     # down before it reports anything. Hologram.LiveReload.reload_database/2 raises the exit as a
     # compile error.

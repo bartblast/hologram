@@ -559,6 +559,27 @@ defmodule Hologram.Migrator do
   end
 
   @doc """
+  Creates the indexes the given model derives - the primary keys' and the unique ones - that the
+  connected database lacks, and returns :ok: what the boot does before the pending files apply,
+  with the model the applied ones leave (see `run/3`), so a pending type change or fill meets every
+  unique index it has to ask whether it makes keys repeat, rather than go through where an earlier
+  apply stopped after its commit and before its index build. For a caller applying ops past the
+  ones the database applied, with the model those leave, under the migration lock the caller holds,
+  on that lock's own session.
+
+  Creating only, never rebuilding, and a build that fails on rows repeating its key leaves the
+  index invalid under its name rather than raise: the ops after meet it as it is, and the repair
+  after them refuses it if they keep it.
+  """
+  @spec create_missing_indexes(%{atom => any}) :: :ok
+  def create_missing_indexes(model) do
+    model
+    |> Mapper.derive_from_model!()
+    |> missing_indexes()
+    |> Enum.each(&build_index(Map.put(&1, :concurrently, true)))
+  end
+
+  @doc """
   Replaces the draft row of the connected database (see `draft_row/0`) with the given migration
   draft's ops and file text, and returns :ok, without applying any op: for a draft rewritten to
   ops that leave the database's rows as the applied ones left them, as compacting the draft does.
@@ -1316,10 +1337,7 @@ defmodule Hologram.Migrator do
   # files derive is not what the database holds - see apply_renames/1.
   defp create_applied_indexes(migrations, applied, pending, pre_model) do
     if pending != [] and known_history?(migrations, applied) do
-      pre_model
-      |> Mapper.derive_from_model!()
-      |> missing_indexes()
-      |> Enum.each(&build_index(Map.put(&1, :concurrently, true)))
+      create_missing_indexes(pre_model)
     end
 
     :ok

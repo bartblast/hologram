@@ -218,7 +218,9 @@ defmodule Hologram.Migrator.Dev do
   it applied no migration draft (see `Hologram.Migrator.draft_row/0`), and records the given data
   model (see `Hologram.DB.ModelHistory`). Returns :ok.
 
-  On a session of its own, under the migration lock. A database that applied a draft gets nothing
+  On a session of its own, under the migration lock. The indexes the applied migrations derive and
+  the database lacks are built first, as the production boot builds them (see
+  `Hologram.Migrator.create_missing_indexes/1`). A database that applied a draft gets nothing
   applied, since a finalized migration it hasn't applied beside a draft is out of step (see
   `status/4`) - except the draft finalized: the one pending migration holds the applied draft's
   ops and Elixir fns (see `status/4`), so it's recorded as applied, from the ops the database
@@ -429,9 +431,12 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  # The indexes the applied migrations derive are built first, as the production boot builds them
+  # (see Hologram.Migrator.create_missing_indexes/1).
   defp apply_finalized(migrations, applied, pending, context) do
     pre_model = fold_applied(migrations, applied)
 
+    Migrator.create_missing_indexes(pre_model)
     Migrator.apply_pending(pending, pre_model, context)
 
     :ok
@@ -442,7 +447,8 @@ defmodule Hologram.Migrator.Dev do
   # Applies the draft ops past the given number of them the database applied, when there are any,
   # and returns whether it applied any. The draft is folded whole first, with its every check, since
   # the rest of it is folded without the check of filled adds (see
-  # Hologram.Migrator.apply_draft_ops!/4).
+  # Hologram.Migrator.apply_draft_ops!/4). The indexes the ops the database applied derive are
+  # built first, as before finalized migrations (see apply_finalized/4).
   defp apply_draft_rest(migrations, draft, applied_count, context) do
     if length(draft.ops) > applied_count do
       finalized_model = fold_ops(migrations)
@@ -452,6 +458,7 @@ defmodule Hologram.Migrator.Dev do
       pre_model = Model.fold(finalized_model, applied_ops)
 
       Migrator.with_migration_lock(fn ->
+        Migrator.create_missing_indexes(pre_model)
         Migrator.apply_draft_ops!(draft, ops, pre_model, context)
       end)
 
