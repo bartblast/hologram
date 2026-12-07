@@ -247,15 +247,28 @@ defmodule Hologram.Migration.Loader do
   Sequential logs admit equivalent orderings, and only the misleading one is illegal:
   once a file renames an entity type, its old name may not appear anywhere except the
   rename op itself, so every line cross-references the current model instead of a name
-  that no longer exists. Returns :ok, or raises naming the offending line and the fix.
+  that no longer exists. A file that creates the entity type, or renames another one to
+  its name, before renaming it away has no ordering with the rename first, as a draft
+  applied in dev and renamed in a later run does, so the ops from that point up to the
+  rename may use the old name. Returns :ok, or raises naming the offending line and the
+  fix.
   """
   @spec verify_rename_order!(list(%{atom => any}), String.t()) :: :ok
   def verify_rename_order!(ops, path) do
-    renames = Enum.filter(ops, &(&1.op == :rename_entity_type))
+    indexed_ops = Enum.with_index(ops)
 
-    Enum.each(renames, fn rename ->
-      Enum.each(ops, &verify_rename_reference!(&1, rename, path))
-    end)
+    for {%{op: :rename_entity_type} = rename, rename_index} <- indexed_ops do
+      born_index =
+        ops
+        |> Enum.take(rename_index)
+        |> Enum.find_index(&names_into_existence?(&1, rename.from))
+
+      for {op, index} <- indexed_ops,
+          index != rename_index,
+          born_index == nil or index not in born_index..rename_index do
+        verify_rename_reference!(op, rename, path)
+      end
+    end
 
     :ok
   end
@@ -336,8 +349,14 @@ defmodule Hologram.Migration.Loader do
 
   defp validate_distinct_versions!(_pair), do: :ok
 
+  defp names_into_existence?(%{op: :create_entity_type, entity_type: module}, module), do: true
+
+  defp names_into_existence?(%{op: :rename_entity_type, to: module}, module), do: true
+
+  defp names_into_existence?(_op, _module), do: false
+
   defp verify_rename_reference!(op, rename, path) do
-    if op != rename and references_entity?(op, rename.from) do
+    if references_entity?(op, rename.from) do
       raise Hologram.CompileError,
         message:
           "#{path}:#{op.line} references #{inspect(rename.from)}, " <>

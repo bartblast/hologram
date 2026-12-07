@@ -410,6 +410,49 @@ defmodule Hologram.Migration.LoaderTest do
       assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
+    test "passes a file that creates the entity before renaming it, using the old name in between" do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Draft, line: 3},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Draft,
+          name: :summary,
+          type: :string,
+          opts: [],
+          line: 4
+        },
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 6}
+      ]
+
+      assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
+    end
+
+    test "passes a file that renames an entity to a name before renaming it away again" do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Sketch, name: :summary, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Sketch, to: MyApp.Plan, line: 5}
+      ]
+
+      assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
+    end
+
+    test "rejects an op scoped to the pre-rename name after the rename of an entity the file creates" do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Draft, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 4},
+        %{op: :delete_attribute, entity_type: MyApp.Draft, name: :summary, line: 5}
+      ]
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5 references MyApp.Draft, renamed on line 4 - " <>
+          "move the rename first and use MyApp.Sketch"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
+      end
+    end
+
     test "rejects an op scoped to the pre-rename name" do
       ops = [
         %{
