@@ -369,6 +369,44 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "keeps an optional add's backfill apart from an update making it required with a default" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true, backfill: fn trip -> trip.destination end
+        update_attribute :city, optional: false, default: "Rome"
+      end
+      """)
+    end
+
+    test "keeps an optional add's backfill and default apart from an update making it required" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string,
+          optional: true,
+          default: "Rome",
+          backfill: fn trip -> trip.destination end
+
+        update_attribute :city, optional: false
+      end
+      """)
+    end
+
+    test "merges an optional add's backfill into an update making it required with no default" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true, backfill: fn trip -> trip.destination end
+          update_attribute :city, optional: false
+        end
+        """,
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, backfill: fn trip -> trip.destination end
+        end
+        """
+      )
+    end
+
     test "keeps a type change off an add that fills its rows" do
       refute_compacts("""
       update_entity_type MyApp.Trip do

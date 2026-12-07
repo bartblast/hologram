@@ -809,7 +809,11 @@ defmodule Hologram.Migration.Compactor do
   #   * an update's backfill or type change meets rows the add left nil: the add has neither a
   #     backfill nor a default
   #   * an update's default fills no rows it didn't fill: the add has a backfill, which wins over
-  #     the default, or the merged add is optional, which a default doesn't fill
+  #     the default as long as the next point holds, or the merged add is optional, which a
+  #     default doesn't fill
+  #   * an update turning the member required fills no nil an add's backfill left with a default:
+  #     the add has no backfill, or it was required already, or neither of them has a default. A
+  #     required add refuses what its backfill leaves nil, as a default never fills it
   #   * an update turning the member optional leaves no rows unfilled that the add filled with its
   #     default
   #   * no comment stands inside the update, see commented?/2
@@ -828,9 +832,24 @@ defmodule Hologram.Migration.Compactor do
 
   defp add_update_merges?(add, update) do
     not update.commented? and not has?(update, :old_clients_get) and
-      fills_merge?(add, update) and
-      (not has?(update, :default) or has?(add, :backfill) or merged_optional?(add, update)) and
-      not (fills_with_default?(add) and may_turn_optional?(update))
+      fills_merge?(add, update) and defaults_merge?(add, update)
+  end
+
+  defp defaults_merge?(add, update) do
+    (not has?(update, :default) or has?(add, :backfill) or merged_optional?(add, update)) and
+      not (fills_with_default?(add) and may_turn_optional?(update)) and
+      not (has?(add, :backfill) and leaves_nil_to_default?(add, update))
+  end
+
+  # Whether the add's backfill may leave nils, as an optional add's can, that the update turning
+  # the member required fills with a default.
+  defp leaves_nil_to_default?(add, update) do
+    may_be_optional?(add) and not merged_optional?(add, update) and
+      (has?(add, :default) or has?(update, :default))
+  end
+
+  defp may_be_optional?(add) do
+    has?(add, :optional) and not literal?(option(add, :optional), false)
   end
 
   # A required add with no backfill fills its rows with its default, which an optional one doesn't.
