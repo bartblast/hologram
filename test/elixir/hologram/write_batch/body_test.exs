@@ -36,7 +36,7 @@ defmodule Hologram.WriteBatch.BodyTest do
     Plug.Parsers.call(conn, opts)
   end
 
-  defp post_conn(body), do: Plug.Test.conn(:post, "/hologram/mutation", body)
+  defp post_conn(body), do: Plug.Test.conn(:post, "/hologram/write", body)
 
   defp scripted_conn(results), do: %Plug.Conn{adapter: {ScriptedAdapter, {results, 0}}}
 

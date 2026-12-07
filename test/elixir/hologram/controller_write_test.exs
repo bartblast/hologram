@@ -1,4 +1,4 @@
-defmodule Hologram.ControllerMutationTest do
+defmodule Hologram.ControllerWriteTest do
   # async: false - the subscription registry and the realtime processes are node-global, and the
   # instance cross-check reads the registry.
   use Hologram.Test.FixtureDatabaseCase, async: false
@@ -162,15 +162,15 @@ defmodule Hologram.ControllerMutationTest do
 
   defp post_body(body, session \\ @anonymous_session, opts \\ []) do
     :post
-    |> Plug.Test.conn("/hologram/mutation", body)
+    |> Plug.Test.conn("/hologram/write", body)
     |> Plug.Test.init_test_session(session)
     |> put_csrf_header(Keyword.get(opts, :csrf_token, @masked_csrf_token))
-    |> handle_mutation_request()
+    |> handle_write_request()
   end
 
   defp identity_tag_of(session) do
     :post
-    |> Plug.Test.conn("/hologram/mutation", "")
+    |> Plug.Test.conn("/hologram/write", "")
     |> Plug.Test.init_test_session(session)
     |> Session.identity_tag()
   end
@@ -202,7 +202,7 @@ defmodule Hologram.ControllerMutationTest do
     }
   end
 
-  describe "handle_mutation_request/1" do
+  describe "handle_write_request/1" do
     test "applies a batch and answers confirmed" do
       id = Entity.generate_id()
 
@@ -516,11 +516,11 @@ defmodule Hologram.ControllerMutationTest do
     test "answers a body that stopped arriving as a timeout" do
       conn =
         :post
-        |> Plug.Test.conn("/hologram/mutation", "")
+        |> Plug.Test.conn("/hologram/write", "")
         |> Plug.Test.init_test_session(@anonymous_session)
         |> put_csrf_header(@masked_csrf_token)
         |> Map.put(:adapter, {StalledAdapter, nil})
-        |> handle_mutation_request()
+        |> handle_write_request()
 
       assert conn.halted == true
       assert conn.state == :sent
@@ -539,12 +539,12 @@ defmodule Hologram.ControllerMutationTest do
       end
 
       :post
-      |> Plug.Test.conn("/hologram/mutation", "")
+      |> Plug.Test.conn("/hologram/write", "")
       |> Plug.Test.init_test_session(@anonymous_session)
       |> put_csrf_header(@masked_csrf_token)
       |> Plug.Conn.put_private(:plug_session_fetch, fetch_session)
       |> Map.put(:adapter, {StalledAdapter, nil})
-      |> handle_mutation_request()
+      |> handle_write_request()
 
       assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
     end
@@ -568,12 +568,12 @@ defmodule Hologram.ControllerMutationTest do
       end
 
       :post
-      |> Plug.Test.conn("/hologram/mutation", "")
+      |> Plug.Test.conn("/hologram/write", "")
       |> Plug.Test.init_test_session(@anonymous_session)
       |> put_csrf_header(@masked_csrf_token)
       |> Plug.Conn.put_private(:plug_session_fetch, fetch_session)
       |> Map.put(:adapter, {StalledAdapter, nil})
-      |> handle_mutation_request()
+      |> handle_write_request()
 
       assert {:messages, [:body_read, :model_awaited, :session_fetched | _rest]} =
                Process.info(self(), :messages)

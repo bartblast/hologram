@@ -89,7 +89,7 @@ describe("Mutations", () => {
 
       await Mutations.send(batch);
 
-      assert.equal(fetchStub.firstCall.args[0], "/hologram/mutation");
+      assert.equal(fetchStub.firstCall.args[0], "/hologram/write");
       assert.equal(fetchStub.firstCall.args[1].method, "POST");
 
       assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {

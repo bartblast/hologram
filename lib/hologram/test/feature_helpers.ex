@@ -396,7 +396,7 @@ defmodule Hologram.Test.FeatureHelpers do
       globalThis.__hologramMutationGate = gate;
 
       globalThis.fetch = (url, opts = {}) => {
-        if (typeof url !== "string" || !url.endsWith("/hologram/mutation")) {
+        if (typeof url !== "string" || !url.endsWith("/hologram/write")) {
           return gate.real(url, opts);
         }
 

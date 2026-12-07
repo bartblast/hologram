@@ -420,6 +420,21 @@ defmodule Hologram.RouterTest do
     end
   end
 
+  describe "/hologram/write" do
+    # Answered 403 without a CSRF token, which only the write controller does.
+    test "routes POST write request" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/write", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.resp_body == "Forbidden"
+      assert conn.status == 403
+    end
+  end
+
   describe "catch-all route" do
     test "request path is matched" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
@@ -443,6 +458,18 @@ defmodule Hologram.RouterTest do
       conn =
         :get
         |> Plug.Test.conn("/my-unmatched-request-path")
+        |> call([])
+
+      assert conn.halted == false
+      assert conn.resp_body == nil
+      assert conn.state == :unset
+      assert conn.status == nil
+    end
+
+    test "leaves a POST to /hologram/mutation to the app's own routes" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/mutation", "")
         |> call([])
 
       assert conn.halted == false
@@ -521,13 +548,13 @@ defmodule Hologram.RouterTest do
     end
 
     # Answered 403 without a CSRF token, after the wait.
-    test "a mutation request waits on the data model in dev" do
+    test "a write request waits on the data model in dev" do
       System.put_env("HOLOGRAM_ENV", "dev")
 
       count =
         count_calls({LiveReload, :await_model, 0}, fn ->
           :post
-          |> Plug.Test.conn("/hologram/mutation", "")
+          |> Plug.Test.conn("/hologram/write", "")
           |> Plug.Test.init_test_session(%{})
           |> call([])
         end)

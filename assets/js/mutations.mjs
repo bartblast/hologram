@@ -117,7 +117,7 @@ export default class Mutations {
     // Cleared only once the answer is READ, not once the response arrives - a body that never
     // streams is the same silence as a request that never answers.
     try {
-      const response = await fetch("/hologram/mutation", opts);
+      const response = await fetch("/hologram/write", opts);
 
       // A tab that only saves sends no command, and while its stream serves the previous user, the
       // server answers each of its saves with a conflict: this reply is where the tab learns of the
