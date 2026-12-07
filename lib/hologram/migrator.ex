@@ -1394,7 +1394,7 @@ defmodule Hologram.Migrator do
   defp retired_indexes_on(table) do
     statement = """
     SELECT "indexname" FROM pg_catalog.pg_indexes
-    WHERE "schemaname" = $1 AND "tablename" = $2 AND "indexname" LIKE '%$old_uidx'
+    WHERE "schemaname" = $1 AND "tablename" = $2 AND "indexname" LIKE '%$old_uidx%'
     """
 
     {:ok, %{rows: rows}} = Connection.query(statement, [Mapper.data_schema(), table])
@@ -1414,10 +1414,12 @@ defmodule Hologram.Migrator do
 
   # Whether an op after this one drops the unique key over the columns: a key's drop carries its
   # table and columns, as the renderer stamps them, or the table or one of the columns goes. Or a
-  # later file replaces the key again, retiring its index under the same name on the same table,
-  # over the same columns, which its tail drops. The table and columns are followed through
-  # renames, the name needn't be: no op renames a retired index. A retirement or a drop of the name
-  # over other columns is another key's - a column renamed since - and leaves this one alone.
+  # later file replaces the key again, retiring its index on the same table over the same columns -
+  # under the same name or not, since renames and a file's numbering (see
+  # Mapper.retired_index_name/2) change it - and the boot drops a leftover over the columns of a
+  # built replacement. The table and columns are followed through renames, the name needn't be: no
+  # op renames a retired index. A retirement over other columns, or a drop of the name over them,
+  # is another key's - a column renamed since - and leaves this one alone.
   #
   # A drop of the name over the key's columns the walk meets first, with no retirement before it,
   # is the tail of the file that retired the index - this one, since a later file's comes after its
@@ -1435,13 +1437,7 @@ defmodule Hologram.Migrator do
     end) == true
   end
 
-  defp follow_key(
-         %{op: :retire_index, retired: index, table: table} = op,
-         %{
-           index: index,
-           table: table
-         } = walked
-       ) do
+  defp follow_key(%{op: :retire_index, table: table} = op, %{table: table} = walked) do
     if MapSet.new(op.key_columns) == walked.columns, do: :dropped, else: walked
   end
 
@@ -1484,7 +1480,7 @@ defmodule Hologram.Migrator do
   defp follow_key(_op, walked), do: walked
 
   # A node that stopped before the end of a file's tail leaves the index the file retired (see
-  # Mapper.retired_index_name/1), still refusing repeats under the key's old rules. It goes once
+  # Mapper.retired_index_name/2), still refusing repeats under the key's old rules. It goes once
   # the index replacing it is built: a unique index the mapping derives over the same columns
   # stands valid on its table, with the definition the mapping gives it. So does one the mapping
   # no longer replaces with any unique index over those columns, which nothing needs kept. One

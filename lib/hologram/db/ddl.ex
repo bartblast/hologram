@@ -484,7 +484,7 @@ defmodule Hologram.DB.DDL do
   :rename_index render their IF EXISTS form for an op carrying `if_exists: true`, which
   skips an index that is not there instead of failing on it. :retire_index renames a unique
   index to its retired name, which a migration's transaction does in place of dropping an index
-  the tail replaces (see `Hologram.DB.Mapper.retired_index_name/1`).
+  the tail replaces (see `Hologram.DB.Mapper.retired_index_name/2`).
 
   An entity table's :drop_column and :rename_column carry `revisions: true`, and then also move
   the column's key in the row's revisions: a drop removes it first, a rename moves it to the new

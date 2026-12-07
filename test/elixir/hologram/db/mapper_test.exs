@@ -1497,9 +1497,27 @@ defmodule Hologram.DB.MapperTest do
     test "is false for a name ending in the kind without the underscore before it" do
       assert retired_index?("tasks$old_uidx") == false
     end
+
+    test "is true for a numbered retired name" do
+      assert retired_index?("tasks_kind_slug_$old_uidx_2") == true
+    end
+
+    test "is true for a numbered retired name cut to fit" do
+      name = retired_index_name("#{String.duplicate("a", 57)}_$uidx", 2)
+
+      assert retired_index?(name) == true
+    end
+
+    test "is false for a name numbered without a number" do
+      assert retired_index?("tasks_kind_slug_$old_uidx_") == false
+    end
+
+    test "is false for a name numbered from zero" do
+      assert retired_index?("tasks_kind_slug_$old_uidx_02") == false
+    end
   end
 
-  describe "retired_index_name/1" do
+  describe "retired_index_name/2" do
     test "swaps the unique index kind for the retired one" do
       assert retired_index_name("tasks_kind_slug_$uidx") == "tasks_kind_slug_$old_uidx"
     end
@@ -1536,6 +1554,25 @@ defmodule Hologram.DB.MapperTest do
 
     test "swaps the bare kind" do
       assert retired_index_name("$uidx") == "$old_uidx"
+    end
+
+    test "keeps the plain retired kind for the first" do
+      assert retired_index_name("tasks_kind_slug_$uidx", 1) == "tasks_kind_slug_$old_uidx"
+    end
+
+    test "numbers the retired kind after the first" do
+      assert retired_index_name("tasks_kind_slug_$uidx", 2) == "tasks_kind_slug_$old_uidx_2"
+    end
+
+    test "cuts a numbered retired name over the limit, keeping the numbered kind" do
+      name = retired_index_name("#{String.duplicate("a", 57)}_$uidx", 2)
+
+      assert String.ends_with?(name, "_$old_uidx_2")
+      assert byte_size(name) == 63
+    end
+
+    test "numbers the bare kind" do
+      assert retired_index_name("$uidx", 2) == "$old_uidx_2"
     end
   end
 

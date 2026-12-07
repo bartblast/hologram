@@ -829,6 +829,63 @@ defmodule Hologram.Migration.TailBuildTest do
              }
     end
 
+    # The slug's key gains a condition, then column renames give the code's key's index the name
+    # the slug's key was retired from in the same file, so the code's key retires under a numbered
+    # name, and the file applies.
+    test "replaces two keys whose retired names a column rename would make the same", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+
+      code_keyed =
+        migration("20260813143000000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          },
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :kind], opts: [], line: 4}
+        ])
+
+      swapped =
+        migration("20260813150000000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [slug: {:!=, nil}]],
+            line: 4
+          },
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 5},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :code, to: :slug, line: 6},
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 7},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 8}
+        ])
+
+      keyed_model = Model.fold(Model.empty(), create.ops ++ keyed.ops ++ code_keyed.ops)
+      full_model = Model.fold(keyed_model, swapped.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, keyed, code_keyed], keyed_model, @context)
+        :ok = run([create, keyed, code_keyed, swapped], full_model, @context)
+      end)
+
+      assert index_flags(observer, "my_app_task_handle_kind_$uidx") == %{
+               unique: true,
+               valid: true
+             }
+
+      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
+      assert index_flags(observer, "my_app_task_slug_kind_$old_uidx") == :absent
+      assert index_flags(observer, "my_app_task_slug_kind_$old_uidx_2") == :absent
+    end
+
     # The issue's case: a node on the release before writes while the tail builds. The build is held
     # in its first wait, before the new index refuses anything: a session queued for the table
     # behind the file's transaction is granted once it commits, and the build waits for it.

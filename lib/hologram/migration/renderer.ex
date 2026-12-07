@@ -1549,7 +1549,7 @@ defmodule Hologram.Migration.Renderer do
           index: op.index,
           key_columns: index.columns,
           position: length(walked.transactional),
-          retired: Mapper.retired_index_name(op.index),
+          retired: free_retired_name(op.index, walked.retiring),
           table: index.table,
           written?: false
         }
@@ -1690,6 +1690,18 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp walk_op(op, walked), do: keep_op(op, walked)
+
+  # The name the key's index is retired under: numbered when a retirement earlier in the file took
+  # the plain one - its table or column renames gave this key's index the name that one was retired
+  # from.
+  defp free_retired_name(index, retiring) do
+    taken = MapSet.new(retiring, & &1.retired)
+
+    1
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(&Mapper.retired_index_name(index, &1))
+    |> Enum.find(&(not MapSet.member?(taken, &1)))
+  end
 
   defp retirable?(%{start?: true, unique: true} = index, born) do
     not MapSet.member?(born, index.table)

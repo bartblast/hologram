@@ -3169,6 +3169,45 @@ defmodule Hologram.Migration.RendererTest do
                Enum.find(result.tail, &(&1.op == :drop_index))
     end
 
+    test "numbers the retired name of a key whose index a column rename gave a name already retired from" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}, {:code, :string, []}],
+            uniques: [{[:slug, :kind], []}, {[:code, :kind], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 5},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :code, to: :slug, line: 6},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 7},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 8}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 index: "my_app_task_slug_kind_$uidx",
+                 retired: "my_app_task_slug_kind_$old_uidx",
+                 key_columns: ["slug", "kind"]
+               },
+               %{
+                 index: "my_app_task_slug_kind_$uidx",
+                 retired: "my_app_task_slug_kind_$old_uidx_2",
+                 key_columns: ["slug", "kind"]
+               }
+             ] = Enum.filter(result.transactional, &(&1.op == :retire_index))
+
+      assert [
+               %{index: "my_app_task_slug_kind_$old_uidx", key_columns: ["handle", "kind"]},
+               %{index: "my_app_task_slug_kind_$old_uidx_2", key_columns: ["slug", "kind"]}
+             ] = Enum.filter(result.tail, &(&1.op == :drop_index))
+    end
+
     test "retires the index of a key whose condition changed, freeing its name for the new index" do
       pre =
         model(%{

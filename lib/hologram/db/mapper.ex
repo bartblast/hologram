@@ -215,28 +215,38 @@ defmodule Hologram.DB.Mapper do
   the index replacing it is built, then dropped.
 
   The given name ends in the kind `$uidx`, which every derived unique index name does. The
-  retired name ends in `$old_uidx` instead, a kind no rule derives, so it is told by its ending
-  alone (see retired_index?/1). One over the PostgreSQL identifier limit is cut the way
-  fit_identifier/3 cuts a lone piece: the part before the kind is cut at a character boundary,
-  then followed by a digest of the whole uncut retired name and the kind. It is worked out from
-  the name alone, since the migration renderer and the answer to a refused key both have only
-  the name.
-  """
-  @spec retired_index_name(String.t()) :: String.t()
-  def retired_index_name("$uidx"), do: fit_identifier([], [], "$old_uidx")
+  retired name ends in the kind `$old_uidx` instead, numbered or not (see below), a kind no rule
+  derives, so it is told by its ending alone (see retired_index?/1). One over the PostgreSQL
+  identifier limit is cut the way fit_identifier/3 cuts a lone piece: the part before the kind is
+  cut at a character boundary, then followed by a digest of the whole uncut retired name and the
+  kind. It is worked out from the name alone, since the migration renderer and the answer to a
+  refused key both have only the name.
 
-  def retired_index_name(name) do
+  The given nth, above 1, numbers the kind - `$old_uidx_2` and on - for a file whose table or
+  column renames give a second key's index the name a first one was retired from: the renderer
+  numbers the later retirement, so each keeps enforcing under a name of its own.
+  """
+  @spec retired_index_name(String.t(), pos_integer) :: String.t()
+  def retired_index_name(name, nth \\ 1)
+
+  def retired_index_name("$uidx", nth), do: fit_identifier([], [], retired_kind(nth))
+
+  def retired_index_name(name, nth) do
     true = String.ends_with?(name, "_$uidx")
     prefix = binary_part(name, 0, byte_size(name) - byte_size("_$uidx"))
 
-    fit_identifier([], [prefix], "$old_uidx")
+    fit_identifier([], [prefix], retired_kind(nth))
   end
 
   @doc """
-  Returns whether the given index name is a retired unique index's (see retired_index_name/1).
+  Returns whether the given index name is a retired unique index's (see retired_index_name/2).
   """
   @spec retired_index?(String.t()) :: boolean
-  def retired_index?(name), do: name == "$old_uidx" or String.ends_with?(name, "_$old_uidx")
+  def retired_index?(name), do: Regex.match?(~r/(^|_)\$old_uidx(_[1-9][0-9]*)?$/, name)
+
+  defp retired_kind(1), do: "$old_uidx"
+
+  defp retired_kind(nth), do: "$old_uidx_#{nth}"
 
   @doc """
   Returns the join table definitions derived from the given entity type module's to-many

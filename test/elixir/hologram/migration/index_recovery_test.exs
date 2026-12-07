@@ -130,14 +130,14 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
   # The key's index as the given model derives it, under its retired name - what the file's
   # retirement leaves from the index the file replaced.
-  defp create_retired_index(model) do
+  defp create_retired_index(model, name \\ @retired_index) do
     definition =
       model
       |> Mapper.derive_from_model!()
       |> Schema.from_mapping()
       |> get_in([Access.key!(:tables), "my_app_task", :indexes, @slug_kind_index])
 
-    %{op: :create_index, table: "my_app_task", index: @retired_index}
+    %{op: :create_index, table: "my_app_task", index: name}
     |> Map.merge(definition)
     |> DDL.statements()
     |> Enum.each(&({:ok, _result} = Connection.query(&1)))
@@ -1354,6 +1354,58 @@ defmodule Hologram.Migration.IndexRecoveryTest do
         assert index_names("my_app_task") == [@code_index, @slug_kind_index]
         assert index_validity(@slug_kind_index) == true
         assert count_rows(~s{"my_app_task" WHERE "slug" = 's'}) == 2
+      end)
+    end
+
+    # The same for a leftover under a numbered retired name - a file whose renames had
+    # another retirement take the plain one - which the later file's retirement, under the plain
+    # name, ends all the same.
+    test "drops a numbered retired index kept through the pending files ahead of a write when a " <>
+           "later pending file replaces its key",
+         %{chain: chain, model: model, scratch: scratch} do
+      numbered = "my_app_task_slug_kind_$old_uidx_2"
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      filled =
+        migration("20260813091527000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :slug,
+            changes: [optional: false, backfill: "n"],
+            line: 3
+          }
+        ])
+
+      rekeyed =
+        migration("20260813091528000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [kind: {:!=, nil}]],
+            line: 4
+          }
+        ])
+
+      pending = [filled, rekeyed]
+      post_model = Enum.reduce(pending, tightened_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model, numbered)
+        insert_slug_kind_code(nil, nil, "a")
+        insert_slug_kind_code(nil, nil, "b")
+
+        assert run(Enum.concat(tightened_chain, pending), post_model, @context) == :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@slug_kind_index) == true
+        assert count_rows(~s{"my_app_task" WHERE "slug" = 'n'}) == 2
       end)
     end
 
