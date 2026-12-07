@@ -60,8 +60,41 @@ defmodule Hologram.Template.Nesting do
 
   @document_structure_tags ~w(body frame frameset head html)
 
-  # See: https://html.spec.whatwg.org/multipage/parsing.html#has-an-element-in-table-scope
-  @table_scope_boundaries ~w(html table template)
+  # The elements whose start tag closes a <p> in button scope.
+  @p_closer_tags ~w(address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li listing main menu nav ol p plaintext pre search section summary table ul xmp)
+
+  # Scope boundaries, as {namespace, tag name} pairs.
+  #
+  # See: https://html.spec.whatwg.org/multipage/parsing.html#has-an-element-in-the-specific-scope
+  @default_scope_boundaries Enum.map(
+                              ~w(applet caption html marquee object select table td template th),
+                              &{:html, &1}
+                            ) ++
+                              Enum.map(~w(annotation-xml mi mn mo ms mtext), &{:math, &1}) ++
+                              Enum.map(~w(desc foreignObject title), &{:svg, &1})
+
+  @button_scope_boundaries [{:html, "button"} | @default_scope_boundaries]
+
+  @table_scope_boundaries Enum.map(~w(html table template), &{:html, &1})
+
+  # See: https://html.spec.whatwg.org/multipage/parsing.html#special
+  @special_elements Enum.map(
+                      ~w(address applet area article aside base basefont bgsound blockquote body br button caption center col colgroup dd details dir div dl dt embed fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html iframe img input keygen li link listing main marquee menu meta nav noembed noframes noscript object ol p param plaintext pre script search section select source style summary table tbody td template textarea tfoot th thead title tr track ul wbr xmp),
+                      &{:html, &1}
+                    ) ++
+                      Enum.map(~w(annotation-xml mi mn mo ms mtext), &{:math, &1}) ++
+                      Enum.map(~w(desc foreignObject title), &{:svg, &1})
+
+  # The parser looks for an open list item up to a special element other than these.
+  @list_item_scope_boundaries @special_elements --
+                                Enum.map(~w(address div p), &{:html, &1})
+
+  # The elements that put a marker on the list of active formatting elements, which an <a> start tag
+  # doesn't look past for an open <a>.
+  @formatting_marker_boundaries Enum.map(
+                                  ~w(applet caption marquee object template td th),
+                                  &{:html, &1}
+                                )
 
   @doc """
   Checks whether the browser's HTML parser keeps an element with the given normalized tag name and
@@ -109,7 +142,7 @@ defmodule Hologram.Template.Nesting do
     end
   end
 
-  # Rule 5: table structure and document structure tags anywhere else.
+  # Rule 5: table structure and document structure tags anywhere else, then rules 6 to 9.
   defp check_anywhere(tag_name, ancestors) when tag_name in @table_structure_tags do
     case find_in_table_scope(ancestors, @table_cell_tags) do
       nil ->
@@ -123,7 +156,58 @@ defmodule Hologram.Template.Nesting do
   defp check_anywhere(tag_name, _ancestors) when tag_name in @document_structure_tags,
     do: dropped_start_tag_error(tag_name)
 
-  defp check_anywhere(_tag_name, _ancestors), do: :ok
+  defp check_anywhere(tag_name, ancestors) do
+    with :ok <- check_closed_by_tag(tag_name, ancestors) do
+      check_closed_p(tag_name, ancestors)
+    end
+  end
+
+  # Rules 7 to 9: start tags that close an open element of their own kind. The parser handles these
+  # before closing a <p>, so they're checked first.
+  defp check_closed_by_tag("li", ancestors) do
+    ancestors
+    |> find_in_scope(["li"], @list_item_scope_boundaries)
+    |> closed_ancestor_error(ancestors)
+  end
+
+  defp check_closed_by_tag(tag_name, ancestors) when tag_name in ["dd", "dt"] do
+    ancestors
+    |> find_in_scope(["dd", "dt"], @list_item_scope_boundaries)
+    |> closed_ancestor_error(ancestors)
+  end
+
+  defp check_closed_by_tag("button", ancestors) do
+    ancestors
+    |> find_in_scope(["button"], @default_scope_boundaries)
+    |> closed_ancestor_error(ancestors)
+  end
+
+  defp check_closed_by_tag("a", ancestors) do
+    ancestors
+    |> find_in_scope(["a"], @formatting_marker_boundaries)
+    |> closed_ancestor_error(ancestors)
+  end
+
+  defp check_closed_by_tag("form", ancestors) do
+    index = Enum.find_index(ancestors, &html?(&1, "form"))
+
+    if index && !Enum.any?(ancestors, &html?(&1, "template")) do
+      {:error, index, "drops the inner <form> start tag"}
+    else
+      :ok
+    end
+  end
+
+  defp check_closed_by_tag(_tag_name, _ancestors), do: :ok
+
+  # Rule 6: start tags that close a <p>.
+  defp check_closed_p(tag_name, ancestors) when tag_name in @p_closer_tags do
+    ancestors
+    |> find_in_scope(["p"], @button_scope_boundaries)
+    |> closed_ancestor_error(ancestors)
+  end
+
+  defp check_closed_p(_tag_name, _ancestors), do: :ok
 
   # Rule 1: foreign content.
   defp check_in_context(tag_name, attrs, ancestors, context)
@@ -302,21 +386,30 @@ defmodule Hologram.Template.Nesting do
 
   defp check_without_ancestors(_tag_name), do: :ok
 
+  defp closed_ancestor_error(nil, _ancestors), do: :ok
+
+  defp closed_ancestor_error(index, ancestors) do
+    {:error, index, "closes the <#{Enum.at(ancestors, index).tag}> before it"}
+  end
+
   defp dropped_start_tag_error(tag_name), do: {:error, 0, "drops the <#{tag_name}> start tag"}
 
-  # The index of the nearest HTML ancestor with one of the given tag names, unless a table scope
-  # boundary other than one of them comes first.
-  defp find_in_table_scope(ancestors, tag_names) do
+  # The index of the nearest HTML ancestor with one of the given tag names, unless one of the given
+  # boundaries other than one of them comes first.
+  defp find_in_scope(ancestors, tag_names, boundaries) do
     ancestors
     |> Enum.with_index()
     |> Enum.reduce_while(nil, fn {ancestor, index}, nil ->
       cond do
-        ancestor.namespace != :html -> {:cont, nil}
-        ancestor.tag in tag_names -> {:halt, index}
-        ancestor.tag in @table_scope_boundaries -> {:halt, nil}
+        ancestor.namespace == :html and ancestor.tag in tag_names -> {:halt, index}
+        {ancestor.namespace, ancestor.tag} in boundaries -> {:halt, nil}
         true -> {:cont, nil}
       end
     end)
+  end
+
+  defp find_in_table_scope(ancestors, tag_names) do
+    find_in_scope(ancestors, tag_names, @table_scope_boundaries)
   end
 
   defp foreign_breakout?("font", attrs) do

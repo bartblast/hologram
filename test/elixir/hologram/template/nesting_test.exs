@@ -448,6 +448,165 @@ defmodule Hologram.Template.NestingTest do
     end
   end
 
+  describe "check_element/3, elements that close a paragraph" do
+    test "directly inside a paragraph" do
+      assert check_element("div", [], ancestors(~w(body p))) ==
+               {:error, 0, "closes the <p> before it"}
+    end
+
+    test "inside an element inside a paragraph" do
+      assert check_element("ul", [], ancestors(~w(body p span))) ==
+               {:error, 1, "closes the <p> before it"}
+    end
+
+    test "paragraph inside a paragraph" do
+      assert check_element("p", [], ancestors(~w(body p))) ==
+               {:error, 0, "closes the <p> before it"}
+    end
+
+    test "table inside a paragraph" do
+      assert check_element("table", [], ancestors(~w(body p))) ==
+               {:error, 0, "closes the <p> before it"}
+    end
+
+    test "inside a button inside a paragraph" do
+      assert check_element("div", [], ancestors(~w(body p button))) == :ok
+    end
+
+    test "inside a table cell inside a paragraph" do
+      assert check_element("div", [], ancestors(~w(body p table tbody tr td))) == :ok
+    end
+
+    test "inside foreignObject inside a paragraph" do
+      assert check_element("div", [], ancestors(~w(body p svg foreignObject))) == :ok
+    end
+
+    test "inside mi inside a paragraph" do
+      assert check_element("div", [], ancestors(~w(body p math mi))) == :ok
+    end
+
+    test "an inline element inside a paragraph" do
+      assert check_element("span", [], ancestors(~w(body p))) == :ok
+    end
+  end
+
+  describe "check_element/3, list items" do
+    test "li inside li" do
+      assert check_element("li", [], ancestors(~w(body ul li))) ==
+               {:error, 0, "closes the <li> before it"}
+    end
+
+    test "li inside a div inside li" do
+      assert check_element("li", [], ancestors(~w(body ul li div))) ==
+               {:error, 1, "closes the <li> before it"}
+    end
+
+    test "li inside a paragraph inside li" do
+      assert check_element("li", [], ancestors(~w(body ul li p))) ==
+               {:error, 1, "closes the <li> before it"}
+    end
+
+    test "li inside a list inside li" do
+      assert check_element("li", [], ancestors(~w(body ul li ul))) == :ok
+    end
+
+    test "li inside a section inside li" do
+      assert check_element("li", [], ancestors(~w(body ul li section))) == :ok
+    end
+
+    test "li inside a span inside li" do
+      assert check_element("li", [], ancestors(~w(body ul li span))) ==
+               {:error, 1, "closes the <li> before it"}
+    end
+
+    test "li inside a paragraph" do
+      assert check_element("li", [], ancestors(~w(body ul p))) ==
+               {:error, 0, "closes the <p> before it"}
+    end
+
+    test "dd inside dt" do
+      assert check_element("dd", [], ancestors(~w(body dl dt))) ==
+               {:error, 0, "closes the <dt> before it"}
+    end
+
+    test "dt inside a div inside dd" do
+      assert check_element("dt", [], ancestors(~w(body dl dd div))) ==
+               {:error, 1, "closes the <dd> before it"}
+    end
+
+    test "dd inside a list inside dt" do
+      assert check_element("dd", [], ancestors(~w(body dl dt dl))) == :ok
+    end
+
+    test "dd inside li" do
+      assert check_element("dd", [], ancestors(~w(body ul li))) == :ok
+    end
+  end
+
+  describe "check_element/3, buttons" do
+    test "button inside button" do
+      assert check_element("button", [], ancestors(~w(body button span))) ==
+               {:error, 1, "closes the <button> before it"}
+    end
+
+    test "button inside a table cell inside button" do
+      assert check_element("button", [], ancestors(~w(body button table tbody tr td))) == :ok
+    end
+
+    test "button outside button" do
+      assert check_element("button", [], ancestors(~w(body div))) == :ok
+    end
+  end
+
+  describe "check_element/3, links" do
+    test "a inside a" do
+      assert check_element("a", [], ancestors(~w(body a span))) ==
+               {:error, 1, "closes the <a> before it"}
+    end
+
+    test "a inside a table cell inside a" do
+      assert check_element("a", [], ancestors(~w(body a table tbody tr td))) == :ok
+    end
+
+    test "a inside an object inside a" do
+      assert check_element("a", [], ancestors(~w(body a object))) == :ok
+    end
+
+    test "a inside a div inside a" do
+      assert check_element("a", [], ancestors(~w(body a div))) ==
+               {:error, 1, "closes the <a> before it"}
+    end
+
+    test "a outside a" do
+      assert check_element("a", [], ancestors(~w(body div))) == :ok
+    end
+  end
+
+  describe "check_element/3, forms" do
+    test "form inside form" do
+      assert check_element("form", [], ancestors(~w(body form div))) ==
+               {:error, 1, "drops the inner <form> start tag"}
+    end
+
+    test "form inside template inside form" do
+      assert check_element("form", [], ancestors(~w(body form template div))) == :ok
+    end
+
+    test "form inside a paragraph" do
+      assert check_element("form", [], ancestors(~w(body p))) ==
+               {:error, 0, "closes the <p> before it"}
+    end
+
+    test "form inside a paragraph inside form" do
+      assert check_element("form", [], ancestors(~w(body form p))) ==
+               {:error, 1, "drops the inner <form> start tag"}
+    end
+
+    test "form outside form" do
+      assert check_element("form", [], ancestors(~w(body div))) == :ok
+    end
+  end
+
   describe "check_text/2" do
     test "unknown parent" do
       assert check_text("abc", []) == :ok
