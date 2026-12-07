@@ -1431,6 +1431,34 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "an entity type named by a module attribute" do
+      refute_compacts("""
+      @target MyApp.Trip
+
+      update_entity_type @target do
+        add_attribute :city, :string
+      end
+
+      @target MyApp.Stop
+
+      update_entity_type @target do
+        delete_attribute :city
+      end
+      """)
+    end
+
+    test "an entity type renamed through a module attribute" do
+      refute_compacts("""
+      @target MyApp.Journey
+
+      rename_entity_type MyApp.Trip, @target
+
+      @target MyApp.Route
+
+      rename_entity_type @target, MyApp.Voyage
+      """)
+    end
+
     test "a question" do
       refute_compacts("""
       update_entity_type MyApp.Trip do

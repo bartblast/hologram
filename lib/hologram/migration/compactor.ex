@@ -555,6 +555,21 @@ defmodule Hologram.Migration.Compactor do
 
   defp parse_member_rest(_action, _name, _args), do: :error
 
+  # Whether a type op names its entity types with literal aliases. A runtime value, like a module
+  # attribute, can name a different type each time it's used, so its source text doesn't tell
+  # which type an op is on.
+  defp literal_types?({op, _meta, [type | _rest] = args})
+       when op in @type_ops or op in @block_ops do
+    types = if op == :rename_entity_type, do: Enum.take(args, 2), else: [type]
+    Enum.all?(types, &literal_type?/1)
+  end
+
+  defp literal_types?(_statement), do: true
+
+  defp literal_type?({:__aliases__, _meta, segments}), do: Enum.all?(segments, &is_atom/1)
+
+  defp literal_type?(_ast), do: false
+
   defp literal_atom({:__block__, _meta, [atom]}) when is_atom(atom), do: {:ok, atom}
 
   defp literal_atom(_ast), do: :error
@@ -608,9 +623,11 @@ defmodule Hologram.Migration.Compactor do
   defp read_items(statements) do
     statements
     |> Enum.reduce_while({:ok, []}, fn statement, {:ok, items} ->
-      case read_item(statement) do
-        {:ok, item} -> {:cont, {:ok, [item | items]}}
-        :error -> {:halt, :error}
+      with true <- literal_types?(statement),
+           {:ok, item} <- read_item(statement) do
+        {:cont, {:ok, [item | items]}}
+      else
+        _unreadable -> {:halt, :error}
       end
     end)
     |> reverse_read()
