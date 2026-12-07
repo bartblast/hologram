@@ -303,7 +303,7 @@ defmodule Hologram.Migration.HistoryCheck do
     with_context = fn code, index ->
       [
         code,
-        attribute_values(code, index, indexed_statements),
+        attribute_values(code, index, indexed_statements, name),
         directives(code, index, indexed_statements, name)
       ]
     end
@@ -346,8 +346,9 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   # The values of the module attributes the code reads, each the one the last assignment above the
-  # statement at the given index gives it, with the values of the attributes that assignment reads.
-  defp attribute_values(code, index, indexed_statements) do
+  # statement at the given index gives it, with the values of the attributes that assignment reads
+  # and the aliases, imports and struct definitions above it that it uses.
+  defp attribute_values(code, index, indexed_statements, module_name) do
     statements_above =
       indexed_statements
       |> Enum.take(index)
@@ -360,7 +361,13 @@ defmodule Hologram.Migration.HistoryCheck do
     |> Enum.map(fn attribute ->
       case Enum.find(statements_above, &attribute_assignment?(&1, attribute)) do
         {{:@, _meta, [{_name, _name_meta, [value]}]}, assignment_index} ->
-          {attribute, {value, attribute_values(value, assignment_index, indexed_statements)}}
+          # A list, as a 3-tuple would be read as a call.
+          {attribute,
+           [
+             value,
+             attribute_values(value, assignment_index, indexed_statements, module_name),
+             directives(value, assignment_index, indexed_statements, module_name)
+           ]}
 
         nil ->
           {attribute, nil}

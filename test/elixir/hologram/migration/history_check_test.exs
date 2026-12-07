@@ -786,6 +786,20 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, edit(applied_body, "@base \"-\"", "@base \"+\""))
     end
 
+    test "is false for an edited alias the value of an attribute the fn reads uses" do
+      applied_body = """
+      alias String, as: Text
+
+      @label inspect(Text)
+
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> title <> @label end
+      end
+      """
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "alias String,", "alias Integer,"))
+    end
+
     test "compares the value an attribute has where the fn reads it" do
       applied_body = """
       @separator "-"
