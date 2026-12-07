@@ -12,7 +12,7 @@ defmodule Hologram.DB.Authority do
   #     setting it here
   #   * :framework - Hologram's own bookkeeping, like a job's progress
   #
-  # Process-local and not inherited, like the batch in `Hologram.Mutation.Ref` beside it.
+  # Process-local and not inherited, like the batch in `Hologram.WriteBatch.Ref` beside it.
 
   alias Hologram.Auth.Context
 

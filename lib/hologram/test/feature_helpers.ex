@@ -67,7 +67,7 @@ defmodule Hologram.Test.FeatureHelpers do
   @doc """
   Blocks until the client holds the given number of write batches waiting to ship.
 
-  The point a test can act on after releasing held mutation traffic: zero pending batches means
+  The point a test can act on after releasing held write traffic: zero pending batches means
   every batch has been answered, so what is on screen is what the answers left there.
   """
   @spec await_pending_writes(struct, non_neg_integer, non_neg_integer) :: struct
@@ -114,30 +114,6 @@ defmodule Hologram.Test.FeatureHelpers do
   @spec focus_tab(struct, String.t()) :: struct
   def focus_tab(session, handle) do
     Browser.focus_window(session, handle)
-  end
-
-  @doc """
-  Holds every mutation request the page makes AFTER it is sent, parking its answer until
-  `release_mutations/1`.
-
-  What it buys a test: the server applies the batch and its effects reach the stream, so the
-  frame carrying this client's own write lands while the batch is still pending. That ordering
-  happens on its own in the wild and never reliably in a test.
-  """
-  @spec hold_mutation_answers(struct) :: struct
-  def hold_mutation_answers(session) do
-    hold_mutations(session, "answers")
-  end
-
-  @doc """
-  Holds every mutation request the page makes BEFORE it is sent, until `release_mutations/1`.
-
-  What it buys a test: a write made elsewhere reaches the server first, so the browser meets a
-  newer value under a write of its own that nobody has ruled on yet.
-  """
-  @spec hold_mutation_requests(struct) :: struct
-  def hold_mutation_requests(session) do
-    hold_mutations(session, "requests")
   end
 
   @doc """
@@ -236,6 +212,30 @@ defmodule Hologram.Test.FeatureHelpers do
   end
 
   @doc """
+  Holds every write request the page makes AFTER it is sent, parking its answer until
+  `release_writes/1`.
+
+  What it buys a test: the server applies the batch and its effects reach the stream, so the
+  frame carrying this client's own write lands while the batch is still pending. That ordering
+  happens on its own in the wild and never reliably in a test.
+  """
+  @spec hold_write_answers(struct) :: struct
+  def hold_write_answers(session) do
+    hold_writes(session, "answers")
+  end
+
+  @doc """
+  Holds every write request the page makes BEFORE it is sent, until `release_writes/1`.
+
+  What it buys a test: a write made elsewhere reaches the server first, so the browser meets a
+  newer value under a write of its own that nobody has ruled on yet.
+  """
+  @spec hold_write_requests(struct) :: struct
+  def hold_write_requests(session) do
+    hold_writes(session, "requests")
+  end
+
+  @doc """
   Opens `page_module` in a second tab of the same browser, points the session at it, and blocks
   until the Hologram client runtime has mounted it and established its server connections.
 
@@ -266,17 +266,6 @@ defmodule Hologram.Test.FeatureHelpers do
   end
 
   @doc """
-  Releases whatever `hold_mutation_answers/1` or `hold_mutation_requests/1` is holding.
-
-  Does nothing when nothing is held, and nothing again when called twice - a resolved gate stays
-  resolved, so a test may release without tracking whether it has.
-  """
-  @spec release_mutations(struct) :: struct
-  def release_mutations(session) do
-    Browser.execute_script(session, "globalThis.__hologramMutationGate?.release();")
-  end
-
-  @doc """
   Releases whatever `hold_sync_frames/1` is holding, in the order it arrived.
 
   Does nothing when nothing is held, and nothing again when called twice - a released gate stays
@@ -285,6 +274,17 @@ defmodule Hologram.Test.FeatureHelpers do
   @spec release_sync_frames(struct) :: struct
   def release_sync_frames(session) do
     Browser.execute_script(session, "globalThis.__hologramSyncGate?.release();")
+  end
+
+  @doc """
+  Releases whatever `hold_write_answers/1` or `hold_write_requests/1` is holding.
+
+  Does nothing when nothing is held, and nothing again when called twice - a resolved gate stays
+  resolved, so a test may release without tracking whether it has.
+  """
+  @spec release_writes(struct) :: struct
+  def release_writes(session) do
+    Browser.execute_script(session, "globalThis.__hologramWriteGate?.release();")
   end
 
   @doc """
@@ -361,21 +361,21 @@ defmodule Hologram.Test.FeatureHelpers do
   end
 
   # One wrapper around fetch, installed once and re-armed on every call, so a test may hold, release
-  # and hold again. Only the mutation endpoint is parked - the page's own requests, the SSE
+  # and hold again. Only the write endpoint is parked - the page's own requests, the SSE
   # handshake and every command go straight through, or holding a write would freeze the page.
   #
-  # The abort race is not decoration: the sender gives a mutation request 30 seconds
-  # (`Config.mutationTimeoutMs`) plus time to upload its body, and aborts it through the signal it
+  # The abort race is not decoration: the sender gives a write request 30 seconds
+  # (`Config.writeTimeoutMs`) plus time to upload its body, and aborts it through the signal it
   # passes here. A parked request that ignored the signal would wait on the gate forever, and the
   # queue behind it with it - the test would then be holding something the browser had already given
   # up on.
   #
   # fetch is bound to the global, because calling it as a method of anything else is an illegal
   # invocation in a browser.
-  defp hold_mutations(session, mode) do
+  defp hold_writes(session, mode) do
     script = """
     (() => {
-      const held = globalThis.__hologramMutationGate;
+      const held = globalThis.__hologramWriteGate;
 
       if (held) {
         held.mode = "#{mode}";
@@ -393,10 +393,10 @@ defmodule Hologram.Test.FeatureHelpers do
         gate.release = resolve;
       });
 
-      globalThis.__hologramMutationGate = gate;
+      globalThis.__hologramWriteGate = gate;
 
       globalThis.fetch = (url, opts = {}) => {
-        if (typeof url !== "string" || !url.endsWith("/hologram/mutation")) {
+        if (typeof url !== "string" || !url.endsWith("/hologram/write")) {
           return gate.real(url, opts);
         }
 

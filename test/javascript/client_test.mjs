@@ -1042,7 +1042,7 @@ describe("Client", () => {
       const answering = Client.sendSyncOps("my_token", REQUEST, OPS);
       const {signal} = fetching.firstCall.args[1];
 
-      await clock.tickAsync(Config.mutationTimeoutMs - 1);
+      await clock.tickAsync(Config.writeTimeoutMs - 1);
       assert.isFalse(signal.aborted);
 
       await clock.tickAsync(1);

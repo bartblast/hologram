@@ -757,7 +757,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> visit(Page14)
     |> await_local_fill()
     |> mark_this_page_load()
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Unsend hi"))
     |> assert_text(css("#sent_counts"), ~r/^later:1,urgent:1$/)
     |> assert_text(css("#statuses"), ~r/^again:sent,bye:sent,draft:draft,hi:draft,there:sent$/)

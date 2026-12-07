@@ -351,7 +351,7 @@ defmodule Hologram.Auth do
   # Where the verb reads an absent session as trusted code, this reads it as an anonymous one -
   # a client is never the trusted tier, so both shapes trusted code writes are refused outright and
   # nobody signed in grants nothing. The row is already built and its granter already overwritten
-  # by Hologram.Mutation.Write.to_entity/1, so what is left is the gate and the insert.
+  # by Hologram.WriteBatch.Write.to_entity/1, so what is left is the gate and the insert.
   #
   # The creator's own grant is the one shape that passes no gate, for the reason
   # EntityOperations.create/1 asks none: granted_to: :creator is a declaration, not a permission

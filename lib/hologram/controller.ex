@@ -13,8 +13,6 @@ defmodule Hologram.Controller do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
-  alias Hologram.Mutation
-  alias Hologram.Mutation.Body, as: MutationBody
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -37,6 +35,8 @@ defmodule Hologram.Controller do
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
+  alias Hologram.WriteBatch
+  alias Hologram.WriteBatch.Body, as: WriteBatchBody
   alias Phoenix.Controller
   alias Plug.Conn.WrapperError
 
@@ -395,27 +395,6 @@ defmodule Hologram.Controller do
     end
   end
 
-  defp handle_validated_mutation_request(conn) do
-    ownership = instance_ownership(conn, conn.body_params["instance_id"])
-
-    cond do
-      ownership == :foreign ->
-        forbid(conn, "instance_id cross-check failed")
-
-      ownership == :user_changed or not batch_of_session_user?(conn) ->
-        conn
-        |> Plug.Conn.put_status(409)
-        |> Controller.text("Conflict")
-        |> Plug.Conn.halt()
-
-      not replica_identity_verified?(conn) ->
-        forbid(conn, "replica identity check failed")
-
-      true ->
-        send_mutation_response(conn)
-    end
-  end
-
   # The tab's own signed receipts stand in for a registry read, which would come back
   # empty whenever the command lands on a node that does not hold the connection. A
   # verified receipt is also the stronger statement: it is bound to this instance and
@@ -546,6 +525,27 @@ defmodule Hologram.Controller do
     end
   end
 
+  defp handle_validated_write_request(conn) do
+    ownership = instance_ownership(conn, conn.body_params["instance_id"])
+
+    cond do
+      ownership == :foreign ->
+        forbid(conn, "instance_id cross-check failed")
+
+      ownership == :user_changed or not batch_of_session_user?(conn) ->
+        conn
+        |> Plug.Conn.put_status(409)
+        |> Controller.text("Conflict")
+        |> Plug.Conn.halt()
+
+      not replica_identity_verified?(conn) ->
+        forbid(conn, "replica identity check failed")
+
+      true ->
+        send_write_response(conn)
+    end
+  end
+
   @doc """
   Handles the identity tag HTTP GET request: answers with no body and the tag of the identity the
   request's session holds in the `hologram-identity-tag` header (see
@@ -612,57 +612,6 @@ defmodule Hologram.Controller do
     ]
 
     handle_page_request(conn_with_session, page_module, params, [], renderer_opts)
-  end
-
-  @doc """
-  Handles an HTTP POST carrying a batch of client writes.
-
-  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
-  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
-  raises or closes the connection first), and 400 when it isn't a JSON object.
-
-  Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
-  the batch was made for the session's user and that its replica id is one the session presenting
-  it was given, applies the batch on behalf of the session, and answers with what became of it as
-  JSON.
-
-  ## Parameters
-
-    * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
-
-  ## Returns
-
-  The updated and halted Plug.Conn struct with the JSON response.
-  """
-  @spec handle_mutation_request(Plug.Conn.t()) :: Plug.Conn.t()
-  def handle_mutation_request(initial_conn) do
-    # The body is read before anything is refused, since an answer to a half-sent upload can reach
-    # the browser as a reset connection, and before the session is fetched, since the upload can
-    # take minutes and a session kept on the server may change meanwhile. The wait for the data model
-    # goes between them, since a save can come during the upload, and the wait can be long too.
-    {outcome, value, conn_after_read} = MutationBody.read(initial_conn)
-
-    maybe_await_model()
-
-    # Every reply names the identity, since a tab that only saves learns of a change here (a save
-    # never changes it). Named after Session.init/1, which mints a session for a browser that lost
-    # its own.
-    conn =
-      conn_after_read
-      |> PlugConnUtils.init_conn()
-      |> Session.init()
-      |> put_identity_tag_header()
-
-    cond do
-      not validate_csrf_token(conn) ->
-        forbid(conn, "CSRF token validation failed")
-
-      outcome == :ok ->
-        handle_validated_mutation_request(%{conn | body_params: value})
-
-      outcome == :error ->
-        send_mutation_body_error(conn, value)
-    end
   end
 
   # Public for tests so they can drive a page render with a known instance_id
@@ -828,7 +777,7 @@ defmodule Hologram.Controller do
   """
   @spec handle_sync_request(sync_conn()) :: Plug.Conn.t()
   def handle_sync_request(initial_conn) do
-    # Every reply names the identity, as a mutation's does.
+    # Every reply names the identity, as a write request's does.
     conn =
       initial_conn
       |> PlugConnUtils.init_conn()
@@ -847,6 +796,57 @@ defmodule Hologram.Controller do
 
       true ->
         route_sync_request(conn)
+    end
+  end
+
+  @doc """
+  Handles an HTTP POST carrying a batch of client writes.
+
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
+  raises or closes the connection first), and 400 when it isn't a JSON object.
+
+  Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
+  the batch was made for the session's user and that its replica id is one the session presenting
+  it was given, applies the batch on behalf of the session, and answers with what became of it as
+  JSON.
+
+  ## Parameters
+
+    * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
+
+  ## Returns
+
+  The updated and halted Plug.Conn struct with the JSON response.
+  """
+  @spec handle_write_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_write_request(initial_conn) do
+    # The body is read before anything is refused, since an answer to a half-sent upload can reach
+    # the browser as a reset connection, and before the session is fetched, since the upload can
+    # take minutes and a session kept on the server may change meanwhile. The wait for the data model
+    # goes between them, since a save can come during the upload, and the wait can be long too.
+    {outcome, value, conn_after_read} = WriteBatchBody.read(initial_conn)
+
+    maybe_await_model()
+
+    # Every reply names the identity, since a tab that only saves learns of a change here (a save
+    # never changes it). Named after Session.init/1, which mints a session for a browser that lost
+    # its own.
+    conn =
+      conn_after_read
+      |> PlugConnUtils.init_conn()
+      |> Session.init()
+      |> put_identity_tag_header()
+
+    cond do
+      not validate_csrf_token(conn) ->
+        forbid(conn, "CSRF token validation failed")
+
+      outcome == :ok ->
+        handle_validated_write_request(%{conn | body_params: value})
+
+      outcome == :error ->
+        send_write_body_error(conn, value)
     end
   end
 
@@ -2015,38 +2015,6 @@ defmodule Hologram.Controller do
     if "script" in nonced_elements, do: renderer_opts[:csp_nonce]
   end
 
-  defp send_mutation_body_error(conn, reason) do
-    {status, message} =
-      case reason do
-        :too_large -> {413, "Content Too Large"}
-        :timeout -> {408, "Request Timeout"}
-        :invalid -> {400, "body must be a JSON object"}
-      end
-
-    conn
-    |> Plug.Conn.put_status(status)
-    |> Controller.text(message)
-    |> Plug.Conn.halt()
-  end
-
-  # Transport only: what a batch becomes is Hologram.Mutation's, the spelling of its answer
-  # included - so that a repeated batch is answered with what its first arrival produced, only the
-  # grants it names read again.
-  defp send_mutation_response(conn) do
-    response =
-      case Mutation.run(conn.body_params, Server.from(conn)) do
-        {:ok, answer} ->
-          Controller.json(conn, answer)
-
-        {:invalid, message} ->
-          conn
-          |> Plug.Conn.put_status(400)
-          |> Controller.text(message)
-      end
-
-    Plug.Conn.halt(response)
-  end
-
   defp send_built_response(conn) do
     conn
     |> Plug.Conn.send_resp()
@@ -2074,6 +2042,38 @@ defmodule Hologram.Controller do
     conn
     |> put_json(payload)
     |> Plug.Conn.send_resp()
+  end
+
+  defp send_write_body_error(conn, reason) do
+    {status, message} =
+      case reason do
+        :too_large -> {413, "Content Too Large"}
+        :timeout -> {408, "Request Timeout"}
+        :invalid -> {400, "body must be a JSON object"}
+      end
+
+    conn
+    |> Plug.Conn.put_status(status)
+    |> Controller.text(message)
+    |> Plug.Conn.halt()
+  end
+
+  # Transport only: what a batch becomes is Hologram.WriteBatch's, the spelling of its answer
+  # included - so that a repeated batch is answered with what its first arrival produced, only the
+  # grants it names read again.
+  defp send_write_response(conn) do
+    response =
+      case WriteBatch.run(conn.body_params, Server.from(conn)) do
+        {:ok, answer} ->
+          Controller.json(conn, answer)
+
+        {:invalid, message} ->
+          conn
+          |> Plug.Conn.put_status(400)
+          |> Controller.text(message)
+      end
+
+    Plug.Conn.halt(response)
   end
 
   # Whether the status the exception declares is a 5xx, which it is when it declares none. A status

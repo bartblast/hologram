@@ -17,13 +17,13 @@ defmodule Hologram.Sync.Subscription do
   alias Hologram.DB.Connection
   alias Hologram.DB.QueryCache
   alias Hologram.DB.QueryRunner
-  alias Hologram.Mutation.Record
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
   alias Hologram.Reflection
   alias Hologram.Sync.Carry
   alias Hologram.Sync.Lens
+  alias Hologram.WriteBatch.Record
 
   # How Postgres codes an error in the values a statement was given.
   @data_exception_class "22"

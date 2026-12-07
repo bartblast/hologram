@@ -14,8 +14,8 @@ defmodule HologramFeatureTests.E2EIsolationTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Jobs.HoldRun
   alias HologramFeatureTests.Jobs.RestockItem
-  alias HologramFeatureTests.MutationsPage
   alias HologramFeatureTests.WriteQueuePage
+  alias HologramFeatureTests.WritesPage
   alias Wallaby.SessionStore
 
   # A session start that gets no answer is retried, as in the other feature tests.
@@ -102,18 +102,18 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     script_result(session, "return globalThis.Hologram.durability.replicaId();")
   end
 
-  # Records what the server answers the page's mutation requests.
-  defp record_mutation_statuses(session) do
+  # Records what the server answers the page's write requests.
+  defp record_write_statuses(session) do
     execute_script(session, """
     const real = globalThis.fetch.bind(globalThis);
 
-    globalThis.__mutationStatuses = [];
+    globalThis.__writeStatuses = [];
 
     globalThis.fetch = async (url, opts) => {
       const response = await real(url, opts);
 
-      if (url === "/hologram/mutation") {
-        globalThis.__mutationStatuses.push(response.status);
+      if (url === "/hologram/write") {
+        globalThis.__writeStatuses.push(response.status);
       }
 
       return response;
@@ -189,18 +189,18 @@ defmodule HologramFeatureTests.E2EIsolationTest do
 
     session
     |> visit(WriteQueuePage)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Create alpha"))
     |> await_pending_writes(1)
 
     other_session
     |> visit(WriteQueuePage)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Create gamma"))
     |> await_pending_writes(1)
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert [%Todo{title: "alpha"}] = DB.read(Todo)
@@ -209,7 +209,7 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     other_session
     |> assert_text(css("#todos"), ~r/^gamma 0$/)
     |> await_pending_writes(1)
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert [%Todo{title: "alpha"}] = DB.read(Todo)
@@ -218,12 +218,12 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     replica_id = replica_id(session)
     other_replica_id = replica_id(other_session)
 
-    assert [%{seq: 1}] = mutation_record_rows(replica_id)
-    assert mutation_record_rows(other_replica_id) == []
+    assert [%{seq: 1}] = write_batch_rows(replica_id)
+    assert write_batch_rows(other_replica_id) == []
 
     in_other_test(other, fn ->
-      assert [%{seq: 1}] = mutation_record_rows(other_replica_id)
-      assert mutation_record_rows(replica_id) == []
+      assert [%{seq: 1}] = write_batch_rows(other_replica_id)
+      assert write_batch_rows(replica_id) == []
     end)
   end
 
@@ -253,8 +253,8 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     create_item(0)
     in_other_test(other, fn -> create_item(10) end)
 
-    log_in(session, MutationsPage, "Log in")
-    log_in(other_session, MutationsPage, "Log in")
+    log_in(session, WritesPage, "Log in")
+    log_in(other_session, WritesPage, "Log in")
 
     assert [%User{id: user_id}] = DB.read(User)
     assert [%User{id: other_user_id}] = in_other_test(other, fn -> DB.read(User) end)
@@ -353,8 +353,8 @@ defmodule HologramFeatureTests.E2EIsolationTest do
 
     left_session
     |> visit(WriteQueuePage)
-    |> record_mutation_statuses()
-    |> hold_mutation_requests()
+    |> record_write_statuses()
+    |> hold_write_requests()
     |> click(button("Create alpha"))
     |> await_pending_writes(1)
 
@@ -373,9 +373,9 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     assert message =~ "has ended"
 
     left_session
-    |> release_mutations()
-    |> await_script("return globalThis.__mutationStatuses.length > 0;")
-    |> assert_script_result("return globalThis.__mutationStatuses[0];", 503)
+    |> release_writes()
+    |> await_script("return globalThis.__writeStatuses.length > 0;")
+    |> assert_script_result("return globalThis.__writeStatuses[0];", 503)
 
     visit(left_session, "/write-queue")
     assert_script_result(left_session, "return document.querySelector('#todos') === null;", true)

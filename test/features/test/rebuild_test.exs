@@ -311,7 +311,7 @@ defmodule HologramFeatureTests.RebuildTest do
       |> visit(WriteQueuePage)
       |> assert_text(css("#todos"), "alpha 0")
       |> await_local_fill()
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Vote"))
       |> assert_text(css("#todos"), "alpha 1")
       |> click(button("Rename alpha"))
@@ -333,7 +333,7 @@ defmodule HologramFeatureTests.RebuildTest do
     assert [%Todo{title: "alpha", votes: 5}] = DB.read(Todo)
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#todos"), ~r/^beta 6$/)
 
@@ -342,7 +342,7 @@ defmodule HologramFeatureTests.RebuildTest do
     assert [
              %{seq: 1, status: "confirmed"},
              %{seq: 2, status: "confirmed"}
-           ] = mutation_record_rows(held_replica_id)
+           ] = write_batch_rows(held_replica_id)
   end
 
   # The tab that follows has no stream of its own, so it is told through the tab that leads.

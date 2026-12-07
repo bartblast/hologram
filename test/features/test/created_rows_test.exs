@@ -99,7 +99,7 @@ defmodule HologramFeatureTests.CreatedRowsTest do
       filled
       |> await_held_all_marker()
       |> hold_sync_frames()
-      |> hold_mutation_answers()
+      |> hold_write_answers()
       |> click(button("Create slips"))
 
     await_server_slips()
@@ -163,7 +163,7 @@ defmodule HologramFeatureTests.CreatedRowsTest do
     |> start_fill_with_answer_held()
     |> release_sync_frames()
     |> await_local_fill()
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> render_now()
     |> assert_text(css("#slips"), ~r/^shared$/)
@@ -173,7 +173,7 @@ defmodule HologramFeatureTests.CreatedRowsTest do
           %{session: session} do
     session
     |> start_fill_with_answer_held()
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> render_now()
     |> assert_text(css("#slips"), ~r/orphan/)

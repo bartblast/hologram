@@ -461,7 +461,7 @@ export default class Client {
 
     const deadline = setTimeout(
       () => controller.abort(),
-      Config.mutationTimeoutMs,
+      Config.writeTimeoutMs,
     );
 
     let identity = null;

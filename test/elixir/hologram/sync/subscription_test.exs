@@ -11,7 +11,6 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.Value
-  alias Hologram.Mutation.Record
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
@@ -25,6 +24,7 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
   alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
   alias Hologram.Test.Fixtures.Policy.Module67, as: LazyInvoice
+  alias Hologram.WriteBatch.Record
 
   use_module_stub :query_cache
 

@@ -57,10 +57,6 @@ defmodule Hologram.Router do
     Controller.handle_identity_tag_request(conn)
   end
 
-  post "/hologram/mutation" do
-    Controller.handle_mutation_request(conn)
-  end
-
   post "/hologram/page/:module_str" do
     page_module = Module.safe_concat([module_str])
 
@@ -109,6 +105,10 @@ defmodule Hologram.Router do
     |> halt()
   end
 
+  post "/hologram/write" do
+    Controller.handle_write_request(conn)
+  end
+
   # A request for a path that is no page goes on to the app's own routes, which can read the data
   # model too.
   match _ do
@@ -132,7 +132,7 @@ defmodule Hologram.Router do
 
   # In dev, a save holds the data model until its live reload pass has compiled it (see
   # Hologram.LiveReload.await_model/0). The requests that can read the model wait for that here,
-  # before they open any transaction, rather than being refused by their first read of it. A mutation
+  # before they open any transaction, rather than being refused by their first read of it. A write
   # request waits in the controller, once its body is read, since a save can come during the upload.
   defp maybe_await_model do
     if Hologram.env() == :dev, do: LiveReload.await_model()

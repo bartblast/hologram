@@ -174,7 +174,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
 
     # The refused write took no number, so it was never queued.
-    assert [%{seq: 1}] = mutation_record_rows(page_replica_id(session))
+    assert [%{seq: 1}] = write_batch_rows(page_replica_id(session))
   end
 
   # The bug this guards: the server answered such a batch with a 500, the browser kept it at the
@@ -187,7 +187,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     session = sign_in(session)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Add a todo the test corrupts"))
     |> assert_text(css("#result"), "created_to_corrupt")
     |> click(button("Add one todo"))
@@ -216,7 +216,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     assert [%Todo{title: "alpha"}, %Todo{title: "beta"}] = await_server_todos(2)
 
-    assert [%{seq: 1}] = mutation_record_rows(page_replica_id(session))
+    assert [%{seq: 1}] = write_batch_rows(page_replica_id(session))
   end
 
   feature "reads its own write inside the action that made it", %{session: session} do
@@ -236,7 +236,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> assert_text(css("#result"), "refused_min_length_1")
 
     assert DB.read(Todo) == []
-    assert mutation_record_rows(page_replica_id(session)) == []
+    assert write_batch_rows(page_replica_id(session)) == []
   end
 
   feature "refuses empty text in a required attribute that declares no length rule", %{
@@ -249,7 +249,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> assert_text(css("#result"), "refused_heading_1_1")
 
     assert DB.read(Placard) == []
-    assert mutation_record_rows(page_replica_id(session)) == []
+    assert write_batch_rows(page_replica_id(session)) == []
   end
 
   feature "refuses empty text in an optional attribute that declares no length rule", %{
@@ -262,7 +262,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> assert_text(css("#result"), "refused_subtitle_1_1")
 
     assert DB.read(Placard) == []
-    assert mutation_record_rows(page_replica_id(session)) == []
+    assert write_batch_rows(page_replica_id(session)) == []
   end
 
   feature "saves empty text in an attribute declaring min_length 0", %{session: session} do
@@ -346,7 +346,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     refute_has(session, css("#todos li"))
 
     assert DB.read(Todo) == []
-    assert mutation_record_rows(page_replica_id(session)) == []
+    assert write_batch_rows(page_replica_id(session)) == []
   end
 
   # A batch cut back to nothing is never sent, so the rolled-back action alone leaves nothing to
@@ -366,7 +366,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     refute_text(session, css("#todos"), "dropped")
 
-    assert [%{seq: 1}] = mutation_record_rows(page_replica_id(session))
+    assert [%{seq: 1}] = write_batch_rows(page_replica_id(session))
   end
 
   feature "rolls a refused batch back and keeps what the server said", %{session: session} do
@@ -410,7 +410,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     [%Todo{id: todo_id}] = await_server_todos(1)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Rename the todo"))
     |> assert_text(css("#result"), "renamed_beta")
     |> assert_text(css("#todos"), "beta 0")
@@ -419,7 +419,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     session
     |> assert_text(css("#todos"), "beta 5")
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#todos"), "beta 5")
 
@@ -446,7 +446,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     [%Todo{id: todo_id}] = await_server_todos(1)
 
     session
-    |> hold_mutation_answers()
+    |> hold_write_answers()
     |> click(button("Vote"))
     |> assert_text(css("#result"), "voted_1")
     |> assert_text(css("#todos"), "alpha 1")
@@ -457,7 +457,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     session
     |> assert_text(css("#todos"), "beta 1")
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#todos"), "beta 1")
 
@@ -482,7 +482,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     [%Todo{id: todo_id}] = await_server_todos(1)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Rename the todo"))
     |> assert_text(css("#result"), "renamed_beta")
     |> assert_text(css("#todos"), "beta 0")
@@ -491,7 +491,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     session
     |> assert_text(css("#todos"), "gamma 0")
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#todos"), "gamma 0")
 
@@ -519,7 +519,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     [%Todo{id: todo_id}] = await_server_todos(1)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Delete the todo"))
     |> assert_text(css("#result"), "deleted")
     |> refute_has(css("#todos li"))
@@ -528,7 +528,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     session
     |> assert_text(css("#todos"), "gamma 0")
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#todos"), "gamma 0")
 
@@ -555,7 +555,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     [%Todo{id: todo_id}] = await_server_todos(1)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Vote"))
     |> assert_text(css("#result"), "voted_1")
     |> assert_text(css("#todos"), "alpha 1")
@@ -564,7 +564,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
 
     session
     |> assert_text(css("#todos"), "alpha 6")
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#todos"), "alpha 6")
 
@@ -629,11 +629,11 @@ defmodule HologramFeatureTests.ActionWritesTest do
       |> await_pending_writes(0)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Retract a vote"))
     |> assert_text(css("#result"), "retracted_1")
     |> assert_text(css("#todos"), "alpha -1")
-    |> release_mutations()
+    |> release_writes()
 
     assert [%{"rejectionWriteIndex" => 0, "seq" => 2}] = await_rejected_writes(session)
 

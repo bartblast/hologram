@@ -112,7 +112,7 @@ defmodule HologramFeatureTests.DurabilityTest do
     failed =
       visited
       |> await_pending_writes(0)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Vote"))
       |> assert_text(css("#todos"), "alpha 1")
       |> await_durable_writes()
@@ -120,7 +120,7 @@ defmodule HologramFeatureTests.DurabilityTest do
       |> click(button("Vote"))
       |> assert_text(css("#todos"), "alpha 2")
       |> await_memory_mode()
-      |> release_mutations()
+      |> release_writes()
 
     assert %Todo{votes: 2} = await_server_votes(2)
 
