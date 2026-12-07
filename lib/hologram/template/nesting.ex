@@ -470,7 +470,12 @@ defmodule Hologram.Template.Nesting do
       html?(parent, "template") ->
         :ok
 
-      # Rule 4: <select> content isn't modelled, since customizable select differs across browsers.
+      # Rule 4: <select> content isn't modelled, since customizable select differs across browsers,
+      # except a <select> in it, which every browser's parser ends the open one at and drops.
+      parent.scopes.select? and tag_name == "select" and parent.context in [:html, :mathml_text] ->
+        {:error, Enum.find_index(ancestors, &html?(&1, "select")),
+         "ends the <select> at it and drops the inner one"}
+
       parent.scopes.select? ->
         :ok
 

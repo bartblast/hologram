@@ -284,6 +284,30 @@ describe("Nesting", () => {
         ),
       );
     });
+
+    it("select inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("select", [], ancestors(["body", "select"])),
+        {
+          index: 0,
+          explanation: "ends the <select> at it and drops the inner one",
+        },
+      );
+    });
+
+    it("select deeper inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "select",
+          [],
+          ancestors(["body", "select", "option", "span"]),
+        ),
+        {
+          index: 2,
+          explanation: "ends the <select> at it and drops the inner one",
+        },
+      );
+    });
   });
 
   describe("checkElement(), html parent", () => {

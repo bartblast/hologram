@@ -190,6 +190,16 @@ defmodule Hologram.Template.NestingTest do
     test "an element deeper inside select isn't checked" do
       assert check_element("tr", [], ancestors(~w(body select option div))) == :ok
     end
+
+    test "select inside select" do
+      assert check_element("select", [], ancestors(~w(body select))) ==
+               {:error, 0, "ends the <select> at it and drops the inner one"}
+    end
+
+    test "select deeper inside select" do
+      assert check_element("select", [], ancestors(~w(body select option span))) ==
+               {:error, 2, "ends the <select> at it and drops the inner one"}
+    end
   end
 
   describe "check_element/3, html parent" do

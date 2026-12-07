@@ -884,7 +884,19 @@ export default class Nesting {
       return null;
     }
 
-    // Rule 4: <select> content isn't modelled, since customizable select differs across browsers.
+    // Rule 4: <select> content isn't modelled, since customizable select differs across browsers,
+    // except a <select> in it, which every browser's parser ends the open one at and drops.
+    if (
+      parent.scopes.select &&
+      tagName === "select" &&
+      (parent.context === "html" || parent.context === "mathml_text")
+    ) {
+      return Nesting.#error(
+        ancestors.findIndex((ancestor) => Nesting.#isHtml(ancestor, "select")),
+        "ends the <select> at it and drops the inner one",
+      );
+    }
+
     if (parent.scopes.select) {
       return null;
     }
