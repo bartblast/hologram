@@ -51,7 +51,18 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module130
   alias Hologram.Test.Fixtures.Template.Renderer.Module131
   alias Hologram.Test.Fixtures.Template.Renderer.Module132
+  alias Hologram.Test.Fixtures.Template.Renderer.Module133
+  alias Hologram.Test.Fixtures.Template.Renderer.Module134
+  alias Hologram.Test.Fixtures.Template.Renderer.Module135
+  alias Hologram.Test.Fixtures.Template.Renderer.Module136
+  alias Hologram.Test.Fixtures.Template.Renderer.Module137
+  alias Hologram.Test.Fixtures.Template.Renderer.Module138
+  alias Hologram.Test.Fixtures.Template.Renderer.Module139
   alias Hologram.Test.Fixtures.Template.Renderer.Module14
+  alias Hologram.Test.Fixtures.Template.Renderer.Module140
+  alias Hologram.Test.Fixtures.Template.Renderer.Module141
+  alias Hologram.Test.Fixtures.Template.Renderer.Module142
+  alias Hologram.Test.Fixtures.Template.Renderer.Module143
   alias Hologram.Test.Fixtures.Template.Renderer.Module16
   alias Hologram.Test.Fixtures.Template.Renderer.Module17
   alias Hologram.Test.Fixtures.Template.Renderer.Module18
@@ -3082,6 +3093,23 @@ defmodule Hologram.Template.RendererTest do
       refute String.contains?(printed_with_fills, "Type.")
     end
 
+    test "with a layout and components put together into a valid document" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module138, :dummy_module_138_digest)
+
+      assert {html, _component_registry, _server_struct} =
+               render_page_without_tree(Module138, @params, @server, @opts)
+
+      assert html =~ "<td><div>card</div></td>"
+    end
+
+    test "with an element the page puts into an element its layout wrote" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module143, :dummy_module_143_digest)
+
+      assert_error Hologram.MisuseError,
+                   "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module143 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module142, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_page(Module143, @params, @server, @opts) end
+    end
+
     test "with DOCTYPE" do
       ETS.put(
         PageDigestRegistryStub.ets_table_name(),
@@ -4417,6 +4445,111 @@ defmodule Hologram.Template.RendererTest do
     end
   end
 
+  describe "HTML nesting" do
+    test "an element a component renders into an element another template wrote" do
+      # <Module141 />, where Module141 is <p><Module134 /></p> and Module134 is <div>card</div>
+      node = {:component, Module141, [], []}
+
+      assert_error Hologram.MisuseError,
+                   "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module141, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "text a component renders into an element another template wrote" do
+      # <Module140 />, where Module140 is <table><Module135 /></table> and Module135 is abc
+      node = {:component, Module140, [], []}
+
+      assert_error Hologram.MisuseError,
+                   "text rendered by Hologram.Test.Fixtures.Template.Renderer.Module135 can't be directly inside the <table> rendered by Hologram.Test.Fixtures.Template.Renderer.Module140, since the browser's HTML parser moves the text out of the <table>",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "slot content placed into an element the component wrote" do
+      # <Module139 />, where Module139 is <Module136><div>card</div></Module136> and Module136 is
+      # <p><slot /></p>
+      node = {:component, Module139, [], []}
+
+      assert_error Hologram.MisuseError,
+                   "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module139 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module136, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an element a stateful component renders into an element another template wrote" do
+      # <p><Module134 cid="component_134" /></p>
+      node =
+        {:element, "p", [], [{:component, Module134, [{"cid", [text: "component_134"]}], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an interpolated value giving text directly inside a table" do
+      # <table>{"abc"}</table>
+      node = {:element, "table", [], [expression: {"abc"}]}
+
+      assert_error Hologram.MisuseError,
+                   "text rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an element no ancestor is known for that the browser never closes" do
+      # <plaintext></plaintext>
+      node = {:element, "plaintext", [], []}
+
+      assert_error Hologram.MisuseError,
+                   "<plaintext> rendered by a template can't be used, since the browser's HTML parser never closes it, so the rest of the page turns into text",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "a valid composition renders" do
+      # <div><Module134 /></div>
+      node = {:element, "div", [], [{:component, Module134, [], []}]}
+
+      assert render_dom(node, @env, @server) == {"<div><div>card</div></div>", %{}, @server}
+    end
+
+    test "whitespace an interpolated value gives directly inside a table renders" do
+      # <table>{" "}</table>
+      node = {:element, "table", [], [expression: {" "}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "table", [], [text: " "]}, %{}, @server}
+    end
+
+    test "the content of a public comment isn't checked" do
+      # <p><!-- <Module134 /> --></p>
+      node = {:element, "p", [], [{:public_comment, [{:component, Module134, [], []}]}]}
+
+      assert render_dom(node, @env, @server) == {"<p><!--<div>card</div>--></p>", %{}, @server}
+    end
+
+    test "the children of a hologram-fill marker aren't checked" do
+      # <p><hologram-fill name="boot_data"><div></div></hologram-fill></p>
+      node =
+        {:element, "p", [],
+         [
+           {:element, "hologram-fill", [{"name", [text: "boot_data"]}],
+            [{:element, "div", [], []}]}
+         ]}
+
+      assert {{:element, "p", [], [{:element, "hologram-fill", _attributes, _children}]}, %{},
+              @server} = render_tree(node, @env, @server)
+    end
+
+    test "a hologram-fill marker isn't checked" do
+      # <table><hologram-fill name="boot_data" /></table>
+      node =
+        {:element, "table", [],
+         [{:element, "hologram-fill", [{"name", [text: "boot_data"]}], []}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "table", [],
+                 [{:element, "hologram-fill", [{"name", [text: "boot_data"]}], []}]}, %{},
+                @server}
+    end
+  end
+
   # IMPORTANT!
   # Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
   # can only hold text" unit tests consistent.
@@ -4673,14 +4806,26 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "can't be interpolated inside an element whose content is text" do
-      for tag_name <-
-            ~w(iframe noembed noframes noscript plaintext script style textarea title xmp) do
+      for tag_name <- ~w(iframe noembed noframes noscript script style textarea title xmp) do
         node = {:element, tag_name, [], [expression: {%TrustedHTML{html: "<b>bold</b>"}}]}
 
         assert_raise ArgumentError,
                      "trusted HTML can't be interpolated inside a <#{tag_name}> element, whose content the browser reads as text",
                      fn -> render_dom(node, @env, @server) end
       end
+    end
+
+    # A <plaintext> is refused as soon as it's rendered, except below a <noscript>, whose content
+    # isn't checked.
+    test "can't be interpolated inside a plaintext element" do
+      # <noscript><plaintext>{trust_html("<b>bold</b>")}</plaintext></noscript>
+      node =
+        {:element, "noscript", [],
+         [{:element, "plaintext", [], [expression: {%TrustedHTML{html: "<b>bold</b>"}}]}]}
+
+      assert_raise ArgumentError,
+                   "trusted HTML can't be interpolated inside a <plaintext> element, whose content the browser reads as text",
+                   fn -> render_dom(node, @env, @server) end
     end
 
     test "can't be interpolated inside an element nested in an element whose content is text" do
@@ -4695,11 +4840,11 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "can't reach an element whose content is text through a component" do
-      # <textarea><Module94 body={trust_html("<b>bold</b>")} /></textarea>
+      # <textarea><Module133 body={trust_html("<b>bold</b>")} /></textarea>
       node =
         {:element, "textarea", [],
          [
-           {:component, Module94, [{"body", [expression: {%TrustedHTML{html: "<b>bold</b>"}}]}],
+           {:component, Module133, [{"body", [expression: {%TrustedHTML{html: "<b>bold</b>"}}]}],
             []}
          ]}
 
