@@ -242,37 +242,29 @@ defmodule Hologram.Migration.Loader do
 
   @doc """
   Validates that no op of the given migration file references an entity type by a name
-  the file renames away.
+  the file renamed away before it.
 
-  Sequential logs admit equivalent orderings, and only the misleading one is illegal:
-  once a file renames an entity type, its old name may not appear anywhere except the
-  rename op itself, so every line cross-references the current model instead of a name
-  that no longer exists. A file that creates the entity type, or renames another one to
-  its name, before renaming it away has no ordering with the rename first, as a draft
-  applied in dev and renamed in a later run does, so the ops from that point up to the
-  rename may use the old name. Likewise, once a later op creates an entity type by the old
-  name, or renames another one to it, the old name refers to that new entity type, so the
-  ops from that point on may use it. Returns :ok, or raises naming the offending line and
-  the fix.
+  The ops run in order, so an op before a rename refers to the entity type by the name it
+  has at that point, as a draft applied in dev and renamed in a later run does: moving the
+  rename first would rewrite what dev already applied. Once a file renames an entity type,
+  its old name may not appear in the ops after the rename, so every line cross-references
+  the model as it is at that point instead of a name that no longer exists. Once a later op
+  creates an entity type by the old name, or renames another one to it, the old name refers
+  to that new entity type, so the ops from that point on may use it. Returns :ok, or raises
+  naming the offending line and the fix.
   """
   @spec verify_rename_order!(list(%{atom => any}), String.t()) :: :ok
   def verify_rename_order!(ops, path) do
     indexed_ops = Enum.with_index(ops)
 
     for {%{op: :rename_entity_type} = rename, rename_index} <- indexed_ops do
-      born_index =
-        ops
-        |> Enum.take(rename_index)
-        |> Enum.find_index(&names_into_existence?(&1, rename.from))
-
       reborn_index =
         ops
         |> Enum.drop(rename_index + 1)
         |> Enum.find_index(&names_into_existence?(&1, rename.from))
 
       for {op, index} <- indexed_ops,
-          index != rename_index,
-          born_index == nil or index not in born_index..rename_index,
+          index > rename_index,
           reborn_index == nil or index <= rename_index + reborn_index do
         verify_rename_reference!(op, rename, path)
       end
@@ -369,7 +361,7 @@ defmodule Hologram.Migration.Loader do
         message:
           "#{path}:#{op.line} references #{inspect(rename.from)}, " <>
             "renamed on line #{rename.line} - " <>
-            "move the rename first and use #{inspect(rename.to)}"
+            "use #{inspect(rename.to)}"
     end
   end
 end

@@ -96,11 +96,28 @@ defmodule Hologram.MigrationTest do
 
       expected_msg =
         "app/migrations/20260813091522000.ex:7 references MyApp.Old, renamed on line 4 - " <>
-          "move the rename first and use MyApp.New"
+          "use MyApp.New"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         compile_migration("20260813091522000", body)
       end
+    end
+
+    test "accepts a module updating an entity by its old name before renaming it" do
+      body = """
+      update_entity_type MyApp.Old do
+        add_attribute :title, :string
+      end
+
+      rename_entity_type MyApp.Old, MyApp.New
+      """
+
+      module = compile_migration("20260813091522000", body)
+
+      assert Enum.map(module.__hologram_migration__().ops, & &1.op) == [
+               :add_attribute,
+               :rename_entity_type
+             ]
     end
 
     test "refuses an op holding a value the database can't keep" do

@@ -473,7 +473,7 @@ defmodule Hologram.Migration.LoaderTest do
 
       expected_msg =
         "app/migrations/20260813091522000.ex:4 references MyApp.Trip, renamed on line 3 - " <>
-          "move the rename first and use MyApp.Journey"
+          "use MyApp.Journey"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
@@ -489,29 +489,39 @@ defmodule Hologram.Migration.LoaderTest do
 
       expected_msg =
         "app/migrations/20260813091522000.ex:5 references MyApp.Draft, renamed on line 4 - " <>
-          "move the rename first and use MyApp.Sketch"
+          "use MyApp.Sketch"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
       end
     end
 
-    test "rejects an op scoped to the pre-rename name" do
+    test "passes a file that updates an entity it doesn't create before renaming it" do
       ops = [
         %{
           op: :add_attribute,
-          entity_type: MyApp.Draft,
-          name: :summary,
+          entity_type: MyApp.Trip,
+          name: :city,
           type: :string,
           opts: [],
-          line: 3
+          line: 4
         },
-        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch, line: 4}
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 7}
+      ]
+
+      assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
+    end
+
+    test "rejects an op scoped to the old name after the rename of an entity it updated before" do
+      ops = [
+        %{op: :delete_attribute, entity_type: MyApp.Trip, name: :city, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 5},
+        %{op: :delete_attribute, entity_type: MyApp.Trip, name: :title, line: 6}
       ]
 
       expected_msg =
-        "app/migrations/20260813091522000.ex:3 references MyApp.Draft, renamed on line 4 - " <>
-          "move the rename first and use MyApp.Sketch"
+        "app/migrations/20260813091522000.ex:6 references MyApp.Trip, renamed on line 5 - " <>
+          "use MyApp.Journey"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
@@ -526,7 +536,7 @@ defmodule Hologram.Migration.LoaderTest do
 
       expected_msg =
         "app/migrations/20260813091522000.ex:4 references MyApp.Draft, renamed on line 3 - " <>
-          "move the rename first and use MyApp.Sketch"
+          "use MyApp.Sketch"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
@@ -548,7 +558,7 @@ defmodule Hologram.Migration.LoaderTest do
 
       expected_msg =
         "app/migrations/20260813091522000.ex:4 references MyApp.Draft, renamed on line 3 - " <>
-          "move the rename first and use MyApp.Sketch"
+          "use MyApp.Sketch"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         verify_rename_order!(ops, "app/migrations/20260813091522000.ex")

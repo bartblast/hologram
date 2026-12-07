@@ -821,6 +821,48 @@ defmodule Hologram.Migrator.DevRunTest do
       refute text =~ "MyApp.Trip"
     end
 
+    test "applies a rename answered for an entity type the applied draft updates", %{
+      scratch: scratch
+    } do
+      opts = opts!("update_then_rename")
+      path = draft_path(opts)
+
+      title_model = model_after([add_attribute(:title, 3)])
+
+      item_model =
+        model_after([
+          add_attribute(:title, 3),
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Item, line: 4}
+        ])
+
+      route(scratch, fn ->
+        assert run([@create], nil, title_model, @context, opts) == :done
+
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, _line} = run([@create], draft, item_model, @context, opts)
+
+        answered =
+          path
+          |> File.read!()
+          |> String.replace(
+            ~r/^ *resolve! .*$/m,
+            "  rename_entity_type MyApp.Task, MyApp.Item"
+          )
+
+        File.write!(path, answered)
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, item_model, @context, opts) == :done
+        assert stored_status() == :in_step
+      end)
+
+      text = read_draft(opts)
+
+      assert text =~ "update_entity_type MyApp.Task do"
+      assert text =~ "rename_entity_type MyApp.Task, MyApp.Item"
+    end
+
     test "keeps the draft as written when compacting it fails", %{scratch: scratch} do
       # Formatter options the printing chokes on.
       opts =
