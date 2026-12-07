@@ -106,6 +106,8 @@ defmodule Hologram.Sync.Lens do
 
   @grant_label Codec.encode_enum_value(RoleGrant)
 
+  @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
+
   # What a frame spells of a type the lens changes nothing of, bar its label.
   @untouched_wire %{edges: %{}, enums: %{}, keys: %{}, label: nil}
 
@@ -568,16 +570,7 @@ defmodule Hologram.Sync.Lens do
   end
 
   def known_values?(lens, %entity_type{} = row) do
-    known_labels? =
-      lens
-      |> sent_enums(entity_type)
-      |> Enum.all?(fn {attribute, values} ->
-        value = Map.get(row, attribute)
-
-        is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
-      end)
-
-    known_labels? and
+    known_labels?(lens, entity_type, row, &entity_type.__attributes__/0) and
       Enum.all?(type_entry(lens, entity_type).required, &(not is_nil(Map.get(row, &1))))
   end
 
@@ -725,7 +718,7 @@ defmodule Hologram.Sync.Lens do
   """
   @spec new_enum_values(t, module) :: %{atom => list(atom)}
   def new_enum_values(lens, entity_type) do
-    for {attribute, values} <- sent_enums(lens, entity_type),
+    for {attribute, values} <- sent_enums(lens, entity_type, &entity_type.__attributes__/0),
         new_values = new_names(values),
         new_values != [],
         into: %{},
@@ -873,6 +866,45 @@ defmodule Hologram.Sync.Lens do
   """
   @spec old_role(t, module, atom) :: old(atom)
   def old_role(lens, entity_type, name), do: old_member(lens, entity_type, :roles, name)
+
+  @doc """
+  Returns what the tab gets for the given row of the given entity type, or `:withheld` when the tab
+  isn't told about it, for an app's tests of its migrations. The row is a plain map of its fields by
+  atom, values native, in the shape the given model - the current one, which the lens translates
+  from - has (see `Hologram.Migration.Rows`).
+
+  The row comes out with the tab's names of its attributes, relationships and reference fields, its
+  enum values with the tab's labels, and without what is new since and the server-only attributes.
+  System fields go out as they are. Nested rows and `{Type, ref}` lists come out the same way under
+  the tab's names, without the rows the tab isn't told about. A nested to-one row it isn't told
+  about leaves its reference, when the row gives its id. A `{Type, ref}` list the tab has no link
+  for is left out.
+
+  A row is withheld when it holds an enum value new since, which no older one stands in for, or is
+  of a type new since, or of one deleted since with old clients getting none of its rows.
+
+  Raises `ArgumentError` for a type the model doesn't have, or a field its type doesn't have there.
+  """
+  @spec old_row(t, module, %{(atom | {module, atom}) => any}, %{atom => any}) ::
+          {:ok, map} | :withheld
+  def old_row(lens, entity_type, row, model) when is_map(row) and not is_struct(row) do
+    case model.entity_types do
+      %{^entity_type => definitions} ->
+        old_known_row(lens, entity_type, row, model, definitions)
+
+      _missing ->
+        if entity_type in lens.deleted_types do
+          :withheld
+        else
+          raise ArgumentError,
+                "there is no entity type #{inspect(entity_type)} right after the migration"
+        end
+    end
+  end
+
+  def old_row(_lens, entity_type, row, _model) do
+    raise ArgumentError, "expected a #{inspect(entity_type)} row as a map, got: #{inspect(row)}"
+  end
 
   @doc """
   Returns what the tab calls the given entity type, or the new-since marker.
@@ -1134,6 +1166,161 @@ defmodule Hologram.Sync.Lens do
       %{^key => values} when is_binary(value) -> Map.get(values, value, value)
       _not_an_enum -> value
     end
+  end
+
+  # Every field is translated, so one the model doesn't have raises whether the row is withheld or
+  # not.
+  defp old_known_row(lens, entity_type, row, model, definitions) do
+    server_only = server_only_names(definitions.attributes)
+
+    fields =
+      Enum.flat_map(row, fn {field, value} ->
+        old_row_field(lens, {entity_type, definitions, server_only}, model, field, value)
+      end)
+
+    if old_type(lens, entity_type) == @new or
+         not known_labels?(lens, entity_type, row, fn -> definitions.attributes end),
+       do: :withheld,
+       else: {:ok, Map.new(fields)}
+  end
+
+  defp old_row_field(lens, {entity_type, _definitions, _server_only}, model, {type, ref}, rows)
+       when is_atom(type) and is_atom(ref) do
+    with %{relationships: relationships} <- model.entity_types[type],
+         {^ref, ^entity_type, _opts} <- List.keyfind(relationships, ref, 0) do
+      old_rows = old_rows(lens, type, rows, model, {entity_type, {type, ref}})
+
+      case {old_type(lens, type), old_relationship(lens, type, ref)} do
+        {@new, _old_ref} -> []
+        {_old_type, @new} -> []
+        {old_type, old_ref} -> [{{old_type, old_ref}, old_rows}]
+      end
+    else
+      _no_link -> refuse_row_field!(entity_type, {type, ref})
+    end
+  end
+
+  defp old_row_field(lens, {entity_type, definitions, server_only}, model, field, value)
+       when is_atom(field) do
+    cond do
+      field in @system_fields ->
+        [{field, value}]
+
+      List.keymember?(definitions.attributes, field, 0) ->
+        old_attribute_field(lens, entity_type, server_only, field, value)
+
+      true ->
+        old_relationship_field(lens, {entity_type, definitions}, model, field, value)
+    end
+  end
+
+  defp old_row_field(_lens, {entity_type, _definitions, _server_only}, _model, field, _value) do
+    refuse_row_field!(entity_type, field)
+  end
+
+  # An enum value new since keeps the row from the tab (see `known_labels?/4`), so what it's mapped
+  # to here is never sent.
+  defp old_attribute_field(lens, entity_type, server_only, field, value) do
+    old_name = old_attribute(lens, entity_type, field)
+
+    if old_name == @new or field in server_only do
+      []
+    else
+      values = Map.get(type_entry(lens, entity_type).enums, field, %{})
+      old_value = if is_atom(value), do: Map.get(values, value, value), else: value
+
+      [{old_name, old_value}]
+    end
+  end
+
+  defp old_relationship_field(lens, {entity_type, definitions}, model, field, value) do
+    case List.keyfind(definitions.relationships, field, 0) do
+      {name, [target], _opts} ->
+        old_rows = old_rows(lens, target, value, model, {entity_type, name})
+
+        case old_relationship(lens, entity_type, name) do
+          @new -> []
+          old_name -> [{old_name, old_rows}]
+        end
+
+      {name, target, _opts} ->
+        old_to_one_field(lens, {entity_type, name, target}, model, value)
+
+      nil ->
+        old_reference_field(lens, {entity_type, definitions}, field, value)
+    end
+  end
+
+  defp old_to_one_field(lens, {entity_type, name, target}, model, value) do
+    old_one = old_one(lens, target, value, model, {entity_type, name})
+
+    case {old_relationship(lens, entity_type, name), old_one} do
+      {@new, _old_one} -> []
+      {old_name, {:ok, old_row}} -> [{old_name, old_row}]
+      {_old_name, {:withheld, nil}} -> []
+      {old_name, {:withheld, id}} -> [{reference_key(old_name), id}]
+    end
+  end
+
+  defp old_reference_field(lens, {entity_type, definitions}, field, value) do
+    reference =
+      Enum.find(definitions.relationships, fn {name, type, _opts} ->
+        not is_list(type) and reference_key(name) == field
+      end)
+
+    case reference do
+      nil ->
+        refuse_row_field!(entity_type, field)
+
+      {name, _target, _opts} ->
+        case old_relationship(lens, entity_type, name) do
+          @new -> []
+          old_name -> [{reference_key(old_name), value}]
+        end
+    end
+  end
+
+  # A nested to-one row the tab isn't told about leaves the id it gives, nil when it gives none.
+  defp old_one(_lens, _target, nil, _model, _place), do: {:ok, nil}
+
+  defp old_one(lens, target, row, model, _place) when is_map(row) do
+    case old_row(lens, target, row, model) do
+      {:ok, old_row} -> {:ok, old_row}
+      :withheld -> {:withheld, Map.get(row, :id)}
+    end
+  end
+
+  defp old_one(_lens, _target, value, _model, {entity_type, name}) do
+    raise ArgumentError,
+          "#{inspect(name)} of a #{inspect(entity_type)} row is a to-one, given as a row or nil, " <>
+            "got: #{inspect(value)}"
+  end
+
+  defp old_rows(lens, target, rows, model, {entity_type, field}) when is_list(rows) do
+    Enum.flat_map(rows, fn
+      row when is_map(row) ->
+        case old_row(lens, target, row, model) do
+          {:ok, old_row} -> [old_row]
+          :withheld -> []
+        end
+
+      row ->
+        raise ArgumentError,
+              "#{inspect(field)} of a #{inspect(entity_type)} row holds rows as maps, got: " <>
+                inspect(row)
+    end)
+  end
+
+  defp old_rows(_lens, _target, value, _model, {entity_type, field}) do
+    raise ArgumentError,
+          "#{inspect(field)} of a #{inspect(entity_type)} row is a list of rows, got: " <>
+            inspect(value)
+  end
+
+  defp refuse_row_field!(entity_type, field) do
+    raise ArgumentError,
+          "#{inspect(entity_type)} has no field #{inspect(field)} right after the migration - " <>
+            "a row is given in the shape the model has there"
   end
 
   defp put_given_value({name, given}, {:ok, values}, row) do
@@ -1997,19 +2184,38 @@ defmodule Hologram.Sync.Lens do
 
   # The enum attributes of the given type the walk changed values of, that the tab is sent: an
   # attribute new since is left out of what it is sent, and a server-only one is never sent, so
-  # their values can't keep a row from it. A type new since is never served.
-  defp sent_enums(lens, entity_type) do
+  # their values can't keep a row from it. A type new since is never served. The given function
+  # gives the type's attribute definitions in the current model, which its module has when it's
+  # served. It's called only when the walk changed values of an enum, so a type with none needs no
+  # module.
+  defp sent_enums(lens, entity_type, attributes) do
     entry = type_entry(lens, entity_type)
 
     if entry.old == @new or entry.enums == %{} do
       []
     else
-      server_only = Entity.server_only_attribute_names(entity_type)
+      server_only = server_only_names(attributes.())
 
       Enum.reject(entry.enums, fn {attribute, _values} ->
         Map.get(entry.attributes, attribute) == @new or attribute in server_only
       end)
     end
+  end
+
+  # Whether the tab has a label for each enum value the given row holds that it's sent: a row held
+  # in a struct or as a plain map, given what `sent_enums/3` takes.
+  defp known_labels?(lens, entity_type, row, attributes) do
+    lens
+    |> sent_enums(entity_type, attributes)
+    |> Enum.all?(fn {attribute, values} ->
+      value = Map.get(row, attribute)
+
+      is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
+    end)
+  end
+
+  defp server_only_names(attributes) do
+    for {name, _type, opts} <- attributes, opts[:server_only] == true, do: name
   end
 
   # Whether a change of the given key of a member can be served, as long as the stand-in for it can.
