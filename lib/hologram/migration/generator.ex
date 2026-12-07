@@ -188,7 +188,7 @@ defmodule Hologram.Migration.Generator do
   @doc """
   Puts the draft moved aside to the given path back at the given draft path, and returns :ok. A
   draft saved at the draft path since it was moved aside is newer than the one put back, so it
-  stays and the one aside goes.
+  stays and the one aside goes. A draft that fails to go back otherwise stays aside.
   """
   @spec put_back_draft(String.t(), String.t()) :: :ok
   def put_back_draft(aside_path, draft_path) do
@@ -200,14 +200,26 @@ defmodule Hologram.Migration.Generator do
       {:error, :eexist} ->
         File.rm(aside_path)
 
-      # A filesystem without hard links.
+      # A filesystem without hard links, or a draft that is a directory.
       {:error, _reason} ->
-        if File.exists?(draft_path),
-          do: File.rm(aside_path),
-          else: File.rename(aside_path, draft_path)
+        copy_back_draft(aside_path, draft_path)
     end
 
     :ok
+  end
+
+  # A rename would replace a draft saved at the draft path, so the text is copied to a file only
+  # created where none is. A copy failing midway keeps the draft aside. A directory is renamed,
+  # since a rename can't put one in place of a file.
+  defp copy_back_draft(aside_path, draft_path) do
+    with {:ok, text} <- File.read(aside_path),
+         :ok <- write_new(draft_path, text) do
+      File.rm(aside_path)
+    else
+      {:error, :eexist} -> File.rm(aside_path)
+      {:error, :eisdir} -> File.rename(aside_path, draft_path)
+      {:error, _reason} -> :ok
+    end
   end
 
   @doc """
@@ -1365,10 +1377,9 @@ defmodule Hologram.Migration.Generator do
   end
 
   # The version was free when it was taken, before the verification, but a file can take it since,
-  # as one a pull brings, which then stays. A write failing midway removes what it wrote, unless a
-  # file it didn't write is there by then.
+  # as one a pull brings, which then stays.
   defp write_finalized!(path, text) do
-    case File.write(path, text, [:exclusive]) do
+    case write_new(path, text) do
       :ok ->
         :ok
 
@@ -1377,12 +1388,24 @@ defmodule Hologram.Migration.Generator do
                 "finalize it again"
 
       {:error, reason} ->
+        raise File.Error, reason: reason, action: "write to file", path: path
+    end
+  end
+
+  # Writes the text to a new file at the path, failing with :eexist when a file is there. A write
+  # failing midway removes what it wrote, unless a file it didn't write is there by then.
+  defp write_new(path, text) do
+    case File.write(path, text, [:exclusive]) do
+      {:error, reason} when reason != :eexist ->
         with {:ok, partial} <- File.read(path),
              true <- String.starts_with?(text, partial) do
           File.rm(path)
         end
 
-        raise File.Error, reason: reason, action: "write to file", path: path
+        {:error, reason}
+
+      result ->
+        result
     end
   end
 
