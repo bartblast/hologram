@@ -102,6 +102,25 @@ defmodule HologramFeatureTests.SessionRestoreTest do
       |> assert_text(css("#marker"), "none")
     end
 
+    # The snapshot can't be restored, so the page is asked for again with the params it was left
+    # with.
+    feature "renders the page with its query params after a user switch", %{session: session} do
+      session
+      |> visit(LoginPage)
+      |> log_in("Log in as Alice", "alice")
+      |> click(link("Account settings link"))
+      |> assert_page(AccountPage, tab: "settings")
+      |> put_marker()
+      |> click(link("Login page link"))
+      |> assert_page(LoginPage)
+      |> log_in("Log in as Bob", "bob")
+      |> go_back()
+      |> assert_page(AccountPage, tab: "settings")
+      |> assert_text(css("#user"), "bob")
+      |> assert_text(css("#marker"), "none")
+      |> assert_text(css("#page_params"), inspect(%{filter: nil, tab: "settings"}))
+    end
+
     feature "renders the page for the current visitor after a logout", %{session: session} do
       session
       |> leave_marked_account_page()

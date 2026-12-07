@@ -75,6 +75,10 @@ const COMMENT_TEXT_ESCAPES = {
 // One character class over the keys above, so the replace is a single pass.
 const COMMENT_TEXT_ESCAPABLE_CHARS = /[&<>"']/g;
 
+// The options toText passes to :erlang.float_to_binary/2, built once since toText is a hot path.
+// [:short] is what Float.to_string/1 uses, so a float renders as the same text on both sides.
+const FLOAT_TO_BINARY_OPTS = Type.list([Type.atom("short")]);
+
 // The characters a value cannot carry into a script element as the text of a JavaScript string
 // literal, each with the escape sequence it is written as instead. Every sequence is valid inside
 // all three kinds of literal - double-quoted, single-quoted and template - and reads back as the
@@ -869,7 +873,7 @@ export default class Renderer {
 
   // Similar to Kernel.to_string/1
   // (it is supposed to be a fast alternative to Kernel.to_string/1 for the client-side renderer only)
-  // Deps: [String.Chars.to_string/1]
+  // Deps: [:erlang.float_to_binary/2, String.Chars.to_string/1]
   static toText(term) {
     // Cases ordered by expected frequency (most common first)
     switch (term.type) {
@@ -883,8 +887,12 @@ export default class Renderer {
         break;
 
       case "integer":
-      case "float":
         return term.value.toString();
+
+      case "float":
+        return Bitstring.toText(
+          Erlang["float_to_binary/2"](term, FLOAT_TO_BINARY_OPTS),
+        );
     }
 
     return Bitstring.toText(Elixir_String_Chars["to_string/1"](term));

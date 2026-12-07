@@ -1,8 +1,10 @@
 defmodule HologramFeatureTests.RoutingTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias HologramFeatureTests.Routing.QueryParamsLinksPage
   alias HologramFeatureTests.Routing.RouteWithoutParamsPage
   alias HologramFeatureTests.Routing.RouteWithParamsPage
+  alias HologramFeatureTests.Routing.RouteWithQueryParamsPage
 
   feature "route without params", %{session: session} do
     session
@@ -32,5 +34,117 @@ defmodule HologramFeatureTests.RoutingTest do
     |> assert_text("Route With Percent Encoded Params Page")
     |> assert_text(css("#param_a"), ~s'"hello world"')
     |> assert_text(css("#param_b"), ~s'"foo/bar"')
+  end
+
+  describe "query params" do
+    # The undeclared utm_source param is ignored.
+    feature "first load with query params", %{session: session} do
+      session
+      |> visit("/routing/route-with-query-params/x?category=elixir&page=2&utm_source=abc")
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 2}))
+    end
+
+    feature "first load without query params", %{session: session} do
+      session
+      |> visit(RouteWithQueryParamsPage, a: "x")
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: nil, page: 1}))
+    end
+
+    feature "first load with an empty query param", %{session: session} do
+      session
+      |> visit("/routing/route-with-query-params/x?category=")
+      |> assert_page(RouteWithQueryParamsPage, a: "x")
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: nil, page: 1}))
+    end
+
+    feature "link with query params", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> click(link("Query params link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 2}))
+    end
+
+    feature "link with default params only", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> assert_has(css("a[href='/routing/route-with-query-params/x']", text: "Defaults link"))
+      |> click(link("Defaults link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x")
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: nil, page: 1}))
+    end
+
+    feature "link leaves out a param equal to its default", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> assert_has(
+        css("a[href='/routing/route-with-query-params/x?category=elixir']",
+          text: "Default page link"
+        )
+      )
+    end
+
+    feature "reload after a link click", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> click(link("Query params link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> reload()
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 2}))
+    end
+
+    feature "go back to the same page with other query params", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> click(link("Query params link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> click(link("Next page link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 3)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 3}))
+      |> go_back()
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 2}))
+    end
+
+    feature "go back to the same page with other query params after reload", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> click(link("Query params link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> click(link("Next page link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 3)
+      |> reload()
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 3)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 3}))
+      |> go_back()
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 2}))
+    end
+
+    feature "redirect to a page with query params", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> click(link("Redirect with query link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir")
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 1}))
+    end
+
+    feature "redirect to a page without query params", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> click(link("Redirect without query link"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x")
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: nil, page: 1}))
+    end
+
+    feature "put_page with query params", %{session: session} do
+      session
+      |> visit(QueryParamsLinksPage)
+      |> click(button("Put page with query params"))
+      |> assert_page(RouteWithQueryParamsPage, a: "x", category: "elixir", page: 2)
+      |> assert_text(css("#page_params"), inspect(%{a: "x", category: "elixir", page: 2}))
+    end
   end
 end

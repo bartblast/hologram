@@ -93,6 +93,12 @@ export default class Client {
 
       const value = param[1];
 
+      // A nil value is left out as if not given, so the server takes the param's default again,
+      // rather than sending the string "nil".
+      if (Type.isNil(value)) {
+        return;
+      }
+
       if (
         value.type !== "atom" &&
         value.type !== "float" &&

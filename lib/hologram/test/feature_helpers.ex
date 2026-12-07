@@ -18,8 +18,10 @@ defmodule Hologram.Test.FeatureHelpers do
 
   @doc """
   Asserts that the session has navigated to the given page: blocks until the
-  current path matches the page's route, the Hologram client runtime has
-  mounted the page, and its server connections are established.
+  current path and the page's query params match the page's path, the
+  Hologram client runtime has mounted the page, and its server connections are
+  established. Query params the page doesn't declare are ignored, and so are
+  empty ones and ones equal to their default, the way the server reads them.
 
   ## Options
 
@@ -31,7 +33,7 @@ defmodule Hologram.Test.FeatureHelpers do
     path = Router.Helpers.page_path(page_module, params)
 
     session
-    |> wait_for_path(path)
+    |> wait_for_path(page_module, path)
     |> wait_for_page_mounting(page_module, opts)
     |> wait_for_ws_connection()
     |> wait_for_sse_connection()
@@ -453,6 +455,40 @@ defmodule Hologram.Test.FeatureHelpers do
     Browser.execute_script(session, script, [], &IO.inspect/1)
   end
 
+  # The path, and the query params the server would read: declared, not empty, and not equal to
+  # their default.
+  defp page_location(url, query_param_defaults) do
+    uri = URI.parse(url)
+
+    query_params =
+      (uri.query || "")
+      |> URI.decode_query()
+      |> Map.filter(fn {name, value} ->
+        Map.has_key?(query_param_defaults, name) and value != "" and
+          value != query_param_defaults[name]
+      end)
+
+    {uri.path, query_params}
+  end
+
+  # Maps the name of each param the route doesn't name to its default as text, or nil without one.
+  defp query_param_defaults(page_module) do
+    route_param_names = Router.Helpers.route_param_names(page_module.__route__())
+
+    for {name, _type, opts} <- page_module.__params__(),
+        name not in route_param_names,
+        into: %{} do
+      {Atom.to_string(name), default_as_text(opts)}
+    end
+  end
+
+  defp default_as_text(opts) do
+    case Keyword.get(opts, :default) do
+      nil -> nil
+      default -> to_string(default)
+    end
+  end
+
   defp raise_page_mounting_timeout(session, expected_page, mounted_page) do
     Browser.execute_script(session, "return document.body.innerText;", [], fn page_text ->
       page_text_start = String.slice(page_text, 0, 500)
@@ -513,21 +549,25 @@ defmodule Hologram.Test.FeatureHelpers do
     Browser.execute_script(session, script, [], callback)
   end
 
-  defp wait_for_path(session, path, start_time \\ nil) do
+  # Wallaby's current_path/1 drops the query string, which page_path/2 writes for query params,
+  # so the current URL is read whole.
+  defp wait_for_path(session, page_module, path, start_time \\ nil) do
     start_time = start_time || current_time()
-    current_path = Browser.current_path(session)
+    query_param_defaults = query_param_defaults(page_module)
+    current_url = Browser.current_url(session)
 
     cond do
-      current_path == path ->
+      page_location(current_url, query_param_defaults) ==
+          page_location(path, query_param_defaults) ->
         session
 
       timed_out?(start_time) ->
         raise Wallaby.ExpectationNotMetError,
-              "Timed out waiting for path #{path}, current path is #{current_path}"
+              "Timed out waiting for path #{path}, current URL is #{current_url}"
 
       true ->
         :timer.sleep(100)
-        wait_for_path(session, path, start_time)
+        wait_for_path(session, page_module, path, start_time)
     end
   end
 

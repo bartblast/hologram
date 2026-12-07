@@ -4837,6 +4837,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                "-9007199254740991.0"
     end
 
+    test ":short option, large value with a one-digit mantissa" do
+      assert :erlang.float_to_binary(1.0e16, [:short]) == "1.0e16"
+    end
+
+    test ":short option, small value with a one-digit mantissa" do
+      assert :erlang.float_to_binary(1.0e-7, [:short]) == "1.0e-7"
+    end
+
+    test ":short option, negative small value with a one-digit mantissa" do
+      assert :erlang.float_to_binary(-1.0e-7, [:short]) == "-1.0e-7"
+    end
+
+    test ":short option, smallest subnormal" do
+      assert :erlang.float_to_binary(5.0e-324, [:short]) == "5.0e-324"
+    end
+
+    test ":short option, whole float whose exponential form is shorter" do
+      assert :erlang.float_to_binary(1000.0, [:short]) == "1.0e3"
+    end
+
+    test ":short option, whole float with a multi-digit mantissa whose exponential form is shorter" do
+      assert :erlang.float_to_binary(12_300.0, [:short]) == "1.23e4"
+    end
+
+    test ":short option, positive-exponent tie stays decimal" do
+      assert :erlang.float_to_binary(100.0, [:short]) == "100.0"
+    end
+
     test ":compact option by itself is same as default format" do
       assert :erlang.float_to_binary(@input_above_10, [:compact]) ==
                :erlang.float_to_binary(@input_above_10, [])

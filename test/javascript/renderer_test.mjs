@@ -17408,11 +17408,41 @@ describe("Renderer", () => {
       });
     });
 
-    it("float", () => {
-      const term = Type.float(1.23);
-      const result = toText(term);
+    describe("float", () => {
+      it("with a fractional part", () => {
+        const term = Type.float(1.23);
+        const result = toText(term);
 
-      assert.equal(result, "1.23");
+        assert.equal(result, "1.23");
+      });
+
+      it("whole", () => {
+        const term = Type.float(1.0);
+        const result = toText(term);
+
+        assert.equal(result, "1.0");
+      });
+
+      it("large", () => {
+        const term = Type.float(1.0e16);
+        const result = toText(term);
+
+        assert.equal(result, "1.0e16");
+      });
+
+      it("small", () => {
+        const term = Type.float(1.0e-7);
+        const result = toText(term);
+
+        assert.equal(result, "1.0e-7");
+      });
+
+      it("negative zero", () => {
+        const term = Type.float(-0.0);
+        const result = toText(term);
+
+        assert.equal(result, "-0.0");
+      });
     });
 
     it("integer", () => {
@@ -17590,6 +17620,16 @@ describe("Renderer", () => {
       const result = Renderer.valueDomToBitstring(dom);
 
       assert.deepStrictEqual(result, Type.bitstring("123"));
+    });
+
+    it("float expression", () => {
+      const dom = Type.keywordList([
+        [Type.atom("expression"), Type.tuple([Type.float(1.0)])],
+      ]);
+
+      const result = Renderer.valueDomToBitstring(dom);
+
+      assert.deepStrictEqual(result, Type.bitstring("1.0"));
     });
 
     it("text, expression", () => {
