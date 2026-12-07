@@ -102,6 +102,7 @@ defmodule Hologram.Router.Helpers do
 
   # A route is a string written in the page's source, so its param names are a fixed set and don't
   # grow the atom table at runtime. A route segment that names no declared param has no atom yet.
+  # sobelow_skip ["DOS.StringToAtom"]
   defp collect_route_param_names([":" <> name | segments]) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     [String.to_atom(name) | collect_route_param_names(segments)]
