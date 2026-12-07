@@ -539,6 +539,23 @@ describe("Nesting", () => {
     });
   });
 
+  describe("checkElement(), frameset parent", () => {
+    it("frame, frameset or noframes", () => {
+      for (const tagName of ["frame", "frameset", "noframes"]) {
+        assert.isNull(
+          Nesting.checkElement(tagName, [], ancestors(["html", "frameset"])),
+        );
+      }
+    });
+
+    it("another element", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("div", [], ancestors(["html", "frameset"])),
+        error(0, "drops the <div> start tag"),
+      );
+    });
+  });
+
   describe("checkElement(), head parent", () => {
     it("an element that belongs in head", () => {
       assert.isNull(

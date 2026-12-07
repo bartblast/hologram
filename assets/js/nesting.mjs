@@ -692,6 +692,16 @@ export default class Nesting {
       return Nesting.#checkInTableRow(tagName, attrs, ancestors);
     }
 
+    // A frameset keeps only frames, framesets and noframes. The parser drops any other start tag in
+    // it.
+    if (parentTag === "frameset") {
+      return tagName === "frame" ||
+        tagName === "frameset" ||
+        tagName === "noframes"
+        ? null
+        : Nesting.#droppedStartTagError(tagName);
+    }
+
     if (parentTag === "colgroup") {
       return tagName === "col" || tagName === "template"
         ? null

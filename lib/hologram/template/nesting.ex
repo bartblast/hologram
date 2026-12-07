@@ -415,6 +415,13 @@ defmodule Hologram.Template.Nesting do
       else: {:error, 0, "closes the <colgroup> before it"}
   end
 
+  # A frameset keeps only frames, framesets and noframes. The parser drops any other start tag in it.
+  defp check_in_html_parent(tag_name, _attrs, "frameset", _ancestors) do
+    if tag_name in ["frame", "frameset", "noframes"],
+      do: :ok,
+      else: dropped_start_tag_error(tag_name)
+  end
+
   defp check_in_html_parent(tag_name, _attrs, "option", _ancestors)
        when tag_name in ["optgroup", "option"],
        do: {:error, 0, "closes the <option> before it"}

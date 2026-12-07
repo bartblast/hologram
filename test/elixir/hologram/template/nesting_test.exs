@@ -317,6 +317,19 @@ defmodule Hologram.Template.NestingTest do
     end
   end
 
+  describe "check_element/3, frameset parent" do
+    test "frame, frameset or noframes" do
+      for tag_name <- ~w(frame frameset noframes) do
+        assert check_element(tag_name, [], ancestors(~w(html frameset))) == :ok
+      end
+    end
+
+    test "another element" do
+      assert check_element("div", [], ancestors(~w(html frameset))) ==
+               {:error, 0, "drops the <div> start tag"}
+    end
+  end
+
   describe "check_element/3, head parent" do
     test "an element that belongs in head" do
       assert check_element("meta", [], ancestors(~w(html head))) == :ok
