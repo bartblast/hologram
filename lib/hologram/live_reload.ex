@@ -13,6 +13,7 @@ defmodule Hologram.LiveReload do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migrator.Dev
   alias Hologram.Policy
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Reflection
@@ -268,6 +269,20 @@ defmodule Hologram.LiveReload do
     document_versions = Map.put_new(state.document_versions, instance_id, unknown_tab_versions)
 
     {:noreply, %{state | document_versions: document_versions}}
+  end
+
+  # Only once no pass is coming or running: a pass reports on the database it reloaded, and one
+  # coming reloads it again. A compilation error stays, since the database doesn't fix the code.
+  def handle_cast(:database_status_changed, state) do
+    idle? = state.pass == nil and state.timer_ref == nil
+
+    if idle? and not match?({:compilation_error, _lines}, state.outcome) and
+         Dev.stored_status() == :in_step do
+      Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", :compiled)
+      {:noreply, %{state | outcome: :compiled}}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_cast({:replay_outcome, pid}, state) do
@@ -652,6 +667,19 @@ defmodule Hologram.LiveReload do
     :exit, reason ->
       message = "database reload failed: " <> Exception.format_exit(reason)
       reraise Hologram.CompileError, [message: message], __STACKTRACE__
+  end
+
+  @doc """
+  Tells the tabs what the dev database's stored status (see
+  `Hologram.Migrator.Dev.stored_status/0`) now says, after a generator run the dev server made
+  changed it: `:compiled` when it's in step, broadcast and kept as the outcome to replay, as a pass
+  that compiled is. Tells nothing while a pass is coming or running, which reports on the database
+  it reloads, nor over a compilation error, which the database doesn't fix. Returns at once, and
+  does nothing when live reload is not running.
+  """
+  @spec database_status_changed() :: :ok
+  def database_status_changed do
+    GenServer.cast(__MODULE__, :database_status_changed)
   end
 
   @doc """

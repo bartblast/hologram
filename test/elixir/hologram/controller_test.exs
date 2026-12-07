@@ -16,6 +16,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
@@ -3350,6 +3351,156 @@ defmodule Hologram.ControllerTest do
                    end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+  end
+
+  describe "dev_database_run_reply/1" do
+    test "done" do
+      assert dev_database_run_reply(:done) == %{result: "done"}
+    end
+
+    # The notice shows both alike.
+    test "nothing to do answers done" do
+      assert dev_database_run_reply(:nothing_to_do) == %{result: "done"}
+    end
+
+    test "question, with its path relative to the working directory, and its line" do
+      path = Path.join([File.cwd!(), "app", "migrations", "draft.ex"])
+
+      assert dev_database_run_reply({:question, path, 12}) == %{
+               result: "question",
+               path: "app/migrations/draft.ex",
+               line: 12
+             }
+    end
+
+    test "failed, with the first line of its reason" do
+      reason = "applying the draft failed: boom\n\n    more detail"
+
+      assert dev_database_run_reply({:failed, reason}) == %{
+               result: "failed",
+               reason: "applying the draft failed: boom"
+             }
+    end
+
+    test "failed, with a one-line reason" do
+      assert dev_database_run_reply({:failed, "boom"}) == %{result: "failed", reason: "boom"}
+    end
+
+    test "out of step" do
+      assert dev_database_run_reply(:out_of_step) == %{result: "out_of_step"}
+    end
+
+    test "rebuild needed" do
+      assert dev_database_run_reply(:rebuild_needed) == %{result: "rebuild_needed"}
+    end
+  end
+
+  describe "handle_dev_database_run_request/1" do
+    setup do
+      # Loaded, so its calls can be counted.
+      Code.ensure_loaded!(Dev)
+
+      :ok
+    end
+
+    test "refuses a request without a valid CSRF token, running nothing" do
+      {conn, runs} =
+        capture_log_and_count(fn ->
+          :post
+          |> Plug.Test.conn("/hologram/dev/database", "")
+          |> Plug.Test.init_test_session(%{})
+          |> handle_dev_database_run_request()
+        end)
+
+      assert conn.status == 403
+      assert conn.halted == true
+      assert runs == 0
+    end
+
+    # The run fails before it stores a status, so the tabs aren't told the one from before it.
+    test "runs, answering with what happened, and tells the tabs nothing after a failed run" do
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      told =
+        count_calls({LiveReload, :database_status_changed, 0}, fn ->
+          {conn, runs} =
+            capture_log_and_count(fn ->
+              :post
+              |> Plug.Test.conn("/hologram/dev/database", "")
+              |> Plug.Test.init_test_session(%{
+                CSRFProtection.session_key() => unmasked_csrf_token
+              })
+              |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+              |> handle_dev_database_run_request()
+            end)
+
+          assert runs == 1
+          assert conn.status == 200
+          assert conn.halted == true
+          assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+
+          # The suite's project compiles no app/migrations/, so the run fails reading it.
+          assert %{"result" => "failed", "reason" => reason} = Jason.decode!(conn.resp_body)
+          assert reason =~ "app/migrations/"
+        end)
+
+      assert told == 0
+    end
+
+    defp capture_log_and_count(fun) do
+      parent = self()
+
+      runs =
+        count_calls({Dev, :run, 0}, fn ->
+          capture_log(fn -> send(parent, {:conn, fun.()}) end)
+        end)
+
+      assert_received {:conn, conn}
+
+      {conn, runs}
+    end
+  end
+
+  describe "handle_dev_database_status_request/1" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+    end
+
+    test "answers in step" do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> handle_dev_database_status_request()
+
+      assert conn.status == 200
+      assert conn.halted == true
+      assert Jason.decode!(conn.resp_body) == %{"in_step" => true}
+    end
+
+    test "answers not in step for any other status" do
+      for status <- [:mismatch, :out_of_step, :rebuild_needed] do
+        :persistent_term.put({Dev, :status}, status)
+
+        conn =
+          :get
+          |> Plug.Test.conn("/hologram/dev/database")
+          |> handle_dev_database_status_request()
+
+        assert Jason.decode!(conn.resp_body) == %{"in_step" => false}
+      end
+    end
+
+    # The answer is only true at the moment it is sent.
+    test "keeps the answer out of caches" do
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> handle_dev_database_status_request()
+
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
     end
   end
 

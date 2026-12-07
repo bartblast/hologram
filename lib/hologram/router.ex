@@ -53,6 +53,24 @@ defmodule Hologram.Router do
     Controller.handle_command_request(conn)
   end
 
+  # The dev database notice's routes, there in dev only. They read no data model: the run waits for
+  # it in the controller, after the token check, and the status reads none.
+  get "/hologram/dev/database" do
+    if Hologram.env() == :dev do
+      Controller.handle_dev_database_status_request(conn)
+    else
+      not_found(conn)
+    end
+  end
+
+  post "/hologram/dev/database" do
+    if Hologram.env() == :dev do
+      Controller.handle_dev_database_run_request(conn)
+    else
+      not_found(conn)
+    end
+  end
+
   get "/hologram/identity-tag" do
     Controller.handle_identity_tag_request(conn)
   end
@@ -66,9 +84,7 @@ defmodule Hologram.Router do
 
     # An error page is rendered only in place of an error response, never requested on its own.
     if error_page?(page_module) do
-      conn
-      |> send_resp(404, "")
-      |> halt()
+      not_found(conn)
     else
       maybe_await_model()
       Controller.handle_subsequent_page_request(conn, page_module)
@@ -138,6 +154,12 @@ defmodule Hologram.Router do
     if Hologram.env() == :dev, do: LiveReload.await_model()
 
     :ok
+  end
+
+  defp not_found(conn) do
+    conn
+    |> send_resp(404, "")
+    |> halt()
   end
 
   # A browser left from a test that has ended.

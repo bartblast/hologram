@@ -11,6 +11,7 @@ defmodule Hologram.RouterTest do
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
   alias Hologram.LiveReload
+  alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.SSE
@@ -236,6 +237,104 @@ defmodule Hologram.RouterTest do
                "subReceiptAdds" => [4, %{"t" => "l", "d" => []}],
                "subReceiptDrops" => [4, %{"t" => "l", "d" => []}]
              }
+    end
+  end
+
+  describe "/hologram/dev/database" do
+    setup do
+      # Loaded, so its calls can be counted.
+      Code.ensure_loaded!(Dev)
+
+      on_exit(fn ->
+        System.delete_env("HOLOGRAM_ENV")
+        :persistent_term.erase({Dev, :status})
+      end)
+    end
+
+    test "answers GET with whether the dev database is in step, in dev" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> call([])
+
+      assert conn.status == 200
+      assert Jason.decode!(conn.resp_body) == %{"in_step" => false}
+    end
+
+    test "routes POST to the generator run, in dev" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      count =
+        count_calls({Dev, :run, 0}, fn ->
+          conn =
+            :post
+            |> Plug.Test.conn("/hologram/dev/database", "")
+            |> Plug.Test.init_test_session(%{})
+            |> call([])
+
+          # Refused for the missing CSRF token, which the controller checks before it runs.
+          assert conn.status == 403
+        end)
+
+      assert count == 0
+    end
+
+    test "answers GET with 404 outside dev" do
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> call([])
+
+      assert conn.status == 404
+      assert conn.halted
+    end
+
+    test "answers POST with 404 outside dev" do
+      count =
+        count_calls({Dev, :run, 0}, fn ->
+          conn =
+            :post
+            |> Plug.Test.conn("/hologram/dev/database", "")
+            |> Plug.Test.init_test_session(%{})
+            |> call([])
+
+          assert conn.status == 404
+          assert conn.halted
+        end)
+
+      assert count == 0
+    end
+
+    # The router leaves the wait for the data model to the controller, which waits after the token
+    # check.
+    test "runs with a valid CSRF token, waiting on the data model once, in dev" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      runs =
+        count_calls({Dev, :run, 0}, fn ->
+          waits =
+            count_calls({LiveReload, :await_model, 0}, fn ->
+              conn =
+                :post
+                |> Plug.Test.conn("/hologram/dev/database", "")
+                |> Plug.Test.init_test_session(%{
+                  CSRFProtection.session_key() => unmasked_csrf_token
+                })
+                |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+                |> call([])
+
+              assert conn.status == 200
+              assert %{"result" => _result} = Jason.decode!(conn.resp_body)
+            end)
+
+          assert waits == 1
+        end)
+
+      assert runs == 1
     end
   end
 

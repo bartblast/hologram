@@ -16,6 +16,7 @@ defmodule Hologram.LiveReloadTest do
   alias Hologram.Commons.ETS
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Migrator.Dev
   alias Hologram.Policy
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
@@ -818,6 +819,64 @@ defmodule Hologram.LiveReloadTest do
       remaining = MapSet.new([Page2, Page1])
 
       assert LiveReload.plan_batch(remaining, @links, [], MapSet.new(), 5) == [Page1, Page2]
+    end
+  end
+
+  describe "database_status_changed/0" do
+    test "does nothing when live reload is not running" do
+      wait_for_process_cleanup(LiveReload)
+
+      assert LiveReload.database_status_changed() == :ok
+    end
+  end
+
+  describe "handle_cast/2, :database_status_changed" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      Phoenix.PubSub.subscribe(Hologram.PubSub, "hologram_live_reload")
+
+      [state: LiveReload.initial_state(nil)]
+    end
+
+    test "tells the tabs it compiled when the dev database is in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      assert {:noreply, new_state} = LiveReload.handle_cast(:database_status_changed, state)
+
+      assert new_state == %{state | outcome: :compiled}
+      assert_received :compiled
+    end
+
+    test "tells nothing when the dev database isn't in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+
+    test "leaves a compilation error", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | outcome: {:compilation_error, [[]]}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+
+    test "tells nothing while a pass runs", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | pass: %{ref: make_ref()}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+
+    test "tells nothing while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
     end
   end
 

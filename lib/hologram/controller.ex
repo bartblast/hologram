@@ -13,6 +13,7 @@ defmodule Hologram.Controller do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migrator.Dev
   alias Hologram.Mutation
   alias Hologram.Mutation.Body, as: MutationBody
   alias Hologram.Page
@@ -545,6 +546,78 @@ defmodule Hologram.Controller do
       |> Plug.Conn.halt()
     end
   end
+
+  @doc """
+  Handles the dev database notice's HTTP POST asking for a generator run: brings the dev database,
+  the migration draft and the data model in step, as mix holo.gen.migration does (see
+  `Hologram.Migrator.Dev.run/0`), and answers with what happened as JSON (see
+  `dev_database_run_reply/1`). Dev only: the router answers 404 elsewhere.
+
+  Answers 403 when the CSRF token doesn't check out, before running anything. Waits for the data
+  model a live reload holds first (see `Hologram.LiveReload.await_model/0`), runs in the request
+  process, then, unless the run failed, has the tabs told what the dev database's status now says
+  (see `Hologram.LiveReload.database_status_changed/0`). Never stored.
+  """
+  @spec handle_dev_database_run_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_dev_database_run_request(initial_conn) do
+    conn = PlugConnUtils.init_conn(initial_conn)
+
+    if validate_csrf_token(conn) do
+      LiveReload.await_model()
+
+      result = Dev.run()
+
+      # A failed run can end before it stores a status, leaving one from before it.
+      if not match?({:failed, _reason}, result), do: LiveReload.database_status_changed()
+
+      conn
+      |> Plug.Conn.put_resp_header("cache-control", "no-store")
+      |> send_json(dev_database_run_reply(result))
+      |> Plug.Conn.halt()
+    else
+      forbid(conn, "CSRF token validation failed")
+    end
+  end
+
+  @doc """
+  Handles the dev database notice's HTTP GET asking whether the dev database is in step: answers
+  `{"in_step": true}` or `{"in_step": false}` as JSON, from the status the dev server last stored
+  (see `Hologram.Migrator.Dev.stored_status/0`), so it reads no database. Dev only: the router
+  answers 404 elsewhere. Never stored, since it is only true at the moment it is sent.
+  """
+  @spec handle_dev_database_status_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_dev_database_status_request(conn) do
+    conn
+    |> Plug.Conn.put_resp_header("cache-control", "no-store")
+    |> send_json(%{in_step: Dev.stored_status() == :in_step})
+    |> Plug.Conn.halt()
+  end
+
+  @doc """
+  Returns the JSON reply to the dev database notice's run request for the given result of a
+  generator run (see `Hologram.Migrator.Dev.run/5`). Nothing to do answers done, as the notice shows
+  both alike. A question carries its path, relative to the working directory, and line, and a
+  failure the first line of its reason.
+  """
+  @spec dev_database_run_reply(Dev.run_result()) :: %{atom => String.t() | pos_integer}
+  def dev_database_run_reply(result)
+
+  def dev_database_run_reply(result) when result in [:done, :nothing_to_do] do
+    %{result: "done"}
+  end
+
+  def dev_database_run_reply({:question, path, line}) do
+    %{result: "question", path: Path.relative_to_cwd(path), line: line}
+  end
+
+  def dev_database_run_reply({:failed, reason}) do
+    [first_line | _lines] = String.split(reason, "\n", parts: 2)
+    %{result: "failed", reason: first_line}
+  end
+
+  def dev_database_run_reply(:out_of_step), do: %{result: "out_of_step"}
+
+  def dev_database_run_reply(:rebuild_needed), do: %{result: "rebuild_needed"}
 
   @doc """
   Handles the identity tag HTTP GET request: answers with no body and the tag of the identity the

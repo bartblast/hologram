@@ -24,6 +24,8 @@ defmodule Hologram.Migrator.Dev do
   alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Loader
   alias Hologram.Migrator
+  alias Hologram.Reflection
+  alias Mix.Tasks.Format
 
   # Fixed application-defined key a generator run holds on a session of its own for as long as it
   # runs, so two runs on one dev database - mix holo.gen.migration and the dev server's button, say,
@@ -231,6 +233,48 @@ defmodule Hologram.Migrator.Dev do
       |> refresh_on_session(model, context)
       |> log_refresh_error()
     end)
+  end
+
+  @doc """
+  Returns the options a generator run on the app's migration draft takes (see `run/5`): the
+  directory of the draft (see `Hologram.Migration.Loader.migrations_dir!/0`), the namespace of the
+  app's migrations, and the project's own formatter and its options, its line length among them, so
+  what the run writes, and the draft it compacts, is formatted the way mix format formats it, and a
+  format check finds nothing to change. Requires a Mix project context.
+  """
+  @spec app_run_opts() :: keyword
+  def app_run_opts do
+    dir = Loader.migrations_dir!()
+
+    {format, formatter_opts} =
+      dir
+      |> Path.join("migration.ex")
+      |> Format.formatter_for_file()
+
+    [
+      dir: dir,
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      namespace: Module.concat(Reflection.otp_app_root(), "Migrations"),
+      format: format,
+      formatter_opts: formatter_opts
+    ]
+  end
+
+  @doc """
+  Runs `run/5` - the generator run the dev server's button makes - on the app's finalized
+  migrations, its migration draft and the current data model (see
+  `Hologram.Entity.Model.current/0`), with `app_run_opts/0`, and returns what `run/5` returns. The
+  caller waits for the model first (see `Hologram.LiveReload.await_model/0`). Reading any of them
+  raising, as with the model under a hold, returns failed with the error's message.
+  """
+  @spec run() :: run_result
+  def run do
+    model = Model.current()
+    opts = app_run_opts()
+
+    run(Loader.list!(), Loader.draft(), model, Migrator.run_context(), opts)
+  rescue
+    error -> {:failed, Exception.message(error)}
   end
 
   @doc """

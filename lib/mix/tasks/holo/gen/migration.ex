@@ -64,7 +64,6 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   alias Hologram.Migrator
   alias Hologram.Migrator.Dev
   alias Hologram.Reflection
-  alias Mix.Tasks.Format
 
   @doc false
   @impl Mix.Task
@@ -79,16 +78,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
     Mix.Task.run("app.config")
 
-    dir = Loader.migrations_dir!()
-
-    {format, formatter_opts} = project_formatter(dir)
-
-    opts = [
-      dir: dir,
-      namespace: default_namespace(),
-      format: format,
-      formatter_opts: formatter_opts
-    ]
+    opts = Dev.app_run_opts()
 
     model = Model.from_modules(Reflection.list_entities(), Reflection.list_roles())
 
@@ -96,7 +86,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
     model
     |> run_on_dev_database(step, opts)
-    |> report(dir)
+    |> report(opts[:dir])
   rescue
     # Exception.message/1 rather than the :message field - Postgrex.Error keeps its detail
     # in :postgres and leaves :message nil, which Mix.raise/1 will not take.
@@ -162,11 +152,6 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
     Mix.raise("The dev database was built from the data model - run mix holo.db.reset")
   end
 
-  defp default_namespace do
-    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    Module.concat(Reflection.otp_app_root(), "Migrations")
-  end
-
   defp print(output) do
     # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
     IO.puts(output)
@@ -178,15 +163,6 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
     end
 
     :ok
-  end
-
-  # The project's own formatter and its options - its line length among them - so what the task
-  # writes, and the draft it compacts, is formatted the way mix format, run where this task runs,
-  # formats it, and a format check run from the same directory finds nothing to change.
-  defp project_formatter(dir) do
-    dir
-    |> Path.join("migration.ex")
-    |> Format.formatter_for_file()
   end
 
   # Every question draft.ex holds, at its line, with its kind when the line names it. The run
