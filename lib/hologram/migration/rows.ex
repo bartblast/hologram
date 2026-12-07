@@ -1596,12 +1596,25 @@ defmodule Hologram.Migration.Rows do
     reference_field = reference_field(name)
 
     case {node.slots[name], Map.merge(node.internal, node.fields)} do
-      {{:one, key}, _own} -> key && graph.nodes[key]
+      {{:one, key}, _own} -> key && behind_stub(graph, graph.nodes[key])
       {nil, %{^reference_field => nil}} -> nil
       {nil, %{^reference_field => id}} -> find_row(graph, target, id) || :missing
       {nil, _own} -> :missing
     end
   end
+
+  # A row holding only its id stands in for the row of its type and id the graph holds elsewhere,
+  # as one the row it points from nests.
+  defp behind_stub(graph, %{fields: %{id: id} = fields, slots: slots} = stub)
+       when map_size(fields) == 1 and map_size(slots) == 0 do
+    graph.nodes
+    |> Enum.sort()
+    |> Enum.find_value(stub, fn {_key, node} ->
+      if node != stub and node.type == stub.type and row_id(node) == id, do: node
+    end)
+  end
+
+  defp behind_stub(_graph, node), do: node
 
   # The row of the given type and id the graph holds first.
   defp find_row(graph, entity_type, id) do
