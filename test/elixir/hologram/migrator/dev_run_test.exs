@@ -1,0 +1,657 @@
+defmodule Hologram.Migrator.DevRunTest do
+  # The generator run: the dev database, the migration draft and the data model brought in step.
+  #
+  # The scratch tier, since the run holds the generator key and takes the migration lock on a
+  # session of its own, and applies the draft the way the dev database does.
+  #
+  # async: false - every test of the tier opens raw sessions beside its scratch connection,
+  # several in the contention suites, so the tier's modules run one at a time to keep the
+  # server's connection count bounded. The run also stores the status in a persistent term, and
+  # compiling the draft turns a compiler option on for the whole VM.
+  use Hologram.Test.ScratchDatabaseCase, async: false
+
+  import Hologram.Migrator.Dev
+
+  alias Hologram.DB.Connection
+  alias Hologram.DB.SchemaReconciler
+  alias Hologram.Entity.Model
+  alias Hologram.Migration.Generator
+  alias Hologram.Migration.Value
+  alias Hologram.Migrator
+  alias Hologram.Reflection
+
+  @context %{
+    otp_app: "hologram",
+    env: "dev",
+    hologram_version: "0.5.0"
+  }
+
+  # Compiled from a file outside a test's draft directory, as migration/2's are.
+  @create %{
+    version: "20260813091522000",
+    path: "app/migrations/20260813091522000.ex",
+    ops: [%{op: :create_entity_type, entity_type: MyApp.Task, line: 3}],
+    module: __MODULE__
+  }
+
+  # Where save_draft_on_fill/1 saves the draft, set by the test using it.
+  @saved_draft_key {__MODULE__, :saved_draft}
+
+  # The generator key, frozen in Hologram.Migrator.Dev.
+  @generator_lock_key -2_174_484_243_514_013_754
+
+  @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migrator", "dev_run"])
+
+  # A backfill function that saves draft.ex while the run applies the draft, as a developer saving
+  # it midway would.
+  @spec save_draft_on_fill(String.t() | nil) :: String.t()
+  def save_draft_on_fill(_title) do
+    path = :persistent_term.get(@saved_draft_key)
+    File.write!(path, File.read!(path) <> "\n# Saved during the run.\n")
+
+    "filled"
+  end
+
+  defp add_attribute(name, line) do
+    %{
+      op: :add_attribute,
+      entity_type: MyApp.Task,
+      name: name,
+      type: :string,
+      opts: [optional: true],
+      line: line
+    }
+  end
+
+  # The dev database applying the whole of a draft of the given ops.
+  defp apply_draft(ops, model) do
+    ops
+    |> draft()
+    |> Migrator.apply_draft_ops!(ops, model, @context)
+  end
+
+  defp column_exists?(column) do
+    {:ok, %{rows: [[exists?]]}} =
+      Connection.query(
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'hologram_data' AND table_name = 'my_app_task'
+            AND column_name = $1
+        )
+        """,
+        [column]
+      )
+
+    exists?
+  end
+
+  defp create_note(line) do
+    %{op: :create_entity_type, entity_type: MyApp.Note, line: line}
+  end
+
+  defp draft(ops) do
+    %{
+      version: :draft,
+      path: "app/migrations/draft.ex",
+      ops: ops,
+      source_code: "defmodule MyApp.Migrations.Draft do\nend\n"
+    }
+  end
+
+  defp draft_path(opts), do: Path.join(opts[:dir], "draft.ex")
+
+  defp write_draft(opts, text) do
+    opts
+    |> draft_path()
+    |> File.write!(text)
+  end
+
+  # A draft of the given ops whose file holds the text it compiled from.
+  defp saved_draft(opts, ops) do
+    draft = draft(ops)
+    write_draft(opts, draft.source_code)
+
+    draft
+  end
+
+  defp draft_written?(opts) do
+    opts
+    |> draft_path()
+    |> File.exists?()
+  end
+
+  defp draft_ops do
+    case Migrator.draft_row() do
+      nil -> nil
+      row -> Enum.map(row.ops, & &1.op)
+    end
+  end
+
+  # A task with no title, for a backfill to fill.
+  defp insert_task do
+    {:ok, _result} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_task" ("id", "created_at", "server_created_at", | <>
+          ~s|"server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", | <>
+          ~s|"$revisions") VALUES (gen_random_uuid(), now(), now(), 0, now(), 0, now(), '{}')|
+      )
+
+    :ok
+  end
+
+  # The model the given ops leave on top of @create's.
+  defp model_after(ops) do
+    Model.empty()
+    |> Model.fold(@create.ops)
+    |> Model.fold(ops)
+  end
+
+  # A migration compiled from a file outside a test's draft directory, as the module this one is, so
+  # a new draft takes the test's namespace.
+  defp migration(version, ops) do
+    %{version: version, path: "app/migrations/#{version}.ex", ops: ops, module: __MODULE__}
+  end
+
+  defp read_draft(opts) do
+    opts
+    |> draft_path()
+    |> File.read!()
+  end
+
+  # The directory a test's draft is written to, and a namespace no other test's modules use.
+  defp opts!(test_dir) do
+    dir = Path.join([@tmp_dir, test_dir, "app", "migrations"])
+
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+
+    [dir: dir, namespace: random_module()]
+  end
+
+  # A table in the way of the one creating MyApp.Note creates, so applying that fails.
+  defp put_note_table_in_the_way do
+    {:ok, _result} =
+      Connection.query(~s{CREATE TABLE "hologram_data"."my_app_note" ("id" integer)})
+
+    :ok
+  end
+
+  # A dev database the finalized migrations built: MyApp.Task with no members.
+  setup %{scratch: scratch} do
+    model = model_after([])
+
+    route(scratch, fn -> :in_step = boot([@create], nil, model, @context) end)
+
+    on_exit(fn -> :persistent_term.erase({Hologram.Migrator.Dev, :status}) end)
+
+    [model: model]
+  end
+
+  describe "run/5" do
+    test "returns :nothing_to_do when the database, the draft and the model are in step", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("nothing_to_do")
+
+      route(scratch, fn ->
+        assert run([@create], nil, model, @context, opts) == :nothing_to_do
+        assert draft_ops() == nil
+      end)
+
+      refute draft_written?(opts)
+      assert stored_status() == :in_step
+    end
+
+    test "writes a draft taking the migrations to the model and applies it", %{scratch: scratch} do
+      opts = opts!("writes_and_applies")
+      current_model = model_after([add_attribute(:title, 3)])
+
+      route(scratch, fn ->
+        assert run([@create], nil, current_model, @context, opts) == :done
+        assert draft_ops() == [:add_attribute]
+        assert column_exists?("title")
+      end)
+
+      assert read_draft(opts) =~ "add_attribute :title, :string"
+      assert stored_status() == :in_step
+    end
+
+    test "appends to the draft what the model added past it and applies only that", %{
+      scratch: scratch
+    } do
+      opts = opts!("appends")
+      path = draft_path(opts)
+
+      title_model = model_after([add_attribute(:title, 3)])
+      note_model = model_after([add_attribute(:title, 3), add_attribute(:note, 4)])
+
+      route(scratch, fn ->
+        assert run([@create], nil, title_model, @context, opts) == :done
+
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, note_model, @context, opts) == :done
+        assert draft_ops() == [:add_attribute, :add_attribute]
+        assert column_exists?("note")
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "applies the draft ops past the applied ones, then writes and applies what the model adds",
+         %{scratch: scratch} do
+      opts = opts!("applies_then_writes")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        # A note added to the draft by hand, which the database hasn't applied.
+        text =
+          opts
+          |> read_draft()
+          |> String.replace("optional: true\n", """
+          optional: true
+              add_attribute :note, :string, optional: true
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert length(draft.ops) == 2
+
+        current_model =
+          model_after([
+            add_attribute(:title, 3),
+            add_attribute(:note, 4),
+            add_attribute(:summary, 5)
+          ])
+
+        assert run([@create], draft, current_model, @context, opts) == :done
+        assert draft_ops() == [:add_attribute, :add_attribute, :add_attribute]
+        assert column_exists?("note")
+        assert column_exists?("summary")
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "fails and touches nothing when draft.ex changed since the draft compiled", %{
+      scratch: scratch
+    } do
+      opts = opts!("changed_since_compiled")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        draft = Generator.compile_draft(path)
+        File.write!(path, read_draft(opts) <> "\n# Saved since.\n")
+        text = read_draft(opts)
+
+        current_model = model_after([add_attribute(:title, 3), add_attribute(:note, 4)])
+
+        assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
+        assert reason =~ "draft.ex changed since it last compiled"
+        assert read_draft(opts) == text
+        refute column_exists?("note")
+      end)
+    end
+
+    test "fails and touches nothing when draft.ex exists but no draft compiled from it", %{
+      scratch: scratch
+    } do
+      opts = opts!("not_compiled")
+      path = draft_path(opts)
+      text = "defmodule Broken do\n"
+      File.write!(path, text)
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+        assert reason =~ "draft.ex changed since it last compiled"
+        refute column_exists?("title")
+      end)
+
+      assert read_draft(opts) == text
+    end
+
+    test "fails and applies nothing when draft.ex was deleted since the draft compiled", %{
+      scratch: scratch
+    } do
+      opts = opts!("deleted_since_compiled")
+      ops = [add_attribute(:title, 3)]
+
+      route(scratch, fn ->
+        assert {:failed, reason} = run([@create], draft(ops), model_after(ops), @context, opts)
+        assert reason =~ "draft.ex was deleted since it last compiled"
+        assert draft_ops() == nil
+        refute column_exists?("title")
+      end)
+
+      refute draft_written?(opts)
+    end
+
+    test "fails and touches nothing when draft.ex changed while the draft is in step", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("changed_in_step")
+      ops = [add_attribute(:title, 3)]
+      draft = saved_draft(opts, ops)
+      text = draft.source_code <> "\n# Saved since.\n"
+
+      route(scratch, fn ->
+        apply_draft(ops, model)
+        write_draft(opts, text)
+
+        assert {:failed, reason} = run([@create], draft, model_after(ops), @context, opts)
+        assert reason =~ "draft.ex changed since it last compiled"
+      end)
+
+      assert read_draft(opts) == text
+    end
+
+    test "writes nothing when draft.ex is saved while the run applies the draft", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("saved_while_applying")
+      title = add_attribute(:title, 3)
+
+      tighten = %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :title,
+        changes: [
+          optional: false,
+          backfill: %Value{
+            term: {:function, __MODULE__, :save_draft_on_fill, [:title]},
+            args: [:title]
+          }
+        ],
+        line: 4
+      }
+
+      draft = saved_draft(opts, [title, tighten])
+      :persistent_term.put(@saved_draft_key, draft_path(opts))
+      on_exit(fn -> :persistent_term.erase(@saved_draft_key) end)
+
+      current_model = model_after([title, tighten, add_attribute(:note, 5)])
+
+      route(scratch, fn ->
+        apply_draft([title], model)
+        insert_task()
+
+        assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
+        assert reason =~ "draft.ex changed since it last compiled"
+        assert draft_ops() == [:add_attribute, :update_attribute]
+        refute column_exists?("note")
+      end)
+
+      assert read_draft(opts) == draft.source_code <> "\n# Saved during the run.\n"
+    end
+
+    test "takes a draft with no text to compare as it is", %{scratch: scratch} do
+      opts = opts!("no_source_code")
+      ops = [add_attribute(:title, 3)]
+      draft = %{draft(ops) | source_code: nil}
+
+      route(scratch, fn ->
+        assert run([@create], draft, model_after(ops), @context, opts) == :done
+        assert column_exists?("title")
+      end)
+    end
+
+    test "fails and touches nothing when draft.ex can't be read", %{scratch: scratch} do
+      opts = opts!("unreadable")
+      # A directory in its place.
+      opts
+      |> draft_path()
+      |> File.mkdir_p!()
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+        assert reason =~ "can't read"
+        assert reason =~ "draft.ex"
+        refute column_exists?("title")
+      end)
+    end
+
+    test "fails when the draft it wrote fails to compile, and leaves the file", %{
+      scratch: scratch
+    } do
+      opts = opts!("written_fails_to_compile")
+      broken_opts = Keyword.put(opts, :format, &(&1 <> "end\n"))
+      current_model = model_after([add_attribute(:title, 3)])
+
+      route(scratch, fn ->
+        assert {:failed, _reason} = run([@create], nil, current_model, @context, broken_opts)
+        assert draft_ops() == nil
+        refute column_exists?("title")
+      end)
+
+      assert read_draft(opts) =~ "add_attribute :title, :string"
+    end
+
+    test "fails when the draft it wrote fails to apply, and applies it on the next run", %{
+      scratch: scratch
+    } do
+      opts = opts!("written_fails_to_apply")
+      current_model = model_after([create_note(3)])
+
+      route(scratch, fn ->
+        put_note_table_in_the_way()
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+        assert reason =~ "my_app_note"
+        assert draft_ops() == nil
+        assert read_draft(opts) =~ "create_entity_type MyApp.Note"
+
+        {:ok, _result} = Connection.query(~s{DROP TABLE "hologram_data"."my_app_note"})
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
+        assert run([@create], draft, current_model, @context, opts) == :done
+        assert draft_ops() == [:create_entity_type]
+      end)
+    end
+
+    test "returns the first question it writes and applies nothing", %{scratch: scratch} do
+      opts = opts!("writes_question")
+
+      required_title = %{add_attribute(:title, 3) | opts: []}
+
+      current_model =
+        Model.empty()
+        |> Model.fold(@create.ops)
+        |> Model.fold([required_title], validate_filled_adds: false)
+
+      route(scratch, fn ->
+        assert {:question, path, line} = run([@create], nil, current_model, @context, opts)
+        assert path == draft_path(opts)
+
+        lines =
+          path
+          |> File.read!()
+          |> String.split("\n")
+
+        assert Enum.at(lines, line - 1) =~ "resolve!"
+        assert draft_ops() == nil
+        refute column_exists?("title")
+      end)
+
+      assert stored_status() == :mismatch
+    end
+
+    test "returns the first question the draft holds without writing to it", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("holds_question")
+
+      draft =
+        saved_draft(opts, [
+          add_attribute(:title, 3),
+          %{op: :resolve!, kind: :delete_attribute, payload: [], line: 5},
+          %{op: :resolve!, kind: :delete_attribute, payload: [], line: 8}
+        ])
+
+      route(scratch, fn ->
+        assert run([@create], draft, model, @context, opts) ==
+                 {:question, draft_path(opts), 5}
+
+        assert draft_ops() == nil
+      end)
+
+      assert read_draft(opts) == draft.source_code
+    end
+
+    test "applies the draft ops answered by hand past the ones the database applied", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("answered_by_hand")
+      applied_ops = [add_attribute(:title, 3)]
+      ops = [add_attribute(:title, 3), add_attribute(:note, 4)]
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        current_model = model_after(ops)
+
+        draft = saved_draft(opts, ops)
+
+        assert run([@create], draft, current_model, @context, opts) == :done
+        assert draft_ops() == [:add_attribute, :add_attribute]
+        assert column_exists?("note")
+      end)
+
+      assert read_draft(opts) == draft(ops).source_code
+      assert stored_status() == :in_step
+    end
+
+    test "applies pending finalized migrations before the draft", %{scratch: scratch} do
+      opts = opts!("pending_finalized")
+      add_title = migration("20260814091522000", [add_attribute(:title, 3)])
+      migrations = [@create, add_title]
+
+      route(scratch, fn ->
+        assert run(migrations, nil, model_after(add_title.ops), @context, opts) ==
+                 :nothing_to_do
+
+        assert column_exists?("title")
+        assert MapSet.member?(Migrator.applied_versions(), add_title.version)
+      end)
+    end
+
+    test "fails with the first line of the error when a finalized migration fails to apply", %{
+      scratch: scratch
+    } do
+      opts = opts!("finalized_fails")
+      migrations = [@create, migration("20260814091522000", [create_note(3)])]
+
+      route(scratch, fn ->
+        put_note_table_in_the_way()
+
+        assert {:failed, reason} =
+                 run(migrations, nil, model_after([create_note(3)]), @context, opts)
+
+        assert reason =~ "my_app_note"
+        refute reason =~ "\n"
+      end)
+    end
+
+    test "fails when the draft fails to apply, and applies it on the next run", %{
+      scratch: scratch
+    } do
+      opts = opts!("resumes")
+      ops = [create_note(3)]
+      current_model = model_after(ops)
+      draft = saved_draft(opts, ops)
+
+      route(scratch, fn ->
+        put_note_table_in_the_way()
+
+        assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
+        assert reason =~ "my_app_note"
+        assert draft_ops() == nil
+
+        {:ok, _result} = Connection.query(~s{DROP TABLE "hologram_data"."my_app_note"})
+
+        assert run([@create], draft, current_model, @context, opts) == :done
+        assert draft_ops() == [:create_entity_type]
+      end)
+    end
+
+    test "fails when another run holds the dev database", %{
+      model: model,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      opts = opts!("locked")
+      {:ok, session} = Postgrex.start_link(scratch_opts)
+
+      %{rows: [[true]]} =
+        Postgrex.query!(session, "SELECT pg_try_advisory_lock($1)", [@generator_lock_key])
+
+      route(scratch, fn ->
+        assert run([@create], nil, model, @context, opts) ==
+                 {:failed, "mix holo.gen.migration is already running"}
+      end)
+
+      GenServer.stop(session)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model, @context, opts) == :nothing_to_do
+      end)
+    end
+
+    test "returns :out_of_step when the draft no longer begins with the ops the database applied",
+         %{
+           model: model,
+           scratch: scratch
+         } do
+      opts = opts!("out_of_step")
+      applied_ops = [add_attribute(:title, 3)]
+      ops = [add_attribute(:note, 3)]
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        current_model = model_after(ops)
+
+        assert run([@create], saved_draft(opts, ops), current_model, @context, opts) ==
+                 :out_of_step
+
+        refute column_exists?("note")
+      end)
+    end
+
+    test "returns :rebuild_needed when schema reconciliation manages the database", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("rebuild_needed")
+
+      route(scratch, fn ->
+        SchemaReconciler.write_marker(%{
+          SchemaReconciler.read_marker()
+          | managed_by: "reconciliation"
+        })
+
+        assert run([@create], nil, model, @context, opts) == :rebuild_needed
+      end)
+    end
+  end
+end

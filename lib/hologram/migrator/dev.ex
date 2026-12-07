@@ -4,8 +4,8 @@ defmodule Hologram.Migrator.Dev do
   # The dev database follows the finalized migrations and the migration draft. This module builds
   # it from the finalized migrations at boot and on live reload, tells whether it matches the code,
   # and keeps the answer for the parts of the dev server that ask without a database read of their
-  # own. The draft applies only through mix holo.gen.migration, never here: the finalized
-  # migrations are what production runs at boot.
+  # own. The draft applies only in a generator run (see run/5), never at boot or on reload: the
+  # finalized migrations are what production runs at boot.
 
   require Logger
 
@@ -17,13 +17,33 @@ defmodule Hologram.Migrator.Dev do
   alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Generator
   alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Loader
   alias Hologram.Migrator
 
+  # Fixed application-defined key a generator run holds on a session of its own for as long as it
+  # runs, so two runs on one dev database - mix holo.gen.migration and the dev server's button, say,
+  # separate OS processes sharing only that database - never write and apply the draft at once.
+  # Frozen forever for the reason Hologram.Migrator's keys are: runs of two Hologram versions must
+  # exclude each other too. Provenance: first 8 bytes of md5("hologram_migrations_generator") as a
+  # signed int64.
+  #
+  # Taken with pg_try_advisory_lock, never queued: a run that finds it taken returns at once rather
+  # than run after the other on a draft and a database the other just changed.
+  @generator_lock_key -2_174_484_243_514_013_754
+
   @plan_key {__MODULE__, :plan}
 
   @status_key {__MODULE__, :status}
+
+  @type run_result ::
+          :done
+          | :nothing_to_do
+          | {:question, String.t(), pos_integer}
+          | {:failed, String.t()}
+          | :out_of_step
+          | :rebuild_needed
 
   @type status :: :in_step | :mismatch | :out_of_step | :rebuild_needed
 
@@ -122,7 +142,53 @@ defmodule Hologram.Migrator.Dev do
   """
   @spec refresh!(list(%{atom => any}), %{atom => any}, %{atom => any}) :: :ok
   def refresh!(migrations, model, context) do
-    with_exits_trapped(fn -> refresh_on_session(migrations, model, context) end)
+    with_exits_trapped(fn ->
+      migrations
+      |> refresh_on_session(model, context)
+      |> log_refresh_error()
+    end)
+  end
+
+  @doc """
+  Brings the connected dev database, the migration draft and the given data model in step - the
+  generator run mix holo.gen.migration and the dev server's button make - and returns what
+  happened. The given finalized migrations, ordered by version, and the given draft (see
+  `Hologram.Migration.Loader.draft/0`), or nil for none, are the code's. The model is read once
+  by the caller, before the run: the run's own writes to the draft put the model under a hold.
+
+    * `:done` - the database applied draft ops, ones in the draft before the run or ones it wrote
+    * `:nothing_to_do` - the database, the draft and the model were in step already
+    * `{:question, path, line}` - the draft has a question to answer at the line of its file at
+      the path, one it held or one the run wrote, and the rest of what the run wrote waits for it
+    * `{:failed, reason}` - something raised, and the reason is the first line of its message: a
+      finalized migration or the draft failed to apply, the draft failed to compile, folding the
+      migrations and the draft raised, or another run holds the database. A draft the run wrote
+      stays as written, and the next run applies it. Also when draft.ex isn't the text the given
+      draft compiled from - saved since, deleted since, or there with no draft given since it
+      fails to compile - or can't be read: the run then applies no draft ops and writes nothing,
+      or, found after it applied the draft's ops, writes nothing
+    * `:out_of_step` and `:rebuild_needed` - as `status/4` says, which only a reset fixes
+
+  On a session of its own holding the generator key, and taking the migration lock for what it
+  applies: first the finalized migrations, as `refresh!/3` applies them, then the draft ops past
+  the ones the database applied (see `Hologram.Migrator.apply_draft_ops!/4`). Then it writes what
+  takes the migrations and the draft to the model into the draft (see
+  `Hologram.Migration.Generator.amend/4`), and compiles and applies it unless it asks a question.
+
+  No shadow database verifies the draft: the dev database applying it is the check, and finalizing
+  it verifies the chain. The status the run leaves is stored for `stored_status/0`.
+
+  The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
+  take the caller down: the run returns failed.
+
+  Options:
+    * `:dir` - the directory of the draft (required)
+    * `:namespace` and `:format` - as for `Hologram.Migration.Generator.amend/4`
+  """
+  @spec run(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}, keyword) ::
+          run_result
+  def run(migrations, draft, model, context, opts) do
+    with_exits_trapped(fn -> run_on_session(migrations, draft, model, context, opts) end)
   end
 
   @doc """
@@ -166,16 +232,44 @@ defmodule Hologram.Migrator.Dev do
     :persistent_term.get(@status_key, :in_step)
   end
 
+  # How many draft ops the database applied: the draft row's.
+  defp applied_count do
+    case Migrator.draft_row() do
+      nil -> 0
+      applied_draft -> length(applied_draft.ops)
+    end
+  end
+
   defp apply_finalized(migrations, applied, pending, context) do
     pre_model = fold_applied(migrations, applied)
 
     Migrator.apply_pending(pending, pre_model, context)
+
+    :ok
   rescue
-    error ->
-      Logger.error(
-        "Hologram: applying the migrations to the dev database failed - run " <>
-          "mix holo.gen.migration to see what to do: " <> Exception.message(error)
-      )
+    error -> {:error, "applying the migrations to the dev database failed", error}
+  end
+
+  # Applies the draft ops past the given number of them the database applied, when there are any,
+  # and returns whether it applied any. The draft is folded whole first, with its every check, since
+  # the rest of it is folded without the check of filled adds (see
+  # Hologram.Migrator.apply_draft_ops!/4).
+  defp apply_draft_rest(migrations, draft, applied_count, context) do
+    if length(draft.ops) > applied_count do
+      finalized_model = fold_ops(migrations)
+      Model.fold(finalized_model, draft.ops)
+
+      {applied_ops, ops} = Enum.split(draft.ops, applied_count)
+      pre_model = Model.fold(finalized_model, applied_ops)
+
+      Migrator.with_migration_lock(fn ->
+        Migrator.apply_draft_ops!(draft, ops, pre_model, context)
+      end)
+
+      true
+    else
+      false
+    end
   end
 
   defp boot_locked(migrations, draft, model, context) do
@@ -183,7 +277,10 @@ defmodule Hologram.Migrator.Dev do
 
     if upgraded != :rebuild_needed do
       SchemaReconciler.log_system_upgrades(upgraded)
-      refresh_locked(migrations, model, context)
+
+      migrations
+      |> refresh_locked(model, context)
+      |> log_refresh_error()
     end
 
     status = status(migrations, draft, model, context)
@@ -254,6 +351,78 @@ defmodule Hologram.Migrator.Dev do
       )
   end
 
+  # What the run does once the draft is amended: a draft with no new question is compiled and its
+  # new ops applied. A run that applied ops stores the status they leave.
+  defp finish_run(:nothing_to_do, true, migrations, draft, model, context) do
+    status(migrations, draft, model, context)
+    :done
+  end
+
+  defp finish_run(:nothing_to_do, false, _migrations, _draft, _model, _context),
+    do: :nothing_to_do
+
+  defp finish_run({:ok, path, [line | _lines]}, _applied?, _migrations, _draft, _model, _context) do
+    {:question, path, line}
+  end
+
+  defp finish_run({:ok, path, []}, _applied?, migrations, draft, model, context) do
+    written = Generator.compile_draft(path)
+    draft_count = if draft, do: length(draft.ops), else: 0
+    apply_draft_rest(migrations, written, draft_count, context)
+
+    status(migrations, written, model, context)
+    :done
+  end
+
+  # The first question the draft holds, at its line in draft.ex in the draft's directory.
+  defp draft_question(nil, _opts), do: :ok
+
+  defp draft_question(draft, opts) do
+    case Loader.unresolved(draft.ops) do
+      [] -> :ok
+      [op | _ops] -> {:question, draft_path(opts), op.line}
+    end
+  end
+
+  # The run writes below what draft.ex holds, so draft.ex has to hold the draft the run applies: one
+  # saved since it compiled, or that failed to compile, would get sections written for another
+  # draft, or be written over when no draft compiled, and one deleted since would leave the
+  # database applying ops no file holds. A draft with no text to compare, as one holding a NUL has
+  # (see Hologram.Migration), is taken as it is.
+  defp draft_file_compiled(%{source_code: nil}, _opts), do: :ok
+
+  defp draft_file_compiled(draft, opts) do
+    path = draft_path(opts)
+    shown_path = Path.relative_to_cwd(path)
+    source_code = if draft, do: draft.source_code
+
+    case File.read(path) do
+      {:ok, ^source_code} ->
+        :ok
+
+      {:ok, _text} ->
+        {:failed,
+         "#{shown_path} changed since it last compiled - wait for the reload, or fix what keeps " <>
+           "it from compiling, then run again"}
+
+      {:error, :enoent} when draft == nil ->
+        :ok
+
+      {:error, :enoent} ->
+        {:failed,
+         "#{shown_path} was deleted since it last compiled - wait for the reload, then run again"}
+
+      {:error, reason} ->
+        {:failed, "can't read #{shown_path}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp draft_path(opts) do
+    opts
+    |> Keyword.fetch!(:dir)
+    |> Path.join("draft.ex")
+  end
+
   # An exit signal from a process still alive was sent to stop this one, as a supervisor stops its
   # child, so it's acted on as it would have been untrapped. The rest come from sessions gone.
   defp drop_trapped_exits do
@@ -273,10 +442,33 @@ defmodule Hologram.Migrator.Dev do
 
   defp finalized?(_pending, _applied_draft), do: false
 
+  # A raise's message, or an exit's reason, to its first line: the full text goes to the log or the
+  # terminal, while a run's result is shown on one line. A statement the database refused raises as
+  # a match on its {:error, exception}, whose own message says what went wrong.
+  defp first_line(%MatchError{term: {:error, error}}) when is_exception(error) do
+    first_line(error)
+  end
+
+  defp first_line(error) when is_exception(error) do
+    error
+    |> Exception.message()
+    |> String.split("\n", parts: 2)
+    |> hd()
+    |> String.trim()
+  end
+
+  defp first_line(reason) do
+    first_line(%RuntimeError{message: Exception.format_exit(reason)})
+  end
+
   defp fold_applied(migrations, applied) do
     migrations
     |> Enum.filter(&MapSet.member?(applied, &1.version))
     |> Enum.reduce(Model.empty(), &Model.fold(&2, &1.ops))
+  end
+
+  defp fold_ops(migrations) do
+    Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
   end
 
   # A version the database applied that no file holds, or a file edited since it applied.
@@ -287,6 +479,15 @@ defmodule Hologram.Migrator.Dev do
       recorded
       |> HistoryCheck.changed(migrations, context.hologram_version)
       |> Enum.any?(&match?({:edited, _version, _path}, &1))
+  end
+
+  defp log_refresh_error(:ok), do: :ok
+
+  defp log_refresh_error({:error, what, error}) do
+    Logger.error(
+      "Hologram: #{what} - run mix holo.gen.migration to see what to do: " <>
+        Exception.message(error)
+    )
   end
 
   # Past out_of_step?/6, the draft begins with the applied draft's ops, so a draft as long as those is
@@ -338,11 +539,7 @@ defmodule Hologram.Migrator.Dev do
         "applied its ops as the migration draft"
     )
   rescue
-    error ->
-      Logger.error(
-        "Hologram: recording the finalized migration draft in the dev database failed - run " <>
-          "mix holo.gen.migration to see what to do: " <> Exception.message(error)
-      )
+    error -> {:error, "recording the finalized migration draft in the dev database failed", error}
   end
 
   defp refresh_on_session(migrations, model, context) do
@@ -355,6 +552,7 @@ defmodule Hologram.Migrator.Dev do
     Migrator.with_migration_lock(fn -> refresh_locked(migrations, model, context) end)
   end
 
+  # Returns :ok, or {:error, what failed, the exception} for its caller to log or report.
   defp refresh_locked(migrations, model, context) do
     marker = SchemaReconciler.read_marker()
 
@@ -364,24 +562,75 @@ defmodule Hologram.Migrator.Dev do
       pending = Migrator.pending(migrations, applied)
       applied_draft = Migrator.draft_row()
 
-      cond do
-        pending == [] or history_changed?(recorded, migrations, context) ->
-          :ok
+      result =
+        cond do
+          pending == [] or history_changed?(recorded, migrations, context) ->
+            :ok
 
-        applied_draft == nil ->
-          apply_finalized(migrations, applied, pending, context)
+          applied_draft == nil ->
+            apply_finalized(migrations, applied, pending, context)
 
-        finalized?(pending, applied_draft) ->
-          record_finalized(hd(pending), migrations, applied, context)
+          finalized?(pending, applied_draft) ->
+            record_finalized(hd(pending), migrations, applied, context)
 
-        true ->
-          :ok
-      end
+          true ->
+            :ok
+        end
 
       ModelHistory.record_model(model, context.hologram_version)
-    end
 
-    :ok
+      result
+    else
+      :ok
+    end
+  end
+
+  # A raise or an exit inside, like the session's when PostgreSQL restarts, ends the run as failed.
+  # An exit signal stopping the caller isn't caught here: with_exits_trapped/1 acts on it after.
+  defp run_on_session(migrations, draft, model, context, opts) do
+    Connection.with_timeout(:infinity, fn ->
+      Migrator.with_migration_connection(fn ->
+        run_with_generator_key(migrations, draft, model, context, opts)
+      end)
+    end)
+  rescue
+    error -> {:failed, first_line(error)}
+  catch
+    :exit, reason -> {:failed, first_line(reason)}
+  end
+
+  defp run_with_generator_key(migrations, draft, model, context, opts) do
+    if take_generator_key?() do
+      run_generator(migrations, draft, model, context, opts)
+    else
+      {:failed, "mix holo.gen.migration is already running"}
+    end
+  end
+
+  # Past the generator key: a step returning something else than what lets the run go on ends it
+  # with that, and one that raises ends it with the reason (see run/5). draft.ex is checked again
+  # after the draft's ops apply, which can take a while, so a save meanwhile gets no sections.
+  defp run_generator(migrations, draft, model, context, opts) do
+    with :ok <- draft_file_compiled(draft, opts),
+         :ok <- run_refresh(migrations, model, context),
+         :mismatch <- status(migrations, draft, model, context),
+         :ok <- draft_question(draft, opts),
+         applied? = draft != nil and apply_draft_rest(migrations, draft, applied_count(), context),
+         :ok <- draft_file_compiled(draft, opts) do
+      migrations
+      |> Generator.amend(draft, model, opts)
+      |> finish_run(applied?, migrations, draft, model, context)
+    else
+      :in_step -> :nothing_to_do
+      result -> result
+    end
+  end
+
+  defp run_refresh(migrations, model, context) do
+    case Migrator.with_migration_lock(fn -> refresh_locked(migrations, model, context) end) do
+      :ok -> :ok
+      {:error, _what, error} -> {:failed, first_line(error)}
+    end
   end
 
   defp repair_indexes(model) do
@@ -402,6 +651,13 @@ defmodule Hologram.Migrator.Dev do
     |> Enum.reduce(Model.empty(), &Model.fold(&2, &1)) == model
   rescue
     _error -> false
+  end
+
+  defp take_generator_key? do
+    {:ok, %{rows: [[taken?]]}} =
+      Connection.query("SELECT pg_try_advisory_lock($1)", [@generator_lock_key])
+
+    taken?
   end
 
   # The session Hologram.Migrator.with_migration_connection/1 opens is linked to its caller, so a
