@@ -439,8 +439,13 @@ defmodule Hologram.Template.Nesting do
       tag_name != "form" ->
         {:error, index, "moves it out of the <#{table_tag}>"}
 
-      Enum.any?(ancestors, &(html?(&1, "form") or html?(&1, "template"))) ->
+      Enum.any?(ancestors, &html?(&1, "template")) ->
         dropped_start_tag_error(tag_name)
+
+      # Named at the outer form, like outside a table, so trusted HTML's check sees it's a template's
+      # element the parser acts on.
+      form_index = Enum.find_index(ancestors, &html?(&1, "form")) ->
+        {:error, form_index, "drops the inner <form> start tag"}
 
       true ->
         {:error, index,

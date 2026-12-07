@@ -598,7 +598,7 @@ describe("Nesting", () => {
     it("form, inside another form", () => {
       assert.deepStrictEqual(
         Nesting.checkElement("form", [], ancestors(["form", "table"])),
-        error(0, "drops the <form> start tag"),
+        error(1, "drops the inner <form> start tag"),
       );
     });
 

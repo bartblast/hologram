@@ -371,7 +371,7 @@ defmodule Hologram.Template.NestingTest do
 
     test "form, inside another form" do
       assert check_element("form", [], ancestors(~w(form table))) ==
-               {:error, 0, "drops the <form> start tag"}
+               {:error, 1, "drops the inner <form> start tag"}
     end
 
     test "another element" do

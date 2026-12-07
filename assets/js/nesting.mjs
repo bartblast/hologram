@@ -806,14 +806,18 @@ export default class Nesting {
       return Nesting.#error(index, `moves it out of the <${tableTag}>`);
     }
 
-    if (
-      ancestors.some(
-        (ancestor) =>
-          Nesting.#isHtml(ancestor, "form") ||
-          Nesting.#isHtml(ancestor, "template"),
-      )
-    ) {
+    if (ancestors.some((ancestor) => Nesting.#isHtml(ancestor, "template"))) {
       return Nesting.#droppedStartTagError(tagName);
+    }
+
+    // Named at the outer form, like outside a table, so trusted HTML's check sees it's a template's
+    // element the parser acts on.
+    const formIndex = ancestors.findIndex((ancestor) =>
+      Nesting.#isHtml(ancestor, "form"),
+    );
+
+    if (formIndex !== -1) {
+      return Nesting.#error(formIndex, "drops the inner <form> start tag");
     }
 
     return Nesting.#error(
