@@ -784,7 +784,7 @@ defmodule Hologram.Migration.Compactor do
     not update.commented? and not has?(update, :old_clients_get) and
       fills_merge?(add, update) and
       (not has?(update, :default) or has?(add, :backfill) or merged_optional?(add, update)) and
-      not (fills_with_default?(add) and merged_optional?(add, update))
+      not (fills_with_default?(add) and may_turn_optional?(update))
   end
 
   # A required add with no backfill fills its rows with its default, which an optional one doesn't.
@@ -802,6 +802,11 @@ defmodule Hologram.Migration.Compactor do
   defp merged_optional?(add, update) do
     value = option(update, :optional) || option(add, :optional)
     literal?(value, true)
+  end
+
+  # An optional: value that isn't a literal may be true when the migration runs.
+  defp may_turn_optional?(update) do
+    has?(update, :optional) and not literal?(option(update, :optional), false)
   end
 
   # The update's type replaces the add's, and optional: false, what an add is without it, goes.

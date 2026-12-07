@@ -387,6 +387,17 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "keeps a required add's default fill apart from an update whose optional value isn't a literal" do
+      refute_compacts("""
+      @relax true
+
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, default: "Rome"
+        update_attribute :city, optional: @relax
+      end
+      """)
+    end
+
     test "keeps an update whose options hold a comment apart" do
       refute_compacts("""
       update_entity_type MyApp.Trip do
