@@ -24,6 +24,15 @@ defmodule Hologram.Migration.Compactor do
   #   6. an update_entity_type block left empty goes, and a create_entity_type block left empty
   #      becomes the plain create
   #
+  # Entity types, to the same fixpoint:
+  #
+  #   7. create T do ... end, then update_entity_type T: the update's members move to the end of
+  #      the create block, where the member rules apply to them
+  #   8. create T, then rename T->U: the create names U, and so do T's blocks between them
+  #   9. create T ... delete T: every statement on T goes
+  #  10. update_entity_type T twice: the second block's members move to the end of the first
+  #  11. rename T->U then rename U->V: rename T->V, or nothing when V is T
+  #
   # Every rule needs the statements between the two it merges to leave the member alone: none of
   # them names it, under any name the rule handles, in any entity type, and none creates, renames
   # or deletes its entity type. Options moving up to an earlier statement need more, see
@@ -44,6 +53,8 @@ defmodule Hologram.Migration.Compactor do
   }
 
   @block_ops [:create_entity_type, :update_entity_type]
+
+  @empty_edit %{drop: [], move: %{}, replace: %{}, retype: %{}}
 
   @defs [:def, :defmacro, :defmacrop, :defp]
 
@@ -156,8 +167,8 @@ defmodule Hologram.Migration.Compactor do
     {dropped, kept} = Enum.split_with(below, &(&1.id in edit.drop))
 
     not Enum.any?(kept, &default_change?/1) and
-      not (Map.has_key?(edit.replace, entry.id) and Enum.any?(dropped, &default_change?/1) and
-             member_named_above?(entries, index, entry))
+      not (entry.class == :member and Map.has_key?(edit.replace, entry.id) and
+             Enum.any?(dropped, &default_change?/1) and member_named_above?(entries, index, entry))
   end
 
   defp default_change?(entry) do
@@ -171,16 +182,35 @@ defmodule Hologram.Migration.Compactor do
   end
 
   defp checked_edit(rule, entry, index, entries) do
-    edit = rule.(entry, index, entries)
-    if edit && chunks_clear?(edit, entry, index, entries), do: edit
+    with %{} = edit <- rule.(entry, index, entries),
+         edit = Map.merge(@empty_edit, edit),
+         true <- chunks_clear?(edit, entry, index, entries) do
+      edit
+    else
+      _no_edit -> nil
+    end
   end
 
   defp has?(entry, key), do: List.keymember?(entry.opts, key, 0)
 
   defp item_entries(%{kind: :block} = item, index, comment_lines) do
+    item =
+      Map.merge(item, %{
+        commented?: block_commented?(item, comment_lines),
+        ends_commented?: block_ends_commented?(item, comment_lines)
+      })
+
     header =
       if item.op == :create_entity_type,
-        do: [%{id: {index, :header}, class: :type_op, types: [item.type], ast: item.type_ast}],
+        do: [
+          %{
+            id: {index, :header},
+            class: :type_op,
+            types: [item.type],
+            block_ends_commented?: item.ends_commented?,
+            ast: item.type_ast
+          }
+        ],
         else: []
 
     members =
@@ -198,24 +228,53 @@ defmodule Hologram.Migration.Compactor do
   end
 
   defp member_entry({name, _meta, args} = ast, id, item, comment_lines) do
+    entry = %{
+      id: id,
+      class: :op,
+      type: item.type,
+      block: item.op,
+      block_commented?: item.commented?,
+      block_ends_commented?: item.ends_commented?,
+      ast: ast
+    }
+
     case Map.fetch(@member_ops, name) do
       {:ok, {action, kind}} ->
         {:ok, parsed} = parse_member(action, args)
 
-        Map.merge(parsed, %{
+        entry
+        |> Map.merge(parsed)
+        |> Map.merge(%{
           commented?: commented?(ast, comment_lines),
-          id: id,
           class: :member,
-          type: item.type,
-          block: item.op,
           action: action,
-          kind: kind,
-          ast: ast
+          kind: kind
         })
 
       :error ->
-        %{id: id, class: :op, ast: ast}
+        entry
     end
+  end
+
+  # Whether a comment stands inside the given block, or right above it, where it describes the
+  # block. A block whose members move to another one keeps its place for such a comment, see
+  # move_block/4.
+  defp block_commented?(item, comment_lines) do
+    node = item_node(item)
+    {first, _last} = line_range(node)
+
+    commented?(node, comment_lines) or MapSet.member?(comment_lines, first - 1)
+  end
+
+  # Whether a comment stands below the given block's last member, before its end, or anywhere in
+  # a block with no members. The members moving in come after it, so it would read as about them.
+  # Members moved in before carry no lines, so the last member with lines counts.
+  defp block_ends_commented?(item, comment_lines) do
+    {first, last} = line_range(item_node(item))
+    member_ends = Enum.map(item.members, &elem(line_range(&1), 1))
+    after_members = Enum.max([first | member_ends])
+
+    Enum.any?((after_members + 1)..last//1, &MapSet.member?(comment_lines, &1))
   end
 
   defp member_on?(entry, other) do
@@ -276,7 +335,12 @@ defmodule Hologram.Migration.Compactor do
       &rename_add/3,
       &drop_added_deleted/3,
       &merge_add_update/3,
-      &merge_updates/3
+      &merge_updates/3,
+      &drop_created_deleted/3,
+      &merge_type_renames/3,
+      &create_renamed/3,
+      &merge_into_create/3,
+      &merge_update_blocks/3
     ]
   end
 
@@ -306,12 +370,22 @@ defmodule Hologram.Migration.Compactor do
     end)
   end
 
-  defp type_name({:__aliases__, _meta, segments}), do: Enum.map_join(segments, ".", &to_string/1)
+  # A leading Elixir segment spells the same module, so Elixir.MyApp.Trip is MyApp.Trip.
+  defp type_name({:__aliases__, meta, [Elixir | segments]}) when segments != [],
+    do: alias_name({:__aliases__, meta, segments})
+
+  defp type_name({:__aliases__, _meta, _segments} = ast), do: alias_name(ast)
 
   defp type_name(ast) do
     ast
     |> strip_literals()
     |> Macro.to_string()
+  end
+
+  defp alias_name({:__aliases__, _meta, segments} = ast) do
+    if Enum.all?(segments, &is_atom/1),
+      do: Enum.map_join(segments, ".", &to_string/1),
+      else: Macro.to_string(ast)
   end
 
   defp type_op_on?(entry, type) do
@@ -597,9 +671,8 @@ defmodule Hologram.Migration.Compactor do
     end
   end
 
-  # Rule 3. Only an add in an update_entity_type block: one in a create_entity_type block adds to a
-  # type the draft creates, where a backfill moved in has to pass the fold's check of fills on such
-  # a type first.
+  # Rule 3. An add in a create_entity_type block meets no rows, as its table is born there and no
+  # create(...) between the two makes any, see moves_clear?/2, so the terms below hold there too.
   #
   # The rows an add fills get its backfill, or else, when it's required, its default. An update
   # fills the rows holding nil when it turns the member required, with its backfill or else the
@@ -614,11 +687,7 @@ defmodule Hologram.Migration.Compactor do
   #   * an update turning the member optional leaves no rows unfilled that the add filled with its
   #     default
   #   * no comment stands inside the update, see commented?/2
-  defp merge_add_update(
-         %{class: :member, action: :add, block: :update_entity_type} = entry,
-         index,
-         entries
-       ) do
+  defp merge_add_update(%{class: :member, action: :add} = entry, index, entries) do
     with {%{action: :update} = update, between} <- next_on(entries, index, entry, entry.name),
          true <- add_update_merges?(entry, update),
          true <- clear?(between, entry, [entry.name]),
@@ -764,10 +833,220 @@ defmodule Hologram.Migration.Compactor do
     replaced ++ Enum.reject(changes, fn {key, _pair} -> List.keymember?(opts, key, 0) end)
   end
 
+  ## The entity type rules
+
+  # Rule 9. The statements on T between the create and the delete go with them, and any other
+  # statement naming T stops the rule, as one reading T's rows would. Like rule 4, it keeps
+  # statements making rows with create(...), and ones whose going could leave the draft's code
+  # unused.
+  defp drop_created_deleted(%{class: :type_op} = entry, index, entries) do
+    with {:ok, type, _item_index} <- created_type(entry),
+         {%{ast: {:delete_entity_type, _meta, _args}} = delete, between} <-
+           next_type_op(entries, index, type),
+         {on_type, others} = Enum.split_with(between, &(Map.get(&1, :type) == type)),
+         false <- Enum.any?(others, &mentions_type?(&1, [type])),
+         dropped = [entry | on_type] ++ [delete],
+         false <- Enum.any?(dropped, &creates_rows?/1),
+         false <- leaves_unused?(entries, dropped) do
+      %{drop: Enum.map(dropped, & &1.id)}
+    else
+      _kept -> nil
+    end
+  end
+
+  defp drop_created_deleted(_entry, _index, _entries), do: nil
+
+  # Rule 11. The renames take the place of the first, when no statement between them names any of
+  # the three types, as a block on the middle name would.
+  defp merge_type_renames(
+         %{class: :type_op, ast: {:rename_entity_type, meta, [from_ast, _to_ast]}} = entry,
+         index,
+         entries
+       ) do
+    [from, to] = entry.types
+
+    with {%{ast: {:rename_entity_type, _next_meta, [_next_from, last_ast]}} = next, between} <-
+           next_type_op(entries, index, to),
+         [^to, last] <- next.types,
+         false <- Enum.any?(between, &on_types?(&1, [from, to, last])) do
+      if last == from do
+        %{drop: [entry.id, next.id]}
+      else
+        renamed = {:rename_entity_type, meta, [from_ast, strip_lines(last_ast)]}
+        %{drop: [next.id], replace: %{entry.id => renamed}}
+      end
+    else
+      _not_merged -> nil
+    end
+  end
+
+  defp merge_type_renames(_entry, _index, _entries), do: nil
+
+  # Rule 8. A rename keeps the rows and what the type holds, so creating the type under the new name
+  # ends alike. T's blocks between the two follow the name, and any other statement naming T or U
+  # stops the rule - one targeting T would have to follow too, and U is another type until the
+  # rename. So does a block of T naming T itself.
+  defp create_renamed(%{class: :type_op} = entry, index, entries) do
+    with {:ok, type, item_index} <- created_type(entry),
+         {%{ast: {:rename_entity_type, _meta, [_from_ast, to_ast]}} = rename, between} <-
+           next_type_op(entries, index, type),
+         [^type, to] <- rename.types,
+         false <- Enum.any?(between, &mentions_type?(&1, [type, to])) do
+      to_ast = strip_lines(to_ast)
+
+      retyped =
+        for %{type: ^type, id: id} <- between,
+            into: %{},
+            do: {elem(id, 0), to_ast}
+
+      case entry.id do
+        {^item_index, :header} ->
+          %{drop: [rename.id], retype: Map.put(retyped, item_index, to_ast)}
+
+        {^item_index} ->
+          {:create_entity_type, meta, [_type_ast]} = entry.ast
+          created = {:create_entity_type, meta, [to_ast]}
+          %{drop: [rename.id], replace: %{entry.id => created}, retype: retyped}
+      end
+    else
+      _not_renamed -> nil
+    end
+  end
+
+  defp create_renamed(_entry, _index, _entries), do: nil
+
+  # Rule 7. The table is born at the create and stays empty up to the update, as no create(...)
+  # between them makes rows, see move_block/4, so the members fill what they did. A plain create
+  # stays, as the block it would become is new code to print.
+  defp merge_into_create(%{class: :type_op, id: {item_index, :header}} = entry, index, entries) do
+    [type] = entry.types
+    if not entry.block_ends_commented?, do: move_block(entries, index, item_index, type)
+  end
+
+  defp merge_into_create(_entry, _index, _entries), do: nil
+
+  # Rule 10.
+  defp merge_update_blocks(
+         %{block: :update_entity_type, id: {item_index, 0}} = entry,
+         index,
+         entries
+       ) do
+    if not entry.block_ends_commented?, do: move_block(entries, index, item_index, entry.type)
+  end
+
+  defp merge_update_blocks(_entry, _index, _entries), do: nil
+
+  # Moves the members of the next update_entity_type block of the given type, below the given
+  # block, to the end of that block, past the statements between, which need to leave the type
+  # alone:
+  #   * none creates, renames or deletes the type, or makes rows with create(...)
+  #   * none names a moved member, as rule 3 needs of the statements between the two it merges
+  #   * none names the type other than a member op of another type, like a relationship targeting
+  #     it, which reads none of its members
+  #   * none creates, renames or deletes a type a moved member names, like a relationship's target
+  #   * a moved member that isn't one the rules read, like add_unique, moves past none
+  #   * a moved update moves past none, as the statements between can cut the renderer's chunks,
+  #     and updates in one chunk render as one change from the chunk's start to its end: type
+  #     changes ending on the type the chunk started with cast nothing, and a tightening next to a
+  #     type change fills no nils with the default (see Hologram.Migration.Renderer)
+  #   * each moved member's options move past them as moves_clear?/2 allows
+  #   * no comment stands inside the moved block or right above it, as the block goes, and none
+  #     below the last member of the block they move to, see block_ends_commented?/2
+  defp move_block(entries, index, item_index, type) do
+    rest =
+      entries
+      |> Enum.drop(index + 1)
+      |> Enum.drop_while(&(elem(&1.id, 0) == item_index))
+
+    with {between, [%{id: {source_index, _member_index}} | _rest] = from_source} <-
+           Enum.split_while(rest, &(not update_block_of?(&1, type))),
+         source = Enum.take_while(from_source, &(elem(&1.id, 0) == source_index)),
+         true <- block_moves?(source, between, type) do
+      %{move: %{item_index => Enum.map(source, & &1.id)}}
+    else
+      _not_moved -> nil
+    end
+  end
+
+  defp block_moves?([first | _rest] = source, between, type) do
+    names = for %{class: :member} = member <- source, name <- moved_names(member), do: name
+    between_types = for %{class: :type_op, types: types} <- between, type <- types, do: type
+
+    not first.block_commented? and
+      not Enum.any?(between, &blocks_move?(&1, type, names)) and
+      Enum.all?(source, &member_moves?(&1, between, between_types))
+  end
+
+  defp member_moves?(%{class: :member} = member, between, between_types) do
+    not mentions_type?(member, between_types) and moves_clear?(member, between) and
+      (between == [] or member.action != :update)
+  end
+
+  defp member_moves?(member, between, between_types) do
+    between == [] and not mentions_type?(member, between_types)
+  end
+
+  defp blocks_move?(entry, type, names) do
+    type_op_on?(entry, type) or creates_rows?(entry) or mentions?(entry, names) or
+      (entry.class != :member and mentions_type?(entry, [type]))
+  end
+
+  defp moved_names(%{action: :rename} = member), do: [member.name, member.to]
+
+  defp moved_names(member), do: [member.name]
+
+  defp update_block_of?(entry, type) do
+    Map.get(entry, :block) == :update_entity_type and entry.type == type
+  end
+
+  # The entity type the given entry creates, and the index of its item.
+  defp created_type(%{class: :type_op, id: {item_index, :header}, types: [type]}),
+    do: {:ok, type, item_index}
+
+  defp created_type(%{
+         id: {item_index},
+         ast: {:create_entity_type, _meta, [_ast]},
+         types: [type]
+       }),
+       do: {:ok, type, item_index}
+
+  defp created_type(_entry), do: :error
+
+  # The first entity type op below the given entry on the given type, and the statements between.
+  defp next_type_op(entries, index, type) do
+    {between, found} =
+      entries
+      |> Enum.drop(index + 1)
+      |> Enum.split_while(&(not type_op_on?(&1, type)))
+
+    case found do
+      [type_op | _rest] -> {type_op, between}
+      [] -> nil
+    end
+  end
+
+  # Whether the given statement names any of the given entity types, or is a member op on one.
+  defp on_types?(entry, types) do
+    Map.get(entry, :type) in types or mentions_type?(entry, types)
+  end
+
+  # Whether the given statement names any of the given entity types, as an alias or a module atom.
+  defp mentions_type?(entry, types) do
+    atoms = Enum.map(types, &"Elixir.#{&1}")
+
+    contains?(entry.ast, fn
+      {:__aliases__, _meta, _segments} = alias -> type_name(alias) in types
+      atom when is_atom(atom) -> Atom.to_string(atom) in atoms
+      _node -> false
+    end)
+  end
+
   ## Writing the draft
 
   # Returns the edited items and the line ranges of the statements the edit removed.
   defp apply_edit(items, edit) do
+    edit = Map.put(edit, :moved, moved_members(items, edit.move))
+
     {items, ranges} =
       items
       |> Enum.with_index()
@@ -777,18 +1056,61 @@ defmodule Hologram.Migration.Compactor do
     {Enum.concat(items), Enum.concat(ranges)}
   end
 
+  # The members each block takes from others, as the moves name them by their entry ids, with no
+  # lines, as they move.
+  defp moved_members(items, moves) do
+    Map.new(moves, fn {target, ids} ->
+      members =
+        Enum.map(ids, fn {item_index, member_index} ->
+          items
+          |> Enum.at(item_index)
+          |> Map.fetch!(:members)
+          |> Enum.at(member_index)
+          |> strip_lines()
+        end)
+
+      {target, members}
+    end)
+  end
+
   defp edit_item(%{kind: :block} = item, index, edit) do
+    if {index, :header} in edit.drop,
+      do: {[], [line_range(item_node(item))]},
+      else: edit_block(item, index, edit)
+  end
+
+  defp edit_item(item, index, edit) do
+    cond do
+      {index} in edit.drop -> {[], [line_range(item.node)]}
+      Map.has_key?(edit.replace, {index}) -> {[%{item | node: edit.replace[{index}]}], []}
+      true -> {[item], []}
+    end
+  end
+
+  defp edit_block(item, index, edit) do
+    moved_ids =
+      edit.move
+      |> Map.values()
+      |> Enum.concat()
+
     {dropped, kept} =
       item.members
       |> Enum.with_index()
+      |> Enum.reject(fn {_member, member_index} -> {index, member_index} in moved_ids end)
       |> Enum.split_with(fn {_member, member_index} -> {index, member_index} in edit.drop end)
 
     members =
       Enum.map(kept, fn {member, member_index} ->
         Map.get(edit.replace, {index, member_index}, member)
-      end)
+      end) ++ Map.get(edit.moved, index, [])
 
     ranges = Enum.map(dropped, fn {member, _member_index} -> line_range(member) end)
+
+    item =
+      case Map.fetch(edit.retype, index) do
+        {:ok, type_ast} -> %{item | type_ast: type_ast, type: type_name(type_ast)}
+        :error -> item
+      end
 
     cond do
       members != [] or item.members == [] ->
@@ -801,10 +1123,6 @@ defmodule Hologram.Migration.Compactor do
       true ->
         {[], [line_range(item_node(item)) | ranges]}
     end
-  end
-
-  defp edit_item(item, index, edit) do
-    if {index} in edit.drop, do: {[], [line_range(item.node)]}, else: {[item], []}
   end
 
   # The comments of the statements the rules removed go with them: the ones inside them, and the

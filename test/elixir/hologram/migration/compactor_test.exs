@@ -342,9 +342,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         add_attribute :city, :string, optional: true, default: "Rome"
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :city, optional: false, backfill: "Paris"
       end
       """)
@@ -354,9 +351,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         add_attribute :seats, :integer, backfill: 2
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :seats, type: :string
       end
       """)
@@ -366,9 +360,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         add_attribute :city, :string, default: "Rome"
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :city, optional: true
       end
       """)
@@ -439,9 +430,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         add_attribute :seats, :integer, optional: true
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :seats, type: :string, old_clients_get: fn seats -> seats end
       end
       """)
@@ -507,14 +495,34 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
-    test "leaves an add in a create_entity_type block alone" do
+    test "merges an update into an add in a create_entity_type block" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+          update_attribute :city, optional: false, backfill: "Paris"
+        end
+        """,
+        """
+        create_entity_type MyApp.Trip do
+          add_attribute :city, :string, backfill: "Paris"
+        end
+        """
+      )
+    end
+
+    test "keeps an update apart from an add in a create_entity_type block when rows are made between" do
       refute_compacts("""
-      create_entity_type MyApp.Trip do
+      create_entity_type MyApp.Address do
         add_attribute :city, :string, optional: true
       end
 
       update_entity_type MyApp.Trip do
-        update_attribute :city, max_length: 20
+        add_relationship :address, MyApp.Address, backfill: create(city: destination)
+      end
+
+      update_entity_type MyApp.Address do
+        update_attribute :city, optional: false, backfill: "Paris"
       end
       """)
     end
@@ -556,9 +564,6 @@ defmodule Hologram.Migration.CompactorTest do
 
       update_entity_type MyApp.Trip do
         update_attribute :city, optional: false, backfill: &city/1
-      end
-
-      update_entity_type MyApp.Trip do
         delete_attribute :city
       end
       """)
@@ -568,9 +573,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)
-      end
-
-      update_entity_type MyApp.Trip do
         delete_relationship :address
       end
       """)
@@ -582,9 +584,6 @@ defmodule Hologram.Migration.CompactorTest do
 
       update_entity_type MyApp.Trip do
         add_attribute :city, :string, backfill: ^@city
-      end
-
-      update_entity_type MyApp.Trip do
         delete_attribute :city
       end
       """)
@@ -596,9 +595,6 @@ defmodule Hologram.Migration.CompactorTest do
 
       update_entity_type MyApp.Trip do
         add_attribute :city, :string, backfill: fn trip -> upcase(trip.destination) end
-      end
-
-      update_entity_type MyApp.Trip do
         delete_attribute :city
       end
       """)
@@ -659,9 +655,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         update_attribute :city, optional: false, backfill: "Paris"
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :city, max_length: 20
       end
       """)
@@ -671,9 +664,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         update_attribute :city, optional: false
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :city, optional: true
       end
       """)
@@ -711,9 +701,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         update_attribute :seats, type: :string
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :seats, type: :integer
       end
       """)
@@ -723,9 +710,6 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       update_entity_type MyApp.Trip do
         update_attribute :seats, type: :string
-      end
-
-      update_entity_type MyApp.Trip do
         update_attribute :seats, optional: false
       end
       """)
@@ -748,6 +732,598 @@ defmodule Hologram.Migration.CompactorTest do
         create_entity_type MyApp.Trip
         """
       )
+    end
+  end
+
+  describe "rule 7, a create then an update of the type" do
+    test "moves the update's members into the create block, where the member rules apply" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Trip do
+          add_attribute :name, :string
+          add_attribute :city, :string, optional: true
+        end
+
+        update_entity_type MyApp.Trip do
+          update_attribute :city, max_length: 20
+          add_attribute :seats, :integer, optional: true
+        end
+        """,
+        """
+        create_entity_type MyApp.Trip do
+          add_attribute :name, :string
+          add_attribute :city, :string, optional: true, max_length: 20
+          add_attribute :seats, :integer, optional: true
+        end
+        """
+      )
+    end
+
+    test "moves members past a relationship targeting the type" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string
+        end
+
+        update_entity_type MyApp.Trip do
+          add_relationship :address, MyApp.Address, optional: true
+        end
+
+        update_entity_type MyApp.Address do
+          add_attribute :city, :string, optional: true
+        end
+        """,
+        """
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string
+          add_attribute :city, :string, optional: true
+        end
+
+        update_entity_type MyApp.Trip do
+          add_relationship :address, MyApp.Address, optional: true
+        end
+        """
+      )
+    end
+
+    test "stays with a statement making rows of the type between them" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, backfill: create(street: street)
+      end
+
+      update_entity_type MyApp.Address do
+        add_attribute :city, :string, default: "Paris"
+      end
+      """)
+    end
+
+    test "stays with a statement between them naming a moved member" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+      end
+
+      update_entity_type MyApp.Address do
+        add_attribute :city, :string, optional: true
+      end
+      """)
+    end
+
+    test "stays when a moved member names a type created between them" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string
+      end
+
+      create_entity_type MyApp.Country
+
+      update_entity_type MyApp.Address do
+        add_relationship :country, MyApp.Country, optional: true
+      end
+      """)
+    end
+
+    test "stays when the type is renamed between them" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, optional: true
+      end
+
+      rename_entity_type MyApp.Address, MyApp.Place
+
+      create_entity_type MyApp.Address
+
+      update_entity_type MyApp.Address do
+        add_attribute :city, :string, optional: true
+      end
+      """)
+    end
+
+    test "moves a member other than the ones the rules read only from a block right below" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string
+        end
+
+        update_entity_type MyApp.Address do
+          add_unique [:street]
+        end
+        """,
+        """
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string
+          add_unique [:street]
+        end
+        """
+      )
+
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string
+      end
+
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+      end
+
+      update_entity_type MyApp.Address do
+        add_unique [:street]
+      end
+      """)
+    end
+
+    test "moves a computed backfill only from a block right below" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string, optional: true
+        end
+
+        update_entity_type MyApp.Address do
+          add_attribute :label, :string, backfill: street
+        end
+        """,
+        """
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string, optional: true
+          add_attribute :label, :string, backfill: street
+        end
+        """
+      )
+
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+      end
+
+      update_entity_type MyApp.Address do
+        add_attribute :label, :string, backfill: street
+      end
+      """)
+    end
+
+    test "stays with a comment inside or right above the update block" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string
+      end
+
+      # Addresses get a city.
+      update_entity_type MyApp.Address do
+        add_attribute :city, :string, optional: true
+      end
+      """)
+
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string
+      end
+
+      update_entity_type MyApp.Address do
+        # A city.
+        add_attribute :city, :string, optional: true
+      end
+      """)
+    end
+
+    test "leaves a plain create as written" do
+      refute_compacts("""
+      create_entity_type MyApp.Address
+
+      update_entity_type MyApp.Address do
+        add_attribute :city, :string, optional: true
+      end
+      """)
+    end
+
+    test "stays with a comment below the create block's last member" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string
+        # More to come.
+      end
+
+      update_entity_type MyApp.Address do
+        add_attribute :city, :string, optional: true
+      end
+      """)
+    end
+
+    test "stays with a comment inside an empty create block" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        # More to come.
+      end
+
+      update_entity_type MyApp.Address do
+        add_attribute :city, :string, optional: true
+      end
+      """)
+    end
+  end
+
+  describe "rule 8, a create then a rename of the type" do
+    test "creates the type under the new name, its blocks between them following" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string
+        end
+
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+
+        update_entity_type MyApp.Address do
+          add_unique [:street]
+        end
+
+        rename_entity_type MyApp.Address, MyApp.Place
+        """,
+        """
+        create_entity_type MyApp.Place do
+          add_attribute :street, :string
+        end
+
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+
+        update_entity_type MyApp.Place do
+          add_unique [:street]
+        end
+        """
+      )
+    end
+
+    test "renames a plain create" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Address
+
+        rename_entity_type MyApp.Address, MyApp.Place
+        """,
+        """
+        create_entity_type MyApp.Place
+        """
+      )
+    end
+
+    test "stays with a statement between them naming the type" do
+      refute_compacts("""
+      create_entity_type MyApp.Address
+
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, optional: true
+      end
+
+      rename_entity_type MyApp.Address, MyApp.Place
+      """)
+    end
+
+    test "stays with a block of the type naming the type itself" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_relationship :parent, MyApp.Address, optional: true
+      end
+
+      rename_entity_type MyApp.Address, MyApp.Place
+      """)
+    end
+  end
+
+  describe "rule 9, a create then a delete of the type" do
+    test "drops every statement on the type" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+
+        create_entity_type MyApp.Address do
+          add_attribute :street, :string
+        end
+
+        update_entity_type MyApp.Address do
+          add_unique [:street]
+        end
+
+        delete_entity_type MyApp.Address
+        """,
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+        """
+      )
+    end
+
+    test "drops a block spelling the type with a leading Elixir" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+
+        create_entity_type MyApp.Address
+
+        update_entity_type Elixir.MyApp.Address do
+          add_attribute :street, :string
+        end
+
+        delete_entity_type MyApp.Address
+        """,
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+        """
+      )
+    end
+
+    test "keeps a block spelled with two leading Elixir segments, another module" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Address
+
+        update_entity_type Elixir.Elixir.MyApp.Address do
+          add_attribute :street, :string
+        end
+
+        delete_entity_type MyApp.Address
+        """,
+        """
+        update_entity_type Elixir.Elixir.MyApp.Address do
+          add_attribute :street, :string
+        end
+        """
+      )
+    end
+
+    test "stays with another statement naming the type" do
+      refute_compacts("""
+      create_entity_type MyApp.Address
+
+      set_user_entity_type MyApp.Address
+
+      delete_entity_type MyApp.Address
+      """)
+    end
+
+    test "stays when a statement on the type makes rows with create(...)" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_relationship :owner, MyApp.User, optional: true, backfill: create(name: "x")
+      end
+
+      delete_entity_type MyApp.Address
+      """)
+    end
+
+    test "stays when the type is renamed first" do
+      refute_compacts("""
+      create_entity_type MyApp.Address
+
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, optional: true
+      end
+
+      rename_entity_type MyApp.Address, MyApp.Place
+
+      delete_entity_type MyApp.Place
+      """)
+    end
+  end
+
+  describe "rule 10, two updates of the type" do
+    test "moves the second block's members to the end of the first" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+
+        update_entity_type MyApp.Hotel do
+          add_attribute :stars, :integer, optional: true
+        end
+
+        update_entity_type MyApp.Trip do
+          add_attribute :seats, :integer, optional: true
+        end
+        """,
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+          add_attribute :seats, :integer, optional: true
+        end
+
+        update_entity_type MyApp.Hotel do
+          add_attribute :stars, :integer, optional: true
+        end
+        """
+      )
+    end
+
+    test "stays with a statement between them reading a moved member" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+      end
+
+      update_entity_type MyApp.Hotel do
+        add_attribute :label, :string, optional: true, backfill: trip.seats
+      end
+
+      update_entity_type MyApp.Trip do
+        delete_attribute :seats
+      end
+      """)
+    end
+
+    test "stays with a statement between them other than a member op naming the type" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+      end
+
+      set_user_entity_type MyApp.Trip
+
+      update_entity_type MyApp.Trip do
+        add_attribute :seats, :integer, optional: true
+      end
+      """)
+    end
+
+    test "keeps a type change from moving past other statements, which can cut the chunks" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        update_attribute :price, type: :integer
+      end
+
+      update_entity_type MyApp.Hotel do
+        rename_attribute :stars, :rating
+      end
+
+      update_entity_type MyApp.Trip do
+        update_attribute :price, type: :float
+      end
+      """)
+    end
+
+    test "keeps an update from moving past other statements, which can cut the chunks" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        update_attribute :seats, type: :integer
+      end
+
+      update_entity_type MyApp.Hotel do
+        rename_attribute :stars, :rating
+      end
+
+      update_entity_type MyApp.Trip do
+        update_attribute :seats, optional: false
+      end
+      """)
+    end
+
+    test "joins three blocks in a row under a comment" do
+      assert_compacts(
+        """
+        # Trips change.
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+        end
+
+        update_entity_type MyApp.Trip do
+          add_attribute :seats, :integer, optional: true
+        end
+
+        update_entity_type MyApp.Trip do
+          add_attribute :price, :float, optional: true
+        end
+        """,
+        """
+        # Trips change.
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, optional: true
+          add_attribute :seats, :integer, optional: true
+          add_attribute :price, :float, optional: true
+        end
+        """
+      )
+    end
+  end
+
+  describe "rule 11, two renames of the type" do
+    test "merge into one" do
+      assert_compacts(
+        """
+        rename_entity_type MyApp.Trip, MyApp.Journey
+
+        update_entity_type MyApp.Hotel do
+          add_attribute :stars, :integer, optional: true
+        end
+
+        rename_entity_type MyApp.Journey, MyApp.Voyage
+        """,
+        """
+        rename_entity_type MyApp.Trip, MyApp.Voyage
+
+        update_entity_type MyApp.Hotel do
+          add_attribute :stars, :integer, optional: true
+        end
+        """
+      )
+    end
+
+    test "back to the first name drop both" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Hotel do
+          add_attribute :stars, :integer, optional: true
+        end
+
+        rename_entity_type MyApp.Trip, MyApp.Journey
+
+        rename_entity_type MyApp.Journey, MyApp.Trip
+        """,
+        """
+        update_entity_type MyApp.Hotel do
+          add_attribute :stars, :integer, optional: true
+        end
+        """
+      )
+    end
+
+    test "stay with a block on the middle name between them" do
+      refute_compacts("""
+      rename_entity_type MyApp.Trip, MyApp.Journey
+
+      update_entity_type MyApp.Journey do
+        add_attribute :city, :string, optional: true
+      end
+
+      rename_entity_type MyApp.Journey, MyApp.Voyage
+      """)
     end
   end
 
