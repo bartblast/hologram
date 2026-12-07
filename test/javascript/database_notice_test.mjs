@@ -130,6 +130,60 @@ describe("DatabaseNotice", () => {
       assert.equal(notice().tabIndex, -1);
     });
 
+    it("keeps keys typed in it from the page's listeners", () => {
+      const pageListener = sinon.spy();
+
+      doc.addEventListener("keydown", pageListener);
+      doc.defaultView.addEventListener("keyup", pageListener);
+
+      DatabaseNotice.mount(doc, "token");
+
+      for (const type of ["keydown", "keyup"]) {
+        notice().dispatchEvent(
+          new doc.defaultView.KeyboardEvent(type, {bubbles: true, key: "a"}),
+        );
+      }
+
+      sinon.assert.notCalled(pageListener);
+    });
+
+    // The page's click_outside listeners listen in the document's capture phase.
+    it("keeps clicks in it from the page's listeners", async () => {
+      const pageListener = sinon.spy();
+
+      doc.addEventListener("click", pageListener, true);
+      doc.addEventListener("click", pageListener);
+
+      DatabaseNotice.mount(doc, "token");
+
+      notice().querySelector("h1").click();
+      await clickAndSettle();
+
+      sinon.assert.notCalled(pageListener);
+      assert.equal(runCalls().length, 1);
+    });
+
+    it("lets keys and clicks outside it through", () => {
+      doc.body.innerHTML = "<div id='content'></div>";
+
+      const pageListener = sinon.spy();
+
+      doc.addEventListener("click", pageListener, true);
+      doc.addEventListener("keydown", pageListener);
+
+      DatabaseNotice.mount(doc, "token");
+
+      const content = doc.getElementById("content");
+
+      content.click();
+
+      content.dispatchEvent(
+        new doc.defaultView.KeyboardEvent("keydown", {bubbles: true}),
+      );
+
+      sinon.assert.calledTwice(pageListener);
+    });
+
     it("shows no result before a run", () => {
       DatabaseNotice.mount(doc, "token");
 

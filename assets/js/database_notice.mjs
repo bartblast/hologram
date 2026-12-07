@@ -187,7 +187,7 @@ export default class DatabaseNotice {
       }
     };
 
-    button.addEventListener("click", async () => {
+    const runOnClick = async () => {
       if (state.isRunning || state.isReloading) return;
 
       state.runCount += 1;
@@ -202,9 +202,30 @@ export default class DatabaseNotice {
       show(parts, buttonState);
 
       if (reply.result === "done") reload();
-    });
+    };
 
     doc.body.appendChild(notice);
+
+    // Clicks and keys in the notice go no further than the window's capture phase, so they don't
+    // reach the page's listeners - its click_outside ones listen in the document's capture phase,
+    // ahead of the notice. The window runs the button's click itself, also the one a key pressed on
+    // the button makes. Stopping them leaves their default actions, like Tab moving the focus.
+    const stopAtNotice = (event) => {
+      const target = event.target;
+
+      if (!(target instanceof doc.defaultView.Node) || !notice.contains(target))
+        return;
+
+      event.stopPropagation();
+
+      if (event.type === "click" && button.contains(target)) {
+        runOnClick();
+      }
+    };
+
+    for (const type of ["click", "keydown", "keypress", "keyup"]) {
+      doc.defaultView.addEventListener(type, stopAtNotice, true);
+    }
 
     // The page under the notice takes no focus and no input, so typing goes nowhere and Tab
     // reaches only the button. The focus moves to the notice itself, not the button, so a key
