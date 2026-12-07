@@ -1341,6 +1341,41 @@ defmodule Hologram.Migration.RowsTest do
       end
     end
 
+    test "takes midnight in UTC when it casts an instant to a date" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :value, type: :date
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :value, :datetime, optional: true
+          end
+          """
+        )
+
+      # 01:00 at an offset of an hour is midnight in UTC, and midnight there is 23:00 in UTC.
+      utc_midnight = %DateTime{
+        ~U[2026-08-13 01:00:00.000000Z]
+        | time_zone: "Europe/Warsaw",
+          zone_abbr: "CET",
+          utc_offset: 3600
+      }
+
+      past_utc_midnight = %{utc_midnight | hour: 0}
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: utc_midnight}) == %{
+               value: ~D[2026-08-13]
+             }
+
+      assert_raise RuntimeError, ~r/the column's cast refuses its value/, fn ->
+        Rows.migrate(context, MyApp.Probe, %{value: past_utc_midnight})
+      end
+    end
+
     test "casts a value once per chunk, to the type the chunk leaves" do
       context =
         context(

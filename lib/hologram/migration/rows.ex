@@ -711,9 +711,13 @@ defmodule Hologram.Migration.Rows do
 
   # The migrator's pre-flight check refuses what the column's cast would take but change (see
   # `Hologram.DB.DDL.cast_check_statement/4`): an instant past midnight, where the write's cast
-  # keeps its day, and a float with a fraction, which the write's cast rounds.
+  # keeps its day, and a float with a fraction, which the write's cast rounds. Midnight is in UTC,
+  # the time zone the migrator's session runs in.
   defp preflight_refuses?(%DateTime{} = datetime, :datetime, :date) do
-    time = DateTime.to_time(datetime)
+    time =
+      datetime
+      |> DateTime.shift_zone!("Etc/UTC")
+      |> DateTime.to_time()
 
     Time.compare(time, ~T[00:00:00]) != :eq
   end
