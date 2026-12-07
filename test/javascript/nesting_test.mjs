@@ -8,19 +8,18 @@ import Nesting from "../../assets/js/nesting.mjs";
 // name or a [tag name, attributes] pair, the way the browser's parser places them from <html> down
 // when the first one sits in HTML content.
 function ancestors(elements) {
-  return elements.reduce((acc, element) => {
-    const [tag, attrs] = Array.isArray(element) ? element : [element, []];
+  return elements.reduce((acc, item) => {
+    const [tag, attrs] = Array.isArray(item) ? item : [item, []];
     const context = acc.length === 0 ? "html" : acc[0].context;
     const namespace = Nesting.elementNamespace(tag, context);
 
-    return [
-      {
-        tag,
-        namespace,
-        context: Nesting.childrenContext(tag, attrs, namespace),
-      },
-      ...acc,
-    ];
+    const element = {
+      tag,
+      namespace,
+      context: Nesting.childrenContext(tag, attrs, namespace),
+    };
+
+    return [Nesting.putScopes(element, acc), ...acc];
   }, []);
 }
 
@@ -74,7 +73,9 @@ describe("Nesting", () => {
     });
 
     it("an element that ends foreign content, with no svg or math ancestor in the stack", () => {
-      const stack = [{tag: "g", namespace: "svg", context: "svg"}];
+      const stack = [
+        Nesting.putScopes({tag: "g", namespace: "svg", context: "svg"}, []),
+      ];
 
       assert.deepStrictEqual(
         Nesting.checkElement("div", [], stack),
@@ -129,10 +130,16 @@ describe("Nesting", () => {
       );
     });
 
-    it("font with a size attribute that isn't literal inside svg", () => {
+    it("font with an uppercase size attribute inside svg", () => {
       assert.deepStrictEqual(
-        Nesting.checkElement("font", [["SIZE", null]], ancestors(["svg"])),
+        Nesting.checkElement("font", [["SIZE", "3"]], ancestors(["svg"])),
         error(0, "ends the <svg> before it"),
+      );
+    });
+
+    it("font with a size attribute that isn't literal inside svg", () => {
+      assert.isNull(
+        Nesting.checkElement("font", [["size", null]], ancestors(["svg"])),
       );
     });
 
@@ -287,7 +294,7 @@ describe("Nesting", () => {
     it("an element that belongs in head", () => {
       assert.deepStrictEqual(
         Nesting.checkElement("meta", [], ancestors(["html"])),
-        error(0, "moves it into the <head>"),
+        error(0, "moves it into the <head> or the <body>"),
       );
     });
 
@@ -1086,6 +1093,51 @@ describe("Nesting", () => {
 
     it("another MathML element", () => {
       assert.equal(Nesting.childrenContext("mrow", [], "math"), "math");
+    });
+  });
+
+  describe("putScopes()", () => {
+    it("no ancestors", () => {
+      assert.deepStrictEqual(
+        Nesting.putScopes({tag: "div", namespace: "html", context: "html"}, [])
+          .scopes,
+        {
+          a: null,
+          button: null,
+          ddDt: null,
+          li: null,
+          p: null,
+          noscript: false,
+          select: false,
+        },
+      );
+    });
+
+    it("the element is one a rule looks for", () => {
+      assert.equal(ancestors(["body", "p"])[0].scopes.p, 0);
+    });
+
+    it("the element a rule looks for is further up", () => {
+      assert.equal(ancestors(["body", "p", "span", "b"])[0].scopes.p, 2);
+    });
+
+    it("an element that bounds the scope", () => {
+      assert.isNull(ancestors(["p", "table", "tbody", "tr", "td"])[0].scopes.p);
+    });
+
+    it("an element that bounds another scope", () => {
+      assert.equal(ancestors(["ul", "li", "div"])[0].scopes.li, 1);
+    });
+
+    it("an element in another namespace with a tag name a rule looks for", () => {
+      assert.isNull(ancestors(["svg", "p"])[0].scopes.p);
+    });
+
+    it("noscript and select are carried down", () => {
+      const scopes = ancestors(["noscript", "select", "div", "span"])[0].scopes;
+
+      assert.isTrue(scopes.noscript);
+      assert.isTrue(scopes.select);
     });
   });
 

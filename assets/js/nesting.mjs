@@ -5,9 +5,9 @@
 // as written, or the page the browser builds differs from the tree Hologram renders and patches.
 //
 // The ancestors are innermost first, each an object with its normalized tag name (tag), its
-// namespace ("html", "svg" or "math") and the context its children sit in (context, see
-// childrenContext()). A partial stack is fine: the rules fire on what they find in it. An empty one
-// means the parent is unknown.
+// namespace ("html", "svg" or "math"), the context its children sit in (context, see
+// childrenContext()) and the scopes putScopes() works out for its children (scopes). A partial
+// stack is fine: the rules fire on what they find in it. An empty one means the parent is unknown.
 //
 // A check returns null when the node stays where it's written, or an error object with the index in
 // the ancestors of the element the rule is about (null when the message names no ancestor) and a
@@ -138,8 +138,6 @@ export default class Nesting {
     "tr",
   ]);
 
-  static #TABLE_CELL_TAGS = new Set(["caption", "td", "th"]);
-
   static #HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
 
   static #DOCUMENT_STRUCTURE_TAGS = new Set([
@@ -198,7 +196,7 @@ export default class Nesting {
   // Scope boundaries, as "namespace:tag" keys.
   //
   // See: https://html.spec.whatwg.org/multipage/parsing.html#has-an-element-in-the-specific-scope
-  static #DEFAULT_SCOPE_BOUNDARIES = new Set([
+  static #DEFAULT_SCOPE_BOUNDARIES = [
     "html:applet",
     "html:caption",
     "html:html",
@@ -218,21 +216,18 @@ export default class Nesting {
     "svg:desc",
     "svg:foreignObject",
     "svg:title",
-  ]);
+  ];
 
-  static #BUTTON_SCOPE_BOUNDARIES = new Set([
+  static #BUTTON_SCOPE_BOUNDARIES = [
     "html:button",
     ...Nesting.#DEFAULT_SCOPE_BOUNDARIES,
-  ]);
+  ];
 
-  static #TABLE_SCOPE_BOUNDARIES = new Set([
-    "html:html",
-    "html:table",
-    "html:template",
-  ]);
+  // The HTML elements that bound table scope.
+  static #TABLE_SCOPE_BOUNDARY_TAGS = new Set(["html", "table", "template"]);
 
   // See: https://html.spec.whatwg.org/multipage/parsing.html#special
-  static #SPECIAL_ELEMENTS = new Set([
+  static #SPECIAL_ELEMENTS = [
     "html:address",
     "html:applet",
     "html:area",
@@ -325,18 +320,16 @@ export default class Nesting {
     "svg:desc",
     "svg:foreignObject",
     "svg:title",
-  ]);
+  ];
 
   // The parser looks for an open list item up to a special element other than these.
-  static #LIST_ITEM_SCOPE_BOUNDARIES = new Set(
-    [...Nesting.#SPECIAL_ELEMENTS].filter(
-      (key) => key !== "html:address" && key !== "html:div" && key !== "html:p",
-    ),
+  static #LIST_ITEM_SCOPE_BOUNDARIES = Nesting.#SPECIAL_ELEMENTS.filter(
+    (key) => key !== "html:address" && key !== "html:div" && key !== "html:p",
   );
 
   // The elements that put a marker on the list of active formatting elements, which an <a> start tag
   // doesn't look past for an open <a>.
-  static #FORMATTING_MARKER_BOUNDARIES = new Set([
+  static #FORMATTING_MARKER_BOUNDARIES = [
     "html:applet",
     "html:caption",
     "html:marquee",
@@ -344,7 +337,27 @@ export default class Nesting {
     "html:template",
     "html:td",
     "html:th",
-  ]);
+  ];
+
+  // Which scopes each element bounds, looked up once per element by putScopes(): the default scope,
+  // button scope, the list item scope and the formatting markers. Keyed by namespace, then tag name.
+  static #SCOPE_BOUNDARY_KINDS = Nesting.#buildScopeBoundaryKinds();
+
+  static #NO_SCOPE_BOUNDARY_KIND = [false, false, false, false];
+
+  static #NO_SCOPES = {
+    a: null,
+    button: null,
+    ddDt: null,
+    li: null,
+    p: null,
+    noscript: false,
+    select: false,
+  };
+
+  static #TABLE_CELL_TAGS = new Set(["caption", "td", "th"]);
+
+  static #TABLE_TAGS = new Set(["table"]);
 
   // The SVG elements whose content the parser reads as HTML.
   //
@@ -371,12 +384,13 @@ export default class Nesting {
   // attributes as the last child of the innermost ancestor. The attributes are [name, value] pairs,
   // the value null when it isn't literal.
   static checkElement(tagName, attrs, ancestors) {
-    if (Nesting.#hasNoscriptAncestor(ancestors)) {
-      return null;
-    }
-
     if (ancestors.length === 0) {
       return tagName === "plaintext" ? Nesting.#plaintextError() : null;
+    }
+
+    // Nothing below a <noscript> is checked: with scripting on the browser reads its content as text.
+    if (ancestors[0].scopes.noscript) {
+      return null;
     }
 
     return Nesting.#checkInContext(
@@ -397,14 +411,66 @@ export default class Nesting {
     const parent = ancestors[0];
 
     if (
-      Nesting.#WHITESPACE_REGEX.test(text) ||
-      Nesting.#hasNoscriptAncestor(ancestors) ||
-      parent.namespace !== "html"
+      parent.scopes.noscript ||
+      parent.namespace !== "html" ||
+      Nesting.#WHITESPACE_REGEX.test(text)
     ) {
       return null;
     }
 
     return Nesting.#checkTextInParent(parent.tag, ancestors);
+  }
+
+  // Adds to an element with its normalized tag name, namespace and children context the scopes its
+  // children find from where they sit, given the ancestors the element itself sits in, and returns
+  // it. Only the innermost ancestor is read, so building the ancestors one element at a time costs
+  // the same at any depth.
+  //
+  // The scopes hold the index in the children's ancestors of the nearest HTML a, button, dd or dt,
+  // li and p each rule looks for in its scope (null when it finds none), and whether an HTML
+  // noscript or select is among them, so a check doesn't walk the ancestors.
+  static putScopes(element, ancestors) {
+    const parentScopes =
+      ancestors.length === 0 ? Nesting.#NO_SCOPES : ancestors[0].scopes;
+
+    const tagName = element.tag;
+    const isHtml = element.namespace === "html";
+
+    const [isDefaultBoundary, isButtonBoundary, isListItemBoundary, isMarker] =
+      Nesting.#SCOPE_BOUNDARY_KINDS[element.namespace].get(tagName) ??
+      Nesting.#NO_SCOPE_BOUNDARY_KIND;
+
+    element.scopes = {
+      a: Nesting.#scopeIndex(
+        isHtml && tagName === "a",
+        isMarker,
+        parentScopes.a,
+      ),
+      button: Nesting.#scopeIndex(
+        isHtml && tagName === "button",
+        isDefaultBoundary,
+        parentScopes.button,
+      ),
+      ddDt: Nesting.#scopeIndex(
+        isHtml && (tagName === "dd" || tagName === "dt"),
+        isListItemBoundary,
+        parentScopes.ddDt,
+      ),
+      li: Nesting.#scopeIndex(
+        isHtml && tagName === "li",
+        isListItemBoundary,
+        parentScopes.li,
+      ),
+      p: Nesting.#scopeIndex(
+        isHtml && tagName === "p",
+        isButtonBoundary,
+        parentScopes.p,
+      ),
+      noscript: (isHtml && tagName === "noscript") || parentScopes.noscript,
+      select: (isHtml && tagName === "select") || parentScopes.select,
+    };
+
+    return element;
   }
 
   // Returns the context the content of an element with the given normalized tag name, attributes
@@ -486,6 +552,29 @@ export default class Nesting {
     return context === "svg" ? "svg" : "math";
   }
 
+  static #buildScopeBoundaryKinds() {
+    const kinds = {html: new Map(), math: new Map(), svg: new Map()};
+
+    const keys = new Set([
+      ...Nesting.#BUTTON_SCOPE_BOUNDARIES,
+      ...Nesting.#LIST_ITEM_SCOPE_BOUNDARIES,
+      ...Nesting.#FORMATTING_MARKER_BOUNDARIES,
+    ]);
+
+    for (const key of keys) {
+      const [namespace, tagName] = key.split(":");
+
+      kinds[namespace].set(tagName, [
+        Nesting.#DEFAULT_SCOPE_BOUNDARIES.includes(key),
+        Nesting.#BUTTON_SCOPE_BOUNDARIES.includes(key),
+        Nesting.#LIST_ITEM_SCOPE_BOUNDARIES.includes(key),
+        Nesting.#FORMATTING_MARKER_BOUNDARIES.includes(key),
+      ]);
+    }
+
+    return kinds;
+  }
+
   // Rule 5: table structure and document structure tags anywhere else, then rules 6 to 9.
   static #checkAnywhere(tagName, ancestors) {
     if (Nesting.#TABLE_STRUCTURE_TAGS.has(tagName)) {
@@ -520,48 +609,22 @@ export default class Nesting {
   // Rules 7 to 9: start tags that close an open element of their own kind. The parser handles these
   // before closing a <p>, so they're checked first.
   static #checkClosedByTag(tagName, ancestors) {
+    const scopes = ancestors[0].scopes;
+
     if (tagName === "li") {
-      return Nesting.#closedAncestorError(
-        Nesting.#findInScope(
-          ancestors,
-          new Set(["li"]),
-          Nesting.#LIST_ITEM_SCOPE_BOUNDARIES,
-        ),
-        ancestors,
-      );
+      return Nesting.#closedAncestorError(scopes.li, ancestors);
     }
 
     if (tagName === "dd" || tagName === "dt") {
-      return Nesting.#closedAncestorError(
-        Nesting.#findInScope(
-          ancestors,
-          new Set(["dd", "dt"]),
-          Nesting.#LIST_ITEM_SCOPE_BOUNDARIES,
-        ),
-        ancestors,
-      );
+      return Nesting.#closedAncestorError(scopes.ddDt, ancestors);
     }
 
     if (tagName === "button") {
-      return Nesting.#closedAncestorError(
-        Nesting.#findInScope(
-          ancestors,
-          new Set(["button"]),
-          Nesting.#DEFAULT_SCOPE_BOUNDARIES,
-        ),
-        ancestors,
-      );
+      return Nesting.#closedAncestorError(scopes.button, ancestors);
     }
 
     if (tagName === "a") {
-      return Nesting.#closedAncestorError(
-        Nesting.#findInScope(
-          ancestors,
-          new Set(["a"]),
-          Nesting.#FORMATTING_MARKER_BOUNDARIES,
-        ),
-        ancestors,
-      );
+      return Nesting.#closedAncestorError(scopes.a, ancestors);
     }
 
     if (tagName === "form") {
@@ -586,14 +649,7 @@ export default class Nesting {
       return null;
     }
 
-    return Nesting.#closedAncestorError(
-      Nesting.#findInScope(
-        ancestors,
-        new Set(["p"]),
-        Nesting.#BUTTON_SCOPE_BOUNDARIES,
-      ),
-      ancestors,
-    );
+    return Nesting.#closedAncestorError(ancestors[0].scopes.p, ancestors);
   }
 
   // Rule 4: parent-only rules.
@@ -711,10 +767,11 @@ export default class Nesting {
       return null;
     }
 
-    // The parser puts head content into the <head> only before the <head> exists, while a
-    // <noscript> after it goes into the <body>, which is where a layout usually has it.
+    // The parser puts head content into the <head> while the <body> hasn't started yet and into
+    // the <body> after it, and the ancestors don't tell which. A <noscript> after the <head> goes
+    // into the <body>, which is where a layout usually has it.
     if (Nesting.#HEAD_CHILDREN.has(tagName) && tagName !== "noscript") {
-      return Nesting.#error(0, "moves it into the <head>");
+      return Nesting.#error(0, "moves it into the <head> or the <body>");
     }
 
     if (tagName === "frame" || tagName === "html") {
@@ -727,7 +784,10 @@ export default class Nesting {
   // What the parser does with a start tag it reads in a table, outside the tags the table mode keeps.
   // The tags a table section or row doesn't keep get the same treatment.
   static #checkInTable(tagName, ancestors) {
-    const tableIndex = Nesting.#findInTableScope(ancestors, new Set(["table"]));
+    const tableIndex = Nesting.#findInTableScope(
+      ancestors,
+      Nesting.#TABLE_TAGS,
+    );
 
     if (tagName === "table") {
       return tableIndex === null
@@ -825,7 +885,7 @@ export default class Nesting {
     }
 
     // Rule 4: <select> content isn't modelled, since customizable select differs across browsers.
-    if (ancestors.some((ancestor) => Nesting.#isHtml(ancestor, "select"))) {
+    if (parent.scopes.select) {
       return null;
     }
 
@@ -845,7 +905,7 @@ export default class Nesting {
       Nesting.#TABLE_SECTION_TAGS.has(parentTag)
     ) {
       const index =
-        Nesting.#findInTableScope(ancestors, new Set(["table"])) ?? 0;
+        Nesting.#findInTableScope(ancestors, Nesting.#TABLE_TAGS) ?? 0;
 
       return Nesting.#error(
         0,
@@ -883,30 +943,26 @@ export default class Nesting {
     return {index, explanation};
   }
 
-  // The index of the nearest HTML ancestor with one of the given tag names, unless one of the given
-  // boundaries other than one of them comes first.
-  static #findInScope(ancestors, tagNames, boundaries) {
+  // The index of the nearest HTML ancestor with one of the given tag names, unless a table scope
+  // boundary other than one of them comes first.
+  static #findInTableScope(ancestors, tagNames) {
     for (let index = 0; index < ancestors.length; index++) {
       const ancestor = ancestors[index];
 
-      if (ancestor.namespace === "html" && tagNames.has(ancestor.tag)) {
+      if (ancestor.namespace !== "html") {
+        continue;
+      }
+
+      if (tagNames.has(ancestor.tag)) {
         return index;
       }
 
-      if (boundaries.has(`${ancestor.namespace}:${ancestor.tag}`)) {
+      if (Nesting.#TABLE_SCOPE_BOUNDARY_TAGS.has(ancestor.tag)) {
         return null;
       }
     }
 
     return null;
-  }
-
-  static #findInTableScope(ancestors, tagNames) {
-    return Nesting.#findInScope(
-      ancestors,
-      tagNames,
-      Nesting.#TABLE_SCOPE_BOUNDARIES,
-    );
   }
 
   // The parser pops foreign elements until it reaches an HTML element or an integration point, so
@@ -928,15 +984,13 @@ export default class Nesting {
     return Math.max(runLength - 1, 0);
   }
 
-  // Nothing below a <noscript> is checked: with scripting on the browser reads its content as text.
-  static #hasNoscriptAncestor(ancestors) {
-    return ancestors.some((ancestor) => Nesting.#isHtml(ancestor, "noscript"));
-  }
-
+  // An attribute whose value isn't literal doesn't count, since a nil or false value leaves it out.
   static #isForeignBreakout(tagName, attrs) {
     if (tagName === "font") {
-      return attrs.some(([name, _value]) =>
-        Nesting.#FONT_BREAKOUT_ATTRS.has(name.toLowerCase()),
+      return attrs.some(
+        ([name, value]) =>
+          value !== null &&
+          Nesting.#FONT_BREAKOUT_ATTRS.has(name.toLowerCase()),
       );
     }
 
@@ -979,5 +1033,20 @@ export default class Nesting {
       null,
       "never closes it, so the rest of the page turns into text",
     );
+  }
+
+  // The index of the nearest element a rule looks for in a scope, given the one for the element's
+  // parent: the element itself when it's one, none when it bounds the scope, and otherwise the
+  // parent's one, a step further away.
+  static #scopeIndex(isTarget, isBoundary, parentIndex) {
+    if (isTarget) {
+      return 0;
+    }
+
+    if (isBoundary || parentIndex === null) {
+      return null;
+    }
+
+    return parentIndex + 1;
   }
 }

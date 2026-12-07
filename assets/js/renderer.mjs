@@ -2884,7 +2884,7 @@ export default class Renderer {
       module: parentModule,
     };
 
-    return [entry, ...ancestors];
+    return [Nesting.putScopes(entry, ancestors), ...ancestors];
   }
 
   // Based on nesting_message/5
@@ -4727,33 +4727,24 @@ export default class Renderer {
 
     $.#validateTrustedHtmlNodes(
       Vdom.parsedTrustedHtmlForAncestor(html, ancestors[0]),
-      [],
       ancestors,
+      0,
       parentModule,
     );
   }
 
   // Based on validate_trusted_html_nodes/4
-  static #validateTrustedHtmlNodes(
-    nodes,
-    innerAncestors,
-    outerAncestors,
-    module,
-  ) {
+  //
+  // The ancestors are the trusted HTML's own elements the nodes sit in, as many as innerCount, in
+  // front of the outer ones.
+  static #validateTrustedHtmlNodes(nodes, ancestors, innerCount, module) {
     for (const node of nodes) {
-      $.#validateTrustedHtmlNode(node, innerAncestors, outerAncestors, module);
+      $.#validateTrustedHtmlNode(node, ancestors, innerCount, module);
     }
   }
 
   // Based on validate_trusted_html_node/4
-  static #validateTrustedHtmlNode(
-    node,
-    innerAncestors,
-    outerAncestors,
-    module,
-  ) {
-    const ancestors = [...innerAncestors, ...outerAncestors];
-
+  static #validateTrustedHtmlNode(node, ancestors, innerCount, module) {
     if (
       node.nodeType === Node.TEXT_NODE ||
       node.nodeType === Node.CDATA_SECTION_NODE
@@ -4761,7 +4752,7 @@ export default class Renderer {
       $.#raiseTrustedHtmlNestingError(
         Nesting.checkText(node.data, ancestors),
         "text",
-        innerAncestors,
+        innerCount,
         ancestors,
         module,
       );
@@ -4783,7 +4774,7 @@ export default class Renderer {
     $.#raiseTrustedHtmlNestingError(
       Nesting.checkElement(tagName, attrs, ancestors),
       `<${tagName}>`,
-      innerAncestors,
+      innerCount,
       ancestors,
       module,
     );
@@ -4805,8 +4796,8 @@ export default class Renderer {
 
     $.#validateTrustedHtmlNodes(
       children,
-      [entry, ...innerAncestors],
-      outerAncestors,
+      [Nesting.putScopes(entry, ancestors), ...ancestors],
+      innerCount + 1,
       module,
     );
   }
@@ -4819,15 +4810,11 @@ export default class Renderer {
   static #raiseTrustedHtmlNestingError(
     error,
     description,
-    innerAncestors,
+    innerCount,
     ancestors,
     module,
   ) {
-    if (
-      error !== null &&
-      error.index !== null &&
-      error.index >= innerAncestors.length
-    ) {
+    if (error !== null && error.index !== null && error.index >= innerCount) {
       Interpreter.raiseMisuseError(
         $.#nestingMessage(
           `${description} in trusted HTML`,

@@ -185,9 +185,10 @@ defmodule Hologram.Template.DOM do
   #
   # The stack holds the open tags, innermost first: an element as the ancestor Nesting takes, with
   # the line it starts on, a component, dynamic tag or tag in @html_nesting_unknown_tags as
-  # {:unknown, context}, and a public comment as :public_comment. Blocks leave no entry: the tags in
-  # an {%if} branch, an {%else} branch or a loop are closed inside it, so each branch starts from
-  # the elements the block sits in, as do the tags after the block.
+  # {:unknown, context}, and a public comment, or an element whose children sit in a context only
+  # the render knows, as :unchecked. Blocks leave no entry: the tags in an {%if} branch, an {%else}
+  # branch or a loop are closed inside it, so each branch starts from the elements the block sits
+  # in, as do the tags after the block.
   defp check_html_nesting({{:start_tag, {tag_name, attributes}}, line}, stack, source) do
     [html_nesting_entry(tag_name, attributes, line, stack, source) | stack]
   end
@@ -201,7 +202,7 @@ defmodule Hologram.Template.DOM do
   defp check_html_nesting({{:end_tag, _tag_name}, _line}, [_entry | rest], _source), do: rest
 
   defp check_html_nesting({:public_comment_start, _line}, stack, _source) do
-    [:public_comment | stack]
+    [:unchecked | stack]
   end
 
   defp check_html_nesting({:public_comment_end, _line}, [_entry | rest], _source), do: rest
@@ -435,12 +436,13 @@ defmodule Hologram.Template.DOM do
   end
 
   # The context the children of the innermost open tag sit in. A component's or dynamic tag's
-  # content is taken to sit where the tag does, as in open_tag/3, and so is a public comment's.
+  # content is taken to sit where the tag does, as in open_tag/3, and so is an unchecked entry's,
+  # whose content isn't checked anyway.
   defp html_nesting_context(stack) do
     Enum.find_value(stack, :html, fn
       %{context: context} -> context
       {:unknown, context} -> context
-      :public_comment -> nil
+      :unchecked -> nil
     end)
   end
 
@@ -459,11 +461,21 @@ defmodule Hologram.Template.DOM do
         line: line
       }
 
-      validate_element_nesting(entry, attributes, stack, source)
-
-      entry
+      checked_html_nesting_entry(entry, attributes, stack, source)
     else
       _unknown -> {:unknown, context}
+    end
+  end
+
+  defp checked_html_nesting_entry(entry, attributes, stack, source) do
+    case known_nesting_ancestors(stack) do
+      {:ok, ancestors} ->
+        entry = Nesting.put_scopes(entry, ancestors)
+        validate_element_nesting(entry, attributes, ancestors, source)
+        if unknown_children_context?(entry, attributes), do: :unchecked, else: entry
+
+      :skip ->
+        :unchecked
     end
   end
 
@@ -550,14 +562,30 @@ defmodule Hologram.Template.DOM do
 
   # The open elements known here, innermost first, cut at the innermost component or dynamic tag:
   # its content is slot content another template places, or sits in an element only the render
-  # knows. Nothing inside a public comment is checked, since the browser reads its content as text.
+  # knows. Nothing inside a public comment is checked, since the browser reads its content as text,
+  # and nothing inside an element whose children sit in a context only the render knows.
   defp known_nesting_ancestors(stack) do
-    if :public_comment in stack do
+    if :unchecked in stack do
       :skip
     else
       {:ok, Enum.take_while(stack, &is_map/1)}
     end
   end
+
+  # Whether the context the element's children sit in depends on an attribute value only the render
+  # knows: an annotation-xml's children are HTML only with an HTML encoding.
+  defp unknown_children_context?(%{tag: "annotation-xml", namespace: :math}, attributes) do
+    Enum.any?(attributes, fn
+      {name, value_parts} when is_binary(name) ->
+        String.downcase(name) == "encoding" and
+          !Enum.all?(value_parts, &match?({:text, _text}, &1))
+
+      _spread ->
+        true
+    end)
+  end
+
+  defp unknown_children_context?(_entry, _attributes), do: false
 
   # The attributes whose values are known from the source, each with its value as a string.
   defp literal_attributes(attributes) do
@@ -1237,28 +1265,26 @@ defmodule Hologram.Template.DOM do
     )
   end
 
-  defp validate_element_nesting(entry, attributes, stack, source) do
-    with {:ok, ancestors} <- known_nesting_ancestors(stack) do
-      case Nesting.check_element(entry.tag, nesting_attributes(attributes), ancestors) do
-        :ok ->
-          :ok
+  defp validate_element_nesting(entry, attributes, ancestors, source) do
+    case Nesting.check_element(entry.tag, nesting_attributes(attributes), ancestors) do
+      :ok ->
+        :ok
 
-        {:error, nil, explanation} ->
-          raise_syntax_error(
-            "<#{entry.tag}> can't be used, since the browser's HTML parser #{explanation}",
-            [{"<#{entry.tag}>", entry.line}],
-            source
-          )
+      {:error, nil, explanation} ->
+        raise_syntax_error(
+          "<#{entry.tag}> can't be used, since the browser's HTML parser #{explanation}",
+          [{"<#{entry.tag}>", entry.line}],
+          source
+        )
 
-        {:error, index, explanation} ->
-          ancestor = Enum.at(ancestors, index)
+      {:error, index, explanation} ->
+        ancestor = Enum.at(ancestors, index)
 
-          raise_syntax_error(
-            "<#{entry.tag}> can't be inside <#{ancestor.tag}>, since the browser's HTML parser #{explanation}",
-            [{"<#{ancestor.tag}>", ancestor.line}, {"<#{entry.tag}>", entry.line}],
-            source
-          )
-      end
+        raise_syntax_error(
+          "<#{entry.tag}> can't be inside <#{ancestor.tag}>, since the browser's HTML parser #{explanation}",
+          [{"<#{ancestor.tag}>", ancestor.line}, {"<#{entry.tag}>", entry.line}],
+          source
+        )
     end
   end
 

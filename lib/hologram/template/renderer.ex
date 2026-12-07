@@ -249,6 +249,7 @@ defmodule Hologram.Template.Renderer do
                   tag: String.t(),
                   namespace: Hologram.Template.HTMLNormalizer.namespace(),
                   context: Hologram.Template.HTMLNormalizer.context(),
+                  scopes: Hologram.Template.Nesting.scopes(),
                   module: module | nil
                 }
               ]
@@ -1673,7 +1674,7 @@ defmodule Hologram.Template.Renderer do
       module: env.parent_module
     }
 
-    [entry | ancestors]
+    [Nesting.put_scopes(entry, ancestors) | ancestors]
   end
 
   # WARNING: must match the client renderer's #nestingMessage (renderer.mjs).
@@ -2474,27 +2475,21 @@ defmodule Hologram.Template.Renderer do
   defp validate_trusted_html_nesting(html, %Env{ancestors: [parent | _rest] = ancestors} = env) do
     html
     |> HTMLNormalizer.page_nodes(parent.tag, parent.context)
-    |> validate_trusted_html_nodes([], ancestors, env.parent_module)
+    |> validate_trusted_html_nodes(ancestors, 0, env.parent_module)
   end
 
-  defp validate_trusted_html_nodes(nodes, inner_ancestors, outer_ancestors, module) do
-    Enum.each(nodes, &validate_trusted_html_node(&1, inner_ancestors, outer_ancestors, module))
+  # The ancestors are the trusted HTML's own elements the nodes sit in, as many as inner_count, in
+  # front of the outer ones.
+  defp validate_trusted_html_nodes(nodes, ancestors, inner_count, module) do
+    Enum.each(nodes, &validate_trusted_html_node(&1, ancestors, inner_count, module))
   end
 
-  defp validate_trusted_html_node({:comment, _text}, _inner_ancestors, _outer_ancestors, _module),
-    do: :ok
+  defp validate_trusted_html_node({:comment, _text}, _ancestors, _inner_count, _module), do: :ok
 
-  defp validate_trusted_html_node(
-         {tag_name, attrs, children},
-         inner_ancestors,
-         outer_ancestors,
-         module
-       ) do
-    ancestors = inner_ancestors ++ outer_ancestors
-
+  defp validate_trusted_html_node({tag_name, attrs, children}, ancestors, inner_count, module) do
     tag_name
     |> Nesting.check_element(attrs, ancestors)
-    |> raise_trusted_html_nesting_error("<#{tag_name}>", inner_ancestors, ancestors, module)
+    |> raise_trusted_html_nesting_error("<#{tag_name}>", inner_count, ancestors, module)
 
     # The outer ancestors are never empty, see validate_trusted_html_nesting/2.
     [parent | _ancestors] = ancestors
@@ -2507,31 +2502,34 @@ defmodule Hologram.Template.Renderer do
       module: module
     }
 
-    validate_trusted_html_nodes(children, [entry | inner_ancestors], outer_ancestors, module)
+    validate_trusted_html_nodes(
+      children,
+      [Nesting.put_scopes(entry, ancestors) | ancestors],
+      inner_count + 1,
+      module
+    )
   end
 
-  defp validate_trusted_html_node(text, inner_ancestors, outer_ancestors, module) do
-    ancestors = inner_ancestors ++ outer_ancestors
-
+  defp validate_trusted_html_node(text, ancestors, inner_count, module) do
     text
     |> Nesting.check_text(ancestors)
-    |> raise_trusted_html_nesting_error("text", inner_ancestors, ancestors, module)
+    |> raise_trusted_html_nesting_error("text", inner_count, ancestors, module)
   end
 
   # An error about an element of the trusted HTML itself doesn't count, see
   # validate_trusted_html_nesting/2. A nil index, which names no element, is only given for a
   # <plaintext>, which trusted HTML drops.
-  defp raise_trusted_html_nesting_error(:ok, _description, _inner_ancestors, _ancestors, _module),
+  defp raise_trusted_html_nesting_error(:ok, _description, _inner_count, _ancestors, _module),
     do: :ok
 
   defp raise_trusted_html_nesting_error(
          {:error, index, explanation},
          description,
-         inner_ancestors,
+         inner_count,
          ancestors,
          module
        ) do
-    if is_integer(index) and index >= length(inner_ancestors) do
+    if is_integer(index) and index >= inner_count do
       raise Hologram.MisuseError,
         message:
           nesting_message("#{description} in trusted HTML", module, ancestors, index, explanation)

@@ -13,14 +13,13 @@ defmodule Hologram.Template.NestingTest do
       context = if acc == [], do: :html, else: hd(acc).context
       namespace = HTMLNormalizer.element_namespace(tag_name, context)
 
-      [
-        %{
-          tag: tag_name,
-          namespace: namespace,
-          context: HTMLNormalizer.children_context(tag_name, attrs, namespace)
-        }
-        | acc
-      ]
+      element = %{
+        tag: tag_name,
+        namespace: namespace,
+        context: HTMLNormalizer.children_context(tag_name, attrs, namespace)
+      }
+
+      [put_scopes(element, acc) | acc]
     end)
   end
 
@@ -56,7 +55,7 @@ defmodule Hologram.Template.NestingTest do
     end
 
     test "an element that ends foreign content, with no svg or math ancestor in the stack" do
-      stack = [%{tag: "g", namespace: :svg, context: :svg}]
+      stack = [put_scopes(%{tag: "g", namespace: :svg, context: :svg}, [])]
 
       assert check_element("div", [], stack) == {:error, 0, "ends the <g> before it"}
     end
@@ -88,9 +87,13 @@ defmodule Hologram.Template.NestingTest do
                {:error, 0, "ends the <svg> before it"}
     end
 
-    test "font with a size attribute that isn't literal inside svg" do
-      assert check_element("font", [{"SIZE", nil}], ancestors(~w(svg))) ==
+    test "font with an uppercase size attribute inside svg" do
+      assert check_element("font", [{"SIZE", "3"}], ancestors(~w(svg))) ==
                {:error, 0, "ends the <svg> before it"}
+    end
+
+    test "font with a size attribute that isn't literal inside svg" do
+      assert check_element("font", [{"size", nil}], ancestors(~w(svg))) == :ok
     end
 
     test "font without a color, face or size attribute inside svg" do
@@ -196,7 +199,7 @@ defmodule Hologram.Template.NestingTest do
 
     test "an element that belongs in head" do
       assert check_element("meta", [], ancestors(~w(html))) ==
-               {:error, 0, "moves it into the <head>"}
+               {:error, 0, "moves it into the <head> or the <body>"}
     end
 
     test "noscript" do
@@ -671,6 +674,57 @@ defmodule Hologram.Template.NestingTest do
 
     test "inside a paragraph" do
       assert check_text("abc", ancestors(~w(body p))) == :ok
+    end
+  end
+
+  describe "put_scopes/2" do
+    test "no ancestors" do
+      assert put_scopes(%{tag: "div", namespace: :html, context: :html}, []).scopes == %{
+               a: nil,
+               button: nil,
+               dd_dt: nil,
+               li: nil,
+               p: nil,
+               noscript?: false,
+               select?: false
+             }
+    end
+
+    test "the element is one a rule looks for" do
+      [p | _ancestors] = ancestors(~w(body p))
+
+      assert p.scopes.p == 0
+    end
+
+    test "the element a rule looks for is further up" do
+      [span | _ancestors] = ancestors(~w(body p span b))
+
+      assert span.scopes.p == 2
+    end
+
+    test "an element that bounds the scope" do
+      [cell | _ancestors] = ancestors(~w(p table tbody tr td))
+
+      assert cell.scopes.p == nil
+    end
+
+    test "an element that bounds another scope" do
+      [li | _ancestors] = ancestors(~w(ul li div))
+
+      assert li.scopes.li == 1
+    end
+
+    test "an element in another namespace with a tag name a rule looks for" do
+      [svg_p | _ancestors] = ancestors(~w(svg p))
+
+      assert svg_p.scopes.p == nil
+    end
+
+    test "noscript and select are carried down" do
+      [element | _ancestors] = ancestors(~w(noscript select div span))
+
+      assert element.scopes.noscript?
+      assert element.scopes.select?
     end
   end
 end

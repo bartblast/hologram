@@ -5734,6 +5734,53 @@ defmodule Hologram.Template.DOMTest do
       assert build_markup("<svg><foreignObject><div></div></foreignObject></svg>")
     end
 
+    test "doesn't check what's inside annotation-xml with an encoding that isn't literal" do
+      assert build_markup(
+               ~s(<math><annotation-xml encoding={@e}><div>x</div></annotation-xml></math>)
+             )
+
+      assert build_markup(
+               ~s(<math><annotation-xml ...{@attrs}><div>x</div></annotation-xml></math>)
+             )
+    end
+
+    test "still checks the elements after annotation-xml with an encoding that isn't literal" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <math>, since the browser's HTML parser ends the <math> before it: " <>
+                     "<math> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<math><annotation-xml encoding={@e}></annotation-xml><div></div></math>)
+                     )
+                   end
+    end
+
+    test "checks what's inside annotation-xml with a literal encoding" do
+      assert build_markup(
+               ~s(<math><annotation-xml encoding="text/html"><div>x</div></annotation-xml></math>)
+             )
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <math>, since the browser's HTML parser ends the <math> before it: " <>
+                     "<math> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<math><annotation-xml encoding="MathML-Content"><div>x</div></annotation-xml></math>)
+                     )
+                   end
+    end
+
+    test "allows font with an attribute that isn't literal in SVG" do
+      assert build_markup("<svg><font color={@c}>x</font></svg>")
+    end
+
+    test "refuses font with a literal color attribute in SVG" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<font> can't be inside <svg>, since the browser's HTML parser ends the <svg> before it: " <>
+                     "<svg> on line 1 and <font> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<svg><font color="red">x</font></svg>)) end
+    end
+
     test "doesn't check a public comment's content" do
       assert build_markup("<table><!-- abc --></table>")
       assert build_markup("<p><!--<div></div>--></p>")
