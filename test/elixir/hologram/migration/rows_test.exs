@@ -1611,6 +1611,51 @@ defmodule Hologram.Migration.RowsTest do
                %{guide_id: "ann", leader: "Anne", mentor: mentor}
     end
 
+    test "points a retargeted link at a row of only the id when the row of the new target with it nests the link" do
+      body = """
+      update_entity_type MyApp.Tag do
+        update_relationship :guide, type: MyApp.Trip
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+      """
+
+      row = %{
+        id: "paris",
+        tags: [%{label: "Art", guide: %{id: "paris", name: "Ann"}}],
+        title: "Paris"
+      }
+
+      context = context(body, base_extra)
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               id: "paris",
+               tags: [%{guide: %{id: "paris"}, label: "Art"}],
+               title: "Paris"
+             }
+
+      self_body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, type: MyApp.Trip
+      end
+      """
+
+      self_row = %{guide: %{id: "paris", name: "Ann"}, id: "paris", title: "Paris"}
+
+      self_context = context(self_body)
+
+      assert Rows.migrate(self_context, MyApp.Trip, self_row) == %{
+               guide: %{id: "paris"},
+               id: "paris",
+               title: "Paris"
+             }
+    end
+
     test "raises for a row under a retargeted link that gives no id" do
       body = """
       create_entity_type MyApp.Mentor do

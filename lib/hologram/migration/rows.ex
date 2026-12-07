@@ -763,7 +763,7 @@ defmodule Hologram.Migration.Rows do
   defp retarget_row(graph, key, node, op, target) do
     case node.slots[op.name] do
       {:one, nested} when is_map_key(graph.nodes, nested) ->
-        {stub, graph} = put_stub!(graph, node, op, graph.nodes[nested], target)
+        {stub, graph} = put_stub!(graph, {key, node}, op, graph.nodes[nested], target)
 
         put_in(graph.nodes[key].slots[op.name], {:one, stub})
 
@@ -771,7 +771,7 @@ defmodule Hologram.Migration.Rows do
         {stubs, graph} =
           keys
           |> Enum.filter(&Map.has_key?(graph.nodes, &1))
-          |> Enum.map_reduce(graph, &put_stub!(&2, node, op, &2.nodes[&1], target))
+          |> Enum.map_reduce(graph, &put_stub!(&2, {key, node}, op, &2.nodes[&1], target))
 
         put_in(graph.nodes[key].slots[op.name], {:many, stubs})
 
@@ -780,9 +780,8 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
-  # The row of the target the graph holds with the id of the given row, or else a row of the target
-  # holding only that id.
-  defp put_stub!(graph, node, op, row, target) do
+  # A row of the target with the id of the given row, see reuse_or_stub/4.
+  defp put_stub!(graph, {key, node}, op, row, target) do
     id = row_id(row)
 
     if id in graph.made_ids do
@@ -800,9 +799,20 @@ defmodule Hologram.Migration.Rows do
               "which gives no :id - give it one"
     end
 
+    reuse_or_stub(graph, key, target, id)
+  end
+
+  # A row of the target the graph holds with the id, unless it nests the row linking to it, which
+  # would then nest itself.
+  defp reuse_or_stub(graph, key, target, id) do
     case find_key(graph, target, id) do
-      nil -> put_id_row(graph, target, %{id: id}, %{})
-      key -> {key, graph}
+      nil ->
+        put_id_row(graph, target, %{id: id}, %{})
+
+      found ->
+        if nests?(graph, found, key, %{}),
+          do: put_id_row(graph, target, %{id: id}, %{}),
+          else: {found, graph}
     end
   end
 
