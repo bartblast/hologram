@@ -29,7 +29,10 @@ defmodule Hologram.Migration.Rows do
 
   # The graph holds its rows by a key of its own, the key the next row takes, the ids it gave rows
   # that have none, which no fill may read as the row's own, and the fields of rows holding a value
-  # already in the type the current chunk leaves them, which no op of the chunk casts again. A row
+  # already in the type the current chunk leaves them, which no op of the chunk casts again. It also
+  # holds the types the migration creates, which hold no rows but the ones it makes, the ids of the
+  # rows its create backfills make, and the rows they link, each with the key of the row made under
+  # it and the time it was made. A row
   # of it holds its type, the fields it gives back, the ones only the graph reads - an id given to a
   # row that has none, a reference worked out from a nested row - and its nested rows by
   # relationship name or `{Type, ref}`, each `{:one, key}` (the key nil for a nil row) or
@@ -40,7 +43,6 @@ defmodule Hologram.Migration.Rows do
     :add_enum_value,
     :add_role,
     :add_unique,
-    :create_entity_type,
     :create_role,
     :delete_role,
     :delete_role_grants,
@@ -95,7 +97,9 @@ defmodule Hologram.Migration.Rows do
   @doc """
   Returns the given row of the given type as the migration of the given context leaves it, or
   `:deleted` when the migration deletes the type. The type and the row are spelled as the model
-  right before the migration has them.
+  right before the migration has them. A row a create backfill makes comes out under the to-one
+  that made it, and in the list of rows pointing at each row of the graph its to-ones point at,
+  without the id and times it's given.
 
   Raises `ArgumentError` for a type that model doesn't have, a field its type doesn't have there,
   a field a fill reads that the row doesn't give, or a row under a retargeted link that gives no
@@ -110,7 +114,16 @@ defmodule Hologram.Migration.Rows do
   def migrate(context, entity_type, row) when is_map(row) do
     {top, given} =
       put_row(
-        %{chunk: nil, chunk_typed: MapSet.new(), generated: MapSet.new(), next: 0, nodes: %{}},
+        %{
+          chunk: nil,
+          chunk_typed: MapSet.new(),
+          created_types: MapSet.new(),
+          generated: MapSet.new(),
+          linked: [],
+          made_ids: MapSet.new(),
+          next: 0,
+          nodes: %{}
+        },
         context.model,
         entity_type,
         row,
@@ -118,9 +131,9 @@ defmodule Hologram.Migration.Rows do
       )
 
     migrated =
-      Enum.reduce(context.steps, given, fn step, graph ->
-        apply_step(step, enter_chunk(graph, step))
-      end)
+      context.steps
+      |> Enum.reduce(given, fn step, graph -> apply_step(step, enter_chunk(graph, step)) end)
+      |> stamp_linked()
 
     if Map.has_key?(migrated.nodes, top), do: strip(migrated, top), else: :deleted
   end
@@ -387,6 +400,13 @@ defmodule Hologram.Migration.Rows do
        do: graph
 
   defp apply_step(
+         {%{op: :create_entity_type} = op, _pre_model, _post_model, _chunk_model},
+         graph
+       ) do
+    %{graph | created_types: MapSet.put(graph.created_types, op.entity_type)}
+  end
+
+  defp apply_step(
          {%{op: :add_attribute} = op, _pre_model, _post_model, _chunk_model} = step,
          graph
        ) do
@@ -439,6 +459,11 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp apply_step({%{op: :rename_entity_type} = op, _pre_model, _post_model, _chunk_model}, graph) do
+    graph = %{
+      graph
+      | created_types: MapSet.new(graph.created_types, &if(&1 == op.from, do: op.to, else: &1))
+    }
+
     update_all_rows(graph, fn node ->
       node = if node.type == op.from, do: %{node | type: op.to}, else: node
 
@@ -653,6 +678,14 @@ defmodule Hologram.Migration.Rows do
   defp put_stub!(graph, node, op, row, target) do
     id = row_id(row)
 
+    if id in graph.made_ids do
+      raise ArgumentError,
+            "the update_relationship op at line #{op.line} points #{inspect(op.name)} of a " <>
+              "#{inspect(node.type)} row at a #{inspect(target)} by the id of the " <>
+              "#{inspect(row.type)} row a create backfill made under it, which no " <>
+              "#{inspect(target)} row holds"
+    end
+
     if id in graph.generated do
       raise ArgumentError,
             "the update_relationship op at line #{op.line} points #{inspect(op.name)} of a " <>
@@ -724,11 +757,17 @@ defmodule Hologram.Migration.Rows do
   # Whether the member is required, and unique, is what the op's chunk leaves, as the migrator
   # renders a chunk as one change: a later op of it can make the member optional again, or drop it.
   # A computed fill is a chunk of its own.
-  defp fill(graph, {op, pre_model, post_model, chunk_model} = step, field, nulls_only) do
-    with {:ok, %Value{term: {:create, _pairs}}} <- Value.fetch_backfill(op) do
-      not_handled!(op)
-    end
+  defp fill(graph, {op, _pre_model, _post_model, _chunk_model} = step, field, nulls_only) do
+    case Value.fetch_backfill(op) do
+      {:ok, %Value{term: {:create, _pairs}}} ->
+        create_rows(graph, step, field, nulls_only)
 
+      _other ->
+        fill_or_leave(graph, step, field, nulls_only)
+    end
+  end
+
+  defp fill_or_leave(graph, {op, pre_model, post_model, chunk_model} = step, field, nulls_only) do
     fill = Fill.of(step)
     required = required?(chunk_model, op)
 
@@ -777,6 +816,187 @@ defmodule Hologram.Migration.Rows do
     end)
   end
 
+  # A create backfill makes a row of the to-one's target for each row of the op's type whose
+  # reference it fills, as `Hologram.Migration.Value.RowCreate` does: on an update only where the
+  # reference is nil, and for an optional to-one none where every given column comes out nil. Every
+  # row made is worked out on the graph as the ops before left it, then written, as one statement
+  # of the migrator makes them all. The row it fills points at the row made, which counts as its
+  # reference.
+  defp create_rows(graph, {op, pre_model, post_model, _chunk_model} = step, field, nulls_only) do
+    created = Fill.created(step)
+    target_entry = post_model.entity_types[created.target]
+
+    # A to-one the op adds is nil in a row no row is made for.
+    graph =
+      if nulls_only,
+        do: graph,
+        else: update_rows(graph, op.entity_type, &put_in(&1.fields[field], nil))
+
+    given = for %{given: true, fill: fill} <- created.columns, do: column_field(fill)
+
+    made =
+      for {key, node} <- Enum.sort(graph.nodes),
+          node.type == op.entity_type,
+          not nulls_only or current_value!(node, op, field) == nil,
+          values = created_values(graph, node, created, pre_model, op),
+          not created.optional or given == [] or Enum.any?(given, &(values[&1] != nil)) do
+        Enum.each(created.columns, &check_created!(values, &1, created.target, op, target_entry))
+
+        {key, values}
+      end
+
+    # The migrator stamps every row it makes in one op with the time of its write.
+    written_at = DateTime.utc_now()
+
+    Enum.reduce(made, graph, fn {key, values}, graph ->
+      put_made(graph, key, values, {op, field, created.target, target_entry}, written_at)
+    end)
+  end
+
+  # The value of each column of the row made, by field, read on the given row.
+  defp created_values(graph, node, created, pre_model, op) do
+    Map.new(created.columns, fn %{fill: %{backfill: {:computed, term}} = fill} ->
+      value =
+        graph
+        |> read_row!(node, pre_model, Fill.read_paths(term), op)
+        |> then(&Evaluator.evaluate(term, &1))
+        |> Value.normalize_constant(fill.type)
+
+      {column_field(fill), value}
+    end)
+  end
+
+  defp column_field(%{kind: :attribute, member: name}), do: name
+
+  defp column_field(%{kind: :relationship, member: name}), do: reference_field(name)
+
+  # A required column left nil, or a value breaking its attribute's rules or the bound its unique
+  # indexes put on its bytes, refuses the migration.
+  defp check_created!(values, %{fill: fill}, target, op, target_entry) do
+    field = column_field(fill)
+    value = values[field]
+
+    if fill.required and is_nil(value) do
+      raise "the create of #{inspect(op.name)} at line #{op.line} gives #{inspect(field)} " <>
+              "of a #{inspect(target)} row nil, but it's required"
+    end
+
+    with :attribute <- fill.kind,
+         false <- is_nil(value),
+         {_name, type, opts} <- List.keyfind(target_entry.attributes, fill.member, 0),
+         max_bytes = Map.get(op, :created_max_bytes, %{})[fill.member],
+         {:broken, broken} <- check_value(value, type, opts, max_bytes) do
+      raise "the create of #{inspect(op.name)} at line #{op.line} gives #{inspect(field)} " <>
+              "of a #{inspect(target)} row #{Check.printed(value)}, which #{broken}"
+    end
+
+    :ok
+  end
+
+  # The row made holds every field of its type, nil where the create gives none, and no row under a
+  # to-many. Its id and times are the graph's alone, as they are new on every run. It's under the
+  # to-one that made it, and in the list of rows pointing at each row of the graph its to-ones point
+  # at, so it can still be read once a later op drops the to-one.
+  defp put_made(graph, key, values, {op, field, target, target_entry}, written_at) do
+    id = Entity.generate_id()
+    made_key = graph.next
+
+    graph
+    |> Map.merge(%{
+      generated: MapSet.put(graph.generated, id),
+      linked: [{key, made_key, written_at} | graph.linked],
+      made_ids: MapSet.put(graph.made_ids, id),
+      next: made_key + 1,
+      nodes: Map.put(graph.nodes, made_key, made_row(target, target_entry, values, written_at))
+    })
+    |> put_in([:nodes, made_key, :internal, :id], id)
+    |> update_in([:nodes, key], fn source ->
+      source
+      |> Map.update!(:fields, &Map.delete(&1, field))
+      |> Map.update!(:internal, &Map.put(&1, field, id))
+      |> Map.update!(:slots, &Map.put(&1, op.name, {:one, made_key}))
+      |> Map.put(:linked, true)
+    end)
+    |> file_made(made_key, target, target_entry)
+  end
+
+  defp made_row(target, target_entry, values, written_at) do
+    to_ones = for {name, type, _opts} <- target_entry.relationships, not is_list(type), do: name
+
+    nils =
+      Enum.map(target_entry.attributes, &elem(&1, 0)) ++ Enum.map(to_ones, &reference_field/1)
+
+    slots =
+      for {name, [_type], _opts} <- target_entry.relationships,
+          into: %{},
+          do: {name, {:many, []}}
+
+    internal =
+      Map.new(
+        [:created_at, :server_created_at, :server_updated_at, :updated_at],
+        &{&1, written_at}
+      )
+
+    fields =
+      nils
+      |> Map.new(&{&1, nil})
+      |> Map.merge(values)
+
+    %{
+      fields: fields,
+      internal: internal,
+      slots: slots,
+      type: target
+    }
+  end
+
+  # Puts the row made in the list of rows pointing at each row of the graph its to-ones point at.
+  defp file_made(graph, made_key, target, target_entry) do
+    made = graph.nodes[made_key]
+
+    for {name, type, _opts} <- target_entry.relationships,
+        not is_list(type),
+        id = made.fields[reference_field(name)],
+        id != nil,
+        holder = find_key(graph, type, id),
+        holder != nil,
+        reduce: graph do
+      graph -> put_pointing(graph, holder, {target, name}, made_key)
+    end
+  end
+
+  # A list of rows pointing at a row is complete when the row gives it, or when the migration
+  # creates their type. Otherwise the table can hold rows pointing at it the row doesn't give, so
+  # the list is left for a read of it to ask for.
+  defp put_pointing(graph, holder, {target, _ref} = slot, key) do
+    case graph.nodes[holder].slots do
+      %{^slot => {:many, keys}} ->
+        put_in(graph.nodes[holder].slots[slot], {:many, List.insert_at(keys, -1, key)})
+
+      _missing ->
+        if target in graph.created_types,
+          do: put_in(graph.nodes[holder].slots[slot], {:many, [key]}),
+          else: graph
+    end
+  end
+
+  # A row pointed at a row made takes the time it was made as its server_updated_at, as the
+  # migrator writes it, unless a later op drops or widens the link. Only a row giving the field
+  # has it changed, as the output holds no field the row doesn't give. The links are stamped in file
+  # order, so the last create linking a row gives it its time, as the migrator runs them in turn.
+  defp stamp_linked(graph) do
+    graph.linked
+    |> Enum.reverse()
+    |> Enum.reduce(graph, fn {key, made_key, written_at}, graph ->
+      with %{fields: %{server_updated_at: _given}, slots: slots} <- graph.nodes[key],
+           true <- Enum.any?(slots, &match?({_name, {:one, ^made_key}}, &1)) do
+        put_in(graph.nodes[key].fields.server_updated_at, written_at)
+      else
+        _unlinked -> graph
+      end
+    end)
+  end
+
   # A declared default read off the chunk is in the type the chunk leaves already.
   defp put_chunk_typed(graph, key, field, %{chunk_default: true}),
     do: %{graph | chunk_typed: MapSet.put(graph.chunk_typed, {key, field})}
@@ -792,6 +1012,18 @@ defmodule Hologram.Migration.Rows do
 
   defp check_filled!(value, %{backfill: {:computed, _term}, kind: :attribute}, node, op, model) do
     {_name, type, opts} = member(model, op)
+
+    with {:broken, broken} <- check_value(value, type, opts, op[:max_bytes]) do
+      raise "the backfill of #{inspect(op.name)} at line #{op.line} gives a " <>
+              "#{inspect(node.type)} row #{Check.printed(value)}, which #{broken}"
+    end
+  end
+
+  defp check_filled!(_value, _fill, _node, _op, _model), do: :ok
+
+  # What the given value of an attribute breaks, of its rules and the bound its unique indexes put
+  # on its bytes. An attribute with no rule, an enum's values included, has nothing checked.
+  defp check_value(value, type, opts, max_bytes) do
     rules = Validator.effective_opts(type, Keyword.take(opts, @rule_keys))
 
     rule_reasons =
@@ -799,37 +1031,28 @@ defmodule Hologram.Migration.Rows do
         []
       else
         for {_name, reason} <-
-              Validator.value_errors(op.name, value, type, Check.runnable_opts(rules)),
+              Validator.value_errors(:value, value, type, Check.runnable_opts(rules)),
             not match?({:type, _type}, reason),
             do: reason
       end
 
     byte_reasons =
-      case op do
-        %{max_bytes: max_bytes} when is_integer(max_bytes) and is_binary(value) ->
-          if byte_size(value) > max_bytes, do: [{:max_bytes, max_bytes}], else: []
-
-        _unbounded ->
-          []
-      end
+      if is_integer(max_bytes) and is_binary(value) and byte_size(value) > max_bytes,
+        do: [{:max_bytes, max_bytes}],
+        else: []
 
     case rule_reasons ++ byte_reasons do
       [] ->
         :ok
 
       reasons ->
-        broken =
-          Enum.map_join(reasons, ", ", fn reason ->
-            Check.requirement_description(reason) <>
-              Validator.default_min_length_hint(reason, opts)
-          end)
-
-        raise "the backfill of #{inspect(op.name)} at line #{op.line} gives a " <>
-                "#{inspect(node.type)} row #{Check.printed(value)}, which #{broken}"
+        {:broken,
+         Enum.map_join(reasons, ", ", fn reason ->
+           Check.requirement_description(reason) <>
+             Validator.default_min_length_hint(reason, opts)
+         end)}
     end
   end
-
-  defp check_filled!(_value, _fill, _node, _op, _model), do: :ok
 
   defp filled_value(_graph, _node, nil, _pre_model, _op), do: nil
 
@@ -952,9 +1175,11 @@ defmodule Hologram.Migration.Rows do
         read_one!(graph, node, model, target, head, subpaths, op)
 
       nil ->
+        refuse_stamped!(node, op, head)
+
         case own_fields(graph, node) do
           %{^head => value} -> value
-          _missing -> refuse_missing!(node, op, head)
+          _missing -> refuse_unreadable!(graph, node, op, head)
         end
     end
   end
@@ -981,9 +1206,15 @@ defmodule Hologram.Migration.Rows do
         end
 
       _missing ->
-        refuse_missing!(node, op, slot)
+        if created_list?(graph, slot), do: [], else: refuse_missing!(node, op, slot)
     end
   end
+
+  # The rows of a type the migration creates are the ones it made, none of them pointing at a row
+  # the list is missing from.
+  defp created_list?(graph, {type, _ref}), do: type in graph.created_types
+
+  defp created_list?(_graph, _slot), do: false
 
   # A to-one is read through the row given under it, or the row of the graph its reference points
   # at, like the row holding a list the row is in.
@@ -1009,11 +1240,45 @@ defmodule Hologram.Migration.Rows do
   # The row of the given type and id the graph holds first, as a row nested in a list of the row it
   # points at is that row again.
   defp find_row(graph, entity_type, id) do
+    case find_key(graph, entity_type, id) do
+      nil -> nil
+      key -> graph.nodes[key]
+    end
+  end
+
+  defp find_key(graph, entity_type, id) do
     graph.nodes
     |> Enum.sort()
-    |> Enum.find_value(fn {_key, node} ->
-      if node.type == entity_type and row_id(node) == id, do: node
+    |> Enum.find_value(fn {key, node} ->
+      if node.type == entity_type and row_id(node) == id, do: key
     end)
+  end
+
+  # The migrator stamps a row a create links with the time of its write, unless a later op of the
+  # file drops or widens the link, so what a later op reads of it isn't known until the file ends.
+  defp refuse_stamped!(%{linked: true} = node, op, :server_updated_at) do
+    raise ArgumentError,
+          "the #{op.op} op at line #{op.line} reads :server_updated_at of a " <>
+            "#{inspect(node.type)} row a create backfill linked earlier in the file, which the " <>
+            "migrator gives it as it writes the link"
+  end
+
+  defp refuse_stamped!(_node, _op, _field), do: :ok
+
+  # A field the migrator gives a row a create backfill makes, its id and serials, or the reference to
+  # such a row, holds what no test can give.
+  @spec refuse_unreadable!(map, map, %{atom => any}, atom) :: no_return
+  defp refuse_unreadable!(graph, node, op, field) do
+    made_row? = Map.get(node.internal, :id) in graph.made_ids and field in @system_fields
+
+    if made_row? or Map.get(node.internal, field) in graph.made_ids do
+      raise ArgumentError,
+            "the #{op.op} op at line #{op.line} reads #{inspect(field)} of a " <>
+              "#{inspect(node.type)} row, which holds what only the migrator gives a row a " <>
+              "create backfill makes"
+    end
+
+    refuse_missing!(node, op, field)
   end
 
   @spec refuse_missing!(map, %{atom => any}, atom | {module, atom}) :: no_return

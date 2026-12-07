@@ -871,21 +871,6 @@ defmodule Hologram.Migration.RowsTest do
                {MyApp.Stop, :trip} => [%{place: "Lyon", trip_id: "trip"}]
              }
     end
-
-    test "raises for an op it doesn't handle yet" do
-      context =
-        context("""
-        update_entity_type MyApp.Trip do
-          add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: title)
-        end
-        """)
-
-      assert_raise ArgumentError,
-                   ~r/op at line \d+ changes rows in a way not handled yet/,
-                   fn ->
-                     Rows.migrate(context, MyApp.Trip, %{title: "Paris"})
-                   end
-    end
   end
 
   describe "migrate/3 type changes" do
@@ -1330,6 +1315,349 @@ defmodule Hologram.Migration.RowsTest do
       assert_raise RuntimeError, ~r/gives a MyApp.Trip row 5.0, which must be at most 4.5/, fn ->
         migrate(body, MyApp.Trip, %{title: "Paris"})
       end
+    end
+  end
+
+  describe "migrate/3 create backfills" do
+    test "makes a row of the target under a to-one the source row holds" do
+      body = """
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string
+        add_attribute :city, :string, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, backfill: create(street: title, city: note)
+
+        delete_attribute :note, old_clients_get: address.city
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: "Lyon", title: "Paris"}) == %{
+               address: %{city: "Lyon", street: "Paris"},
+               title: "Paris"
+             }
+    end
+
+    test "keeps a row made through a temporary to-one among the rows pointing at its source" do
+      body = """
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string, optional: true
+        add_attribute :city, :string, optional: true
+
+        add_relationship :trip, MyApp.Trip
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :tmp_address, MyApp.Address,
+          optional: true,
+          backfill: create(street: title, city: note, trip_id: id)
+
+        delete_relationship :tmp_address
+
+        add_attribute :street, :string,
+          optional: true,
+          backfill: fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(street) end
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{id: "trip", note: "Lyon", title: "Paris"}) == %{
+               :id => "trip",
+               :note => "Lyon",
+               :street => "Paris",
+               :title => "Paris",
+               {MyApp.Address, :trip} => [%{city: "Lyon", street: "Paris", trip_id: "trip"}]
+             }
+    end
+
+    test "fills a required to-one with the row made" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{
+               leader: %{name: "Paris"},
+               title: "Paris"
+             }
+    end
+
+    test "makes a row only where a to-one turned required holds nil" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, optional: false, backfill: create(name: title)
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{guide_id: nil, title: "Paris"}) == %{
+               guide: %{name: "Paris"},
+               title: "Paris"
+             }
+
+      assert migrate(body, MyApp.Trip, %{guide: nil, title: "Paris"}) == %{
+               guide: %{name: "Paris"},
+               title: "Paris"
+             }
+
+      # A row holding a reference isn't read, so it needn't give what the create reads.
+      assert migrate(body, MyApp.Trip, %{guide_id: "ann"}) == %{guide_id: "ann"}
+    end
+
+    test "makes no row where every value an optional to-one's create gives is nil" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: note)
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: nil}) == %{leader_id: nil, note: nil}
+
+      assert migrate(body, MyApp.Trip, %{note: "Ann"}) == %{
+               leader: %{name: "Ann"},
+               note: "Ann"
+             }
+    end
+
+    test "makes a row where only some values an optional to-one's create gives are nil" do
+      body = """
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string, optional: true
+        add_attribute :city, :string, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address,
+          optional: true,
+          backfill: create(street: title, city: note)
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: nil, title: "Paris"}) == %{
+               address: %{city: nil, street: "Paris"},
+               note: nil,
+               title: "Paris"
+             }
+    end
+
+    test "adds a row made to a list of rows pointing at its source that the row gives" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :tmp_stop, MyApp.Stop,
+          optional: true,
+          backfill: create(place: title, trip_id: id)
+
+        delete_relationship :tmp_stop
+      end
+      """
+
+      row = %{:id => "trip", :title => "Paris", {MyApp.Stop, :trip} => [%{place: "Lyon"}]}
+
+      assert migrate(body, MyApp.Trip, row) == %{
+               :id => "trip",
+               :title => "Paris",
+               {MyApp.Stop, :trip} => [%{place: "Lyon"}, %{place: "Paris", trip_id: "trip"}]
+             }
+
+      # A table that held rows before can hold more of them pointing at the trip than the row
+      # gives, so no list is made up.
+      assert migrate(body, MyApp.Trip, %{id: "trip", title: "Paris"}) == %{
+               id: "trip",
+               title: "Paris"
+             }
+    end
+
+    test "reads a row made in a later fill, but not its id" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+        add_attribute :leader_name, :string, backfill: leader.name
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{
+               leader: %{name: "Paris"},
+               leader_name: "Paris",
+               title: "Paris"
+             }
+
+      reading_id = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+        add_relationship :helper, MyApp.Guide, backfill: leader_id
+      end
+      """
+
+      assert_raise ArgumentError,
+                   "the add_relationship op at line 6 reads :leader_id of a MyApp.Trip row, " <>
+                     "which holds what only the migrator gives a row a create backfill makes",
+                   fn -> migrate(reading_id, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "stamps a row given with its server time when it keeps the link to the row made" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+      end
+      """
+
+      given_at = ~U[2026-01-01 00:00:00.000000Z]
+
+      assert %{server_updated_at: stamped} =
+               migrate(body, MyApp.Trip, %{server_updated_at: given_at, title: "Paris"})
+
+      assert DateTime.after?(stamped, given_at)
+
+      dropping = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: title)
+        delete_relationship :leader
+      end
+      """
+
+      assert migrate(dropping, MyApp.Trip, %{server_updated_at: given_at, title: "Paris"}) == %{
+               server_updated_at: given_at,
+               title: "Paris"
+             }
+    end
+
+    test "raises when a later op reads the server time of a row a create linked" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+        add_attribute :seen_at, :datetime, backfill: server_updated_at
+      end
+      """
+
+      assert_raise ArgumentError,
+                   "the add_attribute op at line 6 reads :server_updated_at of a MyApp.Trip row " <>
+                     "a create backfill linked earlier in the file, which the migrator gives it " <>
+                     "as it writes the link",
+                   fn ->
+                     migrate(body, MyApp.Trip, %{
+                       server_updated_at: ~U[2026-01-01 00:00:00.000000Z],
+                       title: "Paris"
+                     })
+                   end
+    end
+
+    test "reads no rows of a type the migration creates pointing at a row it made none for" do
+      body = """
+      create_entity_type MyApp.Address do
+        add_attribute :street, :string, optional: true
+
+        add_relationship :trip, MyApp.Trip
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :tmp_address, MyApp.Address,
+          optional: true,
+          backfill: create(street: title)
+
+        delete_relationship :tmp_address
+
+        add_attribute :street, :string,
+          optional: true,
+          backfill: fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(street) end
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{id: "trip", title: nil}) == %{
+               id: "trip",
+               street: nil,
+               title: nil
+             }
+    end
+
+    test "gives a column the create leaves out its declared default, and nil without one" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :name, :string
+        add_attribute :level, :string, default: "new"
+        add_attribute :note, :string, optional: true
+
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :badge, MyApp.Badge, backfill: create(name: title)
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{
+               badge: %{guide_id: nil, level: "new", name: "Paris", note: nil},
+               title: "Paris"
+             }
+    end
+
+    test "applies the later ops of the file to the row made" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+      end
+
+      update_entity_type MyApp.Guide do
+        rename_attribute :name, :label
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{
+               leader: %{label: "Paris"},
+               title: "Paris"
+             }
+    end
+
+    test "raises for a required column the create leaves nil" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: note)
+      end
+      """
+
+      assert_raise RuntimeError,
+                   "the create of :leader at line 5 gives :name of a MyApp.Guide row nil, " <>
+                     "but it's required",
+                   fn -> migrate(body, MyApp.Trip, %{note: nil}) end
+    end
+
+    test "raises for a value the create gives breaking the column's rules" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :code, :string, max_length: 3
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :badge, MyApp.Badge, backfill: create(code: title)
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "PAR"}) == %{
+               badge: %{code: "PAR"},
+               title: "PAR"
+             }
+
+      assert_raise RuntimeError,
+                   ~s(the create of :badge at line 9 gives :code of a MyApp.Badge row "Paris", ) <>
+                     "which must be at most 3 characters",
+                   fn -> migrate(body, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "raises for a value the create gives over its unique index's byte bound" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :code, :string, unique: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :badge, MyApp.Badge, backfill: create(code: title)
+      end
+      """
+
+      assert_raise RuntimeError,
+                   ~r/gives :code of a MyApp.Badge row .*must hold at most 2692 bytes/,
+                   fn ->
+                     migrate(body, MyApp.Trip, %{title: String.duplicate("a", 2693)})
+                   end
     end
   end
 end
