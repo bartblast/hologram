@@ -343,6 +343,20 @@ export default class Nesting {
   // button scope, the list item scope and the formatting markers. Keyed by namespace, then tag name.
   static #SCOPE_BOUNDARY_KINDS = Nesting.#buildScopeBoundaryKinds();
 
+  // The elements the parser's "generate implied end tags" step pops.
+  static #IMPLIED_END_TAGS = new Set([
+    "dd",
+    "dt",
+    "li",
+    "optgroup",
+    "option",
+    "p",
+    "rb",
+    "rp",
+    "rt",
+    "rtc",
+  ]);
+
   static #NO_SCOPE_BOUNDARY_KIND = [false, false, false, false];
 
   static #NO_SCOPES = {
@@ -906,9 +920,10 @@ export default class Nesting {
     return Nesting.#checkAnywhere(tagName, ancestors);
   }
 
-  // A <select> or <input> start tag ends the <select> in scope, an <option> one closes the <option>
-  // it's directly in, and an <optgroup> or <hr> one closes the <option> and <optgroup> it's directly
-  // in, the outermost of which the error names.
+  // A <select> or <input> start tag ends the <select> in scope. An <option>, <optgroup> or <hr> one
+  // pops the run of elements with implied end tags it's in (a browser without customizable select
+  // drops the others, like a <p>, so they never stop it), and the error names the outermost
+  // <option> or <optgroup> in it. An <option> one leaves an <optgroup> open.
   static #checkInSelect(tagName, parent, ancestors) {
     if (tagName === "select") {
       return Nesting.#error(
@@ -924,30 +939,38 @@ export default class Nesting {
       );
     }
 
-    if (tagName === "option" && Nesting.#isHtml(parent, "option")) {
-      return Nesting.#error(0, "closes the <option> before it");
-    }
-
-    if (tagName !== "optgroup" && tagName !== "hr") {
+    if (tagName !== "option" && tagName !== "optgroup" && tagName !== "hr") {
       return null;
     }
 
-    if (
-      Nesting.#isHtml(parent, "option") &&
-      ancestors.length > 1 &&
-      Nesting.#isHtml(ancestors[1], "optgroup")
-    ) {
-      return Nesting.#error(1, "closes the <optgroup> before it");
+    const isOption = tagName === "option";
+    let closedIndex = null;
+
+    for (let index = 0; index < ancestors.length; index++) {
+      const ancestor = ancestors[index];
+
+      if (
+        ancestor.namespace !== "html" ||
+        !Nesting.#IMPLIED_END_TAGS.has(ancestor.tag) ||
+        (isOption && ancestor.tag === "optgroup")
+      ) {
+        break;
+      }
+
+      if (
+        ancestor.tag === "option" ||
+        (!isOption && ancestor.tag === "optgroup")
+      ) {
+        closedIndex = index;
+      }
     }
 
-    if (
-      Nesting.#isHtml(parent, "option") ||
-      Nesting.#isHtml(parent, "optgroup")
-    ) {
-      return Nesting.#error(0, `closes the <${parent.tag}> before it`);
-    }
-
-    return null;
+    return closedIndex === null
+      ? null
+      : Nesting.#error(
+          closedIndex,
+          `closes the <${ancestors[closedIndex].tag}> before it`,
+        );
   }
 
   // The text points at its parent, since it can't be directly inside it, while the explanation names

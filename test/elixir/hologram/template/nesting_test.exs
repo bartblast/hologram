@@ -272,6 +272,20 @@ defmodule Hologram.Template.NestingTest do
       assert check_element("circle", [], ancestors(~w(body select svg))) == :ok
     end
 
+    test "option inside p inside option inside select" do
+      assert check_element("option", [], ancestors(~w(body select option p))) ==
+               {:error, 1, "closes the <option> before it"}
+    end
+
+    test "hr inside p inside option inside optgroup inside select" do
+      assert check_element("hr", [], ancestors(~w(body select optgroup option p))) ==
+               {:error, 2, "closes the <optgroup> before it"}
+    end
+
+    test "option inside p inside optgroup inside select" do
+      assert check_element("option", [], ancestors(~w(body select optgroup p))) == :ok
+    end
+
     test "option deeper inside option inside select" do
       assert check_element("option", [], ancestors(~w(body select option span))) == :ok
     end

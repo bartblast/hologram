@@ -462,6 +462,38 @@ describe("Nesting", () => {
       );
     });
 
+    it("option inside p inside option inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "option",
+          [],
+          ancestors(["body", "select", "option", "p"]),
+        ),
+        {index: 1, explanation: "closes the <option> before it"},
+      );
+    });
+
+    it("hr inside p inside option inside optgroup inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "hr",
+          [],
+          ancestors(["body", "select", "optgroup", "option", "p"]),
+        ),
+        {index: 2, explanation: "closes the <optgroup> before it"},
+      );
+    });
+
+    it("option inside p inside optgroup inside select", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "option",
+          [],
+          ancestors(["body", "select", "optgroup", "p"]),
+        ),
+      );
+    });
+
     it("option deeper inside option inside select", () => {
       assert.isNull(
         Nesting.checkElement(

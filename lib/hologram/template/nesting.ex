@@ -50,6 +50,9 @@ defmodule Hologram.Template.Nesting do
   # See: https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inforeign
   @foreign_breakout_tags ~w(b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var)
 
+  # The elements the parser's "generate implied end tags" step pops.
+  @implied_end_tags ~w(dd dt li optgroup option p rb rp rt rtc)
+
   @font_breakout_attrs ~w(color face size)
 
   # The elements whose content the parser reads as text, so tags in it don't become elements.
@@ -489,31 +492,37 @@ defmodule Hologram.Template.Nesting do
     end
   end
 
-  # A <select> or <input> start tag ends the <select> in scope, an <option> one closes the <option>
-  # it's directly in, and an <optgroup> or <hr> one closes the <option> and <optgroup> it's directly
-  # in, the outermost of which the error names.
+  # A <select> or <input> start tag ends the <select> in scope. An <option>, <optgroup> or <hr> one
+  # pops the run of elements with implied end tags it's in (a browser without customizable select
+  # drops the others, like a <p>, so they never stop it), and the error names the outermost
+  # <option> or <optgroup> in it. An <option> one leaves an <optgroup> open.
   defp check_in_select("select", parent, _ancestors),
     do: {:error, parent.scopes.select, "ends the <select> at it and drops the inner one"}
 
   defp check_in_select("input", parent, _ancestors),
     do: {:error, parent.scopes.select, "closes the <select> before it"}
 
-  defp check_in_select("option", %{tag: "option", namespace: :html}, _ancestors),
-    do: {:error, 0, "closes the <option> before it"}
+  defp check_in_select(tag_name, _parent, ancestors)
+       when tag_name in ["option", "optgroup", "hr"] do
+    {run_tags, closed_tags} =
+      if tag_name == "option",
+        do: {@implied_end_tags -- ["optgroup"], ["option"]},
+        else: {@implied_end_tags, ["option", "optgroup"]}
 
-  defp check_in_select(tag_name, %{tag: "option", namespace: :html}, [
-         _parent,
-         grandparent | _rest
-       ])
-       when tag_name in ["optgroup", "hr"] do
-    if html?(grandparent, "optgroup"),
-      do: {:error, 1, "closes the <optgroup> before it"},
-      else: {:error, 0, "closes the <option> before it"}
+    closed =
+      ancestors
+      |> Enum.with_index()
+      |> Enum.take_while(fn {ancestor, _index} ->
+        ancestor.namespace == :html and ancestor.tag in run_tags
+      end)
+      |> Enum.filter(fn {ancestor, _index} -> ancestor.tag in closed_tags end)
+      |> List.last()
+
+    case closed do
+      nil -> :ok
+      {ancestor, index} -> {:error, index, "closes the <#{ancestor.tag}> before it"}
+    end
   end
-
-  defp check_in_select(tag_name, %{tag: tag, namespace: :html}, _ancestors)
-       when tag_name in ["optgroup", "hr"] and tag in ["option", "optgroup"],
-       do: {:error, 0, "closes the <#{tag}> before it"}
 
   defp check_in_select(_tag_name, _parent, _ancestors), do: :ok
 
