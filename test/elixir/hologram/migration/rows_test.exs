@@ -2034,6 +2034,24 @@ defmodule Hologram.Migration.RowsTest do
                    end
     end
 
+    test "reads the server time a row keeps once an op drops the link a create gave it" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: title)
+        delete_relationship :leader
+        add_attribute :seen_at, :datetime, backfill: server_updated_at
+      end
+      """
+
+      given_at = ~U[2026-01-01 00:00:00.000000Z]
+
+      assert migrate(body, MyApp.Trip, %{server_updated_at: given_at, title: "Paris"}) == %{
+               seen_at: given_at,
+               server_updated_at: given_at,
+               title: "Paris"
+             }
+    end
+
     test "reads no rows of a type the migration creates pointing at a row it made none for" do
       body = """
       create_entity_type MyApp.Address do
