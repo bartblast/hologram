@@ -628,6 +628,13 @@ defmodule Hologram.Migrator.DevBootTest do
 
       # No migration produces the modules' model.
       assert stored_status() == :mismatch
+
+      # The empty model, which no migrations produce and the build's model doesn't match.
+      route(scratch, fn ->
+        assert DB.reload([], []) == :ok
+      end)
+
+      assert stored_status() == :in_step
     end
   end
 end
