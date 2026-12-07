@@ -1028,6 +1028,22 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, body)
     end
 
+    test "is false for an edited alias another alias the fn uses names its module by" do
+      applied_body = """
+      alias Kernel, as: Base
+      alias Base, as: Text
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> Text.to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "alias Kernel,", "alias Macro,")
+
+      assert same_fn_code_of?(applied_body, applied_body)
+      refute same_fn_code_of?(applied_body, body)
+    end
+
     test "is false for an edited function the fn calls through an alias of the module" do
       applied_body =
         "alias __MODULE__, as: M\n" <>

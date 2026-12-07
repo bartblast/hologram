@@ -640,6 +640,8 @@ defmodule Hologram.Migration.HistoryCheck do
   # whole module when the code makes a local call that neither the module's functions nor Kernel
   # answer, as such an import doesn't change what any other call is.
   defp directives(code, index, indexed_statements, module_name) do
+    statements = Enum.map(indexed_statements, fn {statement, _index} -> statement end)
+
     used_aliases =
       code
       |> Macro.prewalker()
@@ -647,8 +649,9 @@ defmodule Hologram.Migration.HistoryCheck do
         {:__aliases__, _meta, [first | _rest]} when is_atom(first) -> [first]
         _node -> []
       end)
+      |> Enum.uniq()
+      |> with_chained_aliases(Enum.take(statements, index), module_name)
 
-    statements = Enum.map(indexed_statements, fn {statement, _index} -> statement end)
     calls = bare_calls(code)
 
     unanswered_call? =
@@ -672,6 +675,24 @@ defmodule Hologram.Migration.HistoryCheck do
     statements
     |> Enum.take(index)
     |> Enum.flat_map(&directive(&1, used))
+  end
+
+  # The short names, with the ones the aliases of those name their modules by in turn, as Base in
+  # alias Base, as: Text, so the alias each of those stands for is compared too.
+  defp with_chained_aliases(names, statements, module_name) do
+    chained =
+      for statement <- statements,
+          {:ok, entries} <- [alias_entries(statement, module_name)],
+          {short_name, {:__aliases__, _meta, [first | _rest]}} <- entries,
+          short_name in names,
+          is_atom(first),
+          first not in names,
+          uniq: true,
+          do: first
+
+    if chained == [],
+      do: names,
+      else: with_chained_aliases(names ++ chained, statements, module_name)
   end
 
   defp directive({:alias, _meta, [_target | _opts]} = statement, used) do
