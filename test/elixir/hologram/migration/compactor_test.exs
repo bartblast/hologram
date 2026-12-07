@@ -1545,6 +1545,40 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
+    test "keeps the short name an alias of the module binds" do
+      source = """
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        alias MyApp.Migrations.Draft
+        alias MyApp.Migrations.Draft, warn: false
+        alias MyApp.Migrations.Draft, as: Self
+        alias MyApp.Migrations.Draft.Texts
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: &Draft.title/1
+          update_attribute :body, backfill: &Self.title/1
+          update_attribute :summary, backfill: &Texts.summary/1
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected =
+        source
+        |> String.replace(".Draft", ".V20260813091522123")
+        |> String.replace(
+          "V20260813091522123\n",
+          "V20260813091522123, as: Draft\n",
+          global: false
+        )
+        |> String.replace("warn: false\n", "as: Draft, warn: false\n")
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
     test "returns :error when the text holds no migration module" do
       source = "defmodule MyApp.Migrations.Draft do\nend\n"
 

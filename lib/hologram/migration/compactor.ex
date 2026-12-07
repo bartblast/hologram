@@ -91,10 +91,11 @@ defmodule Hologram.Migration.Compactor do
 
   @doc """
   Returns the given migration draft text with the last segment of its migration module's name
-  replaced by the given one, and its module's code naming it or a module nested in it in full naming
-  the new one, printed with
-  the given formatter options as `compact/2` prints, so comments and hand-written code stay, and the
-  new module name - or :error when the text holds no migration module.
+  replaced by the given one, its module's code naming it or a module nested in it in full naming
+  the new one, and an alias of it with no `as:` given one with the old last segment, so code using
+  the short name still reaches it, printed with the given formatter options as `compact/2` prints,
+  so comments and hand-written code stay, and the new module name - or :error when the text holds
+  no migration module.
   """
   @spec rename_module(String.t(), String.t(), keyword) :: {:ok, String.t(), module} | :error
   def rename_module(source, last_segment, formatter_opts) do
@@ -109,7 +110,11 @@ defmodule Hologram.Migration.Compactor do
 
       {_prefix, root} = split_root(segments)
       {_prefix, new_root} = split_root(new_segments)
-      body = Macro.prewalk(body, &rename_alias(&1, root, new_root))
+
+      body =
+        body
+        |> Macro.prewalk(&keep_alias_name(&1, root))
+        |> Macro.prewalk(&rename_alias(&1, root, new_root))
 
       module = {:defmodule, meta, [{:__aliases__, alias_meta, new_segments}, body]}
 
@@ -388,6 +393,30 @@ defmodule Hologram.Migration.Compactor do
   rescue
     _error -> :error
   end
+
+  # An alias of the module with no as: binds its last segment, which the renamed module's alias
+  # wouldn't, so it gets as: with that segment and code using the short name still reaches it.
+  defp keep_alias_name(
+         {:alias, meta, [{:__aliases__, _alias_meta, names} = target | rest]} = node,
+         root
+       )
+       when rest == [] or (tl(rest) == [] and is_list(hd(rest))) do
+    {_prefix, segments} = split_root(names)
+    opts = List.first(rest, [])
+
+    if segments == root and not Enum.any?(opts, &as_option?/1) do
+      as = {{:__block__, [format: :keyword], [:as]}, {:__aliases__, [], [List.last(root)]}}
+      {:alias, meta, [target, [as | opts]]}
+    else
+      node
+    end
+  end
+
+  defp keep_alias_name(node, _root), do: node
+
+  defp as_option?({{:__block__, _meta, [:as]}, _value}), do: true
+
+  defp as_option?(_pair), do: false
 
   # Code naming the module in full, as a capture of its own helper might, or a module nested in it,
   # names the new one, keeping a leading Elixir segment.
