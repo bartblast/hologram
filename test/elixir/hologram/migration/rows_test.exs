@@ -138,6 +138,70 @@ defmodule Hologram.Migration.RowsTest do
       end
     end
 
+    test "raises for a fill using an enum value the same file adds" do
+      assert_raise Hologram.CompileError,
+                   ~r/uses the enum value "fresh", which this file adds to its type/,
+                   fn ->
+                     context(
+                       """
+                       update_entity_type MyApp.Guide do
+                         add_enum_value :phase, :fresh
+                       end
+
+                       update_entity_type MyApp.Trip do
+                         add_relationship :leader, MyApp.Guide, backfill: create(name: title, phase: :fresh)
+                       end
+                       """,
+                       """
+                       update_entity_type MyApp.Guide do
+                         add_attribute :phase, :enum, values: [:draft], backfill: :draft
+                       end
+                       """
+                     )
+                   end
+    end
+
+    test "allows a fill using an enum value an earlier file adds" do
+      base =
+        compile_migration(@base_version, """
+        #{@base}
+        update_entity_type MyApp.Guide do
+          add_attribute :phase, :enum, values: [:draft], backfill: :draft
+        end
+        """)
+
+      adding =
+        compile_migration(@version, """
+        update_entity_type MyApp.Guide do
+          add_enum_value :phase, :fresh
+        end
+        """)
+
+      filling =
+        compile_migration("20260813091700000", """
+        update_entity_type MyApp.Trip do
+          add_relationship :leader, MyApp.Guide, backfill: create(name: title, phase: :fresh)
+        end
+        """)
+
+      context = context_of([base, adding, filling], "20260813091700000")
+
+      assert %{leader: %{name: "Paris", phase: :fresh}} =
+               Rows.migrate(context, MyApp.Trip, %{id: "trip", title: "Paris"})
+    end
+
+    test "raises for a to-many turned to-one" do
+      assert_raise Hologram.CompileError,
+                   ~r/changing relationship :tags on MyApp.Trip from to-many to to-one/,
+                   fn ->
+                     context("""
+                     update_entity_type MyApp.Trip do
+                       update_relationship :tags, type: MyApp.Tag
+                     end
+                     """)
+                   end
+    end
+
     test "raises for a version no migration has" do
       base = compile_migration(@base_version, @base)
 
@@ -1236,19 +1300,6 @@ defmodule Hologram.Migration.RowsTest do
       add_attribute :name, :string
     end
     """
-
-    test "raises for a to-many turned to-one" do
-      body = """
-      update_entity_type MyApp.Trip do
-        update_relationship :tags, type: MyApp.Tag
-      end
-      """
-
-      assert_raise RuntimeError,
-                   "the update_relationship op at line 5 turns :tags of MyApp.Trip from a " <>
-                     "to-many into a to-one, which the migrator refuses",
-                   fn -> migrate(body, MyApp.Trip, %{tags: []}) end
-    end
 
     test "retargets and widens a to-one in one op" do
       context =

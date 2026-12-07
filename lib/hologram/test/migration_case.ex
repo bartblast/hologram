@@ -70,10 +70,10 @@ defmodule Hologram.Test.MigrationCase do
   `:withheld` for its rows, spelled as the model has it right before the migration, without
   checking their fields.
 
-  Both raise `Hologram.CompileError` for a constant backfill or default that doesn't suit the
-  member's type or rules, an `old_clients_get:` constant of the wrong type, and a backfill on an op
-  that also changes the member's type, since the migrator refuses such a file whatever the rows
-  hold.
+  Both raise `Hologram.CompileError` for any file the migrator refuses whatever the rows hold, such
+  as a constant backfill or default that doesn't suit the member's type or rules, an
+  `old_clients_get:` constant of the wrong type, a backfill on an op that also changes the member's
+  type, or a backfill using an enum value the same file adds.
 
   `up/2` raises `RuntimeError` where the migration itself would fail on the row: a required member
   left nil, a filled value breaking the attribute's rules or too long for its unique indexes, a

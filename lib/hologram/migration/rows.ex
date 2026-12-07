@@ -16,6 +16,7 @@ defmodule Hologram.Migration.Rows do
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
   alias Hologram.Migration.History
+  alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Check
   alias Hologram.Migration.Value.Evaluator
@@ -71,7 +72,7 @@ defmodule Hologram.Migration.Rows do
   Raises `Hologram.MisuseError` when a migration at or before it is a draft, `ArgumentError`
   when none has the version, and `Hologram.CompileError` where the migrator refuses the file
   whatever its rows hold, such as a constant backfill breaking its attribute's rules (see
-  `Hologram.Migration.Value.Check.validate_ops!/2`).
+  `Hologram.Migration.Renderer.render/2`).
   """
   @spec context(list(%{atom => any}), String.t()) :: context
   def context(migrations, version) do
@@ -83,11 +84,9 @@ defmodule Hologram.Migration.Rows do
       {earlier, [%{version: ^version} = migration]} ->
         model = Enum.reduce(earlier, Model.empty(), &Model.fold(&2, &1.ops))
 
-        # Folded as a file, for the file's own checks, which folding it op by op leaves out.
-        post_model = Model.fold(model, migration.ops)
-
-        # The constants and defaults it fills or sends old tabs, judged as the renderer judges them.
-        Check.validate_ops!(migration.ops, model)
+        # Rendered as the migrator renders it, so a file it refuses is refused here whatever the
+        # rows hold. The render folds the file whole, for the file's own checks.
+        %{post_model: post_model} = Renderer.render(migration.ops, model)
 
         # Each computed fill's byte bound, as the migrator renders it.
         bounded = %{migration | ops: Check.put_byte_bounds(migration.ops, model)}
@@ -624,8 +623,6 @@ defmodule Hologram.Migration.Rows do
     {_name, pre_type, pre_opts} = member(pre_model, op)
     {_name, post_type, post_opts} = member(post_model, op)
 
-    if is_list(pre_type) and not is_list(post_type), do: refuse_narrowing!(op)
-
     graph
     |> then(fn graph ->
       if target(pre_type) != target(post_type),
@@ -707,13 +704,6 @@ defmodule Hologram.Migration.Rows do
   defp decode_cast(nil, _type), do: {:ok, nil}
 
   defp decode_cast(value, type), do: Codec.decode_wire(value, type)
-
-  # The renderer refuses it, as a row holding several targets has no one to keep.
-  @spec refuse_narrowing!(%{atom => any}) :: no_return
-  defp refuse_narrowing!(op) do
-    raise "the update_relationship op at line #{op.line} turns #{inspect(op.name)} of " <>
-            "#{inspect(op.entity_type)} from a to-many into a to-one, which the migrator refuses"
-  end
 
   defp target([target]), do: target
 
