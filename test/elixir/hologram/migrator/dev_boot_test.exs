@@ -20,6 +20,7 @@ defmodule Hologram.Migrator.DevBootTest do
   alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Migrator
   alias Hologram.Test.Fixtures.Entity.Module1
 
@@ -62,6 +63,30 @@ defmodule Hologram.Migrator.DevBootTest do
     ])
   end
 
+  # A backfill function that ends the session it runs on, as PostgreSQL restarting would.
+  @spec terminate_session_on_fill(String.t() | nil) :: String.t() | nil
+  def terminate_session_on_fill(title) do
+    Connection.query("SELECT pg_terminate_backend(pg_backend_pid())")
+    title
+  end
+
+  # A migration whose ops a migration file can't express: one that makes title required, filling the
+  # rows without one with the given function of this module, which the file's checks would refuse.
+  defp tighten_title(version, fill_function) do
+    migration(version, [
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :title,
+        changes: [
+          optional: false,
+          backfill: %Value{term: {:function, __MODULE__, fill_function, [:title]}, args: [:title]}
+        ],
+        line: 3
+      }
+    ])
+  end
+
   defp applied_versions do
     Enum.sort(Migrator.applied_versions())
   end
@@ -93,6 +118,18 @@ defmodule Hologram.Migrator.DevBootTest do
       )
 
     exists?
+  end
+
+  # A task with no title, for a backfill to fill.
+  defp insert_task do
+    {:ok, _result} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_task" ("id", "created_at", "server_created_at", | <>
+          ~s|"server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", | <>
+          ~s|"$revisions") VALUES (gen_random_uuid(), now(), now(), 0, now(), 0, now(), '{}')|
+      )
+
+    :ok
   end
 
   defp migration(version, ops) do
@@ -327,6 +364,46 @@ defmodule Hologram.Migrator.DevBootTest do
 
         assert applied_versions() == [@create.version, add_title.version]
         assert {:ok, %{model: ^model}} = recorded_model(model)
+      end)
+    end
+
+    # On live reload the caller is the reload task, which a session exiting with it would take
+    # down before it reports anything. Hologram.LiveReload.reload_database/2 raises the exit as a
+    # compile error.
+    test "exits in a caller that doesn't trap exits when its session exits midway, instead of taking it down",
+         %{scratch: scratch} do
+      add_title = add_title("20260814091522000")
+
+      terminating = tighten_title("20260815091522000", :terminate_session_on_fill)
+
+      migrations = [@create, add_title, terminating]
+      test_pid = self()
+
+      route(scratch, fn ->
+        boot([@create, add_title], nil, fold([@create, add_title]), @context)
+
+        insert_task()
+
+        {pid, monitor_ref} =
+          spawn_monitor(fn ->
+            route(scratch, fn ->
+              outcome =
+                try do
+                  refresh!(migrations, fold(migrations), @context)
+                catch
+                  kind, _reason -> kind
+                end
+
+              send(test_pid, {:outcome, outcome, Process.info(self(), :trap_exit)})
+            end)
+          end)
+
+        capture_log(fn ->
+          assert_receive {:DOWN, ^monitor_ref, :process, ^pid, reason}, 30_000
+          assert reason == :normal
+        end)
+
+        assert_received {:outcome, :exit, {:trap_exit, false}}
       end)
     end
 

@@ -86,11 +86,14 @@ defmodule Hologram.Migrator.Dev do
   between the steps: dev is one node, and live reload reports done only once the indexes stand. A
   database out of step is skipped, since its tables need not be the ones the plan indexes. A step
   that fails is logged as an error, and the plan left unstored for the next boot or reload.
+
+  The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
+  take the caller down: the call that finds the session gone raises or exits in the caller.
   """
   @spec converge_plan(%{String.t() => %{String.t() => map}}, list(%{atom => any})) :: :ok
   def converge_plan(plan, migrations) do
     if stored_status() == :in_step and plan != :persistent_term.get(@plan_key, nil) do
-      converge_and_store(plan, migrations)
+      with_exits_trapped(fn -> converge_and_store(plan, migrations) end)
     end
 
     :ok
@@ -109,6 +112,9 @@ defmodule Hologram.Migrator.Dev do
   the code doesn't have, or a migration file edited since, gets nothing applied either, being out
   of step too. Nor does one schema reconciliation manages.
 
+  The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
+  take the caller down: the call that finds the session gone raises or exits in the caller.
+
   A migration that fails to render or apply is logged as an error. A render failure applies none
   of them, and an apply failure keeps the ones before it applied (see
   `Hologram.Migrator.apply_pending/3`). The status then says `:mismatch`, and mix
@@ -116,9 +122,7 @@ defmodule Hologram.Migrator.Dev do
   """
   @spec refresh!(list(%{atom => any}), %{atom => any}, %{atom => any}) :: :ok
   def refresh!(migrations, model, context) do
-    Connection.with_timeout(:infinity, fn ->
-      Migrator.with_migration_connection(fn -> refresh_with_lock(migrations, model, context) end)
-    end)
+    with_exits_trapped(fn -> refresh_on_session(migrations, model, context) end)
   end
 
   @doc """
@@ -250,6 +254,18 @@ defmodule Hologram.Migrator.Dev do
       )
   end
 
+  # An exit signal from a process still alive was sent to stop this one, as a supervisor stops its
+  # child, so it's acted on as it would have been untrapped. The rest come from sessions gone.
+  defp drop_trapped_exits do
+    receive do
+      {:EXIT, pid, reason} ->
+        if reason != :normal and Process.alive?(pid), do: exit(reason)
+        drop_trapped_exits()
+    after
+      0 -> :ok
+    end
+  end
+
   # The draft finalized: the one migration the database hasn't applied holds the applied draft's ops.
   defp finalized?([migration], applied_draft) do
     HistoryCheck.comparable_ops(migration.ops) == HistoryCheck.comparable_ops(applied_draft.ops)
@@ -329,6 +345,12 @@ defmodule Hologram.Migrator.Dev do
       )
   end
 
+  defp refresh_on_session(migrations, model, context) do
+    Connection.with_timeout(:infinity, fn ->
+      Migrator.with_migration_connection(fn -> refresh_with_lock(migrations, model, context) end)
+    end)
+  end
+
   defp refresh_with_lock(migrations, model, context) do
     Migrator.with_migration_lock(fn -> refresh_locked(migrations, model, context) end)
   end
@@ -380,5 +402,24 @@ defmodule Hologram.Migrator.Dev do
     |> Enum.reduce(Model.empty(), &Model.fold(&2, &1)) == model
   rescue
     _error -> false
+  end
+
+  # The session Hologram.Migrator.with_migration_connection/1 opens is linked to its caller, so a
+  # session that exits, as when PostgreSQL restarts, would take the caller down with it. On live
+  # reload that's the reload task, which then reports nothing, where the reload promises a compile
+  # error (see Hologram.LiveReload.reload_database/2). Trapped, the exit arrives as a message, and
+  # the call that finds the session gone raises or exits in the caller. The boot runs in its
+  # supervisor, which traps exits already.
+  defp with_exits_trapped(fun) do
+    trapping? = Process.flag(:trap_exit, true)
+
+    try do
+      fun.()
+    after
+      if not trapping? do
+        Process.flag(:trap_exit, false)
+        drop_trapped_exits()
+      end
+    end
   end
 end
