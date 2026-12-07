@@ -1456,6 +1456,7 @@ defmodule Hologram.Migrator.DevRunTest do
                  :done
 
         assert_received {:plan_worked_out, true}
+        refute_received {:plan_worked_out, false}
         assert index_exists?(@parent_index)
       end)
     end
