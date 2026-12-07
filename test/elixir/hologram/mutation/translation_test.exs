@@ -1646,6 +1646,26 @@ defmodule Hologram.Mutation.TranslationTest do
     assert created["new_data"]["memo"] == "none"
   end
 
+  test "fills the default the chunk leaves on an old create when an op on the way declares another" do
+    model = Model.fold_op(@old_model, add(:rank, :integer, optional: true))
+
+    ops =
+      for {line, changes} <- [
+            {1, [type: :float]},
+            {2, [optional: false, default: 1.5]},
+            {3, [type: :integer, default: 7]}
+          ] do
+        %{op: :update_attribute, entity_type: Task, line: line, name: :rank, changes: changes}
+      end
+
+    {steps, _chunk_model} = History.chunk_steps(ops, model)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"rank" => nil})]), steps)
+
+    assert created["new_data"]["rank"] == 7
+  end
+
   test "fills no default on an old create for a uuid made a required id that its chunk retypes again" do
     model = Model.fold_op(@old_model, add(:memo, :uuid, optional: true))
 
