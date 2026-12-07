@@ -13,6 +13,7 @@ defmodule Hologram.Migrator.DevStatusTest do
   import Hologram.Migrator.Dev
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.Mapper
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
   alias Hologram.Migrator
@@ -522,6 +523,69 @@ defmodule Hologram.Migrator.DevStatusTest do
       assert (early_result || Task.yield(second, 5_000)) == {:ok, :out_of_step}
 
       assert stored_status() == :out_of_step
+    end
+  end
+
+  describe "status/4 beside a run" do
+    test "reads the applied migrations and the applied draft from one state of the database", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      finalized = migration("20260814080000000", [add_attribute(:rank)])
+      draft_ops = [add_attribute(:priority)]
+      finalized_model = fold([@create.ops, finalized.ops])
+      current_model = fold([@create.ops, finalized.ops, draft_ops])
+      test_pid = self()
+
+      # A run recording the finalized migration as applied, then the draft, in one transaction that
+      # holds the draft table until the status read the applied migrations and waits for it.
+      run =
+        Task.async(fn ->
+          {:ok, session} = Postgrex.start_link(scratch_opts)
+
+          route(session, fn ->
+            Connection.transaction(fn ->
+              Connection.query!(
+                ~s(LOCK TABLE "#{Mapper.system_schema()}"."draft" IN ACCESS EXCLUSIVE MODE)
+              )
+
+              send(test_pid, :locked)
+
+              receive do
+                :commit -> :ok
+              end
+
+              Migrator.record_applied(
+                finalized,
+                DateTime.utc_now(:microsecond),
+                @context.hologram_version,
+                finalized_model
+              )
+
+              Migrator.replace_draft_row(draft(draft_ops), current_model, @context)
+            end)
+          end)
+        end)
+
+      assert_receive :locked
+
+      check =
+        Task.async(fn ->
+          route(scratch, fn ->
+            status([@create, finalized], draft(draft_ops), current_model, @context)
+          end)
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+      send(run.pid, :commit)
+      assert {:ok, :ok} = Task.await(run)
+
+      # The database before the run: the finalized migration pending and no draft applied.
+      assert Task.await(check) == :mismatch
+
+      route(scratch, fn ->
+        assert status([@create, finalized], draft(draft_ops), current_model, @context) == :in_step
+      end)
     end
   end
 

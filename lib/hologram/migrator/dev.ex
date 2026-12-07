@@ -554,26 +554,24 @@ defmodule Hologram.Migrator.Dev do
   end
 
   defp compute_status(migrations, draft, model, context) do
-    marker = SchemaReconciler.read_marker()
+    case read_applied() do
+      :rebuild_needed ->
+        :rebuild_needed
 
-    if marker != nil and marker.managed_by == "reconciliation" do
-      :rebuild_needed
-    else
-      recorded = ModelHistory.fetch_migrations()
-      pending = Migrator.pending(migrations, MapSet.new(recorded, & &1.version))
-      applied_draft = Migrator.draft_row()
-      draft_ops = if draft, do: draft.ops, else: []
+      {recorded, applied_draft} ->
+        pending = Migrator.pending(migrations, MapSet.new(recorded, & &1.version))
+        draft_ops = if draft, do: draft.ops, else: []
 
-      cond do
-        out_of_step?(recorded, migrations, pending, applied_draft, draft, context) ->
-          :out_of_step
+        cond do
+          out_of_step?(recorded, migrations, pending, applied_draft, draft, context) ->
+            :out_of_step
 
-        in_step?(migrations, pending, applied_draft, draft_ops, model) ->
-          :in_step
+          in_step?(migrations, pending, applied_draft, draft_ops, model) ->
+            :in_step
 
-        true ->
-          :mismatch
-      end
+          true ->
+            :mismatch
+        end
     end
   end
 
@@ -999,6 +997,24 @@ defmodule Hologram.Migrator.Dev do
     )
   rescue
     error -> {:error, "recording the finalized migration draft in the dev database failed", error}
+  end
+
+  # The marker, the applied migrations and the draft row, read from one snapshot: a run committing
+  # between two of the reads would pair a migration pending in one with the draft the run applied
+  # after it in the next, a database out of step that no state of it ever was.
+  defp read_applied do
+    {:ok, applied} =
+      Connection.snapshot(fn ->
+        marker = SchemaReconciler.read_marker()
+
+        if marker != nil and marker.managed_by == "reconciliation" do
+          :rebuild_needed
+        else
+          {ModelHistory.fetch_migrations(), Migrator.draft_row()}
+        end
+      end)
+
+    applied
   end
 
   defp refresh_on_session(migrations, model, context) do
