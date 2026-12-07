@@ -1294,12 +1294,17 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
       split = fn text -> String.replace(text, "; add_attribute", "\n  add_attribute") end
       applied = migration(body, "draft")
-      finalized = migration(split.(body))
+
+      # A helper no fn calls, which only a compare of the whole sources would count.
+      unused_helper = "\ndefp unused(title), do: title\n"
+
+      finalized = migration(split.(body) <> unused_helper)
 
       edited =
         body
         |> edit("String.upcase(", "String.capitalize(")
         |> split.()
+        |> Kernel.<>(unused_helper)
         |> migration()
 
       assert same_formatted_fn_code?(
