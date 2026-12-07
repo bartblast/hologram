@@ -149,7 +149,7 @@ defmodule Hologram.Migration.GeneratorTest do
       opts = opts!("finalizes_written")
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      assert {:ok, _path, []} = amend([], nil, current, opts)
+      assert {:ok, draft_path, []} = amend([], nil, current, opts)
 
       migration = finalize_draft([], current, ~U[2026-08-13 09:15:22.000000Z], opts)
 
@@ -165,7 +165,7 @@ defmodule Hologram.Migration.GeneratorTest do
                %{op: :add_attribute, entity_type: MyApp.Task, name: :title}
              ] = migration.ops
 
-      refute File.exists?(Path.join(opts[:dir], "draft.ex"))
+      refute File.exists?(draft_path)
 
       expected = """
       create_entity_type MyApp.Task do
