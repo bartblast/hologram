@@ -1546,7 +1546,11 @@ defmodule Hologram.DBTest do
 
       plan = IndexPlan.plan(mapping())
       {table, indexes} = Enum.find(plan, fn {_table, indexes} -> indexes != %{} end)
-      index = indexes |> Map.keys() |> Enum.min()
+
+      index =
+        indexes
+        |> Map.keys()
+        |> Enum.min()
 
       {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{index}"))
 
