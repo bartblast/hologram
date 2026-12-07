@@ -1062,9 +1062,27 @@ defmodule Hologram.Migration.Rows do
     # The migrator stamps every row it makes in one op with the time of its write.
     written_at = DateTime.utc_now()
 
-    Enum.reduce(made, graph, fn {key, values}, graph ->
-      put_made(graph, key, values, {op, field, created.target, target_entry}, written_at)
-    end)
+    put_all_made(graph, made, {op, field, created.target, target_entry}, written_at)
+  end
+
+  # A row given in several places makes one row, which each copy points at.
+  defp put_all_made(graph, made, {op, field, _target, _target_entry} = making, written_at) do
+    {put, _made_by_id} =
+      Enum.reduce(made, {graph, %{}}, fn {key, values}, {acc, made_by_id} ->
+        source_id = row_id(acc.nodes[key])
+
+        case source_id && made_by_id[source_id] do
+          nil ->
+            made_key = acc.next
+            put = put_made(acc, key, values, making, written_at)
+            {put, Map.put(made_by_id, source_id, made_key)}
+
+          made_key ->
+            {link_made(acc, key, made_key, {op, field}, written_at), made_by_id}
+        end
+      end)
+
+    put
   end
 
   # The value of each column of the row made, by field, read on the given row.
@@ -1118,20 +1136,27 @@ defmodule Hologram.Migration.Rows do
     graph
     |> Map.merge(%{
       generated: MapSet.put(graph.generated, id),
-      linked: [{key, made_key, written_at} | graph.linked],
       made_ids: MapSet.put(graph.made_ids, id),
       next: made_key + 1,
       nodes: Map.put(graph.nodes, made_key, made_row(target, target_entry, values, written_at))
     })
     |> put_in([:nodes, made_key, :internal, :id], id)
-    |> update_in([:nodes, key], fn source ->
+    |> link_made(key, made_key, {op, field}, written_at)
+    |> file_made(made_key, target, target_entry)
+  end
+
+  # Points the given row at the row made, stamped with the time of the write.
+  defp link_made(graph, key, made_key, {op, field}, written_at) do
+    id = graph.nodes[made_key].internal.id
+    graph = %{graph | linked: [{key, made_key, written_at} | graph.linked]}
+
+    update_in(graph.nodes[key], fn source ->
       source
       |> Map.update!(:fields, &Map.delete(&1, field))
       |> Map.update!(:internal, &Map.put(&1, field, id))
       |> Map.update!(:slots, &Map.put(&1, op.name, {:one, made_key}))
       |> Map.put(:linked, true)
     end)
-    |> file_made(made_key, target, target_entry)
   end
 
   defp made_row(target, target_entry, values, written_at) do
@@ -1172,8 +1197,8 @@ defmodule Hologram.Migration.Rows do
         not is_list(type),
         id = made.fields[reference_field(name)],
         id != nil,
-        holder = find_key(graph, type, id),
-        holder != nil,
+        {holder, node} <- Enum.sort(graph.nodes),
+        node.type == type and row_id(node) == id,
         reduce: graph do
       graph -> put_pointing(graph, holder, {target, name}, made_key)
     end

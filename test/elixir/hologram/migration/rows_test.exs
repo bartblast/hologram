@@ -1734,6 +1734,52 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "makes one row for a row given twice, in the lists of each copy of the row it points at" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Stop do
+            add_relationship :ticket, MyApp.Ticket, backfill: create(code: place, trip_id: trip_id)
+          end
+
+          update_entity_type MyApp.Trip do
+            add_attribute :ticket_count, :integer,
+              backfill: fn id -> MyApp.Ticket |> filter(trip_id == ^id) |> count() end
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Ticket do
+            add_attribute :code, :string
+
+            add_relationship :trip, MyApp.Trip, optional: true
+          end
+
+          update_entity_type MyApp.Trip do
+            add_relationship :first_stop, MyApp.Stop, optional: true
+          end
+          """
+        )
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{id: "stop", place: "Lyon"}],
+        {MyApp.Ticket, :trip} => [],
+        :first_stop => %{
+          id: "stop",
+          place: "Lyon",
+          trip: %{{MyApp.Ticket, :trip} => [], :id => "trip"}
+        },
+        :id => "trip"
+      }
+
+      assert %{
+               {MyApp.Stop, :trip} => [%{ticket: ticket}],
+               {MyApp.Ticket, :trip} => [ticket],
+               :first_stop => %{ticket: ticket, trip: %{ticket_count: 1}},
+               :ticket_count => 1
+             } = Rows.migrate(context, MyApp.Trip, row)
+    end
+
     test "makes a row only where a to-one turned required holds nil" do
       body = """
       update_entity_type MyApp.Trip do
