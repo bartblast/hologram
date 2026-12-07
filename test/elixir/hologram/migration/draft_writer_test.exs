@@ -709,6 +709,42 @@ defmodule Hologram.Migration.DraftWriterTest do
       refute :code.is_loaded(module)
     end
 
+    @tag :database
+    test "keeps a file taking the version while the draft was being finalized, and the draft" do
+      opts = opts!("finalize_version_taken")
+      draft_path = file_path(opts, "draft.ex")
+      taken_path = file_path(opts, "20260813091522123.ex")
+
+      write_draft(opts, "create_entity_type MyApp.Memo")
+      source = File.read!(draft_path)
+
+      # Formatting the renamed text writes a file at its version, as a pull during the check might.
+      format = fn text ->
+        File.write!(taken_path, "pulled")
+        text
+      end
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      assert_raise RuntimeError,
+                   ~r/20260813091522123\.ex appeared while the draft was being finalized/,
+                   fn ->
+                     finalize_draft(tasks_history(), current, @timestamp, [
+                       {:format, format} | opts
+                     ])
+                   end
+
+      assert File.read!(taken_path) == "pulled"
+      assert File.read!(draft_path) == source
+
+      file_names =
+        opts[:dir]
+        |> File.ls!()
+        |> Enum.sort()
+
+      assert file_names == ["20260813091522123.ex", "draft.ex"]
+    end
+
     test "refuses to finalize beside a draft a stopped finalize left aside" do
       opts = opts!("finalize_stranded")
       draft_path = file_path(opts, "draft.ex")

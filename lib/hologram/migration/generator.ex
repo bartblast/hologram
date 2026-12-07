@@ -100,8 +100,9 @@ defmodule Hologram.Migration.Generator do
   gives.
 
   The file is renamed after a version made of the given UTC timestamp down to the millisecond,
-  bumped by a millisecond while that version is taken, and its module's last name segment, `Draft`,
-  becomes `V<version>`, its comments and hand-written code kept (see
+  bumped by a millisecond while that version is taken - a file taking it during the verification
+  stays, and the finalize fails - and its module's last name segment, `Draft`, becomes
+  `V<version>`, its comments and hand-written code kept (see
   `Hologram.Migration.Compactor.rename_module/3`). Before the draft is replaced, the renamed file is
   compiled outside the migrations directory and shadow-verified: the finalized migrations and it,
   applied to a scratch database, must produce the given model's schema (see
@@ -1333,14 +1334,22 @@ defmodule Hologram.Migration.Generator do
     aside_path = aside_path(draft_path)
     File.rename!(draft_path, aside_path)
 
+    try do
+      if File.read!(aside_path) != source do
+        raise "#{Path.relative_to_cwd(draft_path)} changed while it was being finalized - " <>
+                "finalize it again"
+      end
+
+      write_finalized!(path, text)
+    catch
+      kind, reason ->
+        put_back_draft(aside_path, draft_path)
+
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+
     migration =
       try do
-        if File.read!(aside_path) != source do
-          raise "#{Path.relative_to_cwd(draft_path)} changed while it was being finalized - " <>
-                  "finalize it again"
-        end
-
-        File.write!(path, text)
         compile_migration_file(path)
       catch
         kind, reason ->
@@ -1353,6 +1362,28 @@ defmodule Hologram.Migration.Generator do
     File.rm(aside_path)
 
     migration
+  end
+
+  # The version was free when it was taken, before the verification, but a file can take it since,
+  # as one a pull brings, which then stays. A write failing midway removes what it wrote, unless a
+  # file it didn't write is there by then.
+  defp write_finalized!(path, text) do
+    case File.write(path, text, [:exclusive]) do
+      :ok ->
+        :ok
+
+      {:error, :eexist} ->
+        raise "#{Path.relative_to_cwd(path)} appeared while the draft was being finalized - " <>
+                "finalize it again"
+
+      {:error, reason} ->
+        with {:ok, partial} <- File.read(path),
+             true <- String.starts_with?(text, partial) do
+          File.rm(path)
+        end
+
+        raise File.Error, reason: reason, action: "write to file", path: path
+    end
   end
 
   defp aside_path(draft_path), do: draft_path <> ".finalizing"
