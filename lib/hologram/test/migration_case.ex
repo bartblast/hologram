@@ -81,7 +81,8 @@ defmodule Hologram.Test.MigrationCase do
   across rows, and references to rows no table holds, aren't checked.
 
   A fn backfill or `old_clients_get:` that raises lets the exception through, and one that gives a
-  value of the wrong type raises.
+  value of the wrong type raises. `down/2` runs no `old_clients_get:` fn for a row it withholds,
+  such as one holding an enum value old tabs don't know.
 
   `down/2` raises `RuntimeError` when the migration changes something in a way old tabs can't be
   served through, so the server tells them to reload. The message names the line of the first op
