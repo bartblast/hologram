@@ -136,6 +136,44 @@ defmodule Hologram.Page do
     |> Enum.into(%{})
   end
 
+  @doc """
+  Resolves the raw params of a request - path and query string params, as strings - into the
+  page's params: the declared ones cast to their types, with defaults for the missing ones.
+
+  An empty value counts as missing. A declared param that is missing and has no default raises.
+  """
+  @spec resolve_params(%{String.t() => String.t()}, module) :: %{atom => any}
+  def resolve_params(raw_params, page_module) do
+    param_defs = page_module.__params__()
+
+    # Only the params the page declares are kept, compared as strings. A URL can carry query params
+    # that belong to something else entirely - a tracking tag, a campaign id - which the page never
+    # declared and cast_params/2 refuses, and keeping them would turn the request into a 500.
+    # Comparing as strings also keeps undeclared names away from String.to_existing_atom/1.
+    declared_names = Enum.map(param_defs, fn {name, _type, _opts} -> Atom.to_string(name) end)
+
+    present_params =
+      raw_params
+      |> Map.take(declared_names)
+      |> Enum.reject(fn {_name, value} -> value == "" end)
+      |> Map.new()
+      |> cast_params(page_module)
+
+    Enum.reduce(param_defs, present_params, fn {name, _type, opts}, acc ->
+      cond do
+        Map.has_key?(acc, name) ->
+          acc
+
+        Keyword.has_key?(opts, :default) ->
+          Map.put(acc, name, opts[:default])
+
+        true ->
+          raise Hologram.ParamError,
+            message: ~s/page "#{Reflection.module_name(page_module)}" expects "#{name}" param/
+      end
+    end)
+  end
+
   defp cast_param(:atom, value, _name, _page_module) when is_atom(value) do
     value
   end
@@ -162,10 +200,10 @@ defmodule Hologram.Page do
 
   defp cast_param(:float, value, name, page_module) when is_binary(value) do
     case Float.parse(value) do
-      {float, _remainder} ->
+      {float, ""} ->
         float
 
-      :error ->
+      _error_or_remainder ->
         raise Hologram.ParamError, message: cast_error_msg(name, value, :float, page_module)
     end
   end
@@ -181,10 +219,10 @@ defmodule Hologram.Page do
 
   defp cast_param(:integer, value, name, page_module) when is_binary(value) do
     case Integer.parse(value) do
-      {integer, _remainder} ->
+      {integer, ""} ->
         integer
 
-      :error ->
+      _error_or_remainder ->
         raise Hologram.ParamError, message: cast_error_msg(name, value, :integer, page_module)
     end
   end

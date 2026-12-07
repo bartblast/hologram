@@ -13,6 +13,7 @@ defmodule Hologram.PageTest do
   alias Hologram.Test.Fixtures.Page.Module6
   alias Hologram.Test.Fixtures.Page.Module7
   alias Hologram.Test.Fixtures.Page.Module8
+  alias Hologram.Test.Fixtures.Page.Module9
 
   test "__is_hologram_page__/0" do
     assert Module1.__is_hologram_page__()
@@ -82,7 +83,27 @@ defmodule Hologram.PageTest do
     end
 
     test "valid string representation of float value, cast to float" do
-      assert cast_params(%{b: "1.23abc"}, Module6) == %{b: 1.23}
+      assert cast_params(%{b: "1.23"}, Module6) == %{b: 1.23}
+    end
+
+    test "string representation of float value followed by other characters" do
+      expected_msg =
+        ~s/can't cast param "b" with value "1.23abc" to float / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{b: "1.23abc"}, Module6)
+      end
+    end
+
+    test "string representation of float value followed by a space" do
+      expected_msg =
+        ~s/can't cast param "b" with value "1.23 " to float / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{b: "1.23 "}, Module6)
+      end
     end
 
     test "invalid string representation of float value" do
@@ -100,7 +121,27 @@ defmodule Hologram.PageTest do
     end
 
     test "valid string representation of integer value, cast to integer" do
-      assert cast_params(%{c: "123abc"}, Module6) == %{c: 123}
+      assert cast_params(%{c: "123"}, Module6) == %{c: 123}
+    end
+
+    test "string representation of integer value followed by other characters" do
+      expected_msg =
+        ~s/can't cast param "c" with value "2abc" to integer / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{c: "2abc"}, Module6)
+      end
+    end
+
+    test "string representation of integer value followed by a space" do
+      expected_msg =
+        ~s/can't cast param "c" with value "5 " to integer / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{c: "5 "}, Module6)
+      end
     end
 
     test "invalid string representation of integer value" do
@@ -477,6 +518,60 @@ defmodule Hologram.PageTest do
         """)
 
       assert module.__params__() == [{:b, :integer, []}]
+    end
+  end
+
+  describe "resolve_params/2" do
+    test "casts the present values" do
+      assert resolve_params(%{"a" => "x", "b" => "2", "c" => "y", "d" => "3"}, Module9) == %{
+               a: "x",
+               b: 2,
+               c: "y",
+               d: 3
+             }
+    end
+
+    test "ignores params the page doesn't declare" do
+      assert resolve_params(%{"a" => "x", "d" => "3", "utm_source" => "z", "a[]" => "w"}, Module9) ==
+               %{a: "x", b: 1, c: nil, d: 3}
+    end
+
+    test "takes the default for a missing param that has one" do
+      assert resolve_params(%{"a" => "x", "d" => "3"}, Module9) == %{a: "x", b: 1, c: nil, d: 3}
+    end
+
+    test "takes the default for a param whose value is empty" do
+      assert resolve_params(%{"a" => "x", "b" => "", "c" => "", "d" => "3"}, Module9) == %{
+               a: "x",
+               b: 1,
+               c: nil,
+               d: 3
+             }
+    end
+
+    test "raises when a param without a default is missing" do
+      assert_raise Hologram.ParamError,
+                   ~s/page "Hologram.Test.Fixtures.Page.Module9" expects "d" param/,
+                   fn ->
+                     resolve_params(%{"a" => "x"}, Module9)
+                   end
+    end
+
+    test "raises when a param without a default has an empty value" do
+      assert_raise Hologram.ParamError,
+                   ~s/page "Hologram.Test.Fixtures.Page.Module9" expects "d" param/,
+                   fn ->
+                     resolve_params(%{"a" => "x", "d" => ""}, Module9)
+                   end
+    end
+
+    test "raises when a present value can't be cast" do
+      assert_raise Hologram.ParamError,
+                   ~s/can't cast param "b" with value "abc" to integer / <>
+                     ~s/in page "Hologram.Test.Fixtures.Page.Module9"/,
+                   fn ->
+                     resolve_params(%{"a" => "x", "b" => "abc", "d" => "3"}, Module9)
+                   end
     end
   end
 
