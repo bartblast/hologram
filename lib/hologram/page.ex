@@ -323,9 +323,18 @@ defmodule Hologram.Page do
   """
   @spec route(String.t()) :: Macro.t()
   defmacro route(path) do
+    # Kept for __before_compile__, which checks that no param named in the route has a default. Only
+    # a literal route is kept: an expression would run in the module body, where a function the page
+    # defines itself isn't callable yet, so such a route skips that check.
+    route_attr =
+      if is_binary(path) do
+        quote do
+          @__route__ unquote(path)
+        end
+      end
+
     quote do
-      # Kept for __before_compile__, which checks that no param named in the route has a default.
-      @__route__ unquote(path)
+      unquote(route_attr)
 
       @doc """
       Returns the page's route.

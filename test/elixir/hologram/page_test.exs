@@ -420,6 +420,29 @@ defmodule Hologram.PageTest do
       end
     end
 
+    test "compiles a page whose route calls a function the page defines" do
+      {{:module, module, _beam, _result}, _binding} =
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.RouteLocalFunction do
+          use Hologram.Page
+
+          route local_route()
+
+          param :b, :integer, default: 1
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+
+          defp local_route, do: "/hologram-test-fixtures-page-route-local-function"
+        end
+        """)
+
+      assert module.__route__() == "/hologram-test-fixtures-page-route-local-function"
+    end
+
     test "raises when a literal default isn't of the param's type" do
       expected_error_msg =
         ~s/the default "1" for param "b" in Hologram.Test.Fixtures.Page.ParamDefaultWrongType / <>
