@@ -286,18 +286,16 @@ defmodule Hologram.LiveReload do
   end
 
   # Before any pass reported, the dev database can be behind already, as the boot found it: a tab
-  # left open across a restart of the dev server is told so too. Not while a pass is coming or
-  # running, which reports on the database it reloads.
+  # left open across a restart of the dev server is told so too. Nothing while a pass is coming or
+  # running, which reports on the code and database it reloads, not even the last pass's outcome.
   def handle_cast({:replay_outcome, pid}, state) do
+    idle? = state.pass == nil and state.timer_ref == nil
+
     cond do
-      state.outcome ->
-        send(pid, state.outcome)
-
-      state.pass == nil and state.timer_ref == nil and Dev.stored_status() != :in_step ->
-        send(pid, :database_mismatch)
-
-      true ->
-        :ok
+      not idle? -> :ok
+      state.outcome -> send(pid, state.outcome)
+      Dev.stored_status() != :in_step -> send(pid, :database_mismatch)
+      true -> :ok
     end
 
     {:noreply, state}

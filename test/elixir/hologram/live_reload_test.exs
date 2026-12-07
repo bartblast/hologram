@@ -950,6 +950,16 @@ defmodule Hologram.LiveReloadTest do
       assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
       refute_received _message
     end
+
+    # The last pass's outcome can be stale by the time the coming pass reports, as a mismatch the
+    # database was brought in step from since.
+    test "sends no outcome the last pass reported while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | outcome: :database_mismatch, timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
   end
 
   describe "replay_outcome/1" do
