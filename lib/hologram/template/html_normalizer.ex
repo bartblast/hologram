@@ -57,6 +57,13 @@ defmodule Hologram.Template.HTMLNormalizer do
   # range the client builds from the same HTML.
   @dropped_elements ~w(noscript plaintext script)
 
+  # The characters the browser's parser reads as whitespace inside a tag and between tags. A carriage
+  # return counts too, since the parser turns it into a line feed before reading.
+  @whitespace_chars [?\t, ?\n, ?\f, ?\r, ?\s]
+
+  # The characters that end a tag name, besides the end of the content.
+  @tag_name_ends ["\t", "\n", "\f", "\r", " ", "/", ">"]
+
   # The HTML elements serialized without an end tag or content.
   #
   # See: https://html.spec.whatwg.org/multipage/parsing.html#serializes-as-void
@@ -237,6 +244,18 @@ defmodule Hologram.Template.HTMLNormalizer do
 
   defp dropped_node?(_text), do: false
 
+  # Returns what follows the end of an end tag whose name has been read, following the tokenizer's
+  # states after the tag name, so a > inside a quoted attribute value doesn't end it. Returns nil
+  # when the content ends in the middle of the tag, which the parser then drops.
+  #
+  # See: https://html.spec.whatwg.org/multipage/parsing.html#before-attribute-name-state
+  defp end_tag_rest("", _state), do: nil
+
+  defp end_tag_rest(<<?>, rest::binary>>, state) when not is_tuple(state), do: rest
+
+  defp end_tag_rest(<<char, rest::binary>>, state),
+    do: end_tag_rest(rest, next_end_tag_state(state, char))
+
   defp escape_attribute_value(value) do
     value
     |> String.replace("&", "&amp;")
@@ -262,14 +281,51 @@ defmodule Hologram.Template.HTMLNormalizer do
 
   defp leading_line_feed(_tag_name, _namespace, _children), do: ""
 
+  # A quoted attribute value is {:quoted, quote}. The states after a quoted value and after a / read
+  # the next character as the state before an attribute name does.
+  defp next_end_tag_state({:quoted, quote}, quote), do: :before_attribute_name
+
+  defp next_end_tag_state({:quoted, _quote} = state, _char), do: state
+
+  defp next_end_tag_state(:before_attribute_value, char) when char in @whitespace_chars,
+    do: :before_attribute_value
+
+  defp next_end_tag_state(:before_attribute_value, char) when char in [?", ?'],
+    do: {:quoted, char}
+
+  defp next_end_tag_state(:before_attribute_value, _char), do: :unquoted_attribute_value
+
+  defp next_end_tag_state(:unquoted_attribute_value, char) when char in @whitespace_chars,
+    do: :before_attribute_name
+
+  defp next_end_tag_state(:unquoted_attribute_value, _char), do: :unquoted_attribute_value
+
+  defp next_end_tag_state(:before_attribute_name, char)
+       when char in @whitespace_chars or char == ?/,
+       do: :before_attribute_name
+
+  defp next_end_tag_state(:before_attribute_name, _char), do: :attribute_name
+
+  # The rest are :attribute_name and :after_attribute_name.
+  defp next_end_tag_state(_state, ?/), do: :before_attribute_name
+
+  defp next_end_tag_state(_state, ?=), do: :before_attribute_value
+
+  defp next_end_tag_state(_state, char) when char in @whitespace_chars, do: :after_attribute_name
+
+  defp next_end_tag_state(_state, _char), do: :attribute_name
+
   # Content for a parent the browser reads in a mode of its own is parsed inside wrappers that put
   # the parser in that mode, each given with the context its content sits in. The parser can put
   # content outside a wrapper, and what it puts there is content too, printed in the context around
-  # the wrapper: a stray end tag for a wrapper ends it early, so what follows becomes its siblings,
-  # an HTML start tag such as <div> breaks out of an <svg> or a <math> wrapper the same way, and
-  # what a table can't hold is moved before it.
+  # the wrapper: a stray end tag for a wrapper later in the content ends it early, so what follows
+  # becomes its siblings, an HTML start tag such as <div> breaks out of an <svg> or a <math> wrapper
+  # the same way, and what a table can't hold is moved before it. The end tags starting the content
+  # are dealt with first, see split_leading_end_tags/4.
   defp parse_in_wrappers(html, wrappers) do
     {wrapper_tag_names, _contexts} = Enum.unzip(wrappers)
+
+    {before_wrappers, html} = split_leading_end_tags(html, List.last(wrapper_tag_names))
 
     opening = Enum.map(wrapper_tag_names, &"<#{&1}>")
 
@@ -278,7 +334,7 @@ defmodule Hologram.Template.HTMLNormalizer do
       |> Enum.reverse()
       |> Enum.map(&"</#{&1}>")
 
-    [opening, html, closing]
+    [before_wrappers, opening, html, closing]
     |> IO.iodata_to_binary()
     |> parse()
   end
@@ -388,6 +444,107 @@ defmodule Hologram.Template.HTMLNormalizer do
       {tag_name, attrs, children} -> {tag_name, attrs, reject_dropped_nodes(children)}
       comment_or_text -> comment_or_text
     end)
+  end
+
+  # Returns what follows the first match of one of the given patterns, or nothing when none matches.
+  defp rest_after(binary, patterns) do
+    case :binary.match(binary, patterns) do
+      {index, length} -> binary_part(binary, index + length, byte_size(binary) - index - length)
+      :nomatch -> ""
+    end
+  end
+
+  # The client's innerHTML parses content in the context of its parent, which the parser doesn't keep
+  # among its open elements, so an end tag that comes before the content opens anything closes
+  # nothing and is ignored, while inside the wrappers an end tag for a wrapper would end it and put
+  # the rest of the content outside it. So the end tags starting the content are dropped, with only
+  # whitespace, comments, bogus comments such as <?x>, doctypes and </> before them, which close
+  # nothing either: </> is dropped too, the rest is kept. In SVG or MathML content a <![CDATA[
+  # section is text and stops the dropping; elsewhere it's a bogus comment.
+  #
+  # A </p> or a </br> is the exception: the parser reads it as an element, an empty <p> or a <br>,
+  # outside any table or SVG or MathML content, as the parser puts it outside the wrappers. It's
+  # kept, with what comes before it, in front of the wrappers, and the end tags after it are dropped
+  # too, since it leaves nothing open. The column group and the template insertion modes ignore it,
+  # so in their wrappers it's dropped.
+  #
+  # Takes the tag name of the innermost wrapper, nil when there are none. Returns the HTML to put in
+  # front of the wrappers and the content to put inside them.
+  defp split_leading_end_tags(html, innermost_wrapper, before_wrappers \\ [], kept \\ [])
+
+  defp split_leading_end_tags(<<char, rest::binary>>, innermost_wrapper, before_wrappers, kept)
+       when char in @whitespace_chars do
+    split_leading_end_tags(rest, innermost_wrapper, before_wrappers, [kept, char])
+  end
+
+  defp split_leading_end_tags(
+         "<![CDATA[" <> _rest = html,
+         innermost_wrapper,
+         before_wrappers,
+         kept
+       )
+       when innermost_wrapper in ["annotation-xml", "math", "svg"] do
+    {IO.iodata_to_binary(before_wrappers), IO.iodata_to_binary([kept, html])}
+  end
+
+  # The parser ignores it.
+  defp split_leading_end_tags("</>" <> rest, innermost_wrapper, before_wrappers, kept) do
+    split_leading_end_tags(rest, innermost_wrapper, before_wrappers, kept)
+  end
+
+  defp split_leading_end_tags(
+         <<"</", first_char, _rest::binary>> = html,
+         innermost_wrapper,
+         before_wrappers,
+         kept
+       )
+       when first_char in ?a..?z or first_char in ?A..?Z do
+    <<"</", after_slash::binary>> = html
+
+    {raw_tag_name, after_tag_name} =
+      case :binary.match(after_slash, @tag_name_ends) do
+        {index, _length} -> :erlang.split_binary(after_slash, index)
+        :nomatch -> {after_slash, ""}
+      end
+
+    tag_name = String.downcase(raw_tag_name, :ascii)
+
+    case end_tag_rest(after_tag_name, :before_attribute_name) do
+      nil ->
+        split_leading_end_tags("", innermost_wrapper, before_wrappers, kept)
+
+      rest when tag_name in ["br", "p"] and innermost_wrapper not in ["colgroup", "template"] ->
+        before_wrappers = [before_wrappers, kept, "</", tag_name, ">"]
+        split_leading_end_tags(rest, innermost_wrapper, before_wrappers, [])
+
+      rest ->
+        split_leading_end_tags(rest, innermost_wrapper, before_wrappers, kept)
+    end
+  end
+
+  # A comment, a bogus comment such as <?x> or </ x>, or a doctype.
+  defp split_leading_end_tags(
+         <<"<", char, _rest::binary>> = html,
+         innermost_wrapper,
+         before_wrappers,
+         kept
+       )
+       when char in [?!, ?/, ??] do
+    rest =
+      case html do
+        "<!-->" <> rest -> rest
+        "<!--->" <> rest -> rest
+        "<!--" <> rest -> rest_after(rest, ["-->", "--!>"])
+        <<_lt, _char, rest::binary>> -> rest_after(rest, [">"])
+      end
+
+    token = binary_part(html, 0, byte_size(html) - byte_size(rest))
+
+    split_leading_end_tags(rest, innermost_wrapper, before_wrappers, [kept, token])
+  end
+
+  defp split_leading_end_tags(html, _innermost_wrapper, before_wrappers, kept) do
+    {IO.iodata_to_binary(before_wrappers), IO.iodata_to_binary([kept, html])}
   end
 
   # The nodes of a parsed tree inside the given wrappers, outermost first, with the nodes around

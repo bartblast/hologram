@@ -14844,6 +14844,31 @@ describe("Renderer", () => {
       ]);
     });
 
+    it("trusted HTML rows starting with a stray tbody end tag placed into a tbody render", () => {
+      // <tbody>{trust_html("</tbody><tr><td>a</td></tr>")}</tbody>
+      const html = "</tbody><tr><td>a</td></tr>";
+      const result = render(
+        element("tbody", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("trusted HTML starting with a stray svg end tag placed into an SVG element renders", () => {
+      // <svg>{trust_html("</svg><foreignObject><p>a</p></foreignObject>")}</svg>
+      const html = "</svg><foreignObject><p>a</p></foreignObject>";
+      const result = render(
+        element("svg", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children[0].data.hologramHtml, {
+        html,
+        module: null,
+      });
+    });
+
     it("a problem inside trusted HTML itself isn't raised", () => {
       // <div>{trust_html("<table><form></form></table>")}</div>
       const html = "<table><form></form></table>";

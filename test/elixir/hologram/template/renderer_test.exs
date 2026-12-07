@@ -4604,6 +4604,24 @@ defmodule Hologram.Template.RendererTest do
                {{:element, "tbody", [], [{:trusted_html, html}]}, %{}, @server}
     end
 
+    test "trusted HTML rows starting with a stray tbody end tag placed into a tbody render" do
+      # <tbody>{trust_html("</tbody><tr><td>a</td></tr>")}</tbody>
+      html = "</tbody><tr><td>a</td></tr>"
+      node = {:element, "tbody", [], [expression: {%TrustedHTML{html: html}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "tbody", [], [{:trusted_html, html}]}, %{}, @server}
+    end
+
+    test "trusted HTML starting with a stray svg end tag placed into an SVG element renders" do
+      # <svg>{trust_html("</svg><foreignObject><p>a</p></foreignObject>")}</svg>
+      html = "</svg><foreignObject><p>a</p></foreignObject>"
+      node = {:element, "svg", [], [expression: {%TrustedHTML{html: html}}]}
+
+      assert render_tree(node, @env, @server) ==
+               {{:element, "svg", [], [{:trusted_html, html}]}, %{}, @server}
+    end
+
     test "a problem inside trusted HTML itself isn't raised" do
       # <div>{trust_html("<table><form></form></table>")}</div>
       html = "<table><form></form></table>"
