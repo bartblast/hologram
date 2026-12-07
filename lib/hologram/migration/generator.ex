@@ -1283,8 +1283,16 @@ defmodule Hologram.Migration.Generator do
   # Writes the verified finalized migration in place of the draft and compiles it there, so its path
   # and source are the file's. A compile failing there puts the draft back.
   defp install_finalized(path, text, draft_path, source) do
-    File.write!(path, text)
-    File.rm!(draft_path)
+    # A draft that can't be removed stays, so the new file goes, leaving one of the two.
+    try do
+      File.write!(path, text)
+      File.rm!(draft_path)
+    catch
+      kind, reason ->
+        File.rm(path)
+
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
 
     try do
       compile_migration_file(path)

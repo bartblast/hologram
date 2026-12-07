@@ -622,6 +622,35 @@ defmodule Hologram.Migration.DraftWriterTest do
     end
 
     @tag :database
+    test "removes the renamed file when the draft can't be removed" do
+      opts = opts!("finalize_rm_fails")
+      draft_path = file_path(opts, "draft.ex")
+
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      # Formatting the renamed text turns the draft into a directory holding a file, which can't be
+      # removed.
+      format = fn text ->
+        File.rm!(draft_path)
+
+        draft_path
+        |> Path.join("kept")
+        |> File.mkdir_p!()
+
+        text
+      end
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      assert_raise File.Error, fn ->
+        finalize_draft(tasks_history(), current, @timestamp, [{:format, format} | opts])
+      end
+
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
+      assert File.ls!(draft_path) == ["kept"]
+    end
+
+    @tag :database
     test "leaves the draft as it was when the verification fails" do
       opts = opts!("finalize_verify_fails")
       draft_path = file_path(opts, "draft.ex")
