@@ -1485,6 +1485,34 @@ defmodule Hologram.Migration.RowsTest do
                      "MyApp.Probe row holds",
                    fn -> Rows.migrate(context, MyApp.Probe, %{status: :draft}) end
     end
+
+    test "refuses no row for an enum value the chunk deleting it adds back or drops the column of" do
+      adding_back =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            delete_enum_value :status, :draft
+            add_enum_value :status, :draft
+          end
+          """,
+          @enum_base
+        )
+
+      assert Rows.migrate(adding_back, MyApp.Probe, %{status: :draft}) == %{status: :draft}
+
+      dropping =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            delete_enum_value :status, :draft
+            delete_attribute :status
+          end
+          """,
+          @enum_base
+        )
+
+      assert Rows.migrate(dropping, MyApp.Probe, %{status: :draft}) == %{}
+    end
   end
 
   describe "migrate/3 relationship type changes" do

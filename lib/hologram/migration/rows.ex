@@ -589,13 +589,18 @@ defmodule Hologram.Migration.Rows do
     end)
   end
 
-  defp apply_step({%{op: :delete_enum_value} = op, _pre_model, _post_model, _chunk_model}, graph) do
-    Enum.each(graph.nodes, fn {_key, node} ->
-      if node.type == op.entity_type and Map.get(node.fields, op.attribute) == op.value do
-        raise "the delete_enum_value op at line #{op.line} deletes #{inspect(op.value)} of " <>
-                "#{inspect(op.attribute)}, which a #{inspect(node.type)} row holds"
-      end
-    end)
+  # The migrator refuses a row holding the value only when the chunk removes it from the enum, not
+  # when the chunk adds it back or drops the column.
+  defp apply_step({%{op: :delete_enum_value} = op, _pre_model, _post_model, chunk_model}, graph) do
+    holding =
+      graph.nodes
+      |> Map.values()
+      |> Enum.find(&(&1.type == op.entity_type and Map.get(&1.fields, op.attribute) == op.value))
+
+    if holding && removes_value?(chunk_model, op) do
+      raise "the delete_enum_value op at line #{op.line} deletes #{inspect(op.value)} of " <>
+              "#{inspect(op.attribute)}, which a #{inspect(holding.type)} row holds"
+    end
 
     graph
   end
@@ -1390,6 +1395,15 @@ defmodule Hologram.Migration.Rows do
   # An id and a uuid share their column's type.
   defp column_type(:id), do: :uuid
   defp column_type(type), do: type
+
+  defp removes_value?(chunk_model, op) do
+    with %{attributes: attributes} <- chunk_model.entity_types[op.entity_type],
+         {_name, _type, opts} <- List.keyfind(attributes, op.attribute, 0) do
+      op.value not in opts[:values]
+    else
+      _gone -> false
+    end
+  end
 
   defp unique_default?(model, op) do
     {_name, _type, opts} = member(model, op)
