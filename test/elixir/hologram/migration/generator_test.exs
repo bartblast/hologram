@@ -145,6 +145,38 @@ defmodule Hologram.Migration.GeneratorTest do
     end
 
     @tag :database
+    test "writes a draft that finalizes into a versioned migration" do
+      opts = opts!("finalizes_written")
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, _path, []} = amend([], nil, current, opts)
+
+      migration = finalize_draft([], current, ~U[2026-08-13 09:15:22.000000Z], opts)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(opts[:namespace], V20260813091522000)
+      path = Path.join(opts[:dir], "20260813091522000.ex")
+
+      assert migration.version == "20260813091522000"
+      assert migration.module == module
+
+      assert [
+               %{op: :create_entity_type, entity_type: MyApp.Task},
+               %{op: :add_attribute, entity_type: MyApp.Task, name: :title}
+             ] = migration.ops
+
+      refute File.exists?(Path.join(opts[:dir], "draft.ex"))
+
+      expected = """
+      create_entity_type MyApp.Task do
+        add_attribute :title, :string
+      end
+      """
+
+      assert File.read!(path) == module_text(module, expected)
+    end
+
+    @tag :database
     test "writes a key after the members it names, in a history that builds its index" do
       opts = opts!("writes_key")
 
