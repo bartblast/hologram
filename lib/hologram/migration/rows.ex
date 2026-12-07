@@ -526,13 +526,15 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp apply_step(
-         {%{op: :delete_relationship} = op, _pre_model, _post_model, _chunk_model},
+         {%{op: :delete_relationship} = op, pre_model, _post_model, _chunk_model},
          graph
        ) do
+    to_one? = to_one?(pre_model, op)
+
     graph
     |> update_rows(op.entity_type, fn node ->
       node
-      |> drop_field(reference_field(op.name))
+      |> then(&if(to_one?, do: drop_field(&1, reference_field(op.name)), else: &1))
       |> drop_slots(&(&1 == op.name))
     end)
     |> update_all_rows(&drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end))
@@ -559,13 +561,19 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp apply_step(
-         {%{op: :rename_relationship} = op, _pre_model, _post_model, _chunk_model},
+         {%{op: :rename_relationship} = op, pre_model, _post_model, _chunk_model},
          graph
        ) do
+    to_one? = to_one?(pre_model, Map.put(op, :name, op.from))
+
     graph
     |> update_rows(op.entity_type, fn node ->
       node
-      |> rename_field(reference_field(op.from), reference_field(op.to))
+      |> then(fn node ->
+        if to_one?,
+          do: rename_field(node, reference_field(op.from), reference_field(op.to)),
+          else: node
+      end)
       |> rename_slots(&if(&1 == op.from, do: op.to, else: &1))
     end)
     |> update_all_rows(fn node ->
@@ -1380,6 +1388,14 @@ defmodule Hologram.Migration.Rows do
     case model.entity_types[op.entity_type] do
       nil -> nil
       entry -> List.keyfind(entry[list_key], op.name, 0)
+    end
+  end
+
+  # Only a to-one has a reference field: an attribute can be named like a to-many's would be.
+  defp to_one?(model, op) do
+    case member(model, op) do
+      {_name, [_target], _opts} -> false
+      _to_one -> true
     end
   end
 

@@ -764,6 +764,39 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "leaves an attribute named like a to-many's reference when deleting or renaming it" do
+      tags_id = """
+      update_entity_type MyApp.Trip do
+        add_attribute :tags_id, :string, optional: true
+      end
+      """
+
+      row = %{tags: [%{label: "food"}], tags_id: "x", title: "Paris"}
+
+      deleting = """
+      update_entity_type MyApp.Trip do
+        delete_relationship :tags
+      end
+      """
+
+      assert deleting |> context(tags_id) |> Rows.migrate(MyApp.Trip, row) == %{
+               tags_id: "x",
+               title: "Paris"
+             }
+
+      renaming = """
+      update_entity_type MyApp.Trip do
+        rename_relationship :tags, :labels
+      end
+      """
+
+      assert renaming |> context(tags_id) |> Rows.migrate(MyApp.Trip, row) == %{
+               labels: [%{label: "food"}],
+               tags_id: "x",
+               title: "Paris"
+             }
+    end
+
     test "gives :deleted for a row of a deleted type, and leaves out its rows nested elsewhere" do
       body = "delete_entity_type MyApp.Stop\n"
 
