@@ -32,8 +32,8 @@ defmodule Hologram.Migration.RowsTest do
   end
   """
 
-  defp context(body) do
-    base = compile_migration(@base_version, @base)
+  defp context(body, base_extra \\ "") do
+    base = compile_migration(@base_version, @base <> base_extra)
     migration = compile_migration(@version, body)
 
     context_of([base, migration], @version)
@@ -873,17 +873,462 @@ defmodule Hologram.Migration.RowsTest do
     end
 
     test "raises for an op it doesn't handle yet" do
-      for op <- [
-            "update_attribute :title, type: :integer",
-            "update_relationship :guide, type: [MyApp.Guide]"
-          ] do
-        context = context("update_entity_type MyApp.Trip do\n  #{op}\nend\n")
+      context =
+        context("""
+        update_entity_type MyApp.Trip do
+          add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: title)
+        end
+        """)
 
-        assert_raise ArgumentError,
-                     ~r/op at line \d+ changes rows in a way not handled yet/,
-                     fn ->
-                       Rows.migrate(context, MyApp.Trip, %{title: "Paris"})
-                     end
+      assert_raise ArgumentError,
+                   ~r/op at line \d+ changes rows in a way not handled yet/,
+                   fn ->
+                     Rows.migrate(context, MyApp.Trip, %{title: "Paris"})
+                   end
+    end
+  end
+
+  describe "migrate/3 type changes" do
+    test "casts a value the way its column is cast, for each pair of types" do
+      cases = [
+        {:integer, :float, 3, 3.0},
+        {:float, :integer, 2.5, 2},
+        {:date, :datetime, ~D[2026-08-13], ~U[2026-08-13 00:00:00.000000Z]},
+        {:datetime, :date, ~U[2026-08-13 23:59:59.000000Z], ~D[2026-08-13]},
+        {:string, :integer, " 042 ", 42},
+        {:string, :float, "1.5e3", 1500.0},
+        {:boolean, :string, true, "true"},
+        {:time, :string, ~T[09:15:00.000000], "09:15:00"},
+        {:float, :string, 0.1, "0.1"}
+      ]
+
+      for {from_type, to_type, value, cast} <- cases do
+        context =
+          context(
+            """
+            update_entity_type MyApp.Probe do
+              update_attribute :value, type: #{inspect(to_type)}
+            end
+            """,
+            """
+
+            create_entity_type MyApp.Probe do
+              add_attribute :value, #{inspect(from_type)}, optional: true
+            end
+            """
+          )
+
+        assert Rows.migrate(context, MyApp.Probe, %{value: value}) === %{value: cast},
+               "#{inspect(from_type)} to #{inspect(to_type)}"
+      end
+    end
+
+    test "casts an id to a uuid by the number it holds" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :value, type: :uuid
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :value, :id
+          end
+          """
+        )
+
+      id = "02wLIRxqmq3AUo6vl2OW36"
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: id}) == %{
+               value: Hologram.Entity.id_to_uuid(id)
+             }
+    end
+
+    test "casts an enum value to its label" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :status, type: :string
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :status, :enum, values: [:draft, :live]
+          end
+          """
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{status: :live}) == %{status: "live"}
+    end
+
+    test "leaves nil nil" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, type: :integer
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: nil}) == %{note: nil}
+    end
+
+    test "raises for a value the column's cast refuses" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :title, type: :integer
+      end
+      """
+
+      assert_raise RuntimeError,
+                   ~s(the update_attribute op at line 5 casts :title of a MyApp.Trip row to ) <>
+                     ~s(:integer, but the column's cast refuses its value "Paris"),
+                   fn -> migrate(body, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "casts a value once per chunk, to the type the chunk leaves" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :value, type: :datetime
+            update_attribute :value, type: :string
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :value, :date
+          end
+          """
+        )
+
+      # Through an instant, the text would hold its time too.
+      assert Rows.migrate(context, MyApp.Probe, %{value: ~D[2026-08-13]}) == %{
+               value: "2026-08-13"
+             }
+    end
+
+    test "doesn't cast a declared default the chunk leaves again" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :seats, :integer, default: 4
+        update_attribute :seats, type: :string, default: "four"
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{seats: "four", title: "Paris"}
+    end
+
+    test "casts before it fills the nils the op makes required" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, type: :integer, optional: false, backfill: 7
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: nil}) == %{note: 7}
+      assert migrate(body, MyApp.Trip, %{note: "12"}) == %{note: 12}
+    end
+  end
+
+  describe "migrate/3 enums" do
+    @enum_base """
+
+    create_entity_type MyApp.Probe do
+      add_attribute :status, :enum, values: [:draft, :live], optional: true
+    end
+    """
+
+    test "maps a renamed enum value" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            rename_enum_value :status, :live, :public
+          end
+          """,
+          @enum_base
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{status: :live}) == %{status: :public}
+      assert Rows.migrate(context, MyApp.Probe, %{status: :draft}) == %{status: :draft}
+    end
+
+    test "raises for a deleted enum value the row holds" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            delete_enum_value :status, :draft
+          end
+          """,
+          @enum_base
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{status: :live}) == %{status: :live}
+
+      assert_raise RuntimeError,
+                   "the delete_enum_value op at line 5 deletes :draft of :status, which a " <>
+                     "MyApp.Probe row holds",
+                   fn -> Rows.migrate(context, MyApp.Probe, %{status: :draft}) end
+    end
+  end
+
+  describe "migrate/3 relationship type changes" do
+    @widen """
+    update_entity_type MyApp.Trip do
+      update_relationship :guide, type: [MyApp.Guide]
+    end
+    """
+
+    test "widens a reference into its one link" do
+      assert migrate(@widen, MyApp.Trip, %{guide_id: "ann"}) == %{guide: [%{id: "ann"}]}
+    end
+
+    test "widens a nested row into a list of it" do
+      assert migrate(@widen, MyApp.Trip, %{guide: %{id: "ann", name: "Ann"}}) == %{
+               guide: [%{id: "ann", name: "Ann"}]
+             }
+
+      assert migrate(@widen, MyApp.Trip, %{guide: %{name: "Ann"}}) == %{guide: [%{name: "Ann"}]}
+    end
+
+    test "widens nil into no link" do
+      assert migrate(@widen, MyApp.Trip, %{guide_id: nil}) == %{guide: []}
+      assert migrate(@widen, MyApp.Trip, %{guide: nil}) == %{guide: []}
+    end
+
+    test "drops the rows pointing at a row by the widened to-one" do
+      body = """
+      update_entity_type MyApp.Stop do
+        update_relationship :trip, type: [MyApp.Trip]
+      end
+      """
+
+      row = %{{MyApp.Stop, :trip} => [%{place: "Lyon"}], :id => "trip"}
+
+      assert migrate(body, MyApp.Trip, row) == %{id: "trip"}
+    end
+
+    test "raises for a widened to-one the row doesn't give" do
+      assert_raise ArgumentError,
+                   "the update_relationship op at line 5 reads :guide_id of a MyApp.Trip row, " <>
+                     "which the row doesn't give - give it in the row",
+                   fn -> migrate(@widen, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "keeps the ids a retargeted to-one and to-many hold" do
+      body = """
+      create_entity_type MyApp.Mentor do
+        add_attribute :name, :string
+      end
+
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, type: MyApp.Mentor
+        update_relationship :tags, type: [MyApp.Mentor]
+      end
+      """
+
+      row = %{guide: %{id: "ann", name: "Ann"}, tags: [%{id: "food", label: "Food"}]}
+
+      assert migrate(body, MyApp.Trip, row) == %{guide: %{id: "ann"}, tags: [%{id: "food"}]}
+      assert migrate(body, MyApp.Trip, %{guide_id: "ann"}) == %{guide_id: "ann"}
+    end
+
+    test "raises for a row under a retargeted link that gives no id" do
+      body = """
+      create_entity_type MyApp.Mentor do
+        add_attribute :name, :string
+      end
+
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, type: MyApp.Mentor
+      end
+      """
+
+      assert_raise ArgumentError,
+                   "the update_relationship op at line 9 points :guide of a MyApp.Trip row at a " <>
+                     "MyApp.Mentor by the id of the row under it, which gives no :id - give it one",
+                   fn -> migrate(body, MyApp.Trip, %{guide: %{name: "Ann"}}) end
+    end
+  end
+
+  describe "migrate/3 relationship type changes, more" do
+    @mentor """
+
+    create_entity_type MyApp.Mentor do
+      add_attribute :name, :string
+    end
+    """
+
+    test "raises for a to-many turned to-one" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :tags, type: MyApp.Tag
+      end
+      """
+
+      assert_raise RuntimeError,
+                   "the update_relationship op at line 5 turns :tags of MyApp.Trip from a " <>
+                     "to-many into a to-one, which the migrator refuses",
+                   fn -> migrate(body, MyApp.Trip, %{tags: []}) end
+    end
+
+    test "retargets and widens a to-one in one op" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Trip do
+            update_relationship :guide, type: [MyApp.Mentor]
+          end
+          """,
+          @mentor
+        )
+
+      assert Rows.migrate(context, MyApp.Trip, %{guide: %{id: "ann", name: "Ann"}}) == %{
+               guide: [%{id: "ann"}]
+             }
+
+      assert Rows.migrate(context, MyApp.Trip, %{guide_id: "ann"}) == %{guide: [%{id: "ann"}]}
+    end
+
+    test "drops the rows pointing at a row of the old target by the retargeted link" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Trip do
+            update_relationship :guide, type: MyApp.Mentor
+          end
+          """,
+          @mentor
+        )
+
+      row = %{{MyApp.Trip, :guide} => [%{title: "Paris"}], :id => "ann", :name => "Ann"}
+
+      assert Rows.migrate(context, MyApp.Guide, row) == %{id: "ann", name: "Ann"}
+    end
+
+    test "raises for a row under a retargeted to-many that gives no id" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Trip do
+            update_relationship :tags, type: [MyApp.Mentor]
+          end
+          """,
+          @mentor
+        )
+
+      assert_raise ArgumentError, ~r/points :tags of a MyApp.Trip row at a MyApp.Mentor/, fn ->
+        Rows.migrate(context, MyApp.Trip, %{tags: [%{label: "food"}]})
+      end
+    end
+  end
+
+  describe "migrate/3 filled values" do
+    test "raises for a filled value breaking the attribute's rules" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :code, :string, max_length: 3, backfill: title
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "PAR"}) == %{code: "PAR", title: "PAR"}
+
+      assert_raise RuntimeError,
+                   ~s(the backfill of :code at line 5 gives a MyApp.Trip row "Paris", which ) <>
+                     "must be at most 3 characters",
+                   fn -> migrate(body, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "raises for an empty text the attribute takes by default" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :code, :string, backfill: coalesce(note, "")
+      end
+      """
+
+      assert_raise RuntimeError, ~r/must be at least 1 character - text needs/, fn ->
+        migrate(body, MyApp.Trip, %{note: nil})
+      end
+    end
+
+    test "raises for a filled value over its unique index's byte bound" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :code, :string, unique: true, backfill: title
+      end
+      """
+
+      assert_raise RuntimeError, ~r/must hold at most 2692 bytes/, fn ->
+        migrate(body, MyApp.Trip, %{title: String.duplicate("a", 2693)})
+      end
+    end
+
+    test "raises for a value an update's fill of nils gives breaking the attribute's rules" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, max_length: 3, optional: false, backfill: title
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: "Lyon", title: "Paris"}) == %{
+               note: "Lyon",
+               title: "Paris"
+             }
+
+      assert_raise RuntimeError,
+                   ~r/gives a MyApp.Trip row "Paris", which must be at most 3/,
+                   fn ->
+                     migrate(body, MyApp.Trip, %{note: nil, title: "Paris"})
+                   end
+    end
+
+    test "raises for a value an Elixir fn gives breaking the attribute's rules" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :size, :integer, max: 9, backfill: fn title -> String.length(title) end
+      end
+      """
+
+      assert_raise RuntimeError, ~r/gives a MyApp.Trip row 10, which must be at most 9/, fn ->
+        migrate(body, MyApp.Trip, %{title: "Paris, FR!"})
+      end
+    end
+
+    test "checks nothing of an enum filled by an Elixir fn" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :status, :enum, values: [:short, :long],
+          backfill: fn title -> if String.length(title) > 5, do: :long, else: :short end
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{status: :short, title: "Paris"}
+    end
+
+    test "stores a value an Elixir fn gives as the column holds it" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :size, :float, backfill: fn title -> String.length(title) end
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) === %{size: 5.0, title: "Paris"}
+    end
+
+    test "checks the rules on a value an Elixir fn gives as the column holds it" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :size, :float, max: 4.5, backfill: fn title -> String.length(title) end
+      end
+      """
+
+      assert_raise RuntimeError, ~r/gives a MyApp.Trip row 5.0, which must be at most 4.5/, fn ->
+        migrate(body, MyApp.Trip, %{title: "Paris"})
       end
     end
   end

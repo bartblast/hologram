@@ -11,23 +11,29 @@ defmodule Hologram.Migration.Rows do
   # its type in the graph, and the graph is turned back into plain maps holding the fields given,
   # renamed, plus the ones the migration adds, minus the ones it deletes.
 
+  alias Hologram.DB.Codec
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
   alias Hologram.Migration.History
   alias Hologram.Migration.Value
+  alias Hologram.Migration.Value.Check
   alias Hologram.Migration.Value.Evaluator
   alias Hologram.Migration.Value.Resolver
+  alias Hologram.Mutation.Translation.Cast
   alias Hologram.Mutation.Translation.Fill
 
   @type context :: %{model: %{atom => any}, steps: list(History.step())}
 
   @type row :: %{optional(atom | {module, atom}) => any}
 
-  # The graph holds its rows by a key of its own, the key the next row takes, and the ids it gave
-  # rows that have none, which no fill may read as the row's own. A row of it holds
-  # its type, the fields it gives back, the ones only the graph reads - an id given to a row that
-  # has none, a reference worked out from a nested row - and its nested rows by relationship name
-  # or `{Type, ref}`, each `{:one, key}` (the key nil for a nil row) or `{:many, keys}`.
+  # The graph holds its rows by a key of its own, the key the next row takes, the ids it gave rows
+  # that have none, which no fill may read as the row's own, and the fields of rows holding a value
+  # already in the type the current chunk leaves them, which no op of the chunk casts again. A row
+  # of it holds its type, the fields it gives back, the ones only the graph reads - an id given to a
+  # row that has none, a reference worked out from a nested row - and its nested rows by
+  # relationship name or `{Type, ref}`, each `{:one, key}` (the key nil for a nil row) or
+  # `{:many, keys}`.
 
   # The ops that change no stored value.
   @passing_ops [
@@ -44,6 +50,9 @@ defmodule Hologram.Migration.Rows do
     :set_user_entity_type,
     :update_role
   ]
+
+  # The rules a filled value is checked against.
+  @rule_keys [:format, :in, :length, :max, :max_length, :min, :min_length]
 
   @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
 
@@ -68,8 +77,11 @@ defmodule Hologram.Migration.Rows do
         # The file's own checks, which folding it op by op leaves out.
         Model.fold(model, migration.ops)
 
+        # Each computed fill's byte bound, as the migrator renders it.
+        bounded = %{migration | ops: Check.put_byte_bounds(migration.ops, model)}
+
         {steps, _model} =
-          [migration]
+          [bounded]
           |> History.chunks()
           |> Enum.flat_map_reduce(model, &History.chunk_steps/2)
 
@@ -86,22 +98,29 @@ defmodule Hologram.Migration.Rows do
   right before the migration has them.
 
   Raises `ArgumentError` for a type that model doesn't have, a field its type doesn't have there,
-  or a field a fill reads that the row doesn't give. Raises `RuntimeError` where the migrator
-  would refuse the migration over the row: a required member left nil, or an Elixir fn backfill
-  returning a value of the wrong type. What an Elixir fn backfill raises goes through.
+  a field a fill reads that the row doesn't give, or a row under a retargeted link that gives no
+  id. Raises `RuntimeError` where the migrator would refuse the migration over the row: a
+  required member left nil, an Elixir fn backfill returning a value of the wrong type, a filled
+  value breaking the attribute's rules or its unique indexes' byte bound, a value the column's
+  cast refuses, an enum value deleted while the row holds it, or a to-many turned to-one. Neither
+  unique keys across rows nor a reference to a row no table holds, filled or retargeted, are
+  checked. What an Elixir fn backfill raises goes through.
   """
   @spec migrate(context, module, row) :: row | :deleted
   def migrate(context, entity_type, row) when is_map(row) do
     {top, given} =
       put_row(
-        %{generated: MapSet.new(), next: 0, nodes: %{}},
+        %{chunk: nil, chunk_typed: MapSet.new(), generated: MapSet.new(), next: 0, nodes: %{}},
         context.model,
         entity_type,
         row,
         %{}
       )
 
-    migrated = Enum.reduce(context.steps, given, &apply_step/2)
+    migrated =
+      Enum.reduce(context.steps, given, fn step, graph ->
+        apply_step(step, enter_chunk(graph, step))
+      end)
 
     if Map.has_key?(migrated.nodes, top), do: strip(migrated, top), else: :deleted
   end
@@ -448,30 +467,254 @@ defmodule Hologram.Migration.Rows do
     end)
   end
 
-  defp apply_step({%{op: kind} = op, pre_model, post_model, _chunk_model} = step, graph)
-       when kind in [:update_attribute, :update_relationship] do
+  defp apply_step({%{op: :rename_enum_value} = op, _pre_model, _post_model, _chunk_model}, graph) do
+    update_rows(graph, op.entity_type, fn node ->
+      if Map.get(node.fields, op.attribute) == op.from,
+        do: put_in(node.fields[op.attribute], op.to),
+        else: node
+    end)
+  end
+
+  defp apply_step({%{op: :delete_enum_value} = op, _pre_model, _post_model, _chunk_model}, graph) do
+    Enum.each(graph.nodes, fn {_key, node} ->
+      if node.type == op.entity_type and Map.get(node.fields, op.attribute) == op.value do
+        raise "the delete_enum_value op at line #{op.line} deletes #{inspect(op.value)} of " <>
+                "#{inspect(op.attribute)}, which a #{inspect(node.type)} row holds"
+      end
+    end)
+
+    graph
+  end
+
+  # A value of an attribute retyped is cast as its column was, once per chunk, to the type the
+  # chunk leaves. A nil the op makes required is filled after the cast, in the op's type.
+  defp apply_step(
+         {%{op: :update_attribute} = op, pre_model, post_model, chunk_model} = step,
+         graph
+       ) do
     {_name, pre_type, pre_opts} = member(pre_model, op)
     {_name, post_type, post_opts} = member(post_model, op)
 
-    cond do
+    graph
+    |> then(fn graph ->
       # A type the op states the member already has changes nothing.
-      pre_type != post_type ->
-        not_handled!(op)
+      if pre_type != post_type,
+        do: cast_rows(graph, op, {pre_type, pre_opts}, chunk_type(chunk_model, op, post_type)),
+        else: graph
+    end)
+    |> fill_update(step, op.name, pre_opts, post_opts)
+  end
 
-      # A backfill on an update, or the declared default of a member turned required, fills only
-      # the rows holding nil.
-      Value.fetch_backfill(op) != :error or
-          (pre_opts[:optional] == true and post_opts[:optional] != true) ->
-        field = if kind == :update_attribute, do: op.name, else: reference_field(op.name)
+  # A retargeted link keeps the ids it holds, now of rows of the new target, and a widened to-one's
+  # reference becomes its one link.
+  defp apply_step(
+         {%{op: :update_relationship} = op, pre_model, post_model, _chunk_model} = step,
+         graph
+       ) do
+    {_name, pre_type, pre_opts} = member(pre_model, op)
+    {_name, post_type, post_opts} = member(post_model, op)
 
-        fill(graph, step, field, true)
+    if is_list(pre_type) and not is_list(post_type), do: refuse_narrowing!(op)
 
-      true ->
+    graph
+    |> then(fn graph ->
+      if target(pre_type) != target(post_type),
+        do: retarget_rows(graph, op, target(pre_type), target(post_type)),
+        else: graph
+    end)
+    |> then(fn graph ->
+      if is_list(post_type) and not is_list(pre_type),
+        do: widen_rows(graph, op, target(post_type)),
+        else: graph
+    end)
+    |> fill_update(step, reference_field(op.name), pre_opts, post_opts)
+  end
+
+  defp apply_step({op, _pre_model, _post_model, _chunk_model}, _graph), do: not_handled!(op)
+
+  # A backfill on an update, or the declared default of a to-one or attribute turned required,
+  # fills only the rows holding nil.
+  defp fill_update(
+         graph,
+         {op, _pre_model, post_model, _chunk_model} = step,
+         field,
+         pre_opts,
+         post_opts
+       ) do
+    to_many? = match?({_name, [_target], _opts}, member(post_model, op))
+
+    if not to_many? and
+         (Value.fetch_backfill(op) != :error or
+            (pre_opts[:optional] == true and post_opts[:optional] != true)),
+       do: fill(graph, step, field, true),
+       else: graph
+  end
+
+  # The fields cast earlier in the chunk are cast in no other op of it.
+  defp enter_chunk(%{chunk: chunk} = graph, {_op, _pre_model, _post_model, chunk}), do: graph
+
+  defp enter_chunk(graph, {_op, _pre_model, _post_model, chunk_model}),
+    do: %{graph | chunk: chunk_model, chunk_typed: MapSet.new()}
+
+  # The type the chunk leaves the attribute, the op's own when the chunk deletes it.
+  defp chunk_type(chunk_model, op, op_type) do
+    case member(chunk_model, op) do
+      {_name, type, _opts} -> type
+      nil -> op_type
+    end
+  end
+
+  defp cast_rows(graph, op, from, to_type) do
+    Enum.reduce(graph.nodes, graph, fn {key, node}, graph ->
+      with true <- node.type == op.entity_type,
+           false <- MapSet.member?(graph.chunk_typed, {key, op.name}),
+           {:ok, value} <- Map.fetch(node.fields, op.name) do
+        cast_row(graph, key, value, op, from, to_type)
+      else
+        _not_cast -> graph
+      end
+    end)
+  end
+
+  defp cast_row(graph, key, value, op, {from_type, from_opts}, to_type) do
+    wire = Codec.encode_wire(value, from_type)
+
+    with {:ok, cast} <- Cast.value(wire, from_type, to_type, from_opts),
+         {:ok, decoded} <- decode_cast(cast, to_type) do
+      graph = put_in(graph.nodes[key].fields[op.name], decoded)
+
+      if is_nil(decoded),
+        do: graph,
+        else: %{graph | chunk_typed: MapSet.put(graph.chunk_typed, {key, op.name})}
+    else
+      :error ->
+        raise "the update_attribute op at line #{op.line} casts #{inspect(op.name)} of a " <>
+                "#{inspect(graph.nodes[key].type)} row to #{inspect(to_type)}, but the " <>
+                "column's cast refuses its value #{inspect(value)}"
+    end
+  end
+
+  defp decode_cast(nil, _type), do: {:ok, nil}
+
+  defp decode_cast(value, type), do: Codec.decode_wire(value, type)
+
+  # The renderer refuses it, as a row holding several targets has no one to keep.
+  @spec refuse_narrowing!(%{atom => any}) :: no_return
+  defp refuse_narrowing!(op) do
+    raise "the update_relationship op at line #{op.line} turns #{inspect(op.name)} of " <>
+            "#{inspect(op.entity_type)} from a to-many into a to-one, which the migrator refuses"
+  end
+
+  defp target([target]), do: target
+
+  defp target(target), do: target
+
+  # The rows a retargeted link held are left where they are, and the link holds rows of the new
+  # target by their ids, as its column keeps them. A row of the old target no longer holds the rows
+  # pointing at it by the link.
+  defp retarget_rows(graph, op, old_target, target) do
+    graph =
+      Enum.reduce(graph.nodes, graph, fn
+        {key, %{type: type} = node}, graph when type == op.entity_type ->
+          retarget_row(graph, key, node, op, target)
+
+        {_key, _node}, graph ->
+          graph
+      end)
+
+    update_rows(
+      graph,
+      old_target,
+      &drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end)
+    )
+  end
+
+  defp retarget_row(graph, key, node, op, target) do
+    case node.slots[op.name] do
+      {:one, nested} when is_map_key(graph.nodes, nested) ->
+        {stub, graph} = put_stub!(graph, node, op, graph.nodes[nested], target)
+
+        put_in(graph.nodes[key].slots[op.name], {:one, stub})
+
+      {:many, keys} ->
+        {stubs, graph} =
+          keys
+          |> Enum.filter(&Map.has_key?(graph.nodes, &1))
+          |> Enum.map_reduce(graph, &put_stub!(&2, node, op, &2.nodes[&1], target))
+
+        put_in(graph.nodes[key].slots[op.name], {:many, stubs})
+
+      _no_rows ->
         graph
     end
   end
 
-  defp apply_step({op, _pre_model, _post_model, _chunk_model}, _graph), do: not_handled!(op)
+  # A row of the target holding only the id of the given row.
+  defp put_stub!(graph, node, op, row, target) do
+    id = row_id(row)
+
+    if id in graph.generated do
+      raise ArgumentError,
+            "the update_relationship op at line #{op.line} points #{inspect(op.name)} of a " <>
+              "#{inspect(node.type)} row at a #{inspect(target)} by the id of the row under it, " <>
+              "which gives no :id - give it one"
+    end
+
+    put_id_row(graph, target, %{id: id}, %{})
+  end
+
+  defp put_id_row(graph, target, fields, internal) do
+    key = graph.next
+    node = %{fields: fields, internal: internal, slots: %{}, type: target}
+
+    {key, %{graph | next: key + 1, nodes: Map.put(graph.nodes, key, node)}}
+  end
+
+  # A widened to-one's row becomes its one link, a reference given alone a row of the target
+  # holding only its id, and nil no link. Nothing holds the rows pointing at a row by it any more.
+  defp widen_rows(graph, op, target) do
+    reference_field = reference_field(op.name)
+
+    graph =
+      Enum.reduce(graph.nodes, graph, fn
+        {key, %{type: type} = node}, graph when type == op.entity_type ->
+          {keys, graph} = widened_keys(graph, node, op, target)
+
+          update_in(graph.nodes[key], fn node ->
+            node
+            |> drop_field(reference_field)
+            |> Map.update!(:slots, &Map.put(&1, op.name, {:many, keys}))
+          end)
+
+        {_key, _node}, graph ->
+          graph
+      end)
+
+    update_all_rows(graph, &drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end))
+  end
+
+  defp widened_keys(graph, node, op, target) do
+    reference_field = reference_field(op.name)
+
+    case {node.slots[op.name], node.fields, node.internal} do
+      {{:one, nil}, _fields, _internal} -> {[], graph}
+      {{:one, key}, _fields, _internal} -> {[key], graph}
+      {nil, %{^reference_field => nil}, _internal} -> {[], graph}
+      {nil, %{^reference_field => id}, _internal} -> stub_keys(graph, target, id)
+      {nil, _fields, %{^reference_field => id}} -> stub_keys(graph, target, id)
+      {nil, _fields, _internal} -> refuse_missing!(node, op, reference_field)
+    end
+  end
+
+  # An id the graph gave the row pointed at isn't the stub's to give back.
+  defp stub_keys(graph, target, id) do
+    {key, graph} =
+      if id in graph.generated,
+        do: put_id_row(graph, target, %{}, %{id: id}),
+        else: put_id_row(graph, target, %{id: id}, %{})
+
+    {[key], graph}
+  end
 
   # Fills the given field of every row of the op's type with what the op fills (see
   # `Hologram.Mutation.Translation.Fill.of/1`), nil where it fills nothing, or with nulls_only
@@ -481,7 +724,7 @@ defmodule Hologram.Migration.Rows do
   # Whether the member is required, and unique, is what the op's chunk leaves, as the migrator
   # renders a chunk as one change: a later op of it can make the member optional again, or drop it.
   # A computed fill is a chunk of its own.
-  defp fill(graph, {op, pre_model, _post_model, chunk_model} = step, field, nulls_only) do
+  defp fill(graph, {op, pre_model, post_model, chunk_model} = step, field, nulls_only) do
     with {:ok, %Value{term: {:create, _pairs}}} <- Value.fetch_backfill(op) do
       not_handled!(op)
     end
@@ -492,10 +735,27 @@ defmodule Hologram.Migration.Rows do
     # A tightening the chunk takes back, nothing filling it, leaves every row as it is, unread.
     if nulls_only and is_nil(fill) and not required,
       do: graph,
-      else: fill_rows(graph, op, pre_model, chunk_model, field, nulls_only, fill, required)
+      else:
+        fill_rows(
+          graph,
+          op,
+          {pre_model, post_model, chunk_model},
+          field,
+          nulls_only,
+          fill,
+          required
+        )
   end
 
-  defp fill_rows(graph, op, pre_model, chunk_model, field, nulls_only, fill, required) do
+  defp fill_rows(
+         graph,
+         op,
+         {pre_model, post_model, chunk_model},
+         field,
+         nulls_only,
+         fill,
+         required
+       ) do
     filled =
       for {key, node} <- graph.nodes,
           node.type == op.entity_type,
@@ -505,13 +765,71 @@ defmodule Hologram.Migration.Rows do
 
         if required and is_nil(value), do: refuse_nil!(node, op, fill, chunk_model)
 
+        check_filled!(value, fill, node, op, post_model)
+
         {key, value}
       end
 
     Enum.reduce(filled, graph, fn {key, value}, graph ->
-      update_in(graph.nodes[key], &put_filled(&1, op, field, value))
+      graph
+      |> update_in([:nodes, key], &put_filled(&1, op, field, value))
+      |> put_chunk_typed(key, field, fill)
     end)
   end
+
+  # A declared default read off the chunk is in the type the chunk leaves already.
+  defp put_chunk_typed(graph, key, field, %{chunk_default: true}),
+    do: %{graph | chunk_typed: MapSet.put(graph.chunk_typed, {key, field})}
+
+  defp put_chunk_typed(graph, key, field, _fill),
+    do: %{graph | chunk_typed: MapSet.delete(graph.chunk_typed, {key, field})}
+
+  # A value a computed fill gives an attribute is checked against the attribute's rules and the
+  # bound its unique indexes put on its bytes, as the migrator reads it back. Its type is the
+  # column's, which an Elixir fn's value is checked for as it returns. An attribute with no rule,
+  # an enum's values included, has nothing checked.
+  defp check_filled!(nil, _fill, _node, _op, _model), do: :ok
+
+  defp check_filled!(value, %{backfill: {:computed, _term}, kind: :attribute}, node, op, model) do
+    {_name, type, opts} = member(model, op)
+    rules = Validator.effective_opts(type, Keyword.take(opts, @rule_keys))
+
+    rule_reasons =
+      if rules == [] do
+        []
+      else
+        for {_name, reason} <-
+              Validator.value_errors(op.name, value, type, Check.runnable_opts(rules)),
+            not match?({:type, _type}, reason),
+            do: reason
+      end
+
+    byte_reasons =
+      case op do
+        %{max_bytes: max_bytes} when is_integer(max_bytes) and is_binary(value) ->
+          if byte_size(value) > max_bytes, do: [{:max_bytes, max_bytes}], else: []
+
+        _unbounded ->
+          []
+      end
+
+    case rule_reasons ++ byte_reasons do
+      [] ->
+        :ok
+
+      reasons ->
+        broken =
+          Enum.map_join(reasons, ", ", fn reason ->
+            Check.requirement_description(reason) <>
+              Validator.default_min_length_hint(reason, opts)
+          end)
+
+        raise "the backfill of #{inspect(op.name)} at line #{op.line} gives a " <>
+                "#{inspect(node.type)} row #{Check.printed(value)}, which #{broken}"
+    end
+  end
+
+  defp check_filled!(_value, _fill, _node, _op, _model), do: :ok
 
   defp filled_value(_graph, _node, nil, _pre_model, _op), do: nil
 
@@ -519,12 +837,14 @@ defmodule Hologram.Migration.Rows do
   defp filled_value(_graph, _node, %{backfill: {:constant, value}, type: type}, _pre_model, _op),
     do: Value.normalize_constant(value, type)
 
-  defp filled_value(graph, node, %{backfill: {:computed, term}}, pre_model, op) do
+  # Stored as the column holds it, as a constant is: an integer a float column holds as a float.
+  defp filled_value(graph, node, %{backfill: {:computed, term}, type: type}, pre_model, op) do
     row = read_row!(graph, node, pre_model, Fill.read_paths(term), op)
 
     term
     |> Evaluator.evaluate(row)
     |> check_returned!(term, node, op)
+    |> Value.normalize_constant(type)
   end
 
   # What an Elixir fn returns, which nothing checked beforehand, the migrator refuses unless it's
