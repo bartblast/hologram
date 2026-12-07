@@ -92,6 +92,17 @@ defmodule Hologram.Migrator.DevStatusTest do
   end
 
   # A database the finalized migrations built: MyApp.Task with an optional title.
+  # Whether the process is alive and inside :global, as one waiting for a lock is.
+  defp waits_in_global?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, stacktrace} ->
+        Enum.any?(stacktrace, &match?({:global, _fun, _arity, _location}, &1))
+
+      nil ->
+        false
+    end
+  end
+
   setup %{scratch: scratch} do
     model = fold([@create.ops])
 
@@ -515,12 +526,12 @@ defmodule Hologram.Migrator.DevStatusTest do
       second =
         Task.async(fn -> route(scratch, fn -> status([@create], nil, model, @context) end) end)
 
-      # Given the time to store before the first goes on.
-      early_result = Task.yield(second, 200)
+      # Waiting for the status lock the first holds, so it stores after the first.
+      wait_until(fn -> waits_in_global?(second.pid) end, 5_000)
       send(first_pid, :go)
 
       assert Task.await(first) == :mismatch
-      assert (early_result || Task.yield(second, 5_000)) == {:ok, :out_of_step}
+      assert Task.await(second) == :out_of_step
 
       assert stored_status() == :out_of_step
     end
