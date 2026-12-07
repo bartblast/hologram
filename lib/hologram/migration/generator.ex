@@ -728,14 +728,57 @@ defmodule Hologram.Migration.Generator do
     end_line || raise "#{path} holds no do-end block of #{module_name}"
   end
 
-  # The module body's lines, below its use line.
+  # The module body's lines between its use of Hologram.Migration and its end, found by syntax,
+  # since the formatter can write the use with parens, or the module over other lines.
   defp section_lines(module_text) do
+    {use_line, end_line} = body_bounds(module_text)
+
     module_text
-    |> String.trim_trailing()
     |> String.split("\n")
-    |> Enum.drop_while(&(String.trim(&1) != "use Hologram.Migration"))
-    |> Enum.drop(2)
-    |> Enum.drop(-1)
+    |> Enum.slice(use_line..(end_line - 2)//1)
+    |> Enum.drop_while(&(String.trim(&1) == ""))
+  end
+
+  # The last line of the rendered module's use of Hologram.Migration and the line of its end.
+  defp body_bounds(module_text) do
+    {meta, body} =
+      case Code.string_to_quoted!(module_text, token_metadata: true) do
+        {:defmodule, meta, [_alias, [do: body]]} -> {meta, body}
+        _other -> {[], nil}
+      end
+
+    use_node =
+      body
+      |> List.wrap()
+      |> Enum.flat_map(fn
+        {:__block__, _meta, statements} -> statements
+        statement -> [statement]
+      end)
+      |> Enum.find(
+        &match?({:use, _meta, [{:__aliases__, _alias_meta, [:Hologram, :Migration]} | _rest]}, &1)
+      )
+
+    end_line = get_in(meta, [:end, :line])
+
+    if use_node == nil or end_line == nil do
+      raise "the rendered migration module holds no use of Hologram.Migration in a do-end block"
+    end
+
+    {last_line(use_node), end_line}
+  end
+
+  # The last line the given node spans.
+  defp last_line(node) do
+    {_node, line} =
+      Macro.prewalk(node, 0, fn
+        {_form, meta, _args} = node, line when is_list(meta) ->
+          {node, Enum.max([line, meta[:line] || 0, get_in(meta, [:closing, :line]) || 0])}
+
+        node, line ->
+          {node, line}
+      end)
+
+    line
   end
 
   # A resolve! call starts its line, with or without parens, whatever the formatter wraps.

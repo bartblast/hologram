@@ -6,6 +6,7 @@ defmodule Hologram.Migration.DraftWriterTest do
   import Hologram.Migration.Generator
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration
   alias Hologram.Migration.Loader
   alias Hologram.Reflection
 
@@ -176,6 +177,47 @@ defmodule Hologram.Migration.DraftWriterTest do
 
       # A helper kept by hand.
       def helper, do: :kept
+
+      update_entity_type MyApp.Task do
+        add_attribute :note, :string, optional: true
+      end
+      """
+
+      assert File.read!(path) == draft_source(opts, expected)
+    end
+
+    test "writes the changes below the draft when the formatter writes the use with parens" do
+      opts = opts!("appends_use_parens")
+
+      draft =
+        write_draft(opts, """
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true
+        end
+        """)
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:note, :string, [optional: true]}, {:title, :string, [optional: true]}]
+          }
+        })
+
+      format = fn text ->
+        text
+        |> Code.format_string!(locals_without_parens: Migration.locals_without_parens())
+        |> IO.iodata_to_binary()
+        |> Kernel.<>("\n")
+        |> String.replace("use Hologram.Migration", "use(Hologram.Migration)")
+      end
+
+      assert {:ok, path, []} =
+               amend(tasks_history(), draft, current, Keyword.put(opts, :format, format))
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
 
       update_entity_type MyApp.Task do
         add_attribute :note, :string, optional: true
