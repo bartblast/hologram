@@ -1534,7 +1534,59 @@ defmodule Hologram.LiveReloadTest do
       refute_received {:compilation_error, _lines}
     end
 
-    # A crashed pass reports nothing, and the pass forgot the outcome before it.
+    test "a pass that crashes after storing a mismatch broadcasts the mismatch", %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        raise "boom"
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      assert_received :database_mismatch
+      refute_received :compiled
+    end
+
+    test "a superseded pass that crashes after storing a mismatch broadcasts nothing", %{
+      pid: pid
+    } do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, 2, fn
+        "first.ex", _endpoint, _opts ->
+          :persistent_term.put({Dev, :status}, :mismatch)
+          send(test_pid, {:first_started, self()})
+
+          receive do
+            :continue -> raise "boom"
+          end
+
+        "second.ex", _endpoint, _opts ->
+          :persistent_term.put({Dev, :status}, :in_step)
+          :ok
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, "first.ex"})
+        assert_receive {:first_started, task_pid}
+
+        send(pid, {:debounced_reload, "second.ex"})
+        :sys.get_state(pid)
+        send(task_pid, :continue)
+
+        assert_receive :compiled
+      end)
+
+      refute_received :database_mismatch
+    end
+
+    # A crashed pass forgot the outcome before it.
     test "a stream attaching after a pass crashed is sent the mismatch", %{pid: pid} do
       on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
 
@@ -1548,7 +1600,7 @@ defmodule Hologram.LiveReloadTest do
         wait_until(fn -> :sys.get_state(pid).pass == nil end)
       end)
 
-      refute_received :database_mismatch
+      assert_received :database_mismatch
 
       LiveReload.replay_outcome(self())
 
