@@ -107,8 +107,9 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
-  # An attribute updated that a later op of its chunk deletes keeps no column to change, as the
-  # migrator drops the column whole and adds any new one the chunk gives the name.
+  # An attribute updated, or an enum value deleted, that a later op of its chunk deletes keeps no
+  # column to change, as the migrator drops the column whole and adds any new one the chunk gives
+  # the name.
   defp mark_dropped(ops) do
     {marked, _dropped} =
       ops
@@ -120,10 +121,12 @@ defmodule Hologram.Migration.Rows do
         %{op: :delete_entity_type} = op, dropped ->
           {op, MapSet.put(dropped, op.entity_type)}
 
-        %{op: :update_attribute} = op, dropped ->
+        %{op: op_name} = op, dropped when op_name in [:update_attribute, :delete_enum_value] ->
+          name = if op_name == :update_attribute, do: op.name, else: op.attribute
+
           gone =
             MapSet.member?(dropped, op.entity_type) or
-              MapSet.member?(dropped, {op.entity_type, op.name})
+              MapSet.member?(dropped, {op.entity_type, name})
 
           {if(gone, do: Map.put(op, :column_dropped, true), else: op), dropped}
 
@@ -621,6 +624,15 @@ defmodule Hologram.Migration.Rows do
     end)
   end
 
+  # A chunk that deletes the attribute later drops its column whole, with nothing cast, filled or
+  # refused.
+  defp apply_step(
+         {%{op: op_name, column_dropped: true}, _pre_model, _post_model, _chunk_model},
+         graph
+       )
+       when op_name in [:update_attribute, :delete_enum_value],
+       do: graph
+
   # The migrator refuses a row holding the value only when the chunk removes it from the enum, not
   # when the chunk adds it back, turns the enum into another type or drops the column.
   defp apply_step({%{op: :delete_enum_value} = op, _pre_model, _post_model, chunk_model}, graph) do
@@ -636,13 +648,6 @@ defmodule Hologram.Migration.Rows do
 
     graph
   end
-
-  # A chunk that deletes the attribute later drops its column whole, with nothing cast or filled.
-  defp apply_step(
-         {%{op: :update_attribute, column_dropped: true}, _pre_model, _post_model, _chunk_model},
-         graph
-       ),
-       do: graph
 
   # A value of an attribute retyped is cast as its column was, once per chunk, to the type the
   # chunk leaves. A nil the op makes required is filled after the cast, in the op's type.
