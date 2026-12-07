@@ -81,6 +81,14 @@ defmodule Hologram.Test.MigrationCase do
   `up/2` gives every field the migration adds, so a row compared this way has to hold the fields
   added with a constant or a default too. Each function raises `ArgumentError` when given `:deleted`
   or `:withheld` in place of a row, so a composed call that loses the row fails with a clear message.
+
+  ## The generated test file
+
+  `mix holo.gen.migration` writes a starting test file with each migration, at
+  `test/migrations/<version>_test.exs` in the app's directory: the `use` line and a comment showing
+  `up/2`, `down/2` and a round trip, with no tests yet. Deleting an unmerged migration to generate
+  it again means deleting its test file too, or the old one stays behind naming a module that's
+  gone.
   """
 
   use ExUnit.CaseTemplate

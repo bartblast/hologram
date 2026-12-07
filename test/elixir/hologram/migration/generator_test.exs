@@ -103,6 +103,17 @@ defmodule Hologram.Migration.GeneratorTest do
     [dir: dir, namespace: random_module()]
   end
 
+  # The options of opts!/1, with a test directory beside the migrations directory.
+  defp test_file_opts!(test_dir) do
+    test_files_dir = Path.join([@tmp_dir, test_dir, "test", "migrations"])
+
+    File.rm_rf!(test_files_dir)
+
+    test_dir
+    |> opts!()
+    |> Keyword.put(:test_dir, test_files_dir)
+  end
+
   # The module of the migration written at @timestamp into the given namespace.
   defp written_module(namespace) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -2154,6 +2165,160 @@ defmodule Hologram.Migration.GeneratorTest do
       end
 
       assert File.ls!(opts[:dir]) == []
+    end
+
+    @tag :database
+    test "writes the migration's starting test file into the test directory" do
+      opts = test_file_opts!("test_file")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Place
+
+           create_entity_type MyApp.Task do
+             add_attribute :name, :string, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{
+            attributes: [{:name, :string, [optional: true]}, {:done, :boolean, [optional: true]}]
+          }
+        })
+
+      assert {:ok, _path, 0} = generate(migrations, current, @timestamp, opts)
+
+      module = inspect(written_module(opts[:namespace]))
+      test_path = Path.join(opts[:test_dir], "20260813091522000_test.exs")
+
+      expected = """
+      defmodule #{module}Test do
+        use Hologram.Test.MigrationCase, migration: #{module}
+
+        # Each test gives a row with the fields it needs and compares what comes back. See
+        # Hologram.Test.MigrationCase for the shape of a row and what raises.
+        #
+        # What the migration does to a row, given as the model had it before the migration:
+        #
+        #     assert up(MyApp.Task, %{...}) == %{...}
+        #
+        # What a tab opened before the deploy gets for a row the migration left, given as the model
+        # has it after the migration:
+        #
+        #     assert down(MyApp.Task, %{...}) == %{...}
+        #
+        # A round trip, the two composed:
+        #
+        #     row = %{...}
+        #
+        #     assert up(MyApp.Task, down(MyApp.Task, row)) == row
+      end
+      """
+
+      assert File.read!(test_path) == normalize_newlines(expected)
+
+      assert [{test_module, _bytecode}] = Code.compile_file(test_path)
+      assert test_module.__hologram_migration_case__() == written_module(opts[:namespace])
+    end
+
+    test "writes a draft's starting test file" do
+      opts = test_file_opts!("draft_test_file")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Task do
+             add_attribute :name, :string
+           end
+           """}
+        ])
+
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, _path, 1} = generate(migrations, current, @timestamp, opts)
+
+      module = inspect(written_module(opts[:namespace]))
+
+      text =
+        opts[:test_dir]
+        |> Path.join("20260813091522000_test.exs")
+        |> File.read!()
+        |> normalize_newlines()
+
+      assert text =~ "defmodule #{module}Test do\n"
+      assert text =~ "  use Hologram.Test.MigrationCase, migration: #{module}\n"
+      assert text =~ "  #     assert up(MyApp.Task, down(MyApp.Task, row)) == row\n"
+    end
+
+    test "shows a type the migration keeps in the starting test file" do
+      opts = test_file_opts!("kept_type_test_file")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Place
+
+           create_entity_type MyApp.Task do
+             add_attribute :name, :string
+           end
+           """}
+        ])
+
+      # MyApp.Place is deleted and MyApp.Task kept, so the comment shows MyApp.Task, which both
+      # functions take.
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, _path, _question_count} = generate(migrations, current, @timestamp, opts)
+
+      assert opts[:test_dir]
+             |> Path.join("20260813091522000_test.exs")
+             |> File.read!()
+             |> String.contains?("up(MyApp.Task, down(MyApp.Task, row))")
+    end
+
+    test "writes no test file without a test directory" do
+      opts = opts!("no_test_file")
+      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, _path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert @tmp_dir
+             |> Path.join("no_test_file")
+             |> File.ls!() == ["app"]
+    end
+
+    @tag :database
+    test "writes no test file when the written migration fails verification" do
+      create_body = """
+      create_entity_type MyApp.Tag
+
+      create_entity_type MyApp.Task do
+        add_relationship :tags, [MyApp.Tag]
+      end
+      """
+
+      opts = test_file_opts!("unverifiable_test_file")
+      migrations = history([{"20260813091521000", create_body}])
+
+      current =
+        model(%{
+          MyApp.Tag => %{},
+          MyApp.Task => %{relationships: [{:tags, MyApp.Tag, []}]}
+        })
+
+      assert_raise Hologram.CompileError, fn ->
+        generate(migrations, current, @timestamp, opts)
+      end
+
+      refute File.exists?(opts[:test_dir])
     end
   end
 
