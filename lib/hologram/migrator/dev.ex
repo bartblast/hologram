@@ -300,7 +300,7 @@ defmodule Hologram.Migrator.Dev do
   @spec run() :: run_result
   def run do
     model = Model.current()
-    opts = Keyword.put(app_run_opts(), :plan, IndexPlan.plan(DB.mapping()))
+    opts = Keyword.put(app_run_opts(), :plan, fn -> IndexPlan.plan(DB.mapping()) end)
 
     run(Loader.list!(), Loader.draft(), model, Migrator.run_context(), opts)
   rescue
@@ -363,8 +363,9 @@ defmodule Hologram.Migrator.Dev do
       formatting the compacted draft
     * `:formatter_opts` - the formatter options the compacted draft is printed with, by default
       the vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
-    * `:plan` - the index plan to converge once the run leaves the database in step (see
-      `Hologram.DB.IndexPlan.plan/1`), none by default
+    * `:plan` - a zero-arity function returning the index plan to converge once the run leaves
+      the database in step (see `Hologram.DB.IndexPlan.plan/1`), none by default. It's called
+      then, not as the run starts, so a newer plan a reload converged meanwhile isn't undone
   """
   @spec run(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}, keyword) ::
           run_result
@@ -591,9 +592,16 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # The run's result stands whatever the converge does: a step that fails is logged (see
-  # converge_plan/2), and so is an exit, as of its session gone when PostgreSQL restarts.
-  defp converge_after_run(plan, migrations) do
-    converge_plan(plan, migrations)
+  # converge_plan/2), and so is working out the plan raising, or an exit, as of its session gone
+  # when PostgreSQL restarts.
+  defp converge_after_run(plan_fun, migrations) do
+    converge_plan(plan_fun.(), migrations)
+  rescue
+    error ->
+      Logger.error(
+        "Hologram: building the indexes the queries need in the dev database failed: " <>
+          Exception.message(error)
+      )
   catch
     :exit, reason ->
       Logger.error(

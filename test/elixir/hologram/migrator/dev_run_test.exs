@@ -1238,10 +1238,31 @@ defmodule Hologram.Migrator.DevRunTest do
     } do
       opts = opts!("converges_plan")
       current_model = model_after([parent_relationship(3)])
-      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+      plan_opts = Keyword.put(opts, :plan, fn -> plan(current_model) end)
 
       route(scratch, fn ->
         assert run([@create], nil, current_model, @context, plan_opts) == :done
+        assert index_exists?(@parent_index)
+      end)
+    end
+
+    test "works out the plan once the run applied its ops, not as it starts", %{
+      scratch: scratch
+    } do
+      opts = opts!("plan_worked_out_after_run")
+      current_model = model_after([parent_relationship(3)])
+      test_pid = self()
+
+      plan_fun = fn ->
+        send(test_pid, {:plan_worked_out, column_exists?("parent_id")})
+        plan(current_model)
+      end
+
+      route(scratch, fn ->
+        assert run([@create], nil, current_model, @context, Keyword.put(opts, :plan, plan_fun)) ==
+                 :done
+
+        assert_received {:plan_worked_out, true}
         assert index_exists?(@parent_index)
       end)
     end
@@ -1251,7 +1272,7 @@ defmodule Hologram.Migrator.DevRunTest do
     } do
       opts = opts!("converges_plan_after_ops")
       current_model = model_after([parent_relationship(3)])
-      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+      plan_opts = Keyword.put(opts, :plan, fn -> plan(current_model) end)
 
       route(scratch, fn ->
         assert run([@create], nil, current_model, @context, plan_opts) == :done
@@ -1283,7 +1304,7 @@ defmodule Hologram.Migrator.DevRunTest do
         |> Model.fold(@create.ops)
         |> Model.fold([parent_relationship(3), required_title], validate_filled_adds: false)
 
-      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+      plan_opts = Keyword.put(opts, :plan, fn -> plan(current_model) end)
 
       route(scratch, fn ->
         # The reference's column applied with no plan, so a plan converged at the question would
@@ -1396,7 +1417,7 @@ defmodule Hologram.Migrator.DevRunTest do
       ops = [parent_relationship(3)]
       draft = saved_draft(opts, ops)
       current_model = model_after(ops)
-      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+      plan_opts = Keyword.put(opts, :plan, fn -> plan(current_model) end)
 
       route(scratch, fn ->
         assert apply_draft([@create], draft, current_model, @context, plan_opts) == :done

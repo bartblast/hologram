@@ -277,7 +277,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
             Model.current(),
             Migrator.run_context(),
             dir: dir,
-            plan: IndexPlan.plan(DB.mapping())
+            plan: fn -> IndexPlan.plan(DB.mapping()) end
           )
 
         report_dev_build(result, Dev.stored_status(), database)
