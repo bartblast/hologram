@@ -137,14 +137,13 @@ export default class DatabaseNotice {
       fontSize: "18px",
       left: "50%",
       lineHeight: "28px",
-      // A window too narrow for the line cuts its end off, so its start stays readable.
+      // As wide as its text, up to the window's width, which a window too narrow for the line
+      // wraps it at, so its end, which can be the command to run, stays readable.
       maxWidth: "calc(100vw - 32px)",
-      overflow: "hidden",
       position: "absolute",
-      textOverflow: "ellipsis",
       top: "calc(100% + 24px)",
       transform: "translateX(-50%)",
-      whiteSpace: "nowrap",
+      width: "max-content",
     });
 
     result.setAttribute("role", "status");

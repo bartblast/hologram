@@ -137,11 +137,21 @@ describe("DatabaseNotice", () => {
     });
 
     // The result line sits out of the flow, so nothing moves when it appears.
-    it("places the result line out of the flow, on one line", () => {
+    it("places the result line out of the flow", () => {
       DatabaseNotice.mount(doc, "token");
 
       assert.equal(resultLine().style.position, "absolute");
-      assert.equal(resultLine().style.whiteSpace, "nowrap");
+    });
+
+    // A window too narrow for the line wraps it, so its end, which can be a command, stays
+    // readable.
+    it("wraps the result line at the window's width", () => {
+      DatabaseNotice.mount(doc, "token");
+
+      assert.equal(resultLine().style.width, "max-content");
+      assert.equal(resultLine().style.maxWidth, "calc(100vw - 32px)");
+      assert.equal(resultLine().style.whiteSpace, "");
+      assert.equal(resultLine().style.overflow, "");
     });
 
     // A mismatch the server tells again, as to a stream that reconnected, keeps the one notice.
