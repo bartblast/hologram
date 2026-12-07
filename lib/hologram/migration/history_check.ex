@@ -87,8 +87,9 @@ defmodule Hologram.Migration.HistoryCheck do
   and struct definitions above them that they use. They're compared as code, the way `changed/3`
   compares sources: the name of the module they're in, its uses, the layout and the order of the
   functions aside. When an op's fn isn't found, or the module defines functions or sets attributes
-  in ways that can't be read, the whole sources are compared. True when either source is nil, as a
-  compile of code that is in no file gives.
+  in ways that can't be read, the whole sources are compared. When either source is nil, as a
+  compile of code that is in no file gives, or a file that can't be stored as text, nothing proves
+  the fns unchanged, so it's false when the ops hold an Elixir fn.
   """
   @spec same_fn_code?(
           list(%{atom => any}),
@@ -96,19 +97,17 @@ defmodule Hologram.Migration.HistoryCheck do
           list(%{atom => any}),
           String.t() | nil
         ) :: boolean
-  def same_fn_code?(ops_1, source_1, ops_2, source_2)
-
-  def same_fn_code?(_ops_1, nil, _ops_2, _source_2), do: true
-
-  def same_fn_code?(_ops_1, _source_1, _ops_2, nil), do: true
-
   def same_fn_code?(ops_1, source_1, ops_2, source_2) do
     pairs =
       ops_1
       |> Enum.zip(ops_2)
       |> Enum.filter(fn {op_1, op_2} -> function_backfill?([op_1, op_2]) end)
 
-    pairs == [] or same_pairs_fn_code?(pairs, source_1, source_2)
+    cond do
+      pairs == [] -> true
+      source_1 == nil or source_2 == nil -> false
+      true -> same_pairs_fn_code?(pairs, source_1, source_2)
+    end
   end
 
   @doc """

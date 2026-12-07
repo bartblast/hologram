@@ -1165,10 +1165,17 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code?(draft.ops, draft_source, draft.ops, other_source)
     end
 
-    test "is true when either source is missing" do
-      body = edit(@fn_body, "fn title -> slug(title) end", "fn title -> String.upcase(title) end")
+    test "is false for ops holding an Elixir fn when either source is missing" do
       row = record(migration(@fn_body, "draft"))
-      draft = migration(body, "draft")
+      draft = migration(@fn_body, "draft")
+
+      refute same_fn_code?(row.ops, nil, draft.ops, draft.source_code)
+      refute same_fn_code?(row.ops, row.source_code, draft.ops, nil)
+    end
+
+    test "is true for ops holding no Elixir fn when either source is missing" do
+      row = record(migration(@ops_body, "draft"))
+      draft = migration(@ops_body, "draft")
 
       assert same_fn_code?(row.ops, nil, draft.ops, draft.source_code)
       assert same_fn_code?(row.ops, row.source_code, draft.ops, nil)
