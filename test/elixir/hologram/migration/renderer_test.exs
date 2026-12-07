@@ -3116,7 +3116,8 @@ defmodule Hologram.Migration.RendererTest do
                  op: :retire_index,
                  table: "my_app_task",
                  index: "my_app_task_kind_slug_$uidx",
-                 retired: "my_app_task_kind_slug_$old_uidx"
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
                }
              ]
 
@@ -3131,10 +3132,41 @@ defmodule Hologram.Migration.RendererTest do
                  op: :drop_index,
                  table: "my_app_task",
                  index: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"],
                  concurrently: true,
                  if_exists: true
                }
              ] = result.tail
+    end
+
+    test "stamps a retirement with the key's columns at its place and the tail's drop with them at the end of the file" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 5}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :retire_index,
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
+               }
+               | _renames
+             ] = result.transactional
+
+      assert %{key_columns: ["kind", "handle"]} =
+               Enum.find(result.tail, &(&1.op == :drop_index))
     end
 
     test "retires the index of a key whose condition changed, freeing its name for the new index" do
@@ -3164,7 +3196,8 @@ defmodule Hologram.Migration.RendererTest do
                  op: :retire_index,
                  table: "my_app_task",
                  index: "my_app_task_kind_slug_$uidx",
-                 retired: "my_app_task_kind_slug_$old_uidx"
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
                }
              ]
 

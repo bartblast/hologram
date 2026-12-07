@@ -1346,6 +1346,7 @@ defmodule Hologram.Migration.Renderer do
           op: :drop_index,
           table: &1.table,
           index: &1.retired,
+          key_columns: &1.columns,
           concurrently: true,
           if_exists: true
         }
@@ -1489,7 +1490,8 @@ defmodule Hologram.Migration.Renderer do
         op: :retire_index,
         table: retiring.dropped_on,
         index: retiring.index,
-        retired: retiring.retired
+        retired: retiring.retired,
+        key_columns: retiring.key_columns
       }
 
       List.replace_at(ops, retiring.position, retire_op)
@@ -1545,6 +1547,7 @@ defmodule Hologram.Migration.Renderer do
           columns: index.columns,
           dropped_on: index.table,
           index: op.index,
+          key_columns: index.columns,
           position: length(walked.transactional),
           retired: Mapper.retired_index_name(op.index),
           table: index.table,

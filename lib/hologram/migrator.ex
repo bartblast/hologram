@@ -1415,13 +1415,14 @@ defmodule Hologram.Migrator do
   # Whether an op after this one drops the unique key over the columns: a key's drop carries its
   # table and columns, as the renderer stamps them, or the table or one of the columns goes. Or a
   # later file replaces the key again, retiring its index under the same name on the same table,
-  # which its tail drops. The table and columns are followed through renames, the name needn't be:
-  # no op renames a retired index.
+  # over the same columns, which its tail drops. The table and columns are followed through
+  # renames, the name needn't be: no op renames a retired index. A retirement or a drop of the name
+  # over other columns is another key's - a column renamed since - and leaves this one alone.
   #
-  # A drop of the name the walk meets first, with no retirement before it, is the tail of the file
-  # that retired the index - this one, since a later file's comes after its own retirement. That
-  # index is no leftover: it enforces the key until the tail builds the new index, whatever a later
-  # file does to the key.
+  # A drop of the name over the key's columns the walk meets first, with no retirement before it,
+  # is the tail of the file that retired the index - this one, since a later file's comes after its
+  # own retirement. That index is no leftover: it enforces the key until the tail builds the new
+  # index, whatever a later file does to the key.
   defp key_dropped_later?(index, table, columns, later_ops) do
     initial = %{index: index, table: table, columns: MapSet.new(columns)}
 
@@ -1434,18 +1435,26 @@ defmodule Hologram.Migrator do
     end) == true
   end
 
-  defp follow_key(%{op: :retire_index, retired: index, table: table}, %{
-         index: index,
-         table: table
-       }),
-       do: :dropped
+  defp follow_key(
+         %{op: :retire_index, retired: index, table: table} = op,
+         %{
+           index: index,
+           table: table
+         } = walked
+       ) do
+    if MapSet.new(op.key_columns) == walked.columns, do: :dropped, else: walked
+  end
 
-  defp follow_key(%{op: :drop_index, index: index, table: table} = op, %{
-         index: index,
-         table: table
-       })
-       when not is_map_key(op, :columns),
-       do: :kept
+  defp follow_key(
+         %{op: :drop_index, index: index, table: table} = op,
+         %{
+           index: index,
+           table: table
+         } = walked
+       )
+       when is_map_key(op, :key_columns) do
+    if MapSet.new(op.key_columns) == walked.columns, do: :kept, else: walked
+  end
 
   defp follow_key(%{op: :drop_index, table: table, columns: columns}, %{table: table} = walked)
        when is_list(columns) do
@@ -1660,11 +1669,14 @@ defmodule Hologram.Migrator do
 
   # A retired index, which the renderer puts after every build of the tail: a build that raised
   # stops the tail first, leaving the retired index enforcing the key under the old rules. Dropped
-  # only from the table the file leaves it on: when the retirement found the name held on another
-  # table, it dropped the index rather than renaming it, and that other table's leftover is not
-  # this file's to drop.
+  # only when the index under the name is over the key's columns on the table the file leaves the
+  # key on: a retirement that found the key's index invalid dropped it rather than renaming it,
+  # or found it gone, and another key's leftover under the name - a column renamed since - is not
+  # this file's to drop. It goes once its own key's new index is built (see drop_retired_indexes/1).
   defp execute_tail_op(%{op: :drop_index, table: table} = op) do
-    if index_table(op.index) == table do
+    columns = get_in(Introspection.schema().tables, [table, :indexes, op.index, :columns])
+
+    if is_list(columns) and MapSet.new(columns) == MapSet.new(op.key_columns) do
       execute_statements(DDL.statements(op))
     end
   end

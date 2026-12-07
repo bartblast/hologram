@@ -56,6 +56,10 @@ defmodule Hologram.Migration.TailBuildTest do
   VALUES (gen_random_uuid(), $1, $2, now(), now(), 0, now(), 0, now(), '{}')
   """
 
+  @duplicate_code_msg ~s{found 1 duplicate key in "my_app_task" over ("code") - } <>
+                        "a unique index cannot be built while rows repeat a key - " <>
+                        "update the rows or drop the unique declaration"
+
   @insert_note """
   INSERT INTO "hologram_data"."my_app_note" ("id", "slug", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
   VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')
@@ -139,6 +143,48 @@ defmodule Hologram.Migration.TailBuildTest do
 
   defp insert_task(slug, kind) do
     {:ok, _result} = Connection.query(@insert_kind_task, [slug, kind])
+  end
+
+  # A unique code on the task, of its own file.
+  defp coded_file do
+    migration("20260813143000000", [
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :code,
+        type: :string,
+        opts: [optional: true, unique: true],
+        line: 3
+      }
+    ])
+  end
+
+  defp invalidate_index(observer, index) do
+    Postgrex.query!(
+      observer,
+      """
+      UPDATE pg_catalog.pg_index SET "indisvalid" = false, "indisready" = false
+      WHERE "indexrelid" = '"hologram_data"."#{index}"'::regclass
+      """,
+      []
+    )
+  end
+
+  # What a node that stopped leaves of the code's key, retired under the task key's retired name
+  # before a column rename gave the code that name, and kept through the pending files: the code's
+  # new index left invalid over repeats. A plain index here, so the rows can repeat its column.
+  defp leave_code_leftover(observer) do
+    Postgrex.query!(
+      observer,
+      ~s{CREATE INDEX "my_app_task_slug_kind_$old_uidx" ON "hologram_data"."my_app_task" ("code")},
+      []
+    )
+
+    invalidate_index(observer, "my_app_task_code_$uidx")
+
+    for slug <- ["alpha", "beta"] do
+      Postgrex.query!(observer, @insert_coded_task, [slug, "taken"])
+    end
   end
 
   # A task with an optional kind and slug, each of its own file's key tests.
@@ -665,19 +711,7 @@ defmodule Hologram.Migration.TailBuildTest do
     } do
       create = kind_and_slug_file()
       keyed = slug_kind_key_file()
-
-      coded =
-        migration("20260813143000000", [
-          %{
-            op: :add_attribute,
-            entity_type: MyApp.Task,
-            name: :code,
-            type: :string,
-            opts: [optional: true, unique: true],
-            line: 3
-          }
-        ])
-
+      coded = coded_file()
       reordered = reordered_key_file()
 
       coded_model = Model.fold(Model.empty(), create.ops ++ keyed.ops ++ coded.ops)
@@ -686,24 +720,7 @@ defmodule Hologram.Migration.TailBuildTest do
       route(scratch, fn ->
         :ok = run([create, keyed, coded], coded_model, @context)
 
-        Postgrex.query!(
-          observer,
-          ~s{CREATE INDEX "my_app_task_slug_kind_$old_uidx" ON "hologram_data"."my_app_task" ("code")},
-          []
-        )
-
-        Postgrex.query!(
-          observer,
-          """
-          UPDATE pg_catalog.pg_index SET "indisvalid" = false, "indisready" = false
-          WHERE "indexrelid" = '"hologram_data"."my_app_task_code_$uidx"'::regclass
-          """,
-          []
-        )
-
-        for slug <- ["alpha", "beta"] do
-          Postgrex.query!(observer, @insert_coded_task, [slug, "taken"])
-        end
+        leave_code_leftover(observer)
 
         expected_msg =
           ~s{cannot replace the unique index "my_app_task_slug_kind_$uidx" on table "my_app_task" - } <>
@@ -719,6 +736,92 @@ defmodule Hologram.Migration.TailBuildTest do
 
       assert index_flags(observer, "my_app_task_slug_kind_$uidx") == %{unique: true, valid: true}
       assert index_flags(observer, "my_app_task_kind_slug_$uidx") == :absent
+
+      assert index_flags(observer, "my_app_task_slug_kind_$old_uidx") == %{
+               unique: false,
+               valid: true
+             }
+    end
+
+    # A leftover of a column renamed since, under the retired name of another key, whose own key
+    # has an index a build left invalid over repeats, so the boot keeps it through the pending
+    # files. The file replacing the task's key finds that key's index invalid and drops it rather
+    # than retiring it, so the name its tail drops is the leftover's, which stays.
+    test "keeps another key's leftover under the retired name a replacement's tail drops", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+      coded = coded_file()
+      reordered = reordered_key_file()
+
+      coded_model = Model.fold(Model.empty(), create.ops ++ keyed.ops ++ coded.ops)
+      full_model = Model.fold(coded_model, reordered.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, keyed, coded], coded_model, @context)
+
+        leave_code_leftover(observer)
+        invalidate_index(observer, "my_app_task_slug_kind_$uidx")
+
+        assert_error RuntimeError, @duplicate_code_msg, fn ->
+          run([create, keyed, coded, reordered], full_model, @context)
+        end
+      end)
+
+      assert index_flags(observer, "my_app_task_kind_slug_$uidx") == %{unique: true, valid: true}
+
+      assert index_flags(observer, "my_app_task_slug_kind_$old_uidx") == %{
+               unique: false,
+               valid: true
+             }
+    end
+
+    # The same leftover, and a file filling its column before a later file retires the task's key
+    # under the leftover's name: that retirement is another key's, so the fill leaves the leftover,
+    # and the later file refuses, since the name is held.
+    test "keeps another key's leftover through a fill when a later file retires its name", %{
+      observer: observer,
+      scratch: scratch
+    } do
+      create = kind_and_slug_file()
+      keyed = slug_kind_key_file()
+      coded = coded_file()
+
+      filled =
+        migration("20260813144000000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            changes: [optional: false, backfill: "fresh"],
+            line: 3
+          }
+        ])
+
+      reordered = reordered_key_file()
+
+      coded_model = Model.fold(Model.empty(), create.ops ++ keyed.ops ++ coded.ops)
+      full_model = Enum.reduce([filled, reordered], coded_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        :ok = run([create, keyed, coded], coded_model, @context)
+
+        leave_code_leftover(observer)
+        Postgrex.query!(observer, @insert_coded_task, ["gamma", nil])
+
+        expected_msg =
+          ~s{cannot replace the unique index "my_app_task_slug_kind_$uidx" on table "my_app_task" - } <>
+            ~s{the name it would keep enforcing under, "my_app_task_slug_kind_$old_uidx", is held } <>
+            ~s{by an index on table "my_app_task" over ("code") that a deploy that stopped } <>
+            "partway left enforcing another unique key until its new index is built - " <>
+            "fix any rows that repeat that key, then boot again"
+
+        assert_error RuntimeError, expected_msg, fn ->
+          run([create, keyed, coded, filled, reordered], full_model, @context)
+        end
+      end)
 
       assert index_flags(observer, "my_app_task_slug_kind_$old_uidx") == %{
                unique: false,
