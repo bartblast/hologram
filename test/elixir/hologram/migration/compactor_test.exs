@@ -1447,6 +1447,51 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
+    test "renames references spelled with a leading Elixir, keeping it" do
+      source = """
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: &Elixir.MyApp.Migrations.Draft.title/1
+          update_attribute :body, backfill: &Elixir.Elixir.MyApp.Migrations.Draft.body/1
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected =
+        source
+        |> String.replace("Draft do", "V20260813091522123 do")
+        |> String.replace(
+          "&Elixir.MyApp.Migrations.Draft",
+          "&Elixir.MyApp.Migrations.V20260813091522123"
+        )
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
+    test "renames plain references in a module spelled with a leading Elixir" do
+      source = """
+      defmodule Elixir.MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: &MyApp.Migrations.Draft.title/1
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected = String.replace(source, ".Draft", ".V20260813091522123")
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
     test "returns :error when the text holds no migration module" do
       source = "defmodule MyApp.Migrations.Draft do\nend\n"
 

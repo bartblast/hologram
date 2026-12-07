@@ -107,7 +107,9 @@ defmodule Hologram.Migration.Compactor do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       new_segments = Enum.reverse([String.to_atom(last_segment) | namespace])
 
-      body = Macro.prewalk(body, &rename_alias(&1, segments, new_segments))
+      {_prefix, root} = split_root(segments)
+      {_prefix, new_root} = split_root(new_segments)
+      body = Macro.prewalk(body, &rename_alias(&1, root, new_root))
 
       module = {:defmodule, meta, [{:__aliases__, alias_meta, new_segments}, body]}
 
@@ -364,11 +366,13 @@ defmodule Hologram.Migration.Compactor do
   end
 
   # Code naming the module in full, as a capture of its own helper might, or a module nested in it,
-  # names the new one.
+  # names the new one, keeping a leading Elixir segment.
   defp rename_alias({:__aliases__, meta, names} = node, segments, new_segments)
        when is_list(names) do
-    if List.starts_with?(names, segments) do
-      {:__aliases__, meta, new_segments ++ Enum.drop(names, length(segments))}
+    {prefix, rest} = split_root(names)
+
+    if List.starts_with?(rest, segments) do
+      {:__aliases__, meta, prefix ++ new_segments ++ Enum.drop(rest, length(segments))}
     else
       node
     end
@@ -390,6 +394,11 @@ defmodule Hologram.Migration.Compactor do
       &merge_update_blocks/3
     ]
   end
+
+  # A leading Elixir segment spells the same module, so Elixir.MyApp.Trip is MyApp.Trip.
+  defp split_root([Elixir | segments]) when segments != [], do: {[Elixir], segments}
+
+  defp split_root(segments), do: {[], segments}
 
   defp statement_entry({op, _meta, args} = node, id) when op in @type_ops do
     %{id: id, class: :type_op, types: Enum.map(args, &type_name/1), ast: node}
