@@ -479,6 +479,46 @@ describe("DatabaseNotice", () => {
       assert.equal(statusCalls().length, 0);
     });
 
+    it("doesn't reload when a run starts while a poll is out", async () => {
+      let answerStatus;
+      let answerRun;
+
+      fetchStub.callsFake(
+        (_path, opts = {}) =>
+          new Promise((resolve) => {
+            if (opts.method === "POST") {
+              answerRun = resolve;
+            } else {
+              answerStatus = resolve;
+            }
+          }),
+      );
+
+      DatabaseNotice.mount(doc, "token");
+
+      await clock.tickAsync(1_000);
+
+      button().click();
+      await clock.tickAsync(0);
+
+      answerStatus(jsonResponse({in_step: true}));
+      await clock.tickAsync(0);
+
+      sinon.assert.notCalled(reloadSpy);
+
+      answerRun(
+        jsonResponse({
+          result: "failed",
+          reason: "repairing the indexes failed",
+        }),
+      );
+
+      await clock.tickAsync(0);
+
+      sinon.assert.notCalled(reloadSpy);
+      assert.include(resultLine().textContent, "repairing the indexes failed");
+    });
+
     it("stops once the notice is out of the document", async () => {
       DatabaseNotice.mount(doc, "token");
 

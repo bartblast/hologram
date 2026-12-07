@@ -59,7 +59,8 @@ export default class DatabaseNotice {
   static mount(doc, csrfToken) {
     if (doc.getElementById(ID) !== null) return;
 
-    const state = {isReloading: false, isRunning: false};
+    // runCount counts the runs started, so a poll can tell one started while it waited.
+    const state = {isReloading: false, isRunning: false, runCount: 0};
 
     const reload = () => {
       if (state.isReloading) return;
@@ -187,6 +188,7 @@ export default class DatabaseNotice {
     button.addEventListener("click", async () => {
       if (state.isRunning || state.isReloading) return;
 
+      state.runCount += 1;
       setRunning(true);
 
       const reply = await $.#run(csrfToken);
@@ -205,10 +207,16 @@ export default class DatabaseNotice {
     const poll = async () => {
       if (!notice.isConnected || state.isReloading) return;
 
-      // A run tells its own result, so it isn't cut short by a reload.
-      if (!state.isRunning && (await $.#isInStep())) {
-        reload();
-        return;
+      // A run tells its own result, so it isn't cut short by a reload - also one started while the
+      // status request was out, since the server can find the dev database in step before the run
+      // ends, as while it repairs the indexes.
+      if (!state.isRunning) {
+        const runCount = state.runCount;
+
+        if ((await $.#isInStep()) && state.runCount === runCount) {
+          reload();
+          return;
+        }
       }
 
       setTimeout(poll, POLL_INTERVAL_MS);
