@@ -716,8 +716,8 @@ defmodule Hologram.Migration.Generator do
       source
       |> Code.string_to_quoted!(token_metadata: true, file: path)
       |> Macro.prewalk(nil, fn
-        {:defmodule, meta, [{:__aliases__, _alias_meta, _segments} = alias, _body]} = node, nil ->
-          if Macro.to_string(alias) == module_name,
+        {:defmodule, meta, [{:__aliases__, _alias_meta, segments}, _body]} = node, nil ->
+          if alias_names?(segments, module),
             do: {node, get_in(meta, [:end, :line])},
             else: {node, nil}
 
@@ -726,6 +726,15 @@ defmodule Hologram.Migration.Generator do
       end)
 
     end_line || raise "#{path} holds no do-end block of #{module_name}"
+  end
+
+  # Whether the given alias segments name the module, which a leading Elixir segment spells too.
+  defp alias_names?([Elixir | segments], module) when segments != [],
+    do: alias_names?(segments, module)
+
+  defp alias_names?(segments, module) do
+    Enum.all?(segments, &is_atom/1) and
+      Enum.map(segments, &Atom.to_string/1) == Module.split(module)
   end
 
   # The module body's lines between its use of Hologram.Migration and its end, found by syntax,

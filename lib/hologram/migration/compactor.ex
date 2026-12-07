@@ -669,12 +669,16 @@ defmodule Hologram.Migration.Compactor do
   defp migration_module?({:defmodule, _meta, [_alias, [{_do, body}]]}) do
     body
     |> statements()
-    |> Enum.any?(
-      &match?({:use, _meta, [{:__aliases__, _alias_meta, [:Hologram, :Migration]} | _opts]}, &1)
-    )
+    |> Enum.any?(&migration_use?/1)
   end
 
   defp migration_module?(_form), do: false
+
+  defp migration_use?({:use, _meta, [{:__aliases__, _alias_meta, names} | _opts]}) do
+    match?({_prefix, [:Hologram, :Migration]}, split_root(names))
+  end
+
+  defp migration_use?(_statement), do: false
 
   # Member ops whose arguments aren't the ones the generator writes, or whose member name isn't a
   # literal atom, fail the read, as they could be about any member.

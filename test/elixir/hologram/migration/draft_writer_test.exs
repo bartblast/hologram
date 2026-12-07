@@ -227,6 +227,55 @@ defmodule Hologram.Migration.DraftWriterTest do
       assert File.read!(path) == draft_source(opts, expected)
     end
 
+    test "writes the changes below the draft when its module and use are spelled with a leading Elixir" do
+      opts = opts!("appends_rooted")
+      path = Path.join(opts[:dir], "draft.ex")
+
+      rooted = fn source ->
+        source
+        |> String.replace("defmodule ", "defmodule Elixir.")
+        |> String.replace("use Hologram.Migration", "use Elixir.Hologram.Migration")
+      end
+
+      source =
+        opts
+        |> draft_source("""
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true
+        end
+        """)
+        |> rooted.()
+
+      File.write!(path, source)
+      draft = compile_draft(path)
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:note, :string, [optional: true]}, {:title, :string, [optional: true]}]
+          }
+        })
+
+      assert {:ok, ^path, []} = amend(tasks_history(), draft, current, opts)
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
+
+      update_entity_type MyApp.Task do
+        add_attribute :note, :string, optional: true
+      end
+      """
+
+      expected_source =
+        opts
+        |> draft_source(expected)
+        |> rooted.()
+
+      assert File.read!(path) == expected_source
+    end
+
     test "raises and leaves draft.ex as it is when it holds other text than the draft's" do
       opts = opts!("changed_draft")
 
