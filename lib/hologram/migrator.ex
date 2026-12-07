@@ -548,6 +548,17 @@ defmodule Hologram.Migrator do
   end
 
   @doc """
+  Replaces the draft row of the connected database (see `draft_row/0`) with the given migration
+  draft's ops and file text, and returns :ok, without applying any op: for a draft rewritten to
+  ops that leave the database's rows as the applied ones left them, as compacting the draft does.
+  The given model is the one the draft's ops leave, recorded as `apply_draft_ops!/4` records it.
+  """
+  @spec replace_draft_row(%{atom => any}, %{atom => any}, %{atom => any}) :: :ok
+  def replace_draft_row(draft, post_model, context) do
+    record_draft(draft, DateTime.utc_now(:microsecond), context.hologram_version, post_model)
+  end
+
+  @doc """
   Applies the pending migrations the project's migration modules define to the connected
   database as the current model's history.
 

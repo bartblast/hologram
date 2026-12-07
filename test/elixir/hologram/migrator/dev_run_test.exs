@@ -10,6 +10,7 @@ defmodule Hologram.Migrator.DevRunTest do
   # compiling the draft turns a compiler option on for the whole VM.
   use Hologram.Test.ScratchDatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Migrator.Dev
 
   alias Hologram.DB.Connection
@@ -68,6 +69,18 @@ defmodule Hologram.Migrator.DevRunTest do
     ops
     |> draft()
     |> Migrator.apply_draft_ops!(ops, model, @context)
+  end
+
+  # The given draft text with an update_entity_type block on MyApp.Task holding the given line
+  # appended to its module.
+  defp append_block(text, line) do
+    String.replace(text, ~r/\nend\n\z/, """
+
+      update_entity_type MyApp.Task do
+        #{line}
+      end
+    end
+    """)
   end
 
   defp column_exists?(column) do
@@ -539,6 +552,73 @@ defmodule Hologram.Migrator.DevRunTest do
 
       assert read_draft(opts) == draft(ops).source_code
       assert stored_status() == :in_step
+    end
+
+    test "compacts the draft it applied and records the compacted draft as the applied one", %{
+      scratch: scratch
+    } do
+      opts = opts!("compacts")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        File.write!(path, append_block(read_draft(opts), "rename_attribute :title, :heading"))
+        draft = Generator.compile_draft(path)
+        current_model = model_after([add_attribute(:heading, 3)])
+
+        assert run([@create], draft, current_model, @context, opts) == :done
+        assert column_exists?("heading")
+        assert [%{op: :add_attribute, name: :heading}] = Migrator.draft_row().ops
+        assert stored_status() == :in_step
+
+        compacted = Generator.compile_draft(path)
+
+        assert run([@create], compacted, current_model, @context, opts) == :nothing_to_do
+      end)
+
+      text = read_draft(opts)
+
+      assert text =~ "add_attribute :heading, :string, optional: true"
+      refute text =~ "rename_attribute"
+    end
+
+    test "keeps the draft as written when compacting it fails", %{scratch: scratch} do
+      # Formatter options the printing chokes on.
+      opts =
+        "compaction_fallback"
+        |> opts!()
+        |> Keyword.put(:formatter_opts, locals_without_parens: :bad)
+
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        text = append_block(read_draft(opts), "rename_attribute :title, :heading")
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        log =
+          capture_log(fn ->
+            assert run(
+                     [@create],
+                     draft,
+                     model_after([add_attribute(:heading, 3)]),
+                     @context,
+                     opts
+                   ) ==
+                     :done
+          end)
+
+        assert log =~ "compacting #{Path.relative_to_cwd(path)} failed, so it stays as written"
+        assert read_draft(opts) == text
+        assert draft_ops() == [:add_attribute, :rename_attribute]
+        assert column_exists?("heading")
+        assert stored_status() == :in_step
+      end)
     end
 
     test "applies pending finalized migrations before the draft", %{scratch: scratch} do

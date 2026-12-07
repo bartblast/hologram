@@ -17,6 +17,8 @@ defmodule Hologram.Migrator.Dev do
   alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
+  alias Hologram.Migration
+  alias Hologram.Migration.Compactor
   alias Hologram.Migration.Generator
   alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Loader
@@ -191,6 +193,10 @@ defmodule Hologram.Migrator.Dev do
   the ones the database applied (see `Hologram.Migrator.apply_draft_ops!/4`). Then it writes what
   takes the migrations and the draft to the model into the draft (see
   `Hologram.Migration.Generator.amend/4`), and compiles and applies it unless it asks a question.
+  A run that applied draft ops compacts the draft to the end state of what it changes (see
+  `Hologram.Migration.Compactor`) and records the compacted draft as the one the database applied.
+  A compacted draft that fails to compile or doesn't produce the model is written back as it was,
+  with a warning logged.
 
   No shadow database verifies the draft: the dev database applying it is the check, and finalizing
   it verifies the chain. The status the run leaves is stored for `stored_status/0`.
@@ -200,7 +206,10 @@ defmodule Hologram.Migrator.Dev do
 
   Options:
     * `:dir` - the directory of the draft (required)
-    * `:namespace` and `:format` - as for `Hologram.Migration.Generator.amend/4`
+    * `:namespace` and `:format` - as for `Hologram.Migration.Generator.amend/4`, `:format` also
+      formatting the compacted draft
+    * `:formatter_opts` - the formatter options the compacted draft is printed with, by default
+      the vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
   """
   @spec run(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}, keyword) ::
           run_result
@@ -323,6 +332,33 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  # Compacts the draft the database applied whole (see Hologram.Migration.Compactor), and returns
+  # the draft it leaves. The compacted draft is written and compiled, and kept when the finalized
+  # migrations and it produce the model, as the steps did. Then it's recorded as the draft the
+  # database applied, with no op applied: the rows went through the steps already, and the rules
+  # merge only steps that leave the rows as the merged lines do. Anything failing on the way writes
+  # back the draft as it was, and is logged as a warning: the draft still holds what it did.
+  defp compact_draft(_migrations, %{source_code: nil} = draft, _model, _context, _opts), do: draft
+
+  defp compact_draft(migrations, draft, model, context, opts) do
+    formatter_opts =
+      Keyword.get_lazy(opts, :formatter_opts, fn ->
+        [locals_without_parens: Migration.locals_without_parens()]
+      end)
+
+    case Compactor.compact(draft.source_code, formatter_opts) do
+      source_code when source_code == draft.source_code ->
+        draft
+
+      compacted_source ->
+        # The project's formatter runs over the printed text, so its plugins apply too.
+        format = Keyword.get(opts, :format, & &1)
+        keep_compacted(migrations, draft, format.(compacted_source), model, context, opts)
+    end
+  rescue
+    error -> restore_uncompacted(draft, error, opts)
+  end
+
   defp compute_status(migrations, draft, model, context) do
     marker = SchemaReconciler.read_marker()
 
@@ -376,25 +412,37 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # What the run does once the draft is amended: a draft with no new question is compiled and its
-  # new ops applied. A run that applied ops stores the status they leave.
-  defp finish_run(:nothing_to_do, true, migrations, draft, model, context) do
-    status(migrations, draft, model, context)
+  # new ops applied. A run that applied ops compacts the draft and stores the status they leave.
+  defp finish_run(:nothing_to_do, true, migrations, draft, model, context, opts) do
+    compacted = compact_draft(migrations, draft, model, context, opts)
+
+    status(migrations, compacted, model, context)
     :done
   end
 
-  defp finish_run(:nothing_to_do, false, _migrations, _draft, _model, _context),
+  defp finish_run(:nothing_to_do, false, _migrations, _draft, _model, _context, _opts),
     do: :nothing_to_do
 
-  defp finish_run({:ok, path, [line | _lines]}, _applied?, _migrations, _draft, _model, _context) do
+  defp finish_run(
+         {:ok, path, [line | _lines]},
+         _applied?,
+         _migrations,
+         _draft,
+         _model,
+         _context,
+         _opts
+       ) do
     {:question, path, line}
   end
 
-  defp finish_run({:ok, path, []}, _applied?, migrations, draft, model, context) do
+  defp finish_run({:ok, path, []}, _applied?, migrations, draft, model, context, opts) do
     written = Generator.compile_draft(path)
     draft_count = if draft, do: length(draft.ops), else: 0
     apply_draft_rest(migrations, written, draft_count, context)
 
-    status(migrations, written, model, context)
+    compacted = compact_draft(migrations, written, model, context, opts)
+
+    status(migrations, compacted, model, context)
     :done
   end
 
@@ -503,6 +551,25 @@ defmodule Hologram.Migrator.Dev do
       |> Enum.any?(&match?({:edited, _version, _path}, &1))
   end
 
+  defp keep_compacted(migrations, draft, compacted_source, model, context, opts) do
+    path = draft_path(opts)
+    File.write!(path, compacted_source)
+
+    compacted = Generator.compile_draft(path)
+
+    if not produces?(migrations, compacted.ops, model) do
+      raise "the finalized migrations and the compacted draft don't produce the data model"
+    end
+
+    Migrator.with_migration_lock(fn -> Migrator.replace_draft_row(compacted, model, context) end)
+
+    compacted
+  rescue
+    error -> restore_uncompacted(draft, error, opts)
+  catch
+    :exit, reason -> restore_uncompacted(draft, reason, opts)
+  end
+
   defp log_refresh_error(:ok), do: :ok
 
   defp log_refresh_error({:error, what, error}) do
@@ -607,6 +674,19 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  defp restore_uncompacted(draft, reason, opts) do
+    path = draft_path(opts)
+    File.write!(path, draft.source_code)
+    Generator.compile_draft(path)
+
+    Logger.warning(
+      "Hologram: compacting #{Path.relative_to_cwd(path)} failed, so it stays as written: " <>
+        error_message(reason)
+    )
+
+    draft
+  end
+
   # A raise or an exit inside, like the session's when PostgreSQL restarts, ends the run as failed.
   # An exit signal stopping the caller isn't caught here: with_exits_trapped/1 acts on it after.
   defp run_on_session(migrations, draft, model, context, opts) do
@@ -641,7 +721,7 @@ defmodule Hologram.Migrator.Dev do
          :ok <- draft_file_compiled(draft, opts) do
       migrations
       |> Generator.amend(draft, model, opts)
-      |> finish_run(applied?, migrations, draft, model, context)
+      |> finish_run(applied?, migrations, draft, model, context, opts)
     else
       :in_step -> :nothing_to_do
       result -> result

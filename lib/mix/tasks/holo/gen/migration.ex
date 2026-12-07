@@ -64,10 +64,13 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
     dir = Loader.migrations_dir!()
 
+    {format, formatter_opts} = project_formatter(dir)
+
     opts = [
       dir: dir,
       namespace: default_namespace(),
-      format: project_formatter(dir)
+      format: format,
+      formatter_opts: formatter_opts
     ]
 
     model = Model.from_modules(Reflection.list_entities(), Reflection.list_roles())
@@ -147,16 +150,13 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
     :ok
   end
 
-  # The project's own formatter options - its line length among them - so what the task writes is
-  # formatted the way mix format, run where this task runs, formats it, and a format check run
-  # from the same directory finds nothing to change.
+  # The project's own formatter and its options - its line length among them - so what the task
+  # writes, and the draft it compacts, is formatted the way mix format, run where this task runs,
+  # formats it, and a format check run from the same directory finds nothing to change.
   defp project_formatter(dir) do
-    {formatter, _opts} =
-      dir
-      |> Path.join("migration.ex")
-      |> Format.formatter_for_file()
-
-    formatter
+    dir
+    |> Path.join("migration.ex")
+    |> Format.formatter_for_file()
   end
 
   # Every question draft.ex holds, at its line, with its kind when the line names it. The run
