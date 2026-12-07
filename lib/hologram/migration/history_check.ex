@@ -52,6 +52,25 @@ defmodule Hologram.Migration.HistoryCheck do
     end)
   end
 
+  @doc """
+  Returns what the given ops are compared by, for ops read from the migration files and ops read
+  back from the database alike: two op lists are the same when these are equal.
+
+  The lines the ops are on are left out, and so are the names of the functions an Elixir fn
+  compiles to, which follow the file's module and the fn's position in it. The ops go through the
+  stored format, as the recorded ones did, so a regex is its tuple on both sides. The result is
+  bytes, which tell 0.0 from -0.0, which OTP 26 takes for equal.
+  """
+  @spec comparable_ops(list(%{atom => any})) :: binary
+  def comparable_ops(ops) do
+    ops
+    |> Enum.map(&Map.delete(&1, :line))
+    |> unname_functions()
+    |> Serializer.serialize_for_storage!()
+    |> Deserializer.deserialize_stored()
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
+  end
+
   # A block of one expression is that expression: parentheses make one of it, as does a body left
   # with one after an ignored attribute is taken out.
   defp comparable_node({:__block__, _meta, statements}) when is_list(statements) do
@@ -64,17 +83,6 @@ defmodule Hologram.Migration.HistoryCheck do
   defp comparable_node({form, _meta, args}), do: {form, [], args}
 
   defp comparable_node(node), do: node
-
-  # The ops of the file go through the stored format, as the recorded ones did, so a regex is its tuple
-  # on both sides. The bytes tell 0.0 from -0.0, which OTP 26 takes for equal.
-  defp comparable_ops(ops) do
-    ops
-    |> Enum.map(&Map.delete(&1, :line))
-    |> unname_functions()
-    |> Serializer.serialize_for_storage!()
-    |> Deserializer.deserialize_stored()
-    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
-  end
 
   # A multi-line string holds the line endings of its file, which follow the checkout the build read.
   # Text that doesn't parse, as what an older Elixir took may not, stays text, which equals no code.

@@ -1,0 +1,353 @@
+defmodule Hologram.Migrator.DevStatusTest do
+  # Whether the dev database matches the finalized migrations, the migration draft and the data
+  # model.
+  #
+  # The scratch tier, since the database has to have run the migrations and applied a draft the way
+  # the dev database does, which takes sessions of their own.
+  #
+  # async: false - every test of the tier opens raw sessions beside its scratch connection,
+  # several in the contention suites, so the tier's modules run one at a time to keep the
+  # server's connection count bounded. It also stores the status in a persistent term.
+  use Hologram.Test.ScratchDatabaseCase, async: false
+
+  import Hologram.Migrator.Dev
+
+  alias Hologram.DB.Connection
+  alias Hologram.DB.SchemaReconciler
+  alias Hologram.Entity.Model
+  alias Hologram.Migrator
+  alias Hologram.Runtime.Serializer
+
+  @context %{
+    otp_app: "hologram",
+    env: "test",
+    hologram_version: "0.5.0"
+  }
+
+  @create %{
+    version: "20260813091522000",
+    path: "app/migrations/20260813091522000.ex",
+    ops: [
+      %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :title,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      }
+    ]
+  }
+
+  defp add_attribute(name, line \\ 3) do
+    %{
+      op: :add_attribute,
+      entity_type: MyApp.Task,
+      name: name,
+      type: :integer,
+      opts: [optional: true],
+      line: line
+    }
+  end
+
+  # The dev database applying the whole of a draft of the given ops.
+  defp apply_draft(ops, model) do
+    ops
+    |> draft()
+    |> Migrator.apply_draft_ops!(ops, model, @context)
+  end
+
+  defp draft(ops) do
+    %{
+      version: :draft,
+      path: "app/migrations/draft.ex",
+      ops: ops,
+      source_code: "defmodule MyApp.Migrations.Draft do\nend\n"
+    }
+  end
+
+  defp fold(ops_lists) do
+    Enum.reduce(ops_lists, Model.empty(), &Model.fold(&2, &1))
+  end
+
+  defp migration(version, ops) do
+    %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
+  end
+
+  # A database the finalized migrations built: MyApp.Task with an optional title.
+  setup %{scratch: scratch} do
+    model = fold([@create.ops])
+
+    route(scratch, fn -> :ok = Migrator.run([@create], model, @context) end)
+
+    on_exit(fn -> :persistent_term.erase({Hologram.Migrator.Dev, :status}) end)
+
+    [model: model]
+  end
+
+  describe "status/4" do
+    test "is in step when the database ran every finalized migration and there's no draft", %{
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        assert status([@create], nil, model, @context) == :in_step
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "is in step when the database applied the whole draft, on whatever lines its ops are", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_attribute(:priority)]
+      ops = [add_attribute(:priority, 7)]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :in_step
+      end)
+    end
+
+    test "says a rebuild is needed when schema reconciliation manages the database", %{
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        SchemaReconciler.write_marker(%{
+          SchemaReconciler.read_marker()
+          | managed_by: "reconciliation"
+        })
+
+        assert status([@create], nil, model, @context) == :rebuild_needed
+      end)
+
+      assert stored_status() == :rebuild_needed
+    end
+
+    test "is out of step when the database applied a finalized migration the code doesn't have",
+         %{
+           scratch: scratch
+         } do
+      route(scratch, fn ->
+        assert status([], nil, Model.empty(), @context) == :out_of_step
+      end)
+
+      assert stored_status() == :out_of_step
+    end
+
+    test "is out of step when an applied migration's file was edited", %{scratch: scratch} do
+      [create_op, _title] = @create.ops
+      edited = %{@create | ops: [create_op, add_attribute(:title, 4)]}
+
+      current_model = fold([edited.ops])
+
+      route(scratch, fn ->
+        assert status([edited], nil, current_model, @context) == :out_of_step
+      end)
+    end
+
+    test "is out of step when the database applied a draft and a finalized migration is pending",
+         %{
+           model: model,
+           scratch: scratch
+         } do
+      applied_ops = [add_attribute(:priority)]
+      teammate = migration("20260814080000000", [add_attribute(:rank)])
+
+      current_model = fold([@create.ops, teammate.ops, applied_ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status(
+                 [@create, teammate],
+                 draft(applied_ops),
+                 current_model,
+                 @context
+               ) == :out_of_step
+      end)
+    end
+
+    test "is a mismatch when the one pending migration holds the applied draft's ops", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_attribute(:priority)]
+      finalized = migration("20260814080000000", [add_attribute(:priority, 5)])
+
+      current_model = fold([@create.ops, finalized.ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create, finalized], nil, current_model, @context) ==
+                 :mismatch
+      end)
+    end
+
+    test "is out of step when two migrations are pending beside the applied draft, one of them holding its ops",
+         %{model: model, scratch: scratch} do
+      applied_ops = [add_attribute(:priority)]
+      finalized = migration("20260814080000000", applied_ops)
+      teammate = migration("20260815080000000", [add_attribute(:rank)])
+      migrations = [@create, finalized, teammate]
+
+      current_model = fold(Enum.map(migrations, & &1.ops))
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status(migrations, nil, current_model, @context) ==
+                 :out_of_step
+      end)
+    end
+
+    test "is out of step when the draft doesn't begin with the applied draft", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_attribute(:priority)]
+      ops = [add_attribute(:rank), add_attribute(:priority)]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :out_of_step
+      end)
+    end
+
+    test "is out of step when the draft is shorter than the applied draft", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_attribute(:priority), add_attribute(:rank)]
+      ops = [add_attribute(:priority)]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :out_of_step
+      end)
+    end
+
+    test "is out of step when the database applied a draft and there's none", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_attribute(:priority)]
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], nil, model, @context) == :out_of_step
+      end)
+    end
+
+    test "is a mismatch when a finalized migration is pending and the database applied no draft",
+         %{
+           scratch: scratch
+         } do
+      later = migration("20260814080000000", [add_attribute(:rank)])
+
+      current_model = fold([@create.ops, later.ops])
+
+      route(scratch, fn ->
+        assert status([@create, later], nil, current_model, @context) ==
+                 :mismatch
+      end)
+
+      assert stored_status() == :mismatch
+    end
+
+    test "is a mismatch when the draft has an unanswered question", %{
+      model: model,
+      scratch: scratch
+    } do
+      ops = [%{op: :resolve!, kind: :rename_or_replace, payload: [], line: 3}]
+
+      route(scratch, fn ->
+        assert status([@create], draft(ops), model, @context) == :mismatch
+      end)
+    end
+
+    test "is a mismatch when the draft has ops the database hasn't applied", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_attribute(:priority)]
+      ops = [add_attribute(:priority), add_attribute(:rank)]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :mismatch
+      end)
+    end
+
+    test "is a mismatch when the database applied no draft and there's one", %{scratch: scratch} do
+      ops = [add_attribute(:priority)]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        assert status([@create], draft(ops), current_model, @context) ==
+                 :mismatch
+      end)
+    end
+
+    test "is a mismatch when the migrations and the draft don't produce the data model", %{
+      scratch: scratch
+    } do
+      current_model = fold([@create.ops, [add_attribute(:rank)]])
+
+      route(scratch, fn ->
+        assert status([@create], nil, current_model, @context) ==
+                 :mismatch
+      end)
+    end
+
+    test "is a mismatch when folding the migrations and the draft raises", %{
+      model: model,
+      scratch: scratch
+    } do
+      ops = [%{op: :create_entity_type, entity_type: MyApp.Task, line: 3}]
+
+      ops_lists = [@create.ops, ops]
+
+      assert catch_error(fold(ops_lists))
+
+      # The database can't apply such ops, so the row says it did, as one a Hologram version
+      # folding differently could have written.
+      route(scratch, fn ->
+        apply_draft([], model)
+
+        {:ok, _result} =
+          Connection.query(~s(UPDATE "hologram_system"."draft" SET "ops" = $1::text::jsonb), [
+            Serializer.serialize_for_storage!(ops)
+          ])
+
+        assert status([@create], draft(ops), model, @context) == :mismatch
+      end)
+    end
+  end
+
+  describe "stored_status/0" do
+    test "is in step when no status was stored" do
+      :persistent_term.erase({Hologram.Migrator.Dev, :status})
+
+      assert stored_status() == :in_step
+    end
+  end
+end
