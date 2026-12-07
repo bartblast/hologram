@@ -736,7 +736,7 @@ defmodule Hologram.Migration.Rows do
   defp target(target), do: target
 
   # The rows a retargeted link held are left where they are, and the link holds rows of the new
-  # target by their ids, as its column keeps them. A row of the old target no longer holds the rows
+  # target by their ids, as its column keeps them: the ones the graph holds, else rows of only the id. A row of the old target no longer holds the rows
   # pointing at it by the link.
   defp retarget_rows(graph, op, old_target, target) do
     graph =
@@ -775,7 +775,8 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
-  # A row of the target holding only the id of the given row.
+  # The row of the target the graph holds with the id of the given row, or else a row of the target
+  # holding only that id.
   defp put_stub!(graph, node, op, row, target) do
     id = row_id(row)
 
@@ -794,7 +795,10 @@ defmodule Hologram.Migration.Rows do
               "which gives no :id - give it one"
     end
 
-    put_id_row(graph, target, %{id: id}, %{})
+    case find_key(graph, target, id) do
+      nil -> put_id_row(graph, target, %{id: id}, %{})
+      key -> {key, graph}
+    end
   end
 
   defp put_id_row(graph, target, fields, internal) do

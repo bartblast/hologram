@@ -1533,6 +1533,35 @@ defmodule Hologram.Migration.RowsTest do
       assert migrate(body, MyApp.Trip, %{guide_id: "ann"}) == %{guide_id: "ann"}
     end
 
+    test "reads through a retargeted link the row of the new target the row gives with its id" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, type: MyApp.Mentor
+        add_attribute :leader, :string, optional: true, backfill: guide.name
+      end
+      """
+
+      base_extra = """
+
+      create_entity_type MyApp.Mentor do
+        add_attribute :name, :string
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :mentor, MyApp.Mentor, optional: true
+      end
+      """
+
+      context = context(body, base_extra)
+      mentor = %{id: "ann", name: "Anne"}
+
+      assert Rows.migrate(context, MyApp.Trip, %{guide: %{id: "ann", name: "Ann"}, mentor: mentor}) ==
+               %{guide: %{id: "ann", name: "Anne"}, leader: "Anne", mentor: mentor}
+
+      assert Rows.migrate(context, MyApp.Trip, %{guide_id: "ann", mentor: mentor}) ==
+               %{guide_id: "ann", leader: "Anne", mentor: mentor}
+    end
+
     test "raises for a row under a retargeted link that gives no id" do
       body = """
       create_entity_type MyApp.Mentor do
