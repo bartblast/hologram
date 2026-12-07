@@ -994,10 +994,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    # PostgreSQL refuses both on a logged table without a primary key or a replica identity.
-    #
-    # Only a superuser can create a publication for all tables.
-    @tag :requires_superuser
     test "gives the draft table its columns in order" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
@@ -1045,6 +1041,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert postgres.constraint == "draft_$uidx"
     end
 
+    # PostgreSQL refuses both on a logged table without a primary key or a replica identity.
+    #
+    # Only a superuser can create a publication for all tables.
+    @tag :requires_superuser
     test "lets the marker, the draft and the registry be updated and deleted from under a publication for all tables" do
       drop_hologram_schemas()
 
