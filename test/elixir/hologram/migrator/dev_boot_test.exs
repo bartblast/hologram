@@ -693,7 +693,7 @@ defmodule Hologram.Migrator.DevBootTest do
     end
   end
 
-  describe "repair_indexes/1" do
+  describe "reload/4" do
     test "builds an index the model derives that's absent", %{
       scratch: scratch
     } do
@@ -704,9 +704,10 @@ defmodule Hologram.Migrator.DevBootTest do
         :in_step = boot(migrations, nil, model, @context)
         drop_index(@slug_index)
 
-        assert repair_indexes(model) == :ok
+        assert reload(migrations, nil, model, @context) == :in_step
 
         assert index_exists?(@slug_index)
+        assert stored_status() == :in_step
       end)
     end
 
@@ -720,7 +721,7 @@ defmodule Hologram.Migrator.DevBootTest do
         insert_slug_task("taken")
         insert_slug_task("taken")
 
-        log = capture_log(fn -> assert repair_indexes(model) == :ok end)
+        log = capture_log(fn -> assert reload(migrations, nil, model, @context) == :mismatch end)
 
         assert log =~
                  "Hologram: repairing the indexes of the dev database failed: found 1 duplicate key"
@@ -730,8 +731,51 @@ defmodule Hologram.Migrator.DevBootTest do
 
         {:ok, _result} = Connection.query(~s{DELETE FROM "hologram_data"."my_app_task"})
 
-        assert status(migrations, nil, model, @context) == :in_step
-        assert repair_indexes(model) == :ok
+        assert reload(migrations, nil, model, @context) == :in_step
+        assert index_exists?(@slug_index)
+        assert stored_status() == :in_step
+      end)
+    end
+
+    # The status endpoint and the request guard read the stored status while the repair runs.
+    test "stores a mismatch until the repair succeeds", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      migrations = [@create, unique_slug("20260814091522000")]
+      model = fold(migrations)
+      test_pid = self()
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+        drop_index(@slug_index)
+
+        # An open transaction holding the task table pauses the index build.
+        {:ok, blocker} = Postgrex.start_link(scratch_opts)
+        Postgrex.query!(blocker, "BEGIN", [])
+
+        Postgrex.query!(
+          blocker,
+          ~s{LOCK TABLE "hologram_data"."my_app_task" IN ROW EXCLUSIVE MODE},
+          []
+        )
+
+        reloading =
+          Task.async(fn ->
+            route(scratch, fn ->
+              send(test_pid, :reloading)
+              reload(migrations, nil, model, @context)
+            end)
+          end)
+
+        assert_receive :reloading
+        wait_for_blocked_sessions(scratch_opts, 1)
+
+        assert stored_status() == :mismatch
+
+        Postgrex.query!(blocker, "ROLLBACK", [])
+
+        assert Task.await(reloading, 30_000) == :in_step
         assert index_exists?(@slug_index)
         assert stored_status() == :in_step
       end)

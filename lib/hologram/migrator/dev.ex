@@ -45,6 +45,10 @@ defmodule Hologram.Migrator.Dev do
   # The hash of the data model the stored status was computed against, kept beside it.
   @status_model_key {__MODULE__, :status_model}
 
+  # A reference made anew each time a status is stored, kept beside it, so a repair storing the
+  # in-step status once it succeeded can tell no status was stored since the one it held.
+  @status_stamp_key {__MODULE__, :status_stamp}
+
   @type run_result ::
           :done
           | :nothing_to_do
@@ -90,10 +94,11 @@ defmodule Hologram.Migrator.Dev do
   the context's app and env, and brings the system tables to the running layout (see
   `Hologram.Migrator.ensure_managed!/1`), then applies what `refresh!/3` applies and records the
   data model (see `Hologram.DB.ModelHistory`). When the status is `:in_step`, it repairs the
-  indexes the model derives (see `Hologram.Migrator.repair_indexes/1`), and a repair that raises is
-  logged as an error and stores and returns `:mismatch` in its place, so requests stay paused until
-  a run repairs the index. A database schema reconciliation manages is left as it is,
-  `:rebuild_needed`.
+  indexes the model derives (see `Hologram.Migrator.repair_indexes/1`), with `:mismatch` stored
+  until the repair succeeds, so requests stay paused while an index the model derives is missing,
+  and `:in_step` stored once it did. A repair that raises is logged as an error and returns
+  `:mismatch`, which stays stored until a run, reload or boot repairs the index. A database schema
+  reconciliation manages is left as it is, `:rebuild_needed`.
 
   Raises on what the production boot refuses about whose database it is: another app's or env's,
   Hologram schemas without a marker, system tables at a newer layout than the running one, a virgin
@@ -250,21 +255,30 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
-  Repairs the indexes the given data model derives on the connected dev database (see
-  `Hologram.Migrator.repair_indexes/1`), as `boot/4` does when the database is in step, and
-  returns :ok: for the caller to run once `refresh!/3` and `status/4` find it in step, so an index
-  a finalized migration's apply failed to build after it committed is built then. On a session of
-  its own, under the migration lock. A repair that raises is logged as an error, and the status
-  stored for the model is replaced with `:mismatch`, as `boot/4` replaces it.
+  Brings the connected dev database along on a live reload, and returns its status, `:mismatch`
+  when the repair below raised: applies what `refresh!/3` applies, computes the status against the
+  given finalized migrations, ordered by version, migration draft and data model as `status/4`
+  does, and when it's `:in_step` repairs the indexes the model derives (see
+  `Hologram.Migrator.repair_indexes/1`), as `boot/4` does, so an index a finalized migration's
+  apply failed to build after it committed is built then. While the repair runs, the stored
+  status is `:mismatch`, so requests stay paused while an index the model derives is missing, and
+  it's `:in_step` once the repair succeeded, unless a status was stored since. A repair that raises
+  is logged as an error and leaves `:mismatch`, until a run, reload or boot repairs the index. The
+  repair runs on a session of its own, under the migration lock.
 
-  The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
-  take the caller down: the call that finds the session gone raises or exits in the caller.
+  The sessions are linked to the caller, but their exit, as when PostgreSQL restarts midway,
+  doesn't take the caller down: the call that finds the session gone raises or exits in the
+  caller.
   """
-  @spec repair_indexes(%{atom => any}) :: :ok
-  def repair_indexes(model) do
-    with_exits_trapped(fn -> repair_on_session(model) end)
+  @spec reload(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}) ::
+          status
+  def reload(migrations, draft, model, context) do
+    refresh!(migrations, model, context)
 
-    :ok
+    case held_status(migrations, draft, model, context) do
+      {:in_step, stamp} -> with_exits_trapped(fn -> repair_on_session(model, stamp) end)
+      status -> status
+    end
   end
 
   @doc """
@@ -349,9 +363,9 @@ defmodule Hologram.Migrator.Dev do
   nothing, leaving both to that pass. A run that was
   done or had nothing to do and leaves the database in step repairs the indexes the model derives,
   as `boot/4` does, under the migration lock, so one an earlier apply failed to build after it
-  committed is built, and fails when the repair raises, as over rows repeating a unique key,
-  storing `:mismatch` in place of the status it computed, unless one computed against another
-  data model was stored since. Then, given a plan, it converges the plan's indexes (see
+  committed is built. It stores `:mismatch` until the repair succeeds and `:in_step` once it did,
+  unless a status was stored since, and fails when the repair raises, as over rows repeating a
+  unique key, leaving `:mismatch` stored. Then, given a plan, it converges the plan's indexes (see
   `converge_plan/2`).
 
   The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
@@ -378,9 +392,11 @@ defmodule Hologram.Migrator.Dev do
   @doc """
   Returns whether the connected dev database matches the given finalized migrations, ordered by
   version, the given migration draft (see `Hologram.Migration.Loader.draft/0`), or nil for none, and
-  the given data model, and stores the answer for `stored_status/0`. Only reads the database. The
-  node computes and stores one status at a time, so the one stored last is the one computed last.
-  The context carries the running :hologram_version.
+  the given data model, and stores the answer for `stored_status/0`. Only reads the database, and
+  repairs no index: `boot/4`, `reload/4` and the runs, which repair them, store `:mismatch` in
+  place of an `:in_step` they compute until the repair succeeds. The node computes and stores one
+  status at a time, so the one stored last is the one computed last. The context carries the
+  running :hologram_version.
 
     * `:rebuild_needed` - its marker says schema reconciliation manages it, which built it from the
       data model rather than the migrations
@@ -417,8 +433,9 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
-  Returns the status `status/4` last stored, or `:in_step` when it stored none, as for an app with no
-  data model, whose dev database nothing computes it for.
+  Returns the status last stored for the dev database (see `status/4`), `:mismatch` while the repair
+  of the indexes that follows an `:in_step` one runs, or `:in_step` when none was stored, as for an
+  app with no data model, whose dev database nothing computes it for.
   """
   @spec stored_status() :: status
   def stored_status do
@@ -479,7 +496,7 @@ defmodule Hologram.Migrator.Dev do
     with :ok <- stranded_draft(opts),
          :ok <- draft_file_compiled(draft, opts),
          :ok <- run_refresh(migrations, model, context),
-         :mismatch <- status(migrations, draft, model, context),
+         :mismatch <- held_status(migrations, draft, model, context),
          :ok <- draft_question(draft, opts) do
       {:applied, draft != nil and apply_draft_rest(migrations, draft, applied_count(), context)}
     end
@@ -495,8 +512,8 @@ defmodule Hologram.Migrator.Dev do
       {:applied, false} ->
         :nothing_to_do
 
-      :in_step ->
-        repair_in_run!(model)
+      {:in_step, stamp} ->
+        repair_in_run!(model, stamp)
         :nothing_to_do
 
       result ->
@@ -511,11 +528,10 @@ defmodule Hologram.Migrator.Dev do
       |> log_refresh_error()
     end
 
-    status = status(migrations, draft, model, context)
-
-    if status == :in_step and repair_logged(model) == :failed,
-      do: :mismatch,
-      else: status
+    case held_status(migrations, draft, model, context) do
+      {:in_step, stamp} -> repair_logged(model, stamp)
+      status -> status
+    end
   end
 
   # Returns :rebuild_needed for a database schema reconciliation manages, left as it is.
@@ -939,18 +955,17 @@ defmodule Hologram.Migrator.Dev do
   # and the pass repairs the indexes itself. The status the run computed decides the repair, not the
   # stored one.
   defp leave_status(migrations, draft, model, context) do
-    stored_status =
+    held =
       with_status_lock(fn ->
         if stored_for?(model) do
-          status = compute_status(migrations, draft, model, context)
-          put_status(status, model)
-
-          status
+          migrations
+          |> compute_status(draft, model, context)
+          |> hold_status(model)
         end
       end)
 
-    if stored_status == :in_step do
-      repair_in_run!(model)
+    with {:in_step, stamp} <- held do
+      repair_in_run!(model, stamp)
     end
 
     :ok
@@ -1167,8 +1182,8 @@ defmodule Hologram.Migrator.Dev do
       |> Generator.amend(draft, model, opts)
       |> finish_run(applied?, migrations, draft, model, context, opts)
     else
-      :in_step ->
-        repair_in_run!(model)
+      {:in_step, stamp} ->
+        repair_in_run!(model, stamp)
         :nothing_to_do
 
       result ->
@@ -1183,39 +1198,57 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
-  # A run that ends in step repairs the indexes the model derives, as the boot does: an index the
-  # tail of an earlier apply left unbuilt, after the draft row or the migration's row committed,
-  # is built now rather than at the next boot, as once the rows repeating its key are fixed. A
-  # repair that raises fails the run, saying why.
-  defp put_status(status, model) do
-    :persistent_term.put(@status_model_key, :erlang.phash2(model))
-    :persistent_term.put(@status_key, status)
-  end
-
-  # A repair that raises or exits leaves the database without an index the model derives, and the
-  # run fails over it, so the status stored for the model, which says in step, is replaced with a
-  # mismatch: the dev server's notice stays, saying why, rather than reload as if nothing failed,
-  # and the next run repairs again.
-  defp repair_in_run!(model) do
-    Migrator.with_migration_lock(fn -> repair_indexes!(model) end)
-  rescue
-    error ->
-      store_failed_repair(model)
-      reraise error, __STACKTRACE__
-  catch
-    :exit, reason ->
-      store_failed_repair(model)
-      exit(reason)
-  end
-
-  defp repair_on_session(model) do
-    Connection.with_timeout(:infinity, fn ->
-      Migrator.with_migration_connection(fn -> repair_with_lock(model) end)
+  # Computes the status and stores it as hold_status/2 does, under the status lock.
+  defp held_status(migrations, draft, model, context) do
+    with_status_lock(fn ->
+      migrations
+      |> compute_status(draft, model, context)
+      |> hold_status(model)
     end)
   end
 
-  defp repair_with_lock(model) do
-    Migrator.with_migration_lock(fn -> repair_logged(model) end)
+  # Stores the given status computed against the given model, and returns it - but an in-step one
+  # is stored as a mismatch, and returned with the stamp it's stored under, until the repair of the
+  # indexes the model derives succeeds (see store_repaired/1): an earlier apply can have committed
+  # its rows and left an index unbuilt, and requests stay paused rather than run without it.
+  defp hold_status(:in_step, model), do: {:in_step, put_status(:mismatch, model)}
+
+  defp hold_status(status, model) do
+    put_status(status, model)
+    status
+  end
+
+  # Stores the given status computed against the given model, and returns the stamp it's stored
+  # under.
+  defp put_status(status, model) do
+    stamp = make_ref()
+
+    :persistent_term.put(@status_model_key, :erlang.phash2(model))
+    :persistent_term.put(@status_stamp_key, stamp)
+    :persistent_term.put(@status_key, status)
+
+    stamp
+  end
+
+  # A run that ends in step repairs the indexes the model derives, as the boot does: an index the
+  # tail of an earlier apply left unbuilt, after the draft row or the migration's row committed,
+  # is built now rather than at the next boot, as once the rows repeating its key are fixed. A
+  # repair that raises or exits fails the run, saying why, and leaves the mismatch the status was
+  # held as stored: the dev server's notice stays, rather than reload as if nothing failed, and the
+  # next run repairs again.
+  defp repair_in_run!(model, stamp) do
+    Migrator.with_migration_lock(fn -> repair_indexes!(model) end)
+    store_repaired(stamp)
+  end
+
+  defp repair_on_session(model, stamp) do
+    Connection.with_timeout(:infinity, fn ->
+      Migrator.with_migration_connection(fn -> repair_with_lock(model, stamp) end)
+    end)
+  end
+
+  defp repair_with_lock(model, stamp) do
+    Migrator.with_migration_lock(fn -> repair_logged(model, stamp) end)
   end
 
   defp repair_indexes!(model) do
@@ -1224,21 +1257,22 @@ defmodule Hologram.Migrator.Dev do
     |> Migrator.repair_indexes()
   end
 
-  # A repair that raises leaves the database without an index the model derives, so it stores a
-  # mismatch, as a run's does (see repair_in_run!/1): requests stay paused rather than run without
-  # the index, and the next run, reload or boot repairs again, storing the in-step status when it
-  # succeeds.
-  defp repair_logged(model) do
+  # Returns the status the repair leaves. A repair that raises leaves the database without an index
+  # the model derives, so it leaves the mismatch the status was held as stored, as a run's does (see
+  # repair_in_run!/2): requests stay paused rather than run without the index, and the next run,
+  # reload or boot repairs again.
+  defp repair_logged(model, stamp) do
     repair_indexes!(model)
+    store_repaired(stamp)
+
+    :in_step
   rescue
     error ->
       Logger.error(
         "Hologram: repairing the indexes of the dev database failed: " <> Exception.message(error)
       )
 
-      store_failed_repair(model)
-
-      :failed
+      :mismatch
   end
 
   defp produces?(migrations, draft_ops, model) do
@@ -1282,9 +1316,13 @@ defmodule Hologram.Migrator.Dev do
     draft
   end
 
-  defp store_failed_repair(model) do
+  # Stores the in-step status a repair that succeeded leaves, in place of the mismatch it was held
+  # as under the given stamp (see hold_status/2), unless a status was stored since.
+  defp store_repaired(stamp) do
     with_status_lock(fn ->
-      if stored_for?(model), do: put_status(:mismatch, model)
+      if :persistent_term.get(@status_stamp_key, nil) == stamp do
+        :persistent_term.put(@status_key, :in_step)
+      end
     end)
   end
 
