@@ -355,12 +355,19 @@ defmodule Hologram.Migration.Compactor do
 
   # Whether the given statement names any of the given members, as an atom or a bare name anywhere
   # in it - a field in another member's backfill or a path through a relationship included.
+  # A name ending in _id can be the column of a to-one named without it, so that to-one mentions
+  # the name too.
   defp mentions?(entry, names) do
     strings = Enum.flat_map(names, &[Atom.to_string(&1), "#{&1}_id"])
 
+    named? = fn atom ->
+      string = Atom.to_string(atom)
+      string in strings or "#{string}_id" in strings
+    end
+
     contains?(entry.ast, fn
-      atom when is_atom(atom) -> Atom.to_string(atom) in strings
-      {name, _meta, _args} when is_atom(name) -> Atom.to_string(name) in strings
+      atom when is_atom(atom) -> named?.(atom)
+      {name, _meta, _args} when is_atom(name) -> named?.(name)
       _node -> false
     end)
   end

@@ -286,6 +286,16 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "stays with a delete of the to-one whose column the new name is between them" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :scratch, :string, backfill: fn trip -> trip.name end
+        delete_relationship :parent
+        rename_attribute :scratch, :parent_id
+      end
+      """)
+    end
+
     test "stays when going joins two updates in one chunk, since the rename cuts the chunks" do
       refute_compacts("""
       update_entity_type MyApp.Trip do
