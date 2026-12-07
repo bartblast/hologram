@@ -79,6 +79,8 @@ defmodule Hologram.Template.DOM do
     # are refused here, with a message about the template rather than about the generated code.
     validate_nesting(tags, lines, source)
 
+    validate_unique_attributes(tags, lines, source)
+
     validate_html_nesting(tags, lines, source)
 
     # The keys name places in this template, so they are built from the hash of the template as
@@ -1279,6 +1281,54 @@ defmodule Hologram.Template.DOM do
     |> Enum.zip(lines)
     |> Enum.reduce([], &track_nesting(&1, &2, source))
     |> validate_closed(source)
+  end
+
+  # A tag takes each attribute once, since the browser's HTML parser keeps only the first of two
+  # with the same name. Element and dynamic tag attribute
+  # names are compared the way the browser reads them, regardless of case, and component props as
+  # written, since they become atoms. Event bindings are left out, since an element takes several,
+  # and so are $key, $ref and $data_transfer, which refuse a second one themselves. Spreads are left
+  # to the renderers, which keep the last value.
+  defp validate_unique_attributes(tags, lines, source) do
+    tags
+    |> Enum.zip(lines)
+    |> Enum.each(fn
+      {{tag_type, {tag_name, attributes}}, line}
+      when tag_type in [:start_tag, :self_closing_tag] ->
+        validate_unique_tag_attributes(tag_name, attributes, line, source)
+
+      _tag_with_line ->
+        :ok
+    end)
+  end
+
+  defp validate_unique_tag_attributes(tag_name, attributes, line, source) do
+    component? = is_binary(tag_name) and Helpers.tag_type(tag_name) == :component
+
+    _seen_names =
+      attributes
+      |> Enum.flat_map(fn
+        {"$" <> _rest, _value_parts} -> []
+        {name, _value_parts} when is_binary(name) -> [name]
+        _spread -> []
+      end)
+      |> Enum.reduce(MapSet.new(), fn name, seen ->
+        key = if component?, do: name, else: String.downcase(name)
+
+        if MapSet.member?(seen, key) do
+          tag_text = "<#{tag_name_source(tag_name)}>"
+
+          raise_syntax_error(
+            "the #{name} attribute is written twice on #{tag_text}",
+            [{tag_text, line}],
+            source
+          )
+        end
+
+        MapSet.put(seen, key)
+      end)
+
+    :ok
   end
 
   # An event binding names an action or a command. A literal true names neither, and is almost

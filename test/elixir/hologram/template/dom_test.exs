@@ -5753,6 +5753,54 @@ defmodule Hologram.Template.DOMTest do
     end
   end
 
+  describe "build_ast/2, attribute written twice" do
+    test "refuses an element attribute written twice, with its location" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the class attribute is written twice on <div>: <div> on line 2 of lib/a.ex",
+                   fn -> build_markup(~s(<p>\n<div class="a" id="b" class="c"></div></p>)) end
+    end
+
+    test "refuses an element attribute written twice in a different case" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the CLASS attribute is written twice on <div>: <div> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div class="a" CLASS="b"></div>)) end
+    end
+
+    test "refuses an attribute written twice on a self-closing tag" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the src attribute is written twice on <img>: <img> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<img src="a" src={@b} />)) end
+    end
+
+    test "refuses a dynamic tag attribute written twice in a different case" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the Id attribute is written twice on <{@tag}>: <{@tag}> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<{@tag} id="a" Id="b"></{@tag}>)) end
+    end
+
+    test "refuses a component prop written twice" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the label attribute is written twice on <MyComponent>: <MyComponent> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<MyComponent label="a" label="b" />)) end
+    end
+
+    test "allows component props that differ in case" do
+      assert build_markup(~s(<MyComponent label="a" Label="b" />))
+    end
+
+    test "allows an event binding written twice" do
+      assert build_markup(~s(<button $click="a" $click="b"></button>))
+    end
+
+    test "allows a spread next to a literal attribute with the same name" do
+      assert build_markup(~s(<div class="a" ...{@attrs}></div>))
+    end
+
+    test "allows the same attribute on two tags" do
+      assert build_markup(~s(<div class="a"><span class="b"></span></div>))
+    end
+  end
+
   defp keys(ast) do
     ast
     |> inspect(limit: :infinity)
