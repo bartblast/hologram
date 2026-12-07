@@ -556,8 +556,9 @@ defmodule Hologram.Controller do
 
   Answers 403 when the CSRF token doesn't check out, before running anything. Waits for the data
   model a live reload holds first (see `Hologram.LiveReload.await_model/0`), runs in the request
-  process, then, unless the run failed, has the tabs told what the dev database's status now says
-  (see `Hologram.LiveReload.database_status_changed/0`). Never stored.
+  process, then has the tabs told what the dev database's status now says (see
+  `Hologram.LiveReload.database_status_changed/0`), a failed run's too, which can store a
+  mismatch, as when its index repair raises. Never stored.
   """
   @spec handle_dev_database_run_request(Plug.Conn.t()) :: Plug.Conn.t()
   def handle_dev_database_run_request(initial_conn) do
@@ -568,8 +569,8 @@ defmodule Hologram.Controller do
 
       result = Dev.run()
 
-      # A failed run can end before it stores a status, leaving one from before it.
-      if not match?({:failed, _reason}, result), do: LiveReload.database_status_changed()
+      # Tells the stored status, which a run that failed before storing one leaves as it was.
+      LiveReload.database_status_changed()
 
       conn
       |> Plug.Conn.put_resp_header("cache-control", "no-store")

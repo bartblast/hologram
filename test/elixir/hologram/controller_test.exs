@@ -3418,8 +3418,9 @@ defmodule Hologram.ControllerTest do
       assert runs == 0
     end
 
-    # The run fails before it stores a status, so the tabs aren't told the one from before it.
-    test "runs, answering with what happened, and tells the tabs nothing after a failed run" do
+    # A failed run can store a mismatch, as when its index repair raises, so the tabs are told the
+    # stored status after it too.
+    test "runs, answering with what happened, and tells the tabs the status after a failed run" do
       {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
 
       told =
@@ -3445,7 +3446,7 @@ defmodule Hologram.ControllerTest do
           assert reason =~ "app/migrations/"
         end)
 
-      assert told == 0
+      assert told == 1
     end
 
     defp capture_log_and_count(fun) do
