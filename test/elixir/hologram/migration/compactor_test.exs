@@ -1566,6 +1566,23 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
+    test "renames a migration module that passes options to its use" do
+      source = """
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration, []
+
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true
+        end
+      end
+      """
+
+      expected = String.replace(source, ".Draft", ".V20260813091522123")
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
     test "renames references spelled with a leading Elixir, keeping it" do
       source = """
       defmodule MyApp.Migrations.Draft do

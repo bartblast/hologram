@@ -507,7 +507,7 @@ defmodule Hologram.Migration.Compactor do
     body
     |> statements()
     |> Enum.any?(
-      &match?({:use, _meta, [{:__aliases__, _alias_meta, [:Hologram, :Migration]}]}, &1)
+      &match?({:use, _meta, [{:__aliases__, _alias_meta, [:Hologram, :Migration]} | _opts]}, &1)
     )
   end
 
