@@ -608,8 +608,10 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
+  # A chunk that changes the column's type takes no default, whatever types its ops go through,
+  # see retyped_default?/3.
   defp declared_default(%{op: :update_attribute} = op, pre_model, post_model, chunk_model) do
-    {_name, from_type, from_opts} = member(pre_model, op.entity_type, :attribute, op.name)
+    {_name, _from_type, from_opts} = member(pre_model, op.entity_type, :attribute, op.name)
 
     {_name, to_type, _to_opts} =
       declared = member(post_model, op.entity_type, :attribute, op.name)
@@ -628,7 +630,7 @@ defmodule Hologram.Mutation.Translation.Fill do
           {declared, false}
       end
 
-    if from_opts[:optional] == true and column_type(from_type) == column_type(to_type),
+    if from_opts[:optional] == true,
       do: default_fill(op, declared, nulls_only: true, chunk_default: chunk?)
   end
 

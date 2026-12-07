@@ -1315,6 +1315,27 @@ defmodule Hologram.Migration.RowsTest do
                    fn -> Rows.migrate(context, MyApp.Probe, %{value: nil}) end
     end
 
+    test "fills a nil from the declared default when the chunk changes the type and back" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :value, type: :float
+            update_attribute :value, type: :integer, optional: false, default: 7
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :value, :integer, optional: true
+          end
+          """
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: nil}) == %{value: 7}
+      assert Rows.migrate(context, MyApp.Probe, %{value: 3}) == %{value: 3}
+    end
+
     test "fills a nil from the declared default when the chunk keeps the column's type" do
       context =
         context(
