@@ -1598,14 +1598,16 @@ defmodule Hologram.Migration.Rows do
     end)
   end
 
-  # The migrator stamps a row a create links with the time of its write, unless a later op of the
-  # file drops or widens the link, so what a later op reads of it isn't known until the file ends.
-  # Once an op has dropped or widened every such link, the row keeps the time it had.
-  defp refuse_stamped!(graph, %{linked: true} = node, op, :server_updated_at) do
+  # The migrator stamps a row a create links with the time and a sequence of its write, unless a
+  # later op of the file drops or widens the link, so what a later op reads of them isn't known
+  # until the file ends. Once an op has dropped or widened every such link, the row keeps the ones
+  # it had.
+  defp refuse_stamped!(graph, %{linked: true} = node, op, field)
+       when field in [:server_updated_at, :server_updated_seq] do
     made_keys = MapSet.new(graph.linked, fn {_key, made_key, _written_at} -> made_key end)
 
     if Enum.any?(node.slots, fn {_name, slot} -> linked_slot?(slot, made_keys) end),
-      do: raise_stamped!(node, op)
+      do: raise_stamped!(node, op, field)
   end
 
   defp refuse_stamped!(_graph, _node, _op, _field), do: :ok
@@ -1613,10 +1615,10 @@ defmodule Hologram.Migration.Rows do
   defp linked_slot?({:one, key}, made_keys), do: MapSet.member?(made_keys, key)
   defp linked_slot?(_slot, _made_keys), do: false
 
-  @spec raise_stamped!(map, map) :: no_return
-  defp raise_stamped!(node, op) do
+  @spec raise_stamped!(map, map, atom) :: no_return
+  defp raise_stamped!(node, op, field) do
     raise ArgumentError,
-          "the #{op.op} op at line #{op.line} reads :server_updated_at of a " <>
+          "the #{op.op} op at line #{op.line} reads #{inspect(field)} of a " <>
             "#{inspect(node.type)} row a create backfill linked earlier in the file, which the " <>
             "migrator gives it as it writes the link"
   end

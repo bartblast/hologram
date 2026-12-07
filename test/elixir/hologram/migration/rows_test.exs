@@ -2186,6 +2186,35 @@ defmodule Hologram.Migration.RowsTest do
                    end
     end
 
+    test "raises when a later op reads the server sequence of a row a create linked" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+        add_attribute :seen_seq, :integer, backfill: server_updated_seq
+      end
+      """
+
+      assert_raise ArgumentError,
+                   "the add_attribute op at line 6 reads :server_updated_seq of a MyApp.Trip row " <>
+                     "a create backfill linked earlier in the file, which the migrator gives it " <>
+                     "as it writes the link",
+                   fn -> migrate(body, MyApp.Trip, %{server_updated_seq: 3, title: "Paris"}) end
+
+      dropping = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: title)
+        delete_relationship :leader
+        add_attribute :seen_seq, :integer, backfill: server_updated_seq
+      end
+      """
+
+      assert migrate(dropping, MyApp.Trip, %{server_updated_seq: 3, title: "Paris"}) == %{
+               seen_seq: 3,
+               server_updated_seq: 3,
+               title: "Paris"
+             }
+    end
+
     test "reads the server time a row keeps once an op drops the link a create gave it" do
       body = """
       update_entity_type MyApp.Trip do
