@@ -4633,6 +4633,31 @@ describe("Interpreter", () => {
         const result = Interpreter.inspect(Type.float(123.45));
         assert.equal(result, "123.45");
       });
+
+      it("whole float below 1.0e16", () => {
+        const result = Interpreter.inspect(Type.float(1.0e15));
+        assert.equal(result, "1000000000000000.0");
+      });
+
+      it("large float", () => {
+        const result = Interpreter.inspect(Type.float(1.0e16));
+        assert.equal(result, "1.0e16");
+      });
+
+      it("very large float", () => {
+        const result = Interpreter.inspect(Type.float(1.5e300));
+        assert.equal(result, "1.5e300");
+      });
+
+      it("small float", () => {
+        const result = Interpreter.inspect(Type.float(1.0e-7));
+        assert.equal(result, "1.0e-7");
+      });
+
+      it("negative zero", () => {
+        const result = Interpreter.inspect(Type.float(-0.0));
+        assert.equal(result, "-0.0");
+      });
     });
 
     it("integer", () => {
