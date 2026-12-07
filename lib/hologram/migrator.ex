@@ -26,6 +26,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Reflection
+  alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.Serializer
 
   # The ops the boot applies when the database holds an object under a name the current naming
@@ -115,6 +116,52 @@ defmodule Hologram.Migrator do
     {:ok, %{rows: rows}} = Connection.query(statement)
 
     MapSet.new(rows, fn [version] -> ModelHistory.decode_version(version) end)
+  end
+
+  @doc """
+  Applies the given ops of the given migration draft (see `Hologram.Migration.Loader.draft/0`) to the
+  connected database holding the given model, and returns the model they leave behind.
+
+  The ops are the draft's whole list, or the rest of it after the ops the database applied already,
+  which the given model includes. They apply the way one migration file does (see
+  `apply_pending/3`): in one transaction, rerun on a deadlock, index builds that can't run in one
+  after it commits. In place of a migration row, the same transaction writes the draft row (see
+  `draft_row/0`) with the draft's whole ops, its file's text and the digest of the model the ops
+  leave, replacing the row there was. So a failing op leaves the database and the row as they were.
+  The applied versions aren't read: a draft has none.
+
+  The rest of a draft is folded without the check of required members added without a value for
+  their rows (see `Hologram.Entity.Model.fold/3`), since it can't tell an entity type the draft's
+  applied ops created from one that stood before the draft. The caller folds the draft whole first.
+
+  The migration lock is the caller's to hold. Raises ArgumentError when the ops aren't the end of
+  the draft's ops.
+  """
+  @spec apply_draft_ops!(%{atom => any}, list(%{atom => any}), %{atom => any}, %{atom => any}) ::
+          %{atom => any}
+  def apply_draft_ops!(draft, ops, pre_model, context) do
+    applied_count = length(draft.ops) - length(ops)
+
+    if applied_count < 0 or Enum.drop(draft.ops, applied_count) != ops do
+      raise ArgumentError, "the ops to apply aren't the end of the draft's ops"
+    end
+
+    render = Renderer.render(ops, pre_model, validate_filled_adds: applied_count == 0)
+
+    add_oplog_entity_types([render])
+
+    apply_rendered(draft, render, fn ->
+      apply_transactional(render, [], context, fn ->
+        record_draft(
+          draft,
+          DateTime.utc_now(:microsecond),
+          context.hologram_version,
+          render.post_model
+        )
+      end)
+    end)
+
+    render.post_model
   end
 
   @doc """
@@ -230,6 +277,17 @@ defmodule Hologram.Migrator do
   end
 
   @doc """
+  Deletes the draft row of the connected database (see `draft_row/0`), and returns :ok whether there
+  was one or not.
+  """
+  @spec delete_draft_row() :: :ok
+  def delete_draft_row do
+    {:ok, _result} = Connection.query(~s(DELETE FROM "#{Mapper.system_schema()}"."draft"))
+
+    :ok
+  end
+
+  @doc """
   Returns a line describing the given schema-diff op as a difference between the
   database and the model - what the model declares that is missing, or what stands
   that the model does not derive.
@@ -309,6 +367,44 @@ defmodule Hologram.Migrator do
   def describe_difference(%{op: :rename_table} = op) do
     ~s(table "#{op.from}" is named outside the derived scheme - ) <>
       ~s(the data model derives "#{op.to}")
+  end
+
+  @doc """
+  Returns the row of the migration draft the connected database last applied (see
+  `apply_draft_ops!/4`), or nil when it has none: the draft's ops, the text of its file, the time and
+  the Hologram version it was applied with, and the digest of the model it left.
+
+  A regex in an op comes back as the tuple it's stored as (see
+  `Hologram.Runtime.Serializer.serialize_for_storage!/1`).
+  """
+  @spec draft_row() ::
+          %{
+            applied_at: DateTime.t(),
+            data_model_digest: String.t(),
+            hologram_version: String.t(),
+            ops: list(%{atom => any}),
+            source_code: String.t() | nil
+          }
+          | nil
+  def draft_row do
+    statement = """
+    SELECT "ops"::text, "source_code", "applied_at", "hologram_version", "data_model_digest"
+    FROM "#{Mapper.system_schema()}"."draft"
+    """
+
+    case Connection.query(statement) do
+      {:ok, %{rows: []}} ->
+        nil
+
+      {:ok, %{rows: [[json, source_code, applied_at, hologram_version, digest]]}} ->
+        %{
+          applied_at: applied_at,
+          data_model_digest: ModelHistory.decode_digest(digest),
+          hologram_version: hologram_version,
+          ops: Deserializer.deserialize_stored(json),
+          source_code: source_code
+        }
+    end
   end
 
   @doc """
@@ -647,22 +743,22 @@ defmodule Hologram.Migrator do
   # the database for a rerun to trip over: temp tables drop on commit, lock_timeout is set
   # locally, the session's migration lock survives a rollback, and fill functions are pure.
   defp apply_migration(migration, render, later_ops, context) do
-    {:ok, status} =
-      transaction_rerun_on_deadlock(migration, fn ->
-        execute_statements(["SET TRANSACTION ISOLATION LEVEL READ COMMITTED"])
-
-        if migration.version in applied_versions() do
-          :skipped
-        else
-          apply_transactional(migration, render, later_ops, context)
-        end
-      end)
-
-    if status == :applied and render.tail != [] do
-      execute_tail_ops(render.tail)
+    record = fn ->
+      record_applied(
+        migration,
+        DateTime.utc_now(:microsecond),
+        context.hologram_version,
+        render.post_model
+      )
     end
 
-    :ok
+    apply_rendered(migration, render, fn ->
+      if migration.version in applied_versions() do
+        :skipped
+      else
+        apply_transactional(render, later_ops, context, record)
+      end
+    end)
   end
 
   # Each file takes the ops of the files after it, tails included, for the look-ahead of
@@ -675,6 +771,22 @@ defmodule Hologram.Migrator do
 
     apply_migration(migration, render, later_ops, context)
     apply_migrations(rest, context)
+  end
+
+  # Runs the given function in a transaction rerun on deadlock, then the render's tail once it
+  # returned :applied and committed.
+  defp apply_rendered(migration, render, fun) do
+    {:ok, status} =
+      transaction_rerun_on_deadlock(migration, fn ->
+        execute_statements(["SET TRANSACTION ISOLATION LEVEL READ COMMITTED"])
+        fun.()
+      end)
+
+    if status == :applied and render.tail != [] do
+      execute_tail_ops(render.tail)
+    end
+
+    :ok
   end
 
   # Acquired by polling, never by queuing - see @advisory_lock_key. The work behind the lock
@@ -908,8 +1020,8 @@ defmodule Hologram.Migrator do
   end
 
   # The ops after each one - the rest of the file, its tail, then the later files - are what
-  # drop_removed_indexes/3 looks ahead through.
-  defp apply_transactional(migration, render, later_ops, context) do
+  # drop_removed_indexes/3 looks ahead through. The given function writes the record of what applied.
+  defp apply_transactional(render, later_ops, context, record) do
     page_size = Map.get(context, :grant_id_page_size, @grant_id_page_size)
     mapping = Mapper.derive_from_model!(render.post_model)
 
@@ -941,12 +1053,7 @@ defmodule Hologram.Migrator do
     # The model's row goes in under the locks of the file's DDL, unlike the reconciler's: no node
     # writes under the model of a pending file, since a node records its model before it serves, so
     # no writer holds the row.
-    record_applied(
-      migration,
-      DateTime.utc_now(:microsecond),
-      context.hologram_version,
-      render.post_model
-    )
+    record.()
 
     # The log names a row's type and fields by the model the file leaves, so the entries of the rows
     # this file made are read from them here, once every op has run. They name that model by its ID, so
@@ -1699,6 +1806,38 @@ defmodule Hologram.Migrator do
     check_unique_keys!(op)
     execute_statements(DDL.statements(%{op: :drop_index, index: op.index, concurrently: true}))
     build_index!(Map.put(op, :concurrently, true))
+  end
+
+  # Records the model as record_applied/4 does, and replaces the draft row with one in the same
+  # statement, the unique index on true being its conflict target.
+  defp record_draft(draft, timestamp, hologram_version, post_model) do
+    data_model_digest = Model.digest(post_model)
+
+    ModelHistory.record_model(data_model_digest, post_model, hologram_version)
+
+    statement = """
+    INSERT INTO "#{Mapper.system_schema()}"."draft"
+      ("ops", "source_code", "applied_at", "hologram_version", "data_model_digest")
+    VALUES ($1::text::jsonb, $2, $3, $4, $5)
+    ON CONFLICT ((true)) DO UPDATE SET
+      "ops" = EXCLUDED."ops",
+      "source_code" = EXCLUDED."source_code",
+      "applied_at" = EXCLUDED."applied_at",
+      "hologram_version" = EXCLUDED."hologram_version",
+      "data_model_digest" = EXCLUDED."data_model_digest"
+    """
+
+    params = [
+      Serializer.serialize_for_storage!(draft.ops),
+      Map.get(draft, :source_code),
+      timestamp,
+      hologram_version,
+      ModelHistory.encode_digest(data_model_digest)
+    ]
+
+    {:ok, _result} = Connection.query(statement, params)
+
+    :ok
   end
 
   # Paged by id, from just past the last id read. A row not read yet keeps its old id, so it

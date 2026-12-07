@@ -565,7 +565,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   end
 
   describe "create_system_tables/1" do
-    test "creates the marker, registry, migration, data model, oplog, and write batch tables" do
+    test "creates the marker, registry, migration, draft, data model, oplog, and write batch tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -587,6 +587,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["data_model"],
                ["database"],
+               ["draft"],
                ["migration"],
                ["oplog"],
                ["reconciled_schema_object"],
@@ -1015,7 +1016,54 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     #
     # Only a superuser can create a publication for all tables.
     @tag :requires_superuser
-    test "lets the marker and the registry be updated and deleted from under a publication for all tables" do
+    test "gives the draft table its columns in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+        pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'draft' AND a.attnum > 0
+      ORDER BY a.attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["ops", "jsonb", true, nil],
+               ["source_code", "text", false, nil],
+               ["applied_at", "timestamp with time zone", true, nil],
+               ["hologram_version", "text", true, nil],
+               ["data_model_digest", "bytea", true, nil]
+             ]
+    end
+
+    test "keeps the draft table at one row" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      INSERT INTO "hologram_system"."draft"
+        ("ops", "applied_at", "hologram_version", "data_model_digest")
+      VALUES ('[]', now(), '0.5.0', '\\x00')
+      """
+
+      assert {:ok, %{num_rows: 1}} = Connection.query(statement)
+      assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+
+      assert postgres.code == :unique_violation
+      assert postgres.constraint == "draft_$uidx"
+    end
+
+    test "lets the marker, the draft and the registry be updated and deleted from under a publication for all tables" do
       drop_hologram_schemas()
 
       # Before the claim: PostgreSQL remembers what it publishes of a table once the table is written
@@ -1030,9 +1078,23 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       {:ok, _result} = insert_registry_row("'table', NULL, 'task'")
       {:ok, _result} = insert_registry_row("'column', 'task', 'done'")
 
+      {:ok, _result} =
+        Connection.query("""
+        INSERT INTO "hologram_system"."draft"
+          ("ops", "applied_at", "hologram_version", "data_model_digest")
+        VALUES ('[]', now(), '0.5.0', '\\x00')
+        """)
+
       for statement <- [
             ~s(UPDATE "hologram_system"."database" SET "env" = 'dev'),
             ~s(DELETE FROM "hologram_system"."database")
+          ] do
+        assert {:ok, %{num_rows: 1}} = Connection.query(statement)
+      end
+
+      for statement <- [
+            ~s(UPDATE "hologram_system"."draft" SET "hologram_version" = '0.6.0'),
+            ~s(DELETE FROM "hologram_system"."draft")
           ] do
         assert {:ok, %{num_rows: 1}} = Connection.query(statement)
       end

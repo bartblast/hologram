@@ -1134,10 +1134,15 @@ defmodule Hologram.DB.SchemaReconciler do
   # value is added with ALTER TYPE ... ADD VALUE. An upgrade step can run that, but nothing can use
   # the new value until the boot's transaction commits.
   #
-  # The database and reconciled_schema_object tables have no primary key: the first has one row, and
-  # a key can't cover the second's table_name, which can be NULL. With a publication for all tables,
-  # PostgreSQL refuses updates and deletes on a table it can't identify the rows of, so both have the
-  # replica identity FULL, which identifies a row by all its columns. The table of the sync token
+  # The draft table holds the migration draft the dev database last applied, app/migrations/draft.ex:
+  # its ops whole, the text of its file and the digest of the model it left. It has one row at most,
+  # replaced each time more of the draft applies. Unlike the migration table it has no version, and
+  # it's dev's alone: the build refuses a draft anywhere else.
+  #
+  # The database, draft and reconciled_schema_object tables have no primary key: the first two have
+  # one row, and a key can't cover the third's table_name, which can be NULL. With a publication for
+  # all tables, PostgreSQL refuses updates and deletes on a table it can't identify the rows of, so
+  # the three have the replica identity FULL, which identifies a row by all its columns. The table of the sync token
   # renewed on write loss has no key either and needs none of this: it's unlogged, so it's never
   # published.
   #
@@ -1196,6 +1201,21 @@ defmodule Hologram.DB.SchemaReconciler do
       """
       ALTER SEQUENCE "#{system_schema}"."migration_seq_$seq"
       OWNED BY "#{system_schema}"."migration"."seq"
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."draft" (
+        "ops" jsonb NOT NULL,
+        "source_code" text,
+        "applied_at" timestamptz NOT NULL,
+        "hologram_version" text NOT NULL,
+        "data_model_digest" bytea NOT NULL
+      )
+      """,
+      """
+      CREATE UNIQUE INDEX "draft_$uidx" ON "#{system_schema}"."draft" ((true))
+      """,
+      """
+      ALTER TABLE "#{system_schema}"."draft" REPLICA IDENTITY FULL
       """,
       """
       CREATE SEQUENCE "#{system_schema}"."data_model_id_$seq" AS integer

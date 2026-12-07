@@ -71,13 +71,16 @@ defmodule Hologram.Migration.Renderer do
   changes what the same history renders to. Rendering the ops together rather than one by
   one keeps the statements minimal: an entity arriving with its attributes is one CREATE
   TABLE, not a table followed by a column at a time.
+
+  The ops are folded whole first, with the given options (see `Hologram.Entity.Model.fold/3`):
+  `validate_filled_adds: false` for ops that are the rest of a file folded whole already.
   """
-  @spec render(list(%{atom => any}), %{atom => any}) :: %{atom => any}
-  def render(logical_ops, pre_model) do
+  @spec render(list(%{atom => any}), %{atom => any}, keyword) :: %{atom => any}
+  def render(logical_ops, pre_model, fold_opts \\ []) do
     # The file is checked whole here, once: whether a required attribute's entity type was
     # created before it reads the whole file, and a chunk folded below cannot see the ones
     # before it, so the chunks skip that check. They keep the others, which hold per chunk.
-    _validated_model = Model.fold(pre_model, logical_ops)
+    _validated_model = Model.fold(pre_model, logical_ops, fold_opts)
 
     # Judged here rather than in the fold, which every boot runs over the applied history: a rule
     # that tightens in a later release must not stop a database that already applied the file.
