@@ -1030,12 +1030,15 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       statement = """
       INSERT INTO "hologram_system"."draft"
-        ("ops", "applied_at", "hologram_version", "data_model_digest")
-      VALUES ('[]', now(), '0.5.0', '\\x00')
+        ("ops", "source_code", "applied_at", "hologram_version", "data_model_digest")
+      VALUES ($1::text::jsonb, $2, $3, $4, $5)
       """
 
-      assert {:ok, %{num_rows: 1}} = Connection.query(statement)
-      assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement)
+      first = ["[]", "defmodule A do\nend\n", ~U[2026-08-13 09:30:00Z], "0.5.0", <<0>>]
+      second = [~s([{"op": "noop"}]), nil, ~U[2026-08-14 10:45:00Z], "0.6.0", <<1>>]
+
+      assert {:ok, %{num_rows: 1}} = Connection.query(statement, first)
+      assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement, second)
 
       assert postgres.code == :unique_violation
       assert postgres.constraint == "draft_$uidx"
