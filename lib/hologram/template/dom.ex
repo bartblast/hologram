@@ -51,17 +51,27 @@ defmodule Hologram.Template.DOM do
   @doc """
   Builds DOM AST from the given parsed tags.
 
+  ## Options
+
+    * `:lines` - the file line each tag starts on, in a list parallel to the tags
+    * `:source` - where the template is written, a map with the `:file` and the `:module` (or
+      nil), which, given with `:lines`, lets an error about a tag name the file and the line it's
+      on. Errors name no location when either option is missing
+
   ## Examples
 
       iex> tags = [{:start_tag, {"div", []}}, {:text, "abc"}, {:end_tag, "div"}]
       iex> build_ast(tags)
       [{:{}, [line: 1], [:element, "div", [{"$key", [text: "kqd760:0"]}], [text: "abc"]]}]
   """
-  @spec build_ast(list(Parser.parsed_tag())) :: AST.t()
-  def build_ast(tags) do
+  @spec build_ast(list(Parser.parsed_tag()), keyword) :: AST.t()
+  def build_ast(tags, opts \\ []) do
+    lines = Keyword.get(opts, :lines, Enum.map(tags, fn _tag -> nil end))
+    source = opts[:source]
+
     # The code below is built from fragments that pair up only when the tags do, so tags that don't
     # are refused here, with a message about the template rather than about the generated code.
-    validate_nesting(tags)
+    validate_nesting(tags, lines, source)
 
     # The keys name places in this template, so they are built from the hash of the template as
     # written, before any of them has been added to it.
@@ -162,18 +172,23 @@ defmodule Hologram.Template.DOM do
   end
 
   # Closes the innermost open entry with the given closer, or refuses the closer when it can't.
-  defp close_entry([], closer) do
-    raise TemplateSyntaxError,
-      message: "#{describe_closer(closer)} has no matching #{describe_opener(closer)}"
+  # Each stack item is an entry with the line it was opened on.
+  defp close_entry([], closer, closer_line, source) do
+    raise_syntax_error(
+      "#{describe_closer(closer)} has no matching #{describe_opener(closer)}",
+      [{describe_closer(closer), closer_line}],
+      source
+    )
   end
 
-  defp close_entry([top | rest], closer) do
+  defp close_entry([{top, top_line} | rest], closer, closer_line, source) do
     if matches_closer?(top, closer) do
-      reopen_entry(rest, closer)
+      reopen_entry(rest, closer, top_line)
     else
-      match = Enum.find(rest, &matches_closer?(&1, closer))
+      match =
+        Enum.find_value(rest, fn {entry, _line} -> matches_closer?(entry, closer) && entry end)
 
-      refuse_closer(top, match, closer)
+      refuse_closer({top, top_line}, match, {closer, closer_line}, source)
     end
   end
 
@@ -288,6 +303,16 @@ defmodule Hologram.Template.DOM do
   defp describe_entry_closer(:public_comment), do: "-->"
 
   defp describe_entry_closer({:tag, tag_name}), do: "</#{tag_name_source(tag_name)}>"
+
+  # How a location names the tag that opened the entry. An {%if} block that has reached its
+  # {%else} is located at its {%if}, which is what describe_entry/1 calls it.
+  defp describe_entry_opener({:block, "else"}), do: "{%if}"
+
+  defp describe_entry_opener({:block, block_name}), do: "{%#{block_name}}"
+
+  defp describe_entry_opener(:public_comment), do: "<!--"
+
+  defp describe_entry_opener({:tag, tag_name}), do: "<#{tag_name_source(tag_name)}>"
 
   defp describe_opener({:block_end, block_name}), do: "{%#{block_name}}"
 
@@ -447,6 +472,23 @@ defmodule Hologram.Template.DOM do
 
   defp literal_value(ast), do: ast
 
+  # Where the given tags are, like ": <p> on line 10 and <div> on line 12 of lib/my_app/page.ex
+  # (MyApp.Page)", or nothing when the template's source or a tag's line isn't known.
+  defp location(_located_tags, nil), do: ""
+
+  defp location(located_tags, source) do
+    if Enum.any?(located_tags, fn {_label, line} -> is_nil(line) end) do
+      ""
+    else
+      tags_text =
+        Enum.map_join(located_tags, " and ", fn {label, line} -> "#{label} on line #{line}" end)
+
+      module_text = if source.module, do: " (#{inspect(source.module)})", else: ""
+
+      ": #{tags_text} of #{source.file}#{module_text}"
+    end
+  end
+
   # Gives the text directly in a script or style element the value the HTML parser reads it as, since
   # the parser decodes no entities there. Inside <svg> and <math> it does, except in CDATA sections,
   # which it reads there only: it drops their markers and takes what is between them as written.
@@ -594,6 +636,24 @@ defmodule Hologram.Template.DOM do
     end
   end
 
+  # Raises a syntax error with the message followed by where the given tags are, each a label like
+  # "<div>" with its line, when the template's source and the lines are known.
+  @spec raise_syntax_error(String.t(), list({String.t(), pos_integer | nil}), map | nil) ::
+          no_return
+  defp raise_syntax_error(message, located_tags, source) do
+    raise TemplateSyntaxError, message: message <> location(located_tags, source)
+  end
+
+  @spec raise_unclosed_before({term, pos_integer | nil}, {term, pos_integer | nil}, map | nil) ::
+          no_return
+  defp raise_unclosed_before({top, top_line}, {closer, closer_line}, source) do
+    raise_syntax_error(
+      "#{describe_entry(top)} isn't closed before #{describe_closer(closer)}, add #{describe_entry_closer(top)}",
+      [{describe_entry_opener(top), top_line}, {describe_closer(closer), closer_line}],
+      source
+    )
+  end
+
   # Reads the text of a script or style in SVG or MathML up to its end, and returns it with the way the
   # text after it is read.
   defp read_foreign_text(text, :cdata) do
@@ -672,26 +732,37 @@ defmodule Hologram.Template.DOM do
   # Tags inside a public comment are text, so an end tag reaches an open comment only when the
   # parser didn't end the comment, and is told the comment isn't closed, whether or not it closes
   # something outside the comment.
-  defp refuse_closer(:public_comment, _match, {:end_tag, _tag_name} = closer) do
-    raise TemplateSyntaxError, message: unclosed_before_message(:public_comment, closer)
+  @spec refuse_closer({term, pos_integer | nil}, term, {term, pos_integer | nil}, map | nil) ::
+          no_return
+  defp refuse_closer(
+         {:public_comment, _top_line} = top,
+         _match,
+         {{:end_tag, _tag_name}, _line} = closer,
+         source
+       ) do
+    raise_unclosed_before(top, closer, source)
   end
 
-  defp refuse_closer(top, nil, closer) do
-    raise TemplateSyntaxError,
-      message:
-        "#{describe_closer(closer)} has no matching #{describe_opener(closer)} inside #{describe_entry(top)}"
+  defp refuse_closer({top, _top_line}, nil, {closer, closer_line}, source) do
+    raise_syntax_error(
+      "#{describe_closer(closer)} has no matching #{describe_opener(closer)} inside #{describe_entry(top)}",
+      [{describe_closer(closer), closer_line}],
+      source
+    )
   end
 
   # The parser reads block markers inside a public comment, so a commented-out {%else} or {/if}
   # reaches here as one.
-  defp refuse_closer(:public_comment, match, closer) do
-    raise TemplateSyntaxError,
-      message:
-        "#{describe_closer(closer)} belongs to #{describe_entry(match)} outside the public comment"
+  defp refuse_closer({:public_comment, _top_line}, match, {closer, closer_line}, source) do
+    raise_syntax_error(
+      "#{describe_closer(closer)} belongs to #{describe_entry(match)} outside the public comment",
+      [{describe_closer(closer), closer_line}],
+      source
+    )
   end
 
-  defp refuse_closer(top, _match, closer) do
-    raise TemplateSyntaxError, message: unclosed_before_message(top, closer)
+  defp refuse_closer(top, _match, closer, source) do
+    raise_unclosed_before(top, closer, source)
   end
 
   defp render_attribute_code({:spread, templ_expr}, _tag_type) do
@@ -878,9 +949,10 @@ defmodule Hologram.Template.DOM do
 
   # An {%else} closes the branch of its {%if} block before it and opens the one after it, which can
   # only be closed by {/if}.
-  defp reopen_entry(rest, {:block_start, "else"}), do: [{:block, "else"} | rest]
+  defp reopen_entry(rest, {:block_start, "else"}, if_line),
+    do: [{{:block, "else"}, if_line} | rest]
 
-  defp reopen_entry(rest, _closer), do: rest
+  defp reopen_entry(rest, _closer, _top_line), do: rest
 
   # Two sources of a dynamic tag name name the same tag when they are the same code, however they
   # are spaced. A source that isn't valid code can only be the same as itself. Their warnings aren't
@@ -959,74 +1031,93 @@ defmodule Hologram.Template.DOM do
 
   defp tag_name_source(tag_name), do: tag_name
 
-  defp track_nesting({:block_end, _block_name} = closer, stack) do
-    close_entry(stack, closer)
+  defp track_nesting({{:block_end, _block_name} = closer, line}, stack, source) do
+    close_entry(stack, closer, line, source)
   end
 
-  defp track_nesting({:block_start, "else"} = closer, stack) do
+  defp track_nesting({{:block_start, "else"} = closer, line}, stack, source) do
     # Found past the tags and comments open inside it, so that an {%else} in an element in an {%if}
     # block is told it's inside the element, and one in a {%for} block is told it belongs in an if.
-    innermost_block = Enum.find(stack, &match?({:block, _block_name}, &1))
+    innermost_block =
+      Enum.find_value(stack, fn {entry, _line} ->
+        match?({:block, _block_name}, entry) && entry
+      end)
 
     cond do
       innermost_block not in [{:block, "if"}, {:block, "else"}] ->
-        raise TemplateSyntaxError, message: "{%else} can only be used in an {%if} block"
+        raise_syntax_error(
+          "{%else} can only be used in an {%if} block",
+          [{"{%else}", line}],
+          source
+        )
 
-      match?([{:block, "else"} | _rest], stack) ->
-        raise TemplateSyntaxError, message: "the {%if} block has more than one {%else}"
+      match?([{{:block, "else"}, _line} | _rest], stack) ->
+        raise_syntax_error(
+          "the {%if} block has more than one {%else}",
+          [{"{%else}", line}],
+          source
+        )
 
       true ->
-        close_entry(stack, closer)
+        close_entry(stack, closer, line, source)
     end
   end
 
-  defp track_nesting({:block_start, "raw"}, stack), do: [{:block, "raw"} | stack]
-
-  defp track_nesting({:block_start, {block_name, _expression}}, stack) do
-    [{:block, block_name} | stack]
+  defp track_nesting({{:block_start, "raw"}, line}, stack, _source) do
+    [{{:block, "raw"}, line} | stack]
   end
 
-  defp track_nesting({:end_tag, tag_name} = closer, stack) do
+  defp track_nesting({{:block_start, {block_name, _expression}}, line}, stack, _source) do
+    [{{:block, block_name}, line} | stack]
+  end
+
+  defp track_nesting({{:end_tag, tag_name} = closer, line}, stack, source) do
     # The parser reads the start tag of a void element as self-closing, testing the name as written,
     # so a void element's end tag closes something only when its start tag is spelled in another
     # case, like <iNPUT></input>. Any other one is refused as an end tag the element can't have.
-    if void_end_tag?(tag_name) and not Enum.any?(stack, &matches_closer?(&1, closer)) do
-      raise TemplateSyntaxError,
-        message: "</#{tag_name}> isn't allowed, since <#{tag_name}> has no end tag"
+    if void_end_tag?(tag_name) and
+         not Enum.any?(stack, fn {entry, _line} -> matches_closer?(entry, closer) end) do
+      raise_syntax_error(
+        "</#{tag_name}> isn't allowed, since <#{tag_name}> has no end tag",
+        [{describe_closer(closer), line}],
+        source
+      )
     end
 
-    close_entry(stack, closer)
+    close_entry(stack, closer, line, source)
   end
 
-  defp track_nesting(:public_comment_end = closer, stack) do
-    close_entry(stack, closer)
+  defp track_nesting({:public_comment_end = closer, line}, stack, source) do
+    close_entry(stack, closer, line, source)
   end
 
-  defp track_nesting(:public_comment_start, stack), do: [:public_comment | stack]
-
-  defp track_nesting({:start_tag, {tag_name, _attributes}}, stack) do
-    [{:tag, tag_name} | stack]
+  defp track_nesting({:public_comment_start, line}, stack, _source) do
+    [{:public_comment, line} | stack]
   end
 
-  defp track_nesting(_tag, stack), do: stack
-
-  defp unclosed_before_message(top, closer) do
-    "#{describe_entry(top)} isn't closed before #{describe_closer(closer)}, add #{describe_entry_closer(top)}"
+  defp track_nesting({{:start_tag, {tag_name, _attributes}}, line}, stack, _source) do
+    [{{:tag, tag_name}, line} | stack]
   end
 
-  defp validate_closed([]), do: :ok
+  defp track_nesting(_tag_with_line, stack, _source), do: stack
 
-  defp validate_closed([top | _rest]) do
-    raise TemplateSyntaxError,
-      message: "#{describe_entry(top)} isn't closed, add #{describe_entry_closer(top)}"
+  defp validate_closed([], _source), do: :ok
+
+  defp validate_closed([{top, top_line} | _rest], source) do
+    raise_syntax_error(
+      "#{describe_entry(top)} isn't closed, add #{describe_entry_closer(top)}",
+      [{describe_entry_opener(top), top_line}],
+      source
+    )
   end
 
   # Checks that every start tag, block and public comment is closed by its own closer, and every
   # closer closes an open one, innermost first.
-  defp validate_nesting(tags) do
+  defp validate_nesting(tags, lines, source) do
     tags
-    |> Enum.reduce([], &track_nesting/2)
-    |> validate_closed()
+    |> Enum.zip(lines)
+    |> Enum.reduce([], &track_nesting(&1, &2, source))
+    |> validate_closed(source)
   end
 
   # An event binding names an action or a command. A literal true names neither, and is almost

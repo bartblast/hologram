@@ -11,15 +11,26 @@ defmodule Hologram.Template do
   alias Hologram.Template.Tokenizer
   alias Hologram.Template.TrustedHTML
 
-  # Builds DOM AST from the given template markup, e.g. dom_ast("<div>content</div>").
+  @typedoc false
+  @type source :: %{file: String.t(), line: pos_integer, module: module | nil}
+
+  # Builds DOM AST from the given template markup, e.g. dom_ast("<div>content</div>"). The source,
+  # when given, names the file and the module the markup is written in and the file line its first
+  # line is on, so that an error about a tag can say where the tag is.
   @doc false
-  @spec dom_ast(String.t()) :: AST.t()
-  def dom_ast(markup) do
-    markup
-    |> String.trim()
-    |> Tokenizer.tokenize()
-    |> Parser.parse_tokens()
-    |> DOM.build_ast()
+  @spec dom_ast(String.t(), source | nil) :: AST.t()
+  def dom_ast(markup, source \\ nil) do
+    {tags, lines} =
+      markup
+      |> String.trim()
+      |> Tokenizer.tokenize()
+      |> Parser.parse()
+
+    first_line = if source, do: source.line, else: 1
+    leading_newline_count = count_leading_newlines(markup)
+    file_lines = Enum.map(lines, &(&1 + first_line - 1 + leading_newline_count))
+
+    DOM.build_ast(tags, lines: file_lines, source: source)
   end
 
   @doc ~S'''
@@ -31,12 +42,24 @@ defmodule Hologram.Template do
       <p>Hello, {@name}!</p>
       """
   '''
-  defmacro sigil_HOLO({:<<>>, _meta, [markup]}, _modifiers) do
-    build_holo_sigil_ast(markup, __CALLER__)
+  defmacro sigil_HOLO({:<<>>, meta, [markup]}, _modifiers) do
+    # A heredoc's content starts on the line after the one its opening delimiter is on.
+    first_line = if meta[:indentation], do: __CALLER__.line + 1, else: __CALLER__.line
+
+    build_holo_sigil_ast(markup, caller_source(__CALLER__, first_line), __CALLER__)
   end
 
   defmacro sigil_HOLO(markup, _modifiers) do
-    build_holo_sigil_ast(markup, __CALLER__)
+    build_holo_sigil_ast(markup, caller_source(__CALLER__, __CALLER__.line), __CALLER__)
+  end
+
+  # Builds the template of a colocated .holo file, the markup read from the file at the given path,
+  # relative to the current directory.
+  @doc false
+  defmacro __colocated_template__(markup, path) do
+    source = %{file: path, line: 1, module: __CALLER__.module}
+
+    build_holo_sigil_ast(markup, source, __CALLER__)
   end
 
   @doc """
@@ -72,8 +95,8 @@ defmodule Hologram.Template do
     raise ArgumentError, "trust_html/1 takes a string or iodata, got: #{inspect(html)}"
   end
 
-  defp build_holo_sigil_ast(markup, env) do
-    dom_ast = dom_ast(markup)
+  defp build_holo_sigil_ast(markup, source, env) do
+    dom_ast = dom_ast(markup, source)
 
     validate_no_element_lookup(dom_ast, env)
 
@@ -85,6 +108,21 @@ defmodule Hologram.Template do
         unquote(dom_ast)
       end
     end
+  end
+
+  defp caller_source(env, first_line) do
+    %{file: Path.relative_to_cwd(env.file), line: first_line, module: env.module}
+  end
+
+  # The newlines String.trim/1 removed from the start of the markup, which the parser's lines
+  # don't count.
+  defp count_leading_newlines(markup) do
+    leading_size = byte_size(markup) - byte_size(String.trim_leading(markup))
+
+    markup
+    |> binary_part(0, leading_size)
+    |> :binary.matches("\n")
+    |> length()
   end
 
   # A template renders on the server too, where JS.element/1 returns a placeholder, and in the

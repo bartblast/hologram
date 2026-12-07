@@ -5423,6 +5423,143 @@ defmodule Hologram.Template.DOMTest do
            ]
   end
 
+  describe "build_ast/2, pairing error location" do
+    @source %{file: "lib/a.ex", module: nil}
+
+    test "names the file, the module and the lines of both tags" do
+      # <div>
+      #   <span>
+      # </div>
+      tags = [
+        {:start_tag, {"div", []}},
+        {:text, "\n  "},
+        {:start_tag, {"span", []}},
+        {:text, "\n"},
+        {:end_tag, "div"}
+      ]
+
+      opts = [
+        lines: [10, 10, 11, 11, 12],
+        source: %{file: "lib/my_app/home_page.ex", module: MyApp.HomePage}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <span> tag isn't closed before </div>, add </span>: " <>
+                     "<span> on line 11 and </div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)",
+                   fn -> build_ast(tags, opts) end
+    end
+
+    test "names the line of the one tag the error is about" do
+      # <div></div>
+      # </div>
+      tags = [{:start_tag, {"div", []}}, {:end_tag, "div"}, {:text, "\n"}, {:end_tag, "div"}]
+
+      opts = [
+        lines: [3, 3, 3, 4],
+        source: %{file: "lib/my_app/home_page.ex", module: MyApp.HomePage}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "</div> has no matching <div>: " <>
+                     "</div> on line 4 of lib/my_app/home_page.ex (MyApp.HomePage)",
+                   fn -> build_ast(tags, opts) end
+    end
+
+    test "locates an {%if} block reopened by {%else} at its {%if}" do
+      # <div>{%if @a}
+      # {%else}
+      # </div>
+      tags = [
+        {:start_tag, {"div", []}},
+        {:block_start, {"if", "{@a}"}},
+        {:text, "\n"},
+        {:block_start, "else"},
+        {:text, "\n"},
+        {:end_tag, "div"}
+      ]
+
+      opts = [lines: [1, 1, 1, 2, 2, 3], source: %{file: "lib/my_app/home_page.ex", module: nil}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the {%if} block isn't closed before </div>, add {/if}: " <>
+                     "{%if} on line 1 and </div> on line 3 of lib/my_app/home_page.ex",
+                   fn -> build_ast(tags, opts) end
+    end
+
+    test "locates {%else} outside an {%if} block" do
+      # {%for x <- @xs}
+      # {%else}
+      tags = [{:block_start, {"for", "{x <- @xs}"}}, {:text, "\n"}, {:block_start, "else"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "{%else} can only be used in an {%if} block: {%else} on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 2], source: @source) end
+    end
+
+    test "locates a void element's end tag" do
+      # <div>
+      # </input></div>
+      tags = [{:start_tag, {"div", []}}, {:text, "\n"}, {:end_tag, "input"}, {:end_tag, "div"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "</input> isn't allowed, since <input> has no end tag: " <>
+                     "</input> on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 2, 2], source: @source) end
+    end
+
+    test "locates a closer that belongs outside a public comment" do
+      # {%raw}<!--
+      # {/raw}
+      tags = [
+        {:block_start, "raw"},
+        :public_comment_start,
+        {:text, "\n"},
+        {:block_end, "raw"}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "{/raw} belongs to the {%raw} block outside the public comment: " <>
+                     "{/raw} on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 1, 2], source: @source) end
+    end
+
+    test "locates a closer with no opener inside an open entry" do
+      # {%raw}
+      # </div>
+      tags = [{:block_start, "raw"}, {:text, "\n"}, {:end_tag, "div"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "</div> has no matching <div> inside the {%raw} block: " <>
+                     "</div> on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 2], source: @source) end
+    end
+
+    test "locates an unclosed public comment" do
+      # <div><!--
+      # </div>
+      tags = [
+        {:start_tag, {"div", []}},
+        :public_comment_start,
+        {:text, "\n"},
+        {:end_tag, "div"}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the public comment isn't closed before </div>, add -->: " <>
+                     "<!-- on line 1 and </div> on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 1, 2], source: @source) end
+    end
+
+    test "names no location without a source" do
+      # <div>abc
+      tags = [{:start_tag, {"div", []}}, {:text, "abc"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <div> tag isn't closed, add </div>",
+                   fn -> build_ast(tags, lines: [1, 1]) end
+    end
+  end
+
   defp keys(ast) do
     ast
     |> inspect(limit: :infinity)

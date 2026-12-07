@@ -1,6 +1,7 @@
 defmodule Hologram.TemplateTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Template
+  alias Hologram.Reflection
   alias Hologram.Template.TrustedHTML
   alias Hologram.Test.Fixtures.Template.Module1
   alias Hologram.Test.Fixtures.Template.Module3
@@ -39,6 +40,82 @@ defmodule Hologram.TemplateTest do
       assert_error Hologram.TemplateSyntaxError,
                    "the <span> tag isn't closed before </div>, add </span>",
                    fn -> dom_ast(markup) end
+    end
+  end
+
+  describe "dom_ast/2" do
+    test "counts the lines trimmed off the start of the markup" do
+      markup = "\n  \n<div>\n<span></div>"
+      source = %{file: "lib/my_app/home_page.ex", line: 10, module: MyApp.HomePage}
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <span> tag isn't closed before </div>, add </span>: " <>
+                     "<span> on line 13 and </div> on line 13 of lib/my_app/home_page.ex (MyApp.HomePage)",
+                   fn -> dom_ast(markup, source) end
+    end
+  end
+
+  describe "HOLO sigil, error location" do
+    test "heredoc content starts on the line after the sigil" do
+      code = """
+      defmodule Hologram.Test.Fixtures.Template.LocationHeredoc do
+        import Hologram.Template
+
+        def template do
+          ~HOLO\"\"\"
+          <div>
+            <span>
+          </div>
+          \"\"\"
+        end
+      end
+      """
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <span> tag isn't closed before </div>, add </span>: " <>
+                     "<span> on line 7 and </div> on line 8 of lib/my_app/location_heredoc.ex " <>
+                     "(Hologram.Test.Fixtures.Template.LocationHeredoc)",
+                   fn -> Code.compile_string(code, "lib/my_app/location_heredoc.ex") end
+    end
+
+    test "single-line content starts on the sigil's line" do
+      code = """
+      defmodule Hologram.Test.Fixtures.Template.LocationSingleLine do
+        import Hologram.Template
+
+        def template do
+          ~HOLO"<div><span></div>"
+        end
+      end
+      """
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <span> tag isn't closed before </div>, add </span>: " <>
+                     "<span> on line 5 and </div> on line 5 of lib/my_app/location_single_line.ex " <>
+                     "(Hologram.Test.Fixtures.Template.LocationSingleLine)",
+                   fn -> Code.compile_string(code, "lib/my_app/location_single_line.ex") end
+    end
+
+    test "colocated template is located in its .holo file" do
+      test_dir = Path.join([Reflection.tmp_dir(), "tests", "hologram", "template_test"])
+      clean_dir(test_dir)
+
+      module_path = Path.join(test_dir, "location_colocated.ex")
+      template_path = Path.join(test_dir, "location_colocated.holo")
+
+      File.write!(module_path, """
+      defmodule Hologram.Test.Fixtures.Template.LocationColocated do
+        use Hologram.Component
+      end
+      """)
+
+      File.write!(template_path, "\n<div>\n  <span>\n</div>\n")
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <span> tag isn't closed before </div>, add </span>: " <>
+                     "<span> on line 3 and </div> on line 4 of #{Path.relative_to_cwd(template_path)} " <>
+                     "(Hologram.Test.Fixtures.Template.LocationColocated)",
+                   fn -> Code.compile_file(module_path) end
     end
   end
 
