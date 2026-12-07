@@ -270,12 +270,16 @@ defmodule Hologram.Migration.RowsDatabaseTest do
     end)
   end
 
+  # Which reader runs is the model's to say, so a to-many Rows gives as nil reads as the list the
+  # tables hold.
   defp view_member(model, mapping, entity_type, stored, name, value) do
-    case column(mapping, entity_type, Atom.to_string(name)) do
-      %{type: type} ->
-        Codec.decode(stored[Atom.to_string(name)], type)
+    column = column(mapping, entity_type, Atom.to_string(name))
 
-      nil when is_list(value) ->
+    cond do
+      column != nil ->
+        Codec.decode(stored[Atom.to_string(name)], column.type)
+
+      to_many?(model, entity_type, name) ->
         join_table = Enum.find(mapping[entity_type].join_tables, &(&1.relationship == name))
 
         {:ok, %{rows: links}} =
@@ -291,9 +295,9 @@ defmodule Hologram.Migration.RowsDatabaseTest do
             select(mapping, target, "id", Codec.decode(target_id, :id))
           end)
 
-        view_list(model, mapping, target, rows, value)
+        view_list(model, mapping, target, rows, List.wrap(value))
 
-      nil ->
+      true ->
         with reference when reference != nil <- stored[Mapper.reference_column_name(name)] do
           view(
             model,
@@ -304,6 +308,12 @@ defmodule Hologram.Migration.RowsDatabaseTest do
           )
         end
     end
+  end
+
+  defp to_many?(model, entity_type, name) do
+    {^name, type, _opts} = List.keyfind(model.entity_types[entity_type].relationships, name, 0)
+
+    is_list(type)
   end
 
   defp generate_id, do: Entity.generate_id()
