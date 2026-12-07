@@ -313,6 +313,32 @@ defmodule Hologram.Migrator.DevRunTest do
       assert stored_status() == :in_step
     end
 
+    test "leaves the status a live reload stored for a newer model while the run went", %{
+      scratch: scratch
+    } do
+      title_model = model_after([add_attribute(:title, 3)])
+      note_model = model_after([add_attribute(:title, 3), add_attribute(:note, 4)])
+
+      # A save to an entity file while the run writes the draft: the reload pass it triggers
+      # stores the status of the model the save makes.
+      format = fn text ->
+        status([@create], nil, note_model, @context)
+        text
+      end
+
+      opts =
+        "newer_reload_status"
+        |> opts!()
+        |> Keyword.put(:format, format)
+
+      route(scratch, fn ->
+        assert run([@create], nil, title_model, @context, opts) == :done
+        assert column_exists?("title")
+      end)
+
+      assert stored_status() == :mismatch
+    end
+
     test "appends to the draft what the model added past it and applies only that", %{
       scratch: scratch
     } do

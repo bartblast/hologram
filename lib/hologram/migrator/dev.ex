@@ -42,6 +42,9 @@ defmodule Hologram.Migrator.Dev do
 
   @status_key {__MODULE__, :status}
 
+  # The hash of the data model the stored status was computed against, kept beside it.
+  @status_model_key {__MODULE__, :status_model}
+
   @type run_result ::
           :done
           | :nothing_to_do
@@ -329,7 +332,10 @@ defmodule Hologram.Migrator.Dev do
   so does the draft the database records, with a warning logged.
 
   No shadow database verifies the draft: the dev database applying it is the check, and finalizing
-  it verifies the chain. The status the run leaves is stored for `stored_status/0`. A run that was
+  it verifies the chain. The status the run leaves is stored for `stored_status/0`, unless a status
+  computed against another data model was stored since the run stored its own, as by a live reload
+  pass beside the run, whose model is the newer one: the run then stores nothing and repairs
+  nothing, leaving both to that pass. A run that was
   done or had nothing to do and leaves the database in step repairs the indexes the model derives,
   as `boot/4` does, under the migration lock, so one an earlier apply failed to build after it
   committed is built, and fails when the repair raises, as over rows repeating a unique key. Then,
@@ -389,7 +395,8 @@ defmodule Hologram.Migrator.Dev do
           status
   def status(migrations, draft, model, context) do
     status = compute_status(migrations, draft, model, context)
-    :persistent_term.put(@status_key, status)
+
+    with_status_lock(fn -> put_status(status, model) end)
 
     status
   end
@@ -836,10 +843,25 @@ defmodule Hologram.Migrator.Dev do
     :exit, reason -> restore_uncompacted(draft, compacted_source, reason, opts)
   end
 
-  # Stores the status the run leaves, and repairs the indexes when it's in step. The status the
-  # run computed, not the stored one, which a live reload pass beside the run can store too.
+  # Stores the status the run leaves, and repairs the indexes when it's in step - unless a live
+  # reload pass beside the run stored a status computed against another model since the run stored
+  # its own, before it applied anything: that model is newer than the one the run read at its start,
+  # and the pass repairs the indexes itself. The status the run computed decides the repair, not the
+  # stored one.
   defp leave_status(migrations, draft, model, context) do
-    if status(migrations, draft, model, context) == :in_step do
+    status = compute_status(migrations, draft, model, context)
+
+    stored? =
+      with_status_lock(fn ->
+        if :persistent_term.get(@status_model_key, nil) == :erlang.phash2(model) do
+          put_status(status, model)
+          true
+        else
+          false
+        end
+      end)
+
+    if stored? and status == :in_step do
       repair_in_run!(model)
     end
 
@@ -1051,6 +1073,11 @@ defmodule Hologram.Migrator.Dev do
   # tail of an earlier apply left unbuilt, after the draft row or the migration's row committed,
   # is built now rather than at the next boot, as once the rows repeating its key are fixed. A
   # repair that raises fails the run, saying why.
+  defp put_status(status, model) do
+    :persistent_term.put(@status_model_key, :erlang.phash2(model))
+    :persistent_term.put(@status_key, status)
+  end
+
   defp repair_in_run!(model) do
     Migrator.with_migration_lock(fn -> repair_indexes!(model) end)
   end
@@ -1163,5 +1190,11 @@ defmodule Hologram.Migrator.Dev do
         drop_trapped_exits()
       end
     end
+  end
+
+  # Serializes the status stores of this node, so a run's check of the model the stored status was
+  # computed against and its store are one step against a live reload pass's store.
+  defp with_status_lock(fun) do
+    :global.trans({@status_key, self()}, fun, [node()])
   end
 end
