@@ -150,13 +150,200 @@ export default class Nesting {
     "html",
   ]);
 
+  // The elements whose start tag closes a <p> in button scope.
+  static #P_CLOSER_TAGS = new Set([
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "hr",
+    "li",
+    "listing",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "plaintext",
+    "pre",
+    "search",
+    "section",
+    "summary",
+    "table",
+    "ul",
+    "xmp",
+  ]);
+
   // Scope boundaries, as "namespace:tag" keys.
   //
   // See: https://html.spec.whatwg.org/multipage/parsing.html#has-an-element-in-the-specific-scope
+  static #DEFAULT_SCOPE_BOUNDARIES = new Set([
+    "html:applet",
+    "html:caption",
+    "html:html",
+    "html:marquee",
+    "html:object",
+    "html:select",
+    "html:table",
+    "html:td",
+    "html:template",
+    "html:th",
+    "math:annotation-xml",
+    "math:mi",
+    "math:mn",
+    "math:mo",
+    "math:ms",
+    "math:mtext",
+    "svg:desc",
+    "svg:foreignObject",
+    "svg:title",
+  ]);
+
+  static #BUTTON_SCOPE_BOUNDARIES = new Set([
+    "html:button",
+    ...Nesting.#DEFAULT_SCOPE_BOUNDARIES,
+  ]);
+
   static #TABLE_SCOPE_BOUNDARIES = new Set([
     "html:html",
     "html:table",
     "html:template",
+  ]);
+
+  // See: https://html.spec.whatwg.org/multipage/parsing.html#special
+  static #SPECIAL_ELEMENTS = new Set([
+    "html:address",
+    "html:applet",
+    "html:area",
+    "html:article",
+    "html:aside",
+    "html:base",
+    "html:basefont",
+    "html:bgsound",
+    "html:blockquote",
+    "html:body",
+    "html:br",
+    "html:button",
+    "html:caption",
+    "html:center",
+    "html:col",
+    "html:colgroup",
+    "html:dd",
+    "html:details",
+    "html:dir",
+    "html:div",
+    "html:dl",
+    "html:dt",
+    "html:embed",
+    "html:fieldset",
+    "html:figcaption",
+    "html:figure",
+    "html:footer",
+    "html:form",
+    "html:frame",
+    "html:frameset",
+    "html:h1",
+    "html:h2",
+    "html:h3",
+    "html:h4",
+    "html:h5",
+    "html:h6",
+    "html:head",
+    "html:header",
+    "html:hgroup",
+    "html:hr",
+    "html:html",
+    "html:iframe",
+    "html:img",
+    "html:input",
+    "html:keygen",
+    "html:li",
+    "html:link",
+    "html:listing",
+    "html:main",
+    "html:marquee",
+    "html:menu",
+    "html:meta",
+    "html:nav",
+    "html:noembed",
+    "html:noframes",
+    "html:noscript",
+    "html:object",
+    "html:ol",
+    "html:p",
+    "html:param",
+    "html:plaintext",
+    "html:pre",
+    "html:script",
+    "html:search",
+    "html:section",
+    "html:select",
+    "html:source",
+    "html:style",
+    "html:summary",
+    "html:table",
+    "html:tbody",
+    "html:td",
+    "html:template",
+    "html:textarea",
+    "html:tfoot",
+    "html:th",
+    "html:thead",
+    "html:title",
+    "html:tr",
+    "html:track",
+    "html:ul",
+    "html:wbr",
+    "html:xmp",
+    "math:annotation-xml",
+    "math:mi",
+    "math:mn",
+    "math:mo",
+    "math:ms",
+    "math:mtext",
+    "svg:desc",
+    "svg:foreignObject",
+    "svg:title",
+  ]);
+
+  // The parser looks for an open list item up to a special element other than these.
+  static #LIST_ITEM_SCOPE_BOUNDARIES = new Set(
+    [...Nesting.#SPECIAL_ELEMENTS].filter(
+      (key) => key !== "html:address" && key !== "html:div" && key !== "html:p",
+    ),
+  );
+
+  // The elements that put a marker on the list of active formatting elements, which an <a> start tag
+  // doesn't look past for an open <a>.
+  static #FORMATTING_MARKER_BOUNDARIES = new Set([
+    "html:applet",
+    "html:caption",
+    "html:marquee",
+    "html:object",
+    "html:template",
+    "html:td",
+    "html:th",
   ]);
 
   // The SVG elements whose content the parser reads as HTML.
@@ -299,7 +486,7 @@ export default class Nesting {
     return context === "svg" ? "svg" : "math";
   }
 
-  // Rule 5: table structure and document structure tags anywhere else.
+  // Rule 5: table structure and document structure tags anywhere else, then rules 6 to 9.
   static #checkAnywhere(tagName, ancestors) {
     if (Nesting.#TABLE_STRUCTURE_TAGS.has(tagName)) {
       const index = Nesting.#findInTableScope(
@@ -324,7 +511,89 @@ export default class Nesting {
       return Nesting.#droppedStartTagError(tagName);
     }
 
+    return (
+      Nesting.#checkClosedByTag(tagName, ancestors) ??
+      Nesting.#checkClosedP(tagName, ancestors)
+    );
+  }
+
+  // Rules 7 to 9: start tags that close an open element of their own kind. The parser handles these
+  // before closing a <p>, so they're checked first.
+  static #checkClosedByTag(tagName, ancestors) {
+    if (tagName === "li") {
+      return Nesting.#closedAncestorError(
+        Nesting.#findInScope(
+          ancestors,
+          new Set(["li"]),
+          Nesting.#LIST_ITEM_SCOPE_BOUNDARIES,
+        ),
+        ancestors,
+      );
+    }
+
+    if (tagName === "dd" || tagName === "dt") {
+      return Nesting.#closedAncestorError(
+        Nesting.#findInScope(
+          ancestors,
+          new Set(["dd", "dt"]),
+          Nesting.#LIST_ITEM_SCOPE_BOUNDARIES,
+        ),
+        ancestors,
+      );
+    }
+
+    if (tagName === "button") {
+      return Nesting.#closedAncestorError(
+        Nesting.#findInScope(
+          ancestors,
+          new Set(["button"]),
+          Nesting.#DEFAULT_SCOPE_BOUNDARIES,
+        ),
+        ancestors,
+      );
+    }
+
+    if (tagName === "a") {
+      return Nesting.#closedAncestorError(
+        Nesting.#findInScope(
+          ancestors,
+          new Set(["a"]),
+          Nesting.#FORMATTING_MARKER_BOUNDARIES,
+        ),
+        ancestors,
+      );
+    }
+
+    if (tagName === "form") {
+      const index = ancestors.findIndex((ancestor) =>
+        Nesting.#isHtml(ancestor, "form"),
+      );
+
+      if (
+        index !== -1 &&
+        !ancestors.some((ancestor) => Nesting.#isHtml(ancestor, "template"))
+      ) {
+        return Nesting.#error(index, "drops the inner <form> start tag");
+      }
+    }
+
     return null;
+  }
+
+  // Rule 6: start tags that close a <p>.
+  static #checkClosedP(tagName, ancestors) {
+    if (!Nesting.#P_CLOSER_TAGS.has(tagName)) {
+      return null;
+    }
+
+    return Nesting.#closedAncestorError(
+      Nesting.#findInScope(
+        ancestors,
+        new Set(["p"]),
+        Nesting.#BUTTON_SCOPE_BOUNDARIES,
+      ),
+      ancestors,
+    );
   }
 
   // Rule 4: parent-only rules.
@@ -593,6 +862,17 @@ export default class Nesting {
     }
 
     return null;
+  }
+
+  static #closedAncestorError(index, ancestors) {
+    if (index === null) {
+      return null;
+    }
+
+    return Nesting.#error(
+      index,
+      `closes the <${ancestors[index].tag}> before it`,
+    );
   }
 
   static #droppedStartTagError(tagName) {

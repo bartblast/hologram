@@ -656,6 +656,255 @@ describe("Nesting", () => {
     });
   });
 
+  describe("checkElement(), elements that close a paragraph", () => {
+    it("directly inside a paragraph", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("div", [], ancestors(["body", "p"])),
+        error(0, "closes the <p> before it"),
+      );
+    });
+
+    it("inside an element inside a paragraph", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("ul", [], ancestors(["body", "p", "span"])),
+        error(1, "closes the <p> before it"),
+      );
+    });
+
+    it("paragraph inside a paragraph", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("p", [], ancestors(["body", "p"])),
+        error(0, "closes the <p> before it"),
+      );
+    });
+
+    it("table inside a paragraph", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("table", [], ancestors(["body", "p"])),
+        error(0, "closes the <p> before it"),
+      );
+    });
+
+    it("inside a button inside a paragraph", () => {
+      assert.isNull(
+        Nesting.checkElement("div", [], ancestors(["body", "p", "button"])),
+      );
+    });
+
+    it("inside a table cell inside a paragraph", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "div",
+          [],
+          ancestors(["body", "p", "table", "tbody", "tr", "td"]),
+        ),
+      );
+    });
+
+    it("inside foreignObject inside a paragraph", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "div",
+          [],
+          ancestors(["body", "p", "svg", "foreignObject"]),
+        ),
+      );
+    });
+
+    it("inside mi inside a paragraph", () => {
+      assert.isNull(
+        Nesting.checkElement("div", [], ancestors(["body", "p", "math", "mi"])),
+      );
+    });
+
+    it("an inline element inside a paragraph", () => {
+      assert.isNull(Nesting.checkElement("span", [], ancestors(["body", "p"])));
+    });
+  });
+
+  describe("checkElement(), list items", () => {
+    it("li inside li", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("li", [], ancestors(["body", "ul", "li"])),
+        error(0, "closes the <li> before it"),
+      );
+    });
+
+    it("li inside a div inside li", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("li", [], ancestors(["body", "ul", "li", "div"])),
+        error(1, "closes the <li> before it"),
+      );
+    });
+
+    it("li inside a paragraph inside li", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("li", [], ancestors(["body", "ul", "li", "p"])),
+        error(1, "closes the <li> before it"),
+      );
+    });
+
+    it("li inside a list inside li", () => {
+      assert.isNull(
+        Nesting.checkElement("li", [], ancestors(["body", "ul", "li", "ul"])),
+      );
+    });
+
+    it("li inside a section inside li", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "li",
+          [],
+          ancestors(["body", "ul", "li", "section"]),
+        ),
+      );
+    });
+
+    it("li inside a span inside li", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("li", [], ancestors(["body", "ul", "li", "span"])),
+        error(1, "closes the <li> before it"),
+      );
+    });
+
+    it("li inside a paragraph", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("li", [], ancestors(["body", "ul", "p"])),
+        error(0, "closes the <p> before it"),
+      );
+    });
+
+    it("dd inside dt", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("dd", [], ancestors(["body", "dl", "dt"])),
+        error(0, "closes the <dt> before it"),
+      );
+    });
+
+    it("dt inside a div inside dd", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("dt", [], ancestors(["body", "dl", "dd", "div"])),
+        error(1, "closes the <dd> before it"),
+      );
+    });
+
+    it("dd inside a list inside dt", () => {
+      assert.isNull(
+        Nesting.checkElement("dd", [], ancestors(["body", "dl", "dt", "dl"])),
+      );
+    });
+
+    it("dd inside li", () => {
+      assert.isNull(
+        Nesting.checkElement("dd", [], ancestors(["body", "ul", "li"])),
+      );
+    });
+  });
+
+  describe("checkElement(), buttons", () => {
+    it("button inside button", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "button",
+          [],
+          ancestors(["body", "button", "span"]),
+        ),
+        error(1, "closes the <button> before it"),
+      );
+    });
+
+    it("button inside a table cell inside button", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "button",
+          [],
+          ancestors(["body", "button", "table", "tbody", "tr", "td"]),
+        ),
+      );
+    });
+
+    it("button outside button", () => {
+      assert.isNull(
+        Nesting.checkElement("button", [], ancestors(["body", "div"])),
+      );
+    });
+  });
+
+  describe("checkElement(), links", () => {
+    it("a inside a", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("a", [], ancestors(["body", "a", "span"])),
+        error(1, "closes the <a> before it"),
+      );
+    });
+
+    it("a inside a table cell inside a", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "a",
+          [],
+          ancestors(["body", "a", "table", "tbody", "tr", "td"]),
+        ),
+      );
+    });
+
+    it("a inside an object inside a", () => {
+      assert.isNull(
+        Nesting.checkElement("a", [], ancestors(["body", "a", "object"])),
+      );
+    });
+
+    it("a inside a div inside a", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("a", [], ancestors(["body", "a", "div"])),
+        error(1, "closes the <a> before it"),
+      );
+    });
+
+    it("a outside a", () => {
+      assert.isNull(Nesting.checkElement("a", [], ancestors(["body", "div"])));
+    });
+  });
+
+  describe("checkElement(), forms", () => {
+    it("form inside form", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("form", [], ancestors(["body", "form", "div"])),
+        error(1, "drops the inner <form> start tag"),
+      );
+    });
+
+    it("form inside template inside form", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "form",
+          [],
+          ancestors(["body", "form", "template", "div"]),
+        ),
+      );
+    });
+
+    it("form inside a paragraph", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("form", [], ancestors(["body", "p"])),
+        error(0, "closes the <p> before it"),
+      );
+    });
+
+    it("form inside a paragraph inside form", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("form", [], ancestors(["body", "form", "p"])),
+        error(1, "drops the inner <form> start tag"),
+      );
+    });
+
+    it("form outside form", () => {
+      assert.isNull(
+        Nesting.checkElement("form", [], ancestors(["body", "div"])),
+      );
+    });
+  });
+
   describe("checkText()", () => {
     it("unknown parent", () => {
       assert.isNull(Nesting.checkText("abc", []));
