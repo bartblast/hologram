@@ -186,6 +186,17 @@ defmodule Hologram.Migration.CompactorTest do
       end
       """)
     end
+
+    test "stay when going joins two updates in one chunk, since the renames cut the chunks" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        update_attribute :city, optional: false
+        rename_attribute :name, :title
+        rename_attribute :title, :name
+        update_attribute :city, optional: true
+      end
+      """)
+    end
   end
 
   describe "rule 2, an add then a rename" do
@@ -236,6 +247,17 @@ defmodule Hologram.Migration.CompactorTest do
 
       update_entity_type MyApp.Trip do
         rename_relationship :owner, :author
+      end
+      """)
+    end
+
+    test "stays when going joins two updates in one chunk, since the rename cuts the chunks" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :memo, :string, optional: true
+        update_attribute :code, type: :integer
+        rename_attribute :memo, :note
+        update_attribute :code, type: :string
       end
       """)
     end
@@ -1225,6 +1247,26 @@ defmodule Hologram.Migration.CompactorTest do
 
       update_entity_type MyApp.Trip do
         update_attribute :price, type: :float
+      end
+      """)
+    end
+
+    test "keeps a rename from moving past other statements, which joins the chunks around it" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :memo, :string, optional: true
+      end
+
+      update_entity_type MyApp.Hotel do
+        update_attribute :code, type: :integer
+      end
+
+      update_entity_type MyApp.Trip do
+        rename_attribute :name, :title
+      end
+
+      update_entity_type MyApp.Hotel do
+        update_attribute :code, type: :string
       end
       """)
     end

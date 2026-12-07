@@ -36,8 +36,8 @@ defmodule Hologram.Migration.Compactor do
   # Every rule needs the statements between the two it merges to leave the member alone: none of
   # them names it, under any name the rule handles, in any entity type, and none creates, renames
   # or deletes its entity type. Options moving up to an earlier statement need more, see
-  # moves_clear?/2, and every edit needs the file's fills to keep their defaults, see
-  # chunks_clear?/4.
+  # moves_clear?/2, and every edit needs the file's fills to keep their defaults and its fills and
+  # casts to stay apart, see chunks_clear?/4.
 
   alias Hologram.Migration
 
@@ -204,7 +204,31 @@ defmodule Hologram.Migration.Compactor do
 
     not Enum.any?(kept, &default_change?/1) and
       not (entry.class == :member and Map.has_key?(edit.replace, entry.id) and
-             Enum.any?(dropped, &default_change?/1) and member_named_above?(entries, index, entry))
+             Enum.any?(dropped, &default_change?/1) and member_named_above?(entries, index, entry)) and
+      joined_chunks_clear?(edit, entries)
+  end
+
+  # A statement that cuts the chunks - a rename, an op that fills or retargets apart, an entity
+  # type op - joins the chunks around it when it goes, and two updates landing in one chunk render
+  # as one change: a column made required and then optional again fills no nils, a type changed
+  # and changed back casts nothing. So an edit dropping one needs at most one update left in the
+  # file, counting ops the rules don't read, wherever they stand - the chunk it joins from above
+  # can start above its first statement.
+  defp joined_chunks_clear?(edit, entries) do
+    {dropped, kept} = Enum.split_with(entries, &(&1.id in edit.drop))
+
+    not Enum.any?(dropped, &cuts_chunks?/1) or Enum.count(kept, &changes_rows?/1) < 2
+  end
+
+  defp cuts_chunks?(%{class: :member} = entry) do
+    entry.action == :rename or has?(entry, :backfill) or
+      (entry.action == :update and entry.kind == :relationship)
+  end
+
+  defp cuts_chunks?(_entry), do: true
+
+  defp changes_rows?(entry) do
+    entry.class == :op or (entry.class == :member and entry.action == :update)
   end
 
   defp default_change?(entry) do
@@ -1005,6 +1029,8 @@ defmodule Hologram.Migration.Compactor do
   #     and updates in one chunk render as one change from the chunk's start to its end: type
   #     changes ending on the type the chunk started with cast nothing, and a tightening next to a
   #     type change fills no nils with the default (see Hologram.Migration.Renderer)
+  #   * a moved member that cuts the chunks, like a rename, moves past none either, as it would
+  #     join the chunks around the place it leaves
   #   * each moved member's options move past them as moves_clear?/2 allows
   #   * no comment stands inside the moved block or right above it, as the block goes, and none
   #     below the last member of the block they move to, see block_ends_commented?/2
@@ -1035,7 +1061,7 @@ defmodule Hologram.Migration.Compactor do
 
   defp member_moves?(%{class: :member} = member, between, between_types) do
     not mentions_type?(member, between_types) and moves_clear?(member, between) and
-      (between == [] or member.action != :update)
+      (between == [] or not (member.action == :update or cuts_chunks?(member)))
   end
 
   defp member_moves?(member, between, between_types) do
