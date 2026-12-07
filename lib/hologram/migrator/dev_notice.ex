@@ -82,13 +82,13 @@ defmodule Hologram.Migrator.DevNotice do
   end
 
   @doc """
-  Returns the policy the notice document goes with: its script runs by the given nonce, and nothing
-  else runs.
+  Returns the policy the notice document goes with: its script runs by the given nonce, nothing
+  else runs, and only the app's own pages may frame it, as the app's default policy has it.
   """
   @spec content_security_policy(String.t()) :: String.t()
   def content_security_policy(csp_nonce) do
     ContentSecurityPolicy.header_value(
-      [base_uri: [:none], object_src: [:none], script_src: [:nonce]],
+      [base_uri: [:none], frame_ancestors: [:self], object_src: [:none], script_src: [:nonce]],
       csp_nonce
     )
   end

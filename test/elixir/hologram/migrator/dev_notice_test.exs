@@ -46,9 +46,9 @@ defmodule Hologram.Migrator.DevNoticeTest do
   end
 
   describe "content_security_policy/1" do
-    test "runs scripts by the given nonce only" do
+    test "runs scripts by the given nonce only, and lets only the app's own pages frame it" do
       assert content_security_policy("abc") ==
-               "base-uri 'none'; object-src 'none'; script-src 'nonce-abc'"
+               "base-uri 'none'; frame-ancestors 'self'; object-src 'none'; script-src 'nonce-abc'"
     end
   end
 
