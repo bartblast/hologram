@@ -70,6 +70,34 @@ defmodule Hologram.Router.Helpers do
     path
   end
 
+  @doc """
+  Returns the names of the params the given route names, in the order they appear in it.
+
+  ## Examples
+
+      iex> route_param_names("/posts/:id/comments/:comment_id")
+      [:id, :comment_id]
+  """
+  @spec route_param_names(String.t()) :: list(atom)
+  def route_param_names(route) do
+    route
+    |> :binary.split("/", [:global])
+    |> collect_route_param_names()
+  end
+
+  defp collect_route_param_names([]), do: []
+
+  # A route is a string written in the page's source, so its param names are a fixed set and don't
+  # grow the atom table at runtime. A route segment that names no declared param has no atom yet.
+  defp collect_route_param_names([":" <> name | segments]) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    [String.to_atom(name) | collect_route_param_names(segments)]
+  end
+
+  defp collect_route_param_names([_segment | segments]) do
+    collect_route_param_names(segments)
+  end
+
   defp encode_param_value(value) do
     value
     |> to_string()

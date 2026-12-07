@@ -54,6 +54,16 @@ defmodule Hologram.Router.HelpersTest do
     assert page_bundle_path(Aaa.Bbb, "abc") == "/hologram/page-Aaa.Bbb-abc.js"
   end
 
+  describe "route_param_names/1" do
+    test "route without params" do
+      assert route_param_names("/posts/new") == []
+    end
+
+    test "route with params" do
+      assert route_param_names("/posts/:id/comments/:comment_id") == [:id, :comment_id]
+    end
+  end
+
   describe "page_path/1" do
     test "module arg" do
       assert page_path(Module1) == "/hologram-test-fixtures-router-helpers-module1"
