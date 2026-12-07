@@ -321,11 +321,16 @@ defmodule Hologram.Template.HTMLNormalizer do
   # the wrapper: a stray end tag for a wrapper later in the content ends it early, so what follows
   # becomes its siblings, an HTML start tag such as <div> breaks out of an <svg> or a <math> wrapper
   # the same way, and what a table can't hold is moved before it. The end tags starting the content
-  # are dealt with first, see split_leading_end_tags/4.
+  # are dealt with first, see split_leading_end_tags/4, after the line endings are normalized, as the
+  # parser normalizes them before it reads any tag: a CR and an LF around a dropped end tag stay two
+  # line breaks.
   defp parse_in_wrappers(html, wrappers) do
     {wrapper_tag_names, _contexts} = Enum.unzip(wrappers)
 
-    {before_wrappers, html} = split_leading_end_tags(html, List.last(wrapper_tag_names))
+    {before_wrappers, html} =
+      html
+      |> normalize_line_endings()
+      |> split_leading_end_tags(List.last(wrapper_tag_names))
 
     opening = Enum.map(wrapper_tag_names, &"<#{&1}>")
 
@@ -337,6 +342,16 @@ defmodule Hologram.Template.HTMLNormalizer do
     [before_wrappers, opening, html, closing]
     |> IO.iodata_to_binary()
     |> parse()
+  end
+
+  defp normalize_line_endings(html) do
+    if String.contains?(html, "\r") do
+      html
+      |> String.replace("\r\n", "\n")
+      |> String.replace("\r", "\n")
+    else
+      html
+    end
   end
 
   # Parses the given HTML in the body of a document, as the browser parses a page. Lexbor's fragment

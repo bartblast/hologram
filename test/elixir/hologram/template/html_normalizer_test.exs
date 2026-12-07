@@ -636,6 +636,14 @@ defmodule Hologram.Template.HTMLNormalizerTest do
       assert page_nodes("a</p>b", "p", :html) == ["a", {"p", [], []}, "b"]
     end
 
+    test "a CR and an LF around a dropped leading end tag stay two line breaks" do
+      assert page_nodes("\r</span>\n<b>x</b>", "div", :html) == ["\n\n", {"b", [], ["x"]}]
+    end
+
+    test "a CRLF before a dropped leading end tag stays one line break" do
+      assert page_nodes("\r\n</span><b>x</b>", "div", :html) == ["\n", {"b", [], ["x"]}]
+    end
+
     test "the shadowroot attributes of template elements are dropped" do
       assert page_nodes(
                ~s(<template id="t" shadowrootmode="open"><p>a</p></template>),
