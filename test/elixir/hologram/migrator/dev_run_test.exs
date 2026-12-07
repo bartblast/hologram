@@ -1145,11 +1145,39 @@ defmodule Hologram.Migrator.DevRunTest do
         assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
         assert reason =~ ~s{found 1 duplicate key in "my_app_task" over ("slug")}
         refute index_exists?(@slug_index)
+        assert stored_status() == :mismatch
 
         {:ok, _result} = Connection.query(~s{DELETE FROM "hologram_data"."my_app_task"})
 
         assert run([@create], draft, current_model, @context, opts) == :nothing_to_do
         assert index_exists?(@slug_index)
+        assert stored_status() == :in_step
+      end)
+    end
+
+    test "stores a mismatch when the index repair after the draft ops it applied fails", %{
+      scratch: scratch
+    } do
+      opts = opts!("repair_fails_after_apply")
+      slug_model = model_after([unique_slug(3)])
+      current_model = model_after([unique_slug(3), add_attribute(:note, 4)])
+
+      route(scratch, fn ->
+        assert run([@create], nil, slug_model, @context, opts) == :done
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
+        drop_index(@slug_index)
+        insert_slug_task("taken")
+        insert_slug_task("taken")
+
+        assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
+        assert reason =~ ~s{found 1 duplicate key in "my_app_task" over ("slug")}
+        assert column_exists?("note")
+        assert stored_status() == :mismatch
       end)
     end
 

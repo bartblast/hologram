@@ -345,8 +345,10 @@ defmodule Hologram.Migrator.Dev do
   nothing, leaving both to that pass. A run that was
   done or had nothing to do and leaves the database in step repairs the indexes the model derives,
   as `boot/4` does, under the migration lock, so one an earlier apply failed to build after it
-  committed is built, and fails when the repair raises, as over rows repeating a unique key. Then,
-  given a plan, it converges the plan's indexes (see `converge_plan/2`).
+  committed is built, and fails when the repair raises, as over rows repeating a unique key,
+  storing `:mismatch` in place of the status it computed, unless one computed against another
+  data model was stored since. Then, given a plan, it converges the plan's indexes (see
+  `converge_plan/2`).
 
   The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
   take the caller down: the run returns failed.
@@ -915,7 +917,7 @@ defmodule Hologram.Migrator.Dev do
   defp leave_status(migrations, draft, model, context) do
     stored_status =
       with_status_lock(fn ->
-        if :persistent_term.get(@status_model_key, nil) == :erlang.phash2(model) do
+        if stored_for?(model) do
           status = compute_status(migrations, draft, model, context)
           put_status(status, model)
 
@@ -1166,8 +1168,20 @@ defmodule Hologram.Migrator.Dev do
     :persistent_term.put(@status_key, status)
   end
 
+  # A repair that raises or exits leaves the database without an index the model derives, and the
+  # run fails over it, so the status stored for the model, which says in step, is replaced with a
+  # mismatch: the dev server's notice stays, saying why, rather than reload as if nothing failed,
+  # and the next run repairs again.
   defp repair_in_run!(model) do
     Migrator.with_migration_lock(fn -> repair_indexes!(model) end)
+  rescue
+    error ->
+      store_failed_repair(model)
+      reraise error, __STACKTRACE__
+  catch
+    :exit, reason ->
+      store_failed_repair(model)
+      exit(reason)
   end
 
   defp repair_on_session(model) do
@@ -1234,6 +1248,17 @@ defmodule Hologram.Migrator.Dev do
     )
 
     draft
+  end
+
+  defp store_failed_repair(model) do
+    with_status_lock(fn ->
+      if stored_for?(model), do: put_status(:mismatch, model)
+    end)
+  end
+
+  # Whether the stored status was computed against the given model.
+  defp stored_for?(model) do
+    :persistent_term.get(@status_model_key, nil) == :erlang.phash2(model)
   end
 
   defp take_generator_key? do
