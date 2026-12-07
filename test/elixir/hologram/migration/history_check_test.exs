@@ -1272,12 +1272,16 @@ defmodule Hologram.Migration.HistoryCheckTest do
     test "is true for an fn the formatter rewrote on one side, its op on another line there" do
       applied = migration(@fn_body, "draft")
 
-      # A helper no fn calls, which only a compare of the whole sources would count.
+      # Its op moved down, and a helper no fn calls, which only a compare of the whole sources would
+      # count.
       finalized =
-        @fn_body
+        "\n\n"
+        |> Kernel.<>(@fn_body)
         |> rewriting_format()
         |> Kernel.<>("\ndefp unused(title), do: title\n")
         |> migration()
+
+      assert hd(finalized.ops).line != hd(applied.ops).line
 
       assert same_formatted_fn_code?(
                applied.ops,
