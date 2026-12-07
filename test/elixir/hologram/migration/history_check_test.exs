@@ -685,6 +685,13 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(@fn_body, body)
     end
 
+    test "is false for an fn whose integer became a float" do
+      body =
+        edit(@fn_body, "fn title -> slug(title) end", "fn title -> title <> to_string(1) end")
+
+      refute same_fn_code_of?(body, edit(body, "to_string(1)", "to_string(1.0)"))
+    end
+
     test "is false for an edited old_clients_get fn" do
       body = """
       update_entity_type MyApp.Task do

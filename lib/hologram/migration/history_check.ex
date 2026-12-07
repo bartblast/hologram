@@ -867,7 +867,7 @@ defmodule Hologram.Migration.HistoryCheck do
     if Enum.any?(codes, fn {code_1, code_2} -> :not_found in [code_1, code_2] end) do
       same_source?(source_1, source_2)
     else
-      Enum.all?(codes, fn {code_1, code_2} -> code_1 == code_2 end)
+      Enum.all?(codes, fn {code_1, code_2} -> code_1 === code_2 end)
     end
   end
 
