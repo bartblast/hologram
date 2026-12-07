@@ -1826,6 +1826,39 @@ defmodule Hologram.Migration.RowsTest do
       assert %{guide: %{badge_count: 1}} = migrate(body, MyApp.Trip, row)
     end
 
+    test "raises when a row the file made and retargeted nests the row of the new target" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :code, :string
+
+        add_relationship :holder, MyApp.Trip, optional: true
+        add_relationship :mentor, MyApp.Guide, optional: true
+      end
+
+      update_entity_type MyApp.Stop do
+        add_relationship :badge, MyApp.Badge,
+          backfill: create(code: place, holder_id: trip_id, mentor_id: trip.guide_id)
+      end
+
+      update_entity_type MyApp.Badge do
+        update_relationship :mentor, type: [MyApp.Guide]
+        update_relationship :holder, type: MyApp.Guide
+      end
+      """
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{id: "lyon", place: "Lyon"}],
+        :guide => %{id: "paris", name: "Ann"},
+        :id => "paris"
+      }
+
+      assert_raise ArgumentError,
+                   "the update_relationship op at line 18 points :holder of a MyApp.Badge row at " <>
+                     "the MyApp.Guide row nested under it, whose {MyApp.Badge, :holder} list the " <>
+                     "migration fills, so the list would hold the row it's nested under",
+                   fn -> migrate(body, MyApp.Trip, row) end
+    end
+
     test "links a row the file made, retargeted and widened, to the row of the new target the graph holds" do
       body = """
       create_entity_type MyApp.Badge do

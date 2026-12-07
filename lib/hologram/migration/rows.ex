@@ -803,12 +803,8 @@ defmodule Hologram.Migration.Rows do
 
     for {key, %{type: type} = node} <- Enum.sort(graph.nodes),
         type == op.entity_type,
-        id = Map.get(node.fields, field, node.internal[field]),
-        id != nil,
-        {holder, %{type: ^target} = holder_node} <- Enum.sort(graph.nodes),
-        row_id(holder_node) == id,
         reduce: graph do
-      graph -> put_pointing(graph, holder, {op.entity_type, op.name}, key)
+      graph -> repoint(graph, key, op, target, Map.get(node.fields, field, node.internal[field]))
     end
   end
 
@@ -1044,7 +1040,7 @@ defmodule Hologram.Migration.Rows do
         reduce: graph do
       graph ->
         case unnesting_copy(graph, key, holder) do
-          nil -> refuse_nesting!(op, target, slot)
+          nil -> refuse_nesting!(op, target, slot, Map.has_key?(node.slots, slot))
           copy -> put_pointing(graph, holder, slot, copy)
         end
     end
@@ -1064,12 +1060,17 @@ defmodule Hologram.Migration.Rows do
     Enum.find(copies, &(not nests?(graph, &1, holder, %{})))
   end
 
-  defp refuse_nesting!(op, target, slot) do
+  # A list the migration fills for a type it creates the row can't give in another place.
+  defp refuse_nesting!(op, target, slot, given?) do
+    {list, fix} =
+      if given?,
+        do: {"which gives #{inspect(slot)}", " - give the list in another place of the row"},
+        else: {"whose #{inspect(slot)} list the migration fills", ""}
+
     raise ArgumentError,
           "the #{op.op} op at line #{op.line} points #{inspect(op.name)} of a " <>
             "#{inspect(op.entity_type)} row at the #{inspect(target)} row nested under it, " <>
-            "which gives #{inspect(slot)}, so the list would hold the row it's nested under - " <>
-            "give the list in another place of the row"
+            "#{list}, so the list would hold the row it's nested under" <> fix
   end
 
   defp nests?(_graph, key, key, _seen), do: true
