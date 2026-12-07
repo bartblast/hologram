@@ -878,12 +878,18 @@ defmodule Hologram.Sync.Lens do
   System fields go out as they are. Nested rows and `{Type, ref}` lists come out the same way under
   the tab's names, without the rows the tab isn't told about. A nested to-one row it isn't told
   about leaves its reference, when the row gives its id. A `{Type, ref}` list the tab has no link
-  for is left out.
+  for is left out. The members the tab has that no current one goes out as are given to it, as
+  serving gives them (see `given_values/2`): a to-one under its reference field.
 
   A row is withheld when it holds an enum value new since, which no older one stands in for, or is
-  of a type new since, or of one deleted since with old clients getting none of its rows.
+  of a type new since, or of one deleted since with old clients getting none of its rows. So is one
+  holding nil in a member the tab's model requires, or one a given member has no value for the tab
+  of.
 
-  Raises `ArgumentError` for a type the model doesn't have, or a field its type doesn't have there.
+  Raises `ArgumentError` for a type the model doesn't have, a field its type doesn't have there, or
+  a field a given member is computed from that the row doesn't give, the keys leading to related
+  rows included. A fn an `old_clients_get:` runs that raises lets the exception through, and one
+  giving a value of another type than the member had raises.
   """
   @spec old_row(t, module, %{(atom | {module, atom}) => any}, %{atom => any}) ::
           {:ok, map} | :withheld
@@ -1168,8 +1174,10 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # Every field is translated, so one the model doesn't have raises whether the row is withheld or
-  # not.
+  # Every field is translated, and what each given member reads is checked, so a row of the wrong
+  # shape raises whether it's withheld or not. The given members are computed as `given_values/2`
+  # computes them, only for a row the tab has every value of. A member the tab's model requires that
+  # the row doesn't give keeps it from the tab no more than an enum value it doesn't give.
   defp old_known_row(lens, entity_type, row, model, definitions) do
     server_only = server_only_names(definitions.attributes)
 
@@ -1178,11 +1186,141 @@ defmodule Hologram.Sync.Lens do
         old_row_field(lens, {entity_type, definitions, server_only}, model, field, value)
       end)
 
-    if old_type(lens, entity_type) == @new or
-         not known_labels?(lens, entity_type, row, fn -> definitions.attributes end),
-       do: :withheld,
-       else: {:ok, Map.new(fields)}
+    read_row = with_references(row, entity_type, model)
+    given = given(lens, entity_type)
+
+    Enum.each(given, fn {name, given} ->
+      check_reads!(given.stand_in, read_row, {entity_type, name})
+    end)
+
+    with true <- old_type(lens, entity_type) != @new,
+         true <- known_labels?(lens, entity_type, row, fn -> definitions.attributes end),
+         true <-
+           Enum.all?(
+             type_entry(lens, entity_type).required,
+             &(Map.fetch(read_row, &1) != {:ok, nil})
+           ),
+         {:ok, given_fields} <- old_given_fields(given, read_row) do
+      {:ok, Map.new(fields ++ given_fields)}
+    else
+      _withheld -> :withheld
+    end
   end
+
+  # What the tab gets for the members given to it, as `given_values/2` gives it but under the keys
+  # `put_given/4` sends it by, values native. A fn that fails or gives a value of another type raises
+  # rather than keeping the row from the tab, so every member is computed before one with no value
+  # withholds the row, whatever their order.
+  defp old_given_fields(given, row) do
+    fields =
+      Enum.map(given, fn {name, given} ->
+        with {:ok, value} <- StandIn.value!(given.stand_in, row),
+             true <- allowed?(value, given) do
+          {given_key(name, given), value}
+        else
+          _no_value -> :none
+        end
+      end)
+
+    if :none in fields, do: :none, else: {:ok, fields}
+  end
+
+  # The fields the given stand-in reads have to be in the row, and so do those it reads of related
+  # rows and the keys leading to them. The reference of a to-one it goes through needn't be: the
+  # to-one's row is, and `StandIn.value!/2` raises when the stand-in reads the reference itself and
+  # the row gives no id.
+  defp check_reads!(stand_in, row, member) do
+    paths = StandIn.paths(stand_in)
+    chains = Enum.map(paths, &elem(&1, 0))
+
+    check_fields!(row, StandIn.fields(stand_in), {[], chains}, member)
+
+    for {chain, _type, names} <- paths,
+        related_row <- related_rows!(row, chain, member) do
+      check_fields!(related_row, names, {chain, chains}, member)
+    end
+
+    :ok
+  end
+
+  defp check_fields!(row, names, {chain, chains}, member) do
+    gone_through =
+      for [_key | _rest] = further <- chains,
+          Enum.drop(further, -1) == chain,
+          key = List.last(further),
+          is_atom(key),
+          do: reference_key(key)
+
+    Enum.each(names, fn name ->
+      unless Map.has_key?(row, name) or name in gone_through,
+        do: refuse_missing!(chain, name, member)
+    end)
+  end
+
+  defp related_rows!(row, chain, member) do
+    chain
+    |> Enum.with_index()
+    |> Enum.reduce([row], fn {key, depth}, rows ->
+      Enum.flat_map(rows, &related_rows_at!(&1, key, Enum.take(chain, depth), member))
+    end)
+  end
+
+  defp related_rows_at!(row, key, walked, member) do
+    case Map.fetch(row, key) do
+      {:ok, nil} -> []
+      {:ok, related_rows} when is_list(related_rows) -> related_rows
+      {:ok, related_row} -> [related_row]
+      :error -> refuse_missing!(walked, key, member)
+    end
+  end
+
+  defp refuse_missing!(walked, key, {entity_type, name}) do
+    given = if walked == [], do: key, else: List.insert_at(walked, -1, key)
+
+    raise ArgumentError,
+          "a #{inspect(entity_type)} row gives no #{inspect(given)}, which what old tabs get for " <>
+            "#{inspect(name)} is computed from - give it in the row"
+  end
+
+  # The given row with the reference of each to-one whose row it gives, as a stand-in reads it, nil
+  # for a nil row, and its related rows the same way. A related row of a type the model doesn't have
+  # is kept from the tab, and stays as it is.
+  defp with_references(row, entity_type, model) do
+    case model.entity_types do
+      %{^entity_type => definitions} ->
+        Enum.reduce(row, row, &put_references(&1, &2, definitions, model))
+
+      _missing ->
+        row
+    end
+  end
+
+  defp put_references({{type, _ref} = key, rows}, row, _definitions, model) when is_list(rows),
+    do: Map.put(row, key, Enum.map(rows, &with_references(&1, type, model)))
+
+  defp put_references({key, value}, row, definitions, model) when is_atom(key) do
+    case List.keyfind(definitions.relationships, key, 0) do
+      {^key, [target], _opts} ->
+        Map.put(row, key, Enum.map(value, &with_references(&1, target, model)))
+
+      {^key, target, _opts} ->
+        related_row = value && with_references(value, target, model)
+        reference = if related_row, do: Map.fetch(related_row, :id), else: {:ok, nil}
+
+        row
+        |> Map.put(key, related_row)
+        |> put_reference(reference_key(key), reference)
+
+      nil ->
+        row
+    end
+  end
+
+  defp put_references(_field, row, _definitions, _model), do: row
+
+  defp put_reference(row, key, {:ok, id}), do: Map.put_new(row, key, id)
+
+  defp put_reference(row, _key, :error), do: row
 
   defp old_row_field(lens, {entity_type, _definitions, _server_only}, model, {type, ref}, rows)
        when is_atom(type) and is_atom(ref) do

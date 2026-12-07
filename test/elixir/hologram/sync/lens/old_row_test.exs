@@ -2,9 +2,25 @@ defmodule Hologram.Sync.Lens.OldRowTest do
   use Hologram.Test.BasicCase, async: true
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Sync.Lens
 
+  # The functions a migration's fn values would be hoisted to.
+  defmodule Functions do
+    @spec fail(any) :: no_return
+    def fail(_value), do: raise("boom")
+
+    @spec shout(any) :: String.t() | nil
+    def shout(nil), do: nil
+
+    def shout(value), do: String.upcase(value)
+
+    @spec wrong_type(any) :: integer
+    def wrong_type(_value), do: 1
+  end
+
   # The lens reads only the ops and the model terms, so the modules they name need not exist.
+  @person MyApp.Person
   @place MyApp.Place
   @stop MyApp.Stop
   @trip MyApp.Trip
@@ -36,10 +52,47 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       opts: [values: [:sight, :meal]]
     },
     %{op: :add_relationship, entity_type: @stop, name: :trip, type: @trip, opts: []},
-    %{op: :add_relationship, entity_type: @trip, name: :stops, type: [@stop], opts: []}
+    %{op: :add_relationship, entity_type: @trip, name: :stops, type: [@stop], opts: []},
+    %{op: :create_entity_type, entity_type: @person},
+    %{op: :add_attribute, entity_type: @person, name: :name, type: :string, opts: []},
+    %{op: :add_attribute, entity_type: @trip, name: :area, type: :string, opts: [optional: true]},
+    %{op: :add_attribute, entity_type: @trip, name: :code, type: :string, opts: [optional: true]},
+    %{op: :add_attribute, entity_type: @trip, name: :day, type: :date, opts: [optional: true]},
+    %{op: :add_attribute, entity_type: @trip, name: :note, type: :string, opts: [optional: true]},
+    %{
+      op: :add_attribute,
+      entity_type: @trip,
+      name: :rank,
+      type: :integer,
+      opts: [optional: true]
+    },
+    %{
+      op: :add_relationship,
+      entity_type: @trip,
+      name: :creator,
+      type: @person,
+      opts: [optional: true]
+    },
+    %{
+      op: :add_relationship,
+      entity_type: @trip,
+      name: :owner,
+      type: @person,
+      opts: [optional: true]
+    }
   ]
 
   @add_snack %{op: :add_enum_value, entity_type: @stop, attribute: :kind, value: :snack, opts: []}
+
+  defp trip_op(kind, fields), do: Enum.into(fields, %{op: kind, entity_type: @trip, line: 3})
+
+  defp delete_note(value),
+    do: trip_op(:delete_attribute, name: :note, opts: [old_clients_get: value])
+
+  defp expression(term), do: %Value{term: term}
+
+  defp function(function, args),
+    do: %Value{args: args, term: {:function, Functions, function, args}}
 
   # What a tab built right before the given ops gets for the row, spelled as the ops leave it.
   defp old_row(ops, entity_type, row) do
@@ -286,6 +339,182 @@ defmodule Hologram.Sync.Lens.OldRowTest do
 
     assert_raise ArgumentError, ~r/:stops of a MyApp.Trip row holds rows as maps/, fn ->
       old_row([], @trip, %{stops: ["s1"]})
+    end
+  end
+
+  describe "given members" do
+    test "a deleted attribute goes out as what old clients get" do
+      assert old_row([delete_note("none")], @trip, %{title: "Paris"}) ==
+               {:ok, %{title: "Paris", note: "none"}}
+
+      assert old_row([delete_note(nil)], @trip, %{title: "Paris"}) ==
+               {:ok, %{title: "Paris", note: nil}}
+
+      joined = expression({:concat, [{:name, [:area]}, {:value, ": "}, {:name, [:title]}]})
+
+      assert old_row([delete_note(joined)], @trip, %{area: "EU", title: "Paris"}) ==
+               {:ok, %{area: "EU", title: "Paris", note: "EU: Paris"}}
+
+      shouted = function(:shout, [:title])
+
+      assert old_row([delete_note(shouted)], @trip, %{title: "Paris"}) ==
+               {:ok, %{title: "Paris", note: "PARIS"}}
+    end
+
+    test "a deleted to-one goes out as its reference" do
+      for value <- [expression({:name, [:creator]}), expression({:name, [:creator_id]})] do
+        ops = [trip_op(:delete_relationship, name: :owner, opts: [old_clients_get: value])]
+
+        assert old_row(ops, @trip, %{creator_id: "p1"}) ==
+                 {:ok, %{creator_id: "p1", owner_id: "p1"}}
+
+        assert old_row(ops, @trip, %{creator: %{id: "p1", name: "Ann"}}) ==
+                 {:ok, %{creator: %{id: "p1", name: "Ann"}, owner_id: "p1"}}
+      end
+    end
+
+    test "a deleted to-many goes out as what old clients get" do
+      ops = [trip_op(:delete_relationship, name: :stops, opts: [old_clients_get: []])]
+
+      assert old_row(ops, @trip, %{title: "Paris"}) == {:ok, %{title: "Paris", stops: []}}
+    end
+
+    test "a value whose type changed since goes out cast back" do
+      ops = [trip_op(:update_attribute, name: :code, changes: [type: :float])]
+
+      assert old_row(ops, @trip, %{code: 1.5}) == {:ok, %{code: "1.5"}}
+      assert old_row(ops, @trip, %{code: nil}) == {:ok, %{code: nil}}
+    end
+
+    test "a row holding a value that doesn't cast back is withheld" do
+      ops = [trip_op(:update_attribute, name: :rank, changes: [type: :float])]
+
+      assert old_row(ops, @trip, %{rank: 2.0}) == {:ok, %{rank: 2}}
+      assert old_row(ops, @trip, %{rank: 2.5}) == :withheld
+    end
+
+    test "a value whose type changed since goes out as what old clients get" do
+      ops = [trip_op(:update_attribute, name: :rank, changes: [old_clients_get: 0, type: :float])]
+
+      assert old_row(ops, @trip, %{rank: 2.5}) == {:ok, %{rank: 0}}
+    end
+
+    test "a row holding nil in a member turned optional since is withheld" do
+      ops = [trip_op(:update_attribute, name: :title, changes: [optional: true])]
+
+      assert old_row(ops, @trip, %{title: nil}) == :withheld
+      assert old_row(ops, @trip, %{title: "Paris"}) == {:ok, %{title: "Paris"}}
+      assert old_row(ops, @trip, %{status: :live}) == {:ok, %{status: :live}}
+    end
+
+    test "a to-one turned optional since, given as a nil row, withholds the row" do
+      ops = [
+        %{
+          trip_op(:update_relationship, name: :trip, changes: [optional: true])
+          | entity_type: @stop
+        }
+      ]
+
+      assert old_row(ops, @stop, %{trip: nil}) == :withheld
+      assert old_row(ops, @stop, %{trip_id: nil}) == :withheld
+      assert old_row(ops, @stop, %{trip: %{id: "t1"}}) == {:ok, %{trip: %{id: "t1"}}}
+    end
+
+    test "a member turned optional since goes out as what old clients get in place of nil" do
+      changes = [old_clients_get: "none", optional: true]
+      ops = [trip_op(:update_attribute, name: :title, changes: changes)]
+
+      assert old_row(ops, @trip, %{title: nil}) == {:ok, %{title: "none"}}
+      assert old_row(ops, @trip, %{title: "Paris"}) == {:ok, %{title: "Paris"}}
+    end
+
+    test "a to-one turned into a to-many goes out as the reference to its one row" do
+      ops = [trip_op(:update_relationship, name: :owner, changes: [type: [@person]])]
+
+      assert old_row(ops, @trip, %{owner: [%{id: "p1"}]}) == {:ok, %{owner_id: "p1"}}
+      assert old_row(ops, @trip, %{owner: []}) == {:ok, %{owner_id: nil}}
+      assert old_row(ops, @trip, %{owner: [%{id: "p1"}, %{id: "p2"}]}) == :withheld
+
+      message = ~r/the only row under :owner gives no :id/
+
+      assert_raise ArgumentError, message, fn ->
+        old_row(ops, @trip, %{owner: [%{name: "Ann"}]})
+      end
+    end
+
+    test "a member computed through a nested to-one row" do
+      ops = [delete_note(expression({:name, [:creator, :name]}))]
+
+      assert old_row(ops, @trip, %{creator: %{name: "Ann"}}) ==
+               {:ok, %{creator: %{name: "Ann"}, note: "Ann"}}
+
+      assert old_row(ops, @trip, %{creator: nil}) == {:ok, %{creator: nil, note: nil}}
+    end
+
+    test "a member computed from {Type, ref} rows" do
+      counted = expression({:count, {:referencing, @stop, :trip}})
+      ops = [trip_op(:delete_attribute, name: :rank, opts: [old_clients_get: counted])]
+      row = %{:id => "t1", {@stop, :trip} => [%{city: "Lyon"}, %{city: "Nice"}]}
+
+      assert old_row(ops, @trip, row) == {:ok, Map.put(row, :rank, 2)}
+    end
+
+    test "a field a member is computed from that the row doesn't give raises" do
+      ops = [delete_note(expression({:name, [:creator, :name]}))]
+
+      assert_raise ArgumentError,
+                   "a MyApp.Trip row gives no [:creator, :name], which what old tabs get for " <>
+                     ":note is computed from - give it in the row",
+                   fn -> old_row(ops, @trip, %{creator: %{id: "p1"}}) end
+
+      assert_raise ArgumentError, ~r/a MyApp.Trip row gives no :creator,/, fn ->
+        old_row(ops, @trip, %{creator_id: "p1"})
+      end
+
+      counted = expression({:count, {:referencing, @stop, :trip}})
+      count = [trip_op(:delete_attribute, name: :rank, opts: [old_clients_get: counted])]
+
+      assert_raise ArgumentError, ~r/gives no \{MyApp.Stop, :trip\}/, fn ->
+        old_row(count, @trip, %{id: "t1"})
+      end
+    end
+
+    test "a fn that raises lets it through" do
+      assert_raise RuntimeError, "boom", fn ->
+        old_row([delete_note(function(:fail, [:title]))], @trip, %{title: "Paris"})
+      end
+    end
+
+    # The members are tried in both orders, since a map's order isn't the order of its keys.
+    test "a fn that raises lets it through though another member withholds the row" do
+      fail = function(:fail, [:area])
+
+      cases = [
+        {trip_op(:update_attribute, name: :rank, changes: [type: :float]), :code, %{rank: 2.5}},
+        {trip_op(:update_attribute, name: :day, changes: [type: :datetime]), :rank,
+         %{day: ~U[2026-01-01 10:00:00Z]}}
+      ]
+
+      for {withholding, failing, row} <- cases do
+        ops = [
+          withholding,
+          trip_op(:delete_attribute, name: failing, opts: [old_clients_get: fail])
+        ]
+
+        assert_raise RuntimeError, "boom", fn ->
+          old_row(ops, @trip, Map.put(row, :area, "EU"))
+        end
+      end
+    end
+
+    test "a fn giving a value of another type raises" do
+      message =
+        "the old_clients_get of :note on MyApp.Trip (line 3 of its migration) gave a value that " <>
+          "isn't of the type the member had: 1"
+
+      assert_raise ArgumentError, message, fn ->
+        old_row([delete_note(function(:wrong_type, [:title]))], @trip, %{title: "Paris"})
+      end
     end
   end
 end
