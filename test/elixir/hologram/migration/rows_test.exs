@@ -1181,6 +1181,54 @@ defmodule Hologram.Migration.RowsTest do
                    fn -> migrate(body, MyApp.Trip, %{title: "Paris"}) end
     end
 
+    test "fills no nil from the declared default when the chunk also changes the type" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :value, type: :float
+            update_attribute :value, optional: false, default: 1.0
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :value, :integer, optional: true
+          end
+          """
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: 3}) == %{value: 3.0}
+
+      assert_raise RuntimeError,
+                   "the update_attribute op at line 6 leaves :value of a MyApp.Probe row nil, " <>
+                     "but it's required - nothing fills it, as the declared default fills no " <>
+                     "attribute whose type the same change changes",
+                   fn -> Rows.migrate(context, MyApp.Probe, %{value: nil}) end
+    end
+
+    test "fills a nil from the declared default when the chunk keeps the column's type" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :value, type: :id
+            update_attribute :value, optional: false, default: "035AcivUdKQvzL2LKLOpVu"
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :value, :uuid, optional: true
+          end
+          """
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: nil}) == %{
+               value: "035AcivUdKQvzL2LKLOpVu"
+             }
+    end
+
     test "raises for an instant past midnight and a float with a fraction, as the migrator does" do
       cases = [
         {:datetime, :date, ~U[2026-08-13 23:59:59.000000Z]},

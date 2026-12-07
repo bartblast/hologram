@@ -127,6 +127,7 @@ defmodule Hologram.Migration.Rows do
       put_row(
         %{
           chunk: nil,
+          chunk_start: nil,
           chunk_typed: MapSet.new(),
           created_types: MapSet.new(),
           generated: MapSet.new(),
@@ -664,8 +665,8 @@ defmodule Hologram.Migration.Rows do
   # The fields cast earlier in the chunk are cast in no other op of it.
   defp enter_chunk(%{chunk: chunk} = graph, {_op, _pre_model, _post_model, chunk}), do: graph
 
-  defp enter_chunk(graph, {_op, _pre_model, _post_model, chunk_model}),
-    do: %{graph | chunk: chunk_model, chunk_typed: MapSet.new()}
+  defp enter_chunk(graph, {_op, pre_model, _post_model, chunk_model}),
+    do: %{graph | chunk: chunk_model, chunk_start: pre_model, chunk_typed: MapSet.new()}
 
   # The type the chunk leaves the attribute, the op's own when the chunk deletes it.
   defp chunk_type(chunk_model, op, op_type) do
@@ -888,7 +889,7 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp fill_or_leave(graph, {op, pre_model, post_model, chunk_model} = step, field, nulls_only) do
-    fill = Fill.of(step)
+    fill = if retyped_default?(graph.chunk_start, chunk_model, op), do: nil, else: Fill.of(step)
     required = required?(chunk_model, op)
 
     # A tightening the chunk takes back, nothing filling it, leaves every row as it is, unread.
@@ -922,7 +923,8 @@ defmodule Hologram.Migration.Rows do
           into: %{} do
         value = filled_value(graph, node, fill, pre_model, op)
 
-        if required and is_nil(value), do: refuse_nil!(node, op, fill, chunk_model)
+        if required and is_nil(value),
+          do: refuse_nil!(node, op, fill, {graph.chunk_start, chunk_model})
 
         check_filled!(value, fill, node, op, post_model)
 
@@ -1221,7 +1223,7 @@ defmodule Hologram.Migration.Rows do
   defp spell_type(type), do: "a value of type #{inspect(type)}"
 
   @spec refuse_nil!(map, %{atom => any}, Fill.t() | nil, %{atom => any}) :: no_return
-  defp refuse_nil!(node, op, fill, chunk_model) do
+  defp refuse_nil!(node, op, fill, {chunk_start, chunk_model}) do
     reason =
       case fill do
         %{backfill: {:computed, {:function, _module, _function, _args, _type}}} ->
@@ -1231,14 +1233,41 @@ defmodule Hologram.Migration.Rows do
           "the backfill gives nil for it"
 
         nil ->
-          if unique_default?(chunk_model, op),
-            do: "nothing fills it, as a unique attribute takes no declared default",
-            else: "nothing fills it"
+          cond do
+            unique_default?(chunk_model, op) ->
+              "nothing fills it, as a unique attribute takes no declared default"
+
+            retyped_default?(chunk_start, chunk_model, op) ->
+              "nothing fills it, as the declared default fills no attribute whose type " <>
+                "the same change changes"
+
+            true ->
+              "nothing fills it"
+          end
       end
 
     raise "the #{op.op} op at line #{op.line} leaves #{inspect(op.name)} of a " <>
             "#{inspect(node.type)} row nil, but it's required - #{reason}"
   end
+
+  # A declared default fills an attribute turned required only when the change the op's chunk
+  # renders to keeps the column's type, as the migrator attaches it to no type change. An
+  # attribute the chunk adds takes it whatever its type.
+  defp retyped_default?(chunk_start, chunk_model, %{op: :update_attribute} = op) do
+    with :error <- Value.fetch_backfill(op),
+         {_name, start_type, _start_opts} <- member(chunk_start, op),
+         {_name, end_type, _end_opts} <- member(chunk_model, op) do
+      column_type(start_type) != column_type(end_type)
+    else
+      _filled_or_added -> false
+    end
+  end
+
+  defp retyped_default?(_chunk_start, _chunk_model, _op), do: false
+
+  # An id and a uuid share their column's type.
+  defp column_type(:id), do: :uuid
+  defp column_type(type), do: type
 
   defp unique_default?(model, op) do
     {_name, _type, opts} = member(model, op)
