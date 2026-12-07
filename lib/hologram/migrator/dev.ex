@@ -704,6 +704,10 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  # Where compacting writes the compacted text before it moves it to draft.ex, and where a failed
+  # install moves draft.ex aside to check it.
+  defp compacted_path(opts), do: draft_path(opts) <> ".compacted"
+
   # Where compacting moves draft.ex aside while it writes the compacted text.
   defp compacting_path(opts), do: draft_path(opts) <> ".compacting"
 
@@ -857,7 +861,7 @@ defmodule Hologram.Migrator.Dev do
     File.rename!(path, aside_path)
 
     with true <- File.read(aside_path) == {:ok, draft.source_code} || :saved_before,
-         :ok <- write_new_file(path, compacted_source, aside_path) do
+         :ok <- write_new_file(path, compacted_source, aside_path, opts) do
       install_compacted(migrations, draft, compacted_source, model, context, opts)
     else
       :saved_before ->
@@ -1046,7 +1050,7 @@ defmodule Hologram.Migrator.Dev do
   defp restore_uncompacted(draft, compacted_source, reason, opts) do
     path = draft_path(opts)
     aside_path = compacting_path(opts)
-    compacted_path = path <> ".compacted"
+    compacted_path = compacted_path(opts)
 
     case File.rename(path, compacted_path) do
       :ok ->
@@ -1064,14 +1068,6 @@ defmodule Hologram.Migrator.Dev do
       {:error, _reason} ->
         Generator.put_back_draft(aside_path, path)
         uncompacted(draft, reason, opts)
-    end
-  end
-
-  # What a write that failed midway left at the path, unless a save replaced it.
-  defp remove_partial_file(path, text) do
-    with {:ok, partial} <- File.read(path),
-         true <- String.starts_with?(text, partial) do
-      File.rm(path)
     end
   end
 
@@ -1178,16 +1174,25 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # A draft moved aside by a compaction that stopped before it put it back, as when the VM was
-  # killed midway, is the only copy of the draft.
+  # killed midway, is the only copy of the draft. So can a draft.ex.compacted be, holding a save
+  # restore_uncompacted/4 moved aside, and the compacted text is written there only where no file is.
   defp stranded_draft(opts) do
     aside_path = compacting_path(opts)
+    compacted_path = compacted_path(opts)
 
-    if File.exists?(aside_path) do
-      {:failed,
-       "#{Path.relative_to_cwd(aside_path)} is a draft a run moved aside to compact it and " <>
-         "didn't put back - keep what you need from it, delete it and run again"}
-    else
-      :ok
+    cond do
+      File.exists?(aside_path) ->
+        {:failed,
+         "#{Path.relative_to_cwd(aside_path)} is a draft a run moved aside to compact it and " <>
+           "didn't put back - keep what you need from it, delete it and run again"}
+
+      File.exists?(compacted_path) ->
+        {:failed,
+         "#{Path.relative_to_cwd(compacted_path)} is a file a run compacting the draft left " <>
+           "behind - keep what you need from it, delete it and run again"}
+
+      true ->
+        :ok
     end
   end
 
@@ -1217,17 +1222,39 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # Writes the text to a new file at the path, unless draft.ex was saved there after it was moved
-  # aside to the given path.
-  defp write_new_file(path, text, aside_path) do
-    case File.write(path, text, [:exclusive]) do
+  # aside to the given path. The text is written to a file of its own first and moved in where no
+  # file is, so a write failing midway leaves its remains only in that file.
+  defp write_new_file(path, text, aside_path, opts) do
+    written_path = compacted_path(opts)
+
+    case File.write(written_path, text, [:exclusive]) do
+      :ok ->
+        move_in_written(written_path, path, aside_path)
+
+      {:error, reason} ->
+        if reason != :eexist, do: File.rm(written_path)
+        Generator.put_back_draft(aside_path, path)
+
+        raise File.Error, reason: reason, action: "write to file", path: written_path
+    end
+  end
+
+  defp move_in_written(written_path, path, aside_path) do
+    case Generator.move_where_free(written_path, path) do
       :ok ->
         :ok
 
       {:error, :eexist} ->
+        File.rm(written_path)
         :saved_after
 
+      # draft.ex holds the compacted text and shares it with the written file, so neither goes,
+      # and the draft stays aside for the next run to refuse on.
+      {:error, {:linked, reason}} ->
+        raise File.Error, reason: reason, action: "remove file", path: written_path
+
       {:error, reason} ->
-        remove_partial_file(path, text)
+        File.rm(written_path)
         Generator.put_back_draft(aside_path, path)
 
         raise File.Error, reason: reason, action: "write to file", path: path

@@ -186,39 +186,56 @@ defmodule Hologram.Migration.Generator do
   end
 
   @doc """
+  Moves the file at the first path to the second unless a file is there, and returns :ok,
+  {:error, :eexist} with both files left, or {:error, reason} with the first file left. It returns
+  {:error, {:linked, reason}} when the file is at the second path but the first path failed to go,
+  so both paths name the same file and a write to either changes both.
+  """
+  @spec move_where_free(String.t(), String.t()) ::
+          :ok | {:error, File.posix() | {:linked, File.posix()}}
+  def move_where_free(from, to) do
+    # A link, unlike a rename, fails on a file already there.
+    case File.ln(from, to) do
+      :ok ->
+        case File.rm(from) do
+          :ok -> :ok
+          {:error, reason} -> {:error, {:linked, reason}}
+        end
+
+      {:error, :eexist} ->
+        {:error, :eexist}
+
+      # A filesystem without hard links, or a directory.
+      {:error, _reason} ->
+        copy_where_free(from, to)
+    end
+  end
+
+  @doc """
   Puts the draft moved aside to the given path back at the given draft path, and returns :ok. A
   draft saved at the draft path since it was moved aside is newer than the one put back, so it
   stays and the one aside goes. A draft that fails to go back otherwise stays aside.
   """
   @spec put_back_draft(String.t(), String.t()) :: :ok
   def put_back_draft(aside_path, draft_path) do
-    # A link, unlike a rename, fails on a file already there.
-    case File.ln(aside_path, draft_path) do
-      :ok ->
-        File.rm(aside_path)
-
-      {:error, :eexist} ->
-        File.rm(aside_path)
-
-      # A filesystem without hard links, or a draft that is a directory.
-      {:error, _reason} ->
-        copy_back_draft(aside_path, draft_path)
+    if move_where_free(aside_path, draft_path) == {:error, :eexist} do
+      File.rm(aside_path)
     end
 
     :ok
   end
 
-  # A rename would replace a draft saved at the draft path, so the text is copied to a file only
-  # created where none is. A copy failing midway keeps the draft aside. A directory is renamed,
-  # since a rename can't put one in place of a file.
-  defp copy_back_draft(aside_path, draft_path) do
-    with {:ok, text} <- File.read(aside_path),
-         :ok <- write_new(draft_path, text) do
-      File.rm(aside_path)
+  # A rename would replace a file put at the destination since, so the text is copied to a file
+  # only created where none is. A copy failing midway keeps the file it copies. A directory is
+  # renamed, since a rename can't put one in place of a file.
+  defp copy_where_free(from, to) do
+    with {:ok, text} <- File.read(from),
+         :ok <- write_new(to, text) do
+      File.rm(from)
+      :ok
     else
-      {:error, :eexist} -> File.rm(aside_path)
-      {:error, :eisdir} -> File.rename(aside_path, draft_path)
-      {:error, _reason} -> :ok
+      {:error, :eisdir} -> File.rename(from, to)
+      error -> error
     end
   end
 

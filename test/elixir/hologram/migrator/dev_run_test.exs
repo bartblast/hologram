@@ -1006,6 +1006,28 @@ defmodule Hologram.Migrator.DevRunTest do
       assert File.read!(aside_path) == "# The draft.\n"
     end
 
+    test "fails and touches nothing when a compaction left its compacted file behind", %{
+      scratch: scratch
+    } do
+      opts = opts!("stranded_compacted")
+      compacted_path = draft_path(opts) <> ".compacted"
+      File.write!(compacted_path, "# A save.\n")
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+
+        assert reason =~
+                 "#{Path.relative_to_cwd(compacted_path)} is a file a run compacting the draft"
+
+        refute column_exists?("title")
+      end)
+
+      refute draft_written?(opts)
+      assert File.read!(compacted_path) == "# A save.\n"
+    end
+
     test "applies pending finalized migrations before the draft", %{scratch: scratch} do
       opts = opts!("pending_finalized")
       add_title = migration("20260814091522000", [add_attribute(:title, 3)])
