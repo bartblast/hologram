@@ -97,6 +97,30 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
       |> assert_has(css("#string_chars_protocol", text: "1.2.3"))
     end
 
+    feature "float in text", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#float_text", text: "1.0"))
+    end
+
+    feature "float in text with a shorter exponential form", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#round_float_text", text: "1.0e3"))
+    end
+
+    feature "float in attribute value", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#float_attribute[data-value='1.0e16']"))
+    end
+
+    feature "float through inspect", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#float_inspect", text: "1.0e16"))
+    end
+
     # The value is the page's, repeated here rather than read from it. Each run of the page's
     # script appends the value as read through double quotes, single quotes and backticks, so one
     # entry of three equal strings means the value arrived intact through each kind of literal and

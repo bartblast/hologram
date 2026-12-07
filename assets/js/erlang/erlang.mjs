@@ -1897,9 +1897,20 @@ const Erlang = {
     if (isShort) {
       const absVal = Math.abs(float.value);
 
+      // Spell an exponential string the way Erlang does: no + sign in the
+      // exponent and at least one mantissa decimal digit (e.g., "1e+16" → "1.0e16")
+      const toErlangExponential = (str) => {
+        const [mantissa, exponent] = str.split("e");
+        const erlangMantissa = mantissa.includes(".")
+          ? mantissa
+          : `${mantissa}.0`;
+
+        return `${erlangMantissa}e${exponent.replace("+", "")}`;
+      };
+
       if (absVal >= SHORT_EXPONENTIAL_THRESHOLD) {
         // For values >= 2^53, always use exponential notation per Erlang spec
-        result = float.value.toExponential();
+        result = toErlangExponential(float.value.toExponential());
       } else {
         // For values < 2^53, compare character counts of decimal vs exponential
         // and choose the shorter representation (decimal wins ties per Erlang spec)
@@ -1909,29 +1920,19 @@ const Erlang = {
         // Ensure decimal point exists for proper float format
         if (decimalResult === "0") {
           decimalResult = "0.0";
-        } else if (
-          absVal >= 1 &&
-          !decimalResult.includes(".") &&
-          !decimalResult.includes("e")
-        ) {
+        } else if (decimalResult.includes("e")) {
+          // JS toString() gives exponential form below 1e-6, where Erlang's
+          // decimal form is always longer, so the exponential form wins
+          decimalResult = toErlangExponential(decimalResult);
+        } else if (absVal >= 1 && !decimalResult.includes(".")) {
           decimalResult += ".0";
         }
 
-        let expResult = float.value.toExponential();
-
-        // Ensure mantissa has at least one decimal digit (e.g., "9e-4" → "9.0e-4")
-        if (!expResult.includes(".")) {
-          expResult = expResult.replace(/e/, ".0e");
-        }
+        const expResult = toErlangExponential(float.value.toExponential());
 
         // Choose the representation with fewer characters (decimal wins ties)
         result =
           expResult.length < decimalResult.length ? expResult : decimalResult;
-      }
-
-      // Format exponent: remove + sign (e.g., e+15 → e15), keep - sign as-is
-      if (result.includes("e")) {
-        result = result.replace(/e\+/, "e");
       }
     } else if (decimals !== null) {
       // JavaScript's toFixed() has a limit of 100, but Erlang allows up to 253.

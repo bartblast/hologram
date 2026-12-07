@@ -7109,6 +7109,55 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("large value with a one-digit mantissa", () => {
+        const result = float_to_binary(Type.float(1.0e16), opts);
+        const expected = Type.bitstring("1.0e16");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("small value with a one-digit mantissa", () => {
+        const result = float_to_binary(Type.float(1.0e-7), opts);
+        const expected = Type.bitstring("1.0e-7");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("negative small value with a one-digit mantissa", () => {
+        const result = float_to_binary(Type.float(-1.0e-7), opts);
+        const expected = Type.bitstring("-1.0e-7");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("smallest subnormal", () => {
+        const result = float_to_binary(Type.float(Number.MIN_VALUE), opts);
+        const expected = Type.bitstring("5.0e-324");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("whole float whose exponential form is shorter", () => {
+        const result = float_to_binary(Type.float(1000.0), opts);
+        const expected = Type.bitstring("1.0e3");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("whole float with a multi-digit mantissa whose exponential form is shorter", () => {
+        const result = float_to_binary(Type.float(12_300.0), opts);
+        const expected = Type.bitstring("1.23e4");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("positive-exponent tie stays decimal", () => {
+        const result = float_to_binary(Type.float(100.0), opts);
+        const expected = Type.bitstring("100.0");
+
+        assert.deepStrictEqual(result, expected);
+      });
     });
 
     it(":compact option by itself is same as default format", () => {
