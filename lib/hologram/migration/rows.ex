@@ -823,15 +823,16 @@ defmodule Hologram.Migration.Rows do
     {key, %{graph | next: key + 1, nodes: Map.put(graph.nodes, key, node)}}
   end
 
-  # A widened to-one's row becomes its one link, a reference given alone a row of the target
-  # holding only its id, and nil no link. Nothing holds the rows pointing at a row by it any more.
+  # A widened to-one's row becomes its one link, a reference given alone the row of the target the
+  # graph holds with its id, else a row holding only the id, and nil no link. Nothing holds the rows
+  # pointing at a row by it any more.
   defp widen_rows(graph, op, target) do
     reference_field = reference_field(op.name)
 
     graph =
       Enum.reduce(graph.nodes, graph, fn
         {key, %{type: type} = node}, graph when type == op.entity_type ->
-          {keys, graph} = widened_keys(graph, node, op, target)
+          {keys, graph} = widened_keys(graph, {key, node}, op, target)
 
           update_in(graph.nodes[key], fn node ->
             node
@@ -846,15 +847,15 @@ defmodule Hologram.Migration.Rows do
     update_all_rows(graph, &drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end))
   end
 
-  defp widened_keys(graph, node, op, target) do
+  defp widened_keys(graph, {key, node}, op, target) do
     reference_field = reference_field(op.name)
 
     case {node.slots[op.name], node.fields, node.internal} do
       {{:one, nil}, _fields, _internal} -> {[], graph}
-      {{:one, key}, _fields, _internal} -> {[key], expose_given_id(graph, key)}
+      {{:one, nested}, _fields, _internal} -> {[nested], expose_given_id(graph, nested)}
       {nil, %{^reference_field => nil}, _internal} -> {[], graph}
-      {nil, %{^reference_field => id}, _internal} -> stub_keys(graph, target, id)
-      {nil, _fields, %{^reference_field => id}} -> stub_keys(graph, target, id)
+      {nil, %{^reference_field => id}, _internal} -> stub_keys(graph, key, target, id)
+      {nil, _fields, %{^reference_field => id}} -> stub_keys(graph, key, target, id)
       {nil, _fields, _internal} -> refuse_missing!(node, op, reference_field)
     end
   end
@@ -881,13 +882,13 @@ defmodule Hologram.Migration.Rows do
   end
 
   # An id the graph gave the row pointed at isn't the stub's to give back.
-  defp stub_keys(graph, target, id) do
-    {key, graph} =
+  defp stub_keys(graph, key, target, id) do
+    {stub, graph} =
       if id in graph.generated,
         do: put_id_row(graph, target, %{}, %{id: id}),
-        else: put_id_row(graph, target, %{id: id}, %{})
+        else: reuse_or_stub(graph, key, target, id)
 
-    {[key], graph}
+    {[stub], graph}
   end
 
   # Fills the given field of every row of the op's type with what the op fills (see

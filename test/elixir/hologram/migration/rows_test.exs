@@ -1540,6 +1540,32 @@ defmodule Hologram.Migration.RowsTest do
       assert migrate(@widen, MyApp.Trip, row) == %{guide: [%{id: "ann", name: "Ann"}]}
     end
 
+    test "widens a reference given alone into the row of the target the graph holds with its id" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, type: [MyApp.Guide]
+        add_attribute :leader, :string, optional: true, backfill: most_common(guide, name)
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+      """
+
+      context = context(body, base_extra)
+      ann = %{id: "ann", name: "Ann"}
+      row = %{guide_id: "ann", tags: [%{guide: ann, label: "Art"}]}
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               guide: [ann],
+               leader: "Ann",
+               tags: [%{guide: ann, label: "Art"}]
+             }
+    end
+
     test "widens nil into no link" do
       assert migrate(@widen, MyApp.Trip, %{guide_id: nil}) == %{guide: []}
       assert migrate(@widen, MyApp.Trip, %{guide: nil}) == %{guide: []}
