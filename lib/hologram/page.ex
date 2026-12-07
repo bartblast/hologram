@@ -458,7 +458,10 @@ defmodule Hologram.Page do
   defp param_default_fits_type?(default, :atom), do: is_atom(default)
   defp param_default_fits_type?(default, :float), do: is_float(default)
   defp param_default_fits_type?(default, :integer), do: is_integer(default)
-  defp param_default_fits_type?(default, :string), do: is_binary(default)
+
+  defp param_default_fits_type?(default, :string),
+    do: is_binary(default) and String.valid?(default)
+
   defp param_default_fits_type?(_default, _type), do: true
 
   defp raise_invalid_param_opt_entry!(entry_str, name, module) do

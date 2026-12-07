@@ -467,6 +467,30 @@ defmodule Hologram.PageTest do
       end
     end
 
+    test "raises when a string default isn't valid UTF-8" do
+      expected_error_msg =
+        ~s/the default <<224, 164>> for param "b" in Hologram.Test.Fixtures.Page.ParamDefaultInvalidUtf8 / <>
+          "isn't of type :string"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamDefaultInvalidUtf8 do
+          use Hologram.Page
+
+          param :b, :string, default: <<224, 164>>
+
+          route "/hologram-test-fixtures-page-param-default-invalid-utf8"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
     test "raises when a default given as a module attribute isn't of the param's type" do
       expected_error_msg =
         ~s/the default 1 for param "b" in Hologram.Test.Fixtures.Page.ParamAttrDefaultWrongType / <>
