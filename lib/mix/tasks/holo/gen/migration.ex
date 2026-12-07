@@ -6,6 +6,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   and applies the draft to the dev database.
 
       $ mix holo.gen.migration
+      $ mix holo.gen.migration --finalize
 
   Migrations are modules in the project's `app/migrations/` directory, compiled with the
   app - the task refuses to run when the project does not compile that directory. The finalized
@@ -40,9 +41,19 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   the code no longer holds, like another branch's draft, or one built from the data model by an
   earlier Hologram version, is rebuilt with `mix holo.db.reset`.
 
-  The draft compiles only in dev and test builds - any other build refuses it. When the branch
-  is ready to merge, `mix holo.gen.migration --finalize` turns the draft into a finalized
-  migration.
+  ## Finalizing the draft
+
+  The draft compiles only in dev and test builds - any other build refuses it, and
+  `mix holo.check.migrations` fails on it. When the branch is ready to merge,
+  `mix holo.gen.migration --finalize` turns the draft into a finalized migration. It runs the
+  task as above first, and when that leaves the draft in step with the data model and the dev
+  database, it renames `draft.ex` after a new version, `<version>.ex`, renames its module from
+  `Draft` to `V<version>`, comments and hand-written code kept, and checks that the finalized
+  migrations, the new one included, build the data model's schema on a scratch database. A
+  failing check puts the draft back as it was. The dev database records the new migration as
+  applied, since it applied its ops as the draft. Finalizing asks no questions: the task asked
+  them all while it wrote the draft. Anything else the run ends with - a question, a failure -
+  is printed as above, and nothing is finalized.
   """
 
   use Mix.Task
@@ -57,7 +68,13 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
   @doc false
   @impl Mix.Task
-  def run(_args) do
+  def run(args) do
+    {parsed, argv} = OptionParser.parse!(args, strict: [finalize: :boolean])
+
+    if argv != [] do
+      Mix.raise("mix holo.gen.migration takes no arguments, got: #{Enum.join(argv, " ")}")
+    end
+
     refuse_env!(Hologram.env())
 
     Mix.Task.run("app.config")
@@ -75,8 +92,10 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
     model = Model.from_modules(Reflection.list_entities(), Reflection.list_roles())
 
+    step = if parsed[:finalize], do: &Dev.finalize/5, else: &Dev.run/5
+
     model
-    |> run_on_dev_database(opts)
+    |> run_on_dev_database(step, opts)
     |> report(dir)
   rescue
     # Exception.message/1 rather than the :message field - Postgrex.Error keeps its detail
@@ -88,11 +107,22 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   end
 
   @doc false
-  # Prints what the given result of a generator run (see Hologram.Migrator.Dev.run/5) on the draft
-  # in the given directory means, and raises for the results that need fixing first. A run that
-  # applied anything touches draft.ex, so a running dev server's watcher passes and reads the dev
-  # database's status again.
-  @spec report(Dev.run_result(), String.t()) :: :ok
+  # Prints what the given result of a generator run or a finalization (see
+  # Hologram.Migrator.Dev.run/5 and finalize/5) on the draft in the given directory means, and
+  # raises for the results that need fixing first. A run that applied anything touches draft.ex, so
+  # a running dev server's watcher passes and reads the dev database's status again.
+  @spec report(Dev.finalize_result(), String.t()) :: :ok
+  def report({:finalized, path}, _dir) do
+    print("Finalized the migration draft as #{Path.relative_to_cwd(path)}")
+  end
+
+  def report(:no_draft, _dir) do
+    print(
+      "The migrations cover the data model, and the dev database applied them - there's no " <>
+        "migration draft to finalize"
+    )
+  end
+
   def report(:done, dir) do
     path = Path.join(dir, "draft.ex")
     File.touch!(path)
@@ -204,7 +234,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
   # On a pool of its own, with no boot step, since a dev server may be running beside it. The
   # claim lets the run work on a dev database no boot prepared yet.
-  defp run_on_dev_database(model, opts) do
+  defp run_on_dev_database(model, step, opts) do
     {:ok, _apps} = Application.ensure_all_started(:postgrex)
     # :ignore when the app runs in this VM already, as in an IEx session, its pool left running.
     started = DB.start_link(boot: false)
@@ -215,7 +245,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
       context = Migrator.run_context()
       Dev.claim!(context)
 
-      Dev.run(Loader.list!(), Loader.draft(), model, context, opts)
+      step.(Loader.list!(), Loader.draft(), model, context, opts)
     after
       with {:ok, pid} <- started do
         Supervisor.stop(pid)

@@ -34,9 +34,40 @@ defmodule Mix.Tasks.Holo.Gen.MigrationTest do
 
       assert_raise Mix.Error, message, fn -> Task.run([]) end
     end
+
+    test "refuses every env but dev when finalizing too" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
+      assert_raise Mix.Error, ~r/runs in the dev env only/, fn -> Task.run(["--finalize"]) end
+    end
+
+    test "refuses arguments" do
+      assert_raise Mix.Error, "mix holo.gen.migration takes no arguments, got: foo", fn ->
+        Task.run(["foo"])
+      end
+    end
+
+    test "refuses an unknown option" do
+      assert_raise OptionParser.ParseError, fn -> Task.run(["--final"]) end
+    end
   end
 
   describe "report/2" do
+    test "finalized names the finalized migration", %{dir: dir} do
+      path = Path.join(dir, "20260813091522123.ex")
+
+      output = capture_io(fn -> assert Task.report({:finalized, path}, dir) == :ok end)
+
+      assert output == "Finalized the migration draft as #{Path.relative_to_cwd(path)}\n"
+    end
+
+    test "no draft says there's nothing to finalize", %{dir: dir} do
+      output = capture_io(fn -> assert Task.report(:no_draft, dir) == :ok end)
+
+      assert output ==
+               "The migrations cover the data model, and the dev database applied them - there's no migration draft to finalize\n"
+    end
+
     test "done touches the draft and says it applied, with the finalize hint", %{
       dir: dir,
       draft_path: draft_path

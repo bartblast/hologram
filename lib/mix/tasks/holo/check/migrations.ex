@@ -11,9 +11,10 @@ defmodule Mix.Tasks.Holo.Check.Migrations do
   The history is the project's migration modules, compiled from `app/migrations/` - the
   task refuses to run when the project does not compile `app/migrations/`.
 
-  Three checks, and any failure exits non-zero: no draft still holds resolve! ops,
-  the history folds to the data model, and the replayed history produces the data
-  model's schema on a scratch database.
+  Four checks, and any failure exits non-zero: there's no migration draft,
+  `app/migrations/draft.ex`, which is finalized with `mix holo.gen.migration --finalize`
+  before merging, no migration still holds resolve! ops, the history folds to the data
+  model, and the replayed history produces the data model's schema on a scratch database.
   """
 
   use Mix.Task
@@ -34,7 +35,7 @@ defmodule Mix.Tasks.Holo.Check.Migrations do
     # migrations are read from the compiled modules.
     Loader.migrations_dir!()
 
-    Checker.check!(Loader.list!(), model)
+    Checker.check!(Loader.list!(), Loader.draft(), model)
 
     print("migrations check passed")
   rescue

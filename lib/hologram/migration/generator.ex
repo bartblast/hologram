@@ -5,8 +5,10 @@ defmodule Hologram.Migration.Generator do
   alias Hologram.Entity.Model
   alias Hologram.Job
   alias Hologram.Migration
+  alias Hologram.Migration.Compactor
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
+  alias Hologram.Migration.ShadowVerifier
   alias Hologram.Reflection
   alias Hologram.Sync.Lens.StandIn
 
@@ -88,17 +90,85 @@ defmodule Hologram.Migration.Generator do
   warning. A failing compile raises and leaves the file in place, with the answers written in it.
   """
   @spec compile_draft(String.t()) :: %{atom => any}
-  def compile_draft(path) do
-    previous = Code.get_compiler_option(:ignore_module_conflict)
-    Code.put_compiler_option(:ignore_module_conflict, true)
+  def compile_draft(path), do: compile_migration_file(path)
+
+  @doc """
+  Turns the migration draft, `draft.ex` in `:dir`, into a finalized migration following the given
+  finalized ones, and returns that migration, in the shape `Hologram.Migration.Loader.from_modules!/1`
+  gives.
+
+  The file is renamed after a version made of the given UTC timestamp down to the millisecond,
+  bumped by a millisecond while that version is taken, and its module's last name segment, `Draft`,
+  becomes `V<version>`, its comments and hand-written code kept (see
+  `Hologram.Migration.Compactor.rename_module/3`). Before the draft is replaced, the renamed file is
+  compiled outside the migrations directory and shadow-verified: the finalized migrations and it,
+  applied to a scratch database, must produce the given model's schema (see
+  `Hologram.Migration.ShadowVerifier.verify!/2`). A draft holding no ops is refused, since it
+  leaves nothing to finalize. A failure on the way leaves the draft as it was, unloads the new
+  module and the modules nested in it, and raises, naming the draft in place of the renamed copy.
+
+  Options:
+    * `:dir` - the directory of the draft (required)
+    * `:format` - formats the renamed module's text, by default with the vocabulary's
+      locals_without_parens alone; mix holo.gen.migration passes the project's formatter
+    * `:formatter_opts` - the formatter options the renamed module is printed with, by default the
+      vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
+  """
+  @spec finalize_draft(list(%{atom => any}), %{atom => any}, DateTime.t(), keyword) ::
+          %{atom => any}
+  def finalize_draft(finalized, current_model, timestamp, opts) do
+    dir = Keyword.fetch!(opts, :dir)
+    draft_path = Path.join(dir, "draft.ex")
+    source = File.read!(draft_path)
+
+    version = next_version(dir, after_newest(timestamp, finalized), finalized)
+
+    formatter_opts =
+      Keyword.get_lazy(opts, :formatter_opts, fn ->
+        [locals_without_parens: Migration.locals_without_parens()]
+      end)
+
+    {text, module} =
+      case Compactor.rename_module(source, "V#{version}", formatter_opts) do
+        {:ok, text, module} -> {Keyword.get(opts, :format, & &1).(text), module}
+        :error -> raise "#{draft_path} defines no migration module"
+      end
+
+    # The file is compiled and verified in a scratch app/migrations/ directory first, out of the
+    # watched source directories: a dev server running beside would otherwise pick up the file in
+    # the seconds the verification takes, and record it in the dev database as the draft finalized
+    # even when the verification then fails and the draft goes back.
+    scratch_dir =
+      Path.join([
+        Reflection.tmp_dir(),
+        "migration_finalize",
+        "#{System.unique_integer([:positive])}"
+      ])
+
+    scratch_migrations_dir = Path.join([scratch_dir, "app", "migrations"])
+    scratch_path = Path.join(scratch_migrations_dir, "#{version}.ex")
 
     try do
-      path
-      |> compile_written()
-      |> Enum.filter(&function_exported?(&1, :__hologram_migration__, 0))
-      |> draft_migration!(path)
+      File.mkdir_p!(scratch_migrations_dir)
+      File.write!(scratch_path, text)
+
+      verified = compile_migration_file(scratch_path)
+
+      if verified.ops == [] do
+        raise "#{Path.relative_to_cwd(draft_path)} holds no ops, so there's nothing to finalize - " <>
+                "delete it"
+      end
+
+      # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
+      ShadowVerifier.verify!(finalized ++ [verified], current_model)
+
+      install_finalized(Path.join(dir, "#{version}.ex"), text, draft_path, source)
+    catch
+      kind, reason ->
+        unload_with_nested(module)
+        reraise_naming_draft(kind, reason, __STACKTRACE__, scratch_path, draft_path)
     after
-      Code.put_compiler_option(:ignore_module_conflict, previous)
+      File.rm_rf(scratch_dir)
     end
   end
 
@@ -365,6 +435,22 @@ defmodule Hologram.Migration.Generator do
       Code.format_string!(text, locals_without_parens: Migration.locals_without_parens())
 
     IO.iodata_to_binary([formatted, "\n"])
+  end
+
+  # The module is usually loaded already - the draft's from the build, a finalized one from its
+  # verification - so it's redefined without a warning.
+  defp compile_migration_file(path) do
+    previous = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      path
+      |> compile_written()
+      |> Enum.filter(&function_exported?(&1, :__hologram_migration__, 0))
+      |> draft_migration!(path)
+    after
+      Code.put_compiler_option(:ignore_module_conflict, previous)
+    end
   end
 
   defp draft_migration!([module], _path) do
@@ -1191,6 +1277,108 @@ defmodule Hologram.Migration.Generator do
       Module.concat(segments)
     else
       Keyword.fetch!(opts, :namespace)
+    end
+  end
+
+  # Writes the verified finalized migration in place of the draft and compiles it there, so its path
+  # and source are the file's. A compile failing there puts the draft back.
+  defp install_finalized(path, text, draft_path, source) do
+    File.write!(path, text)
+    File.rm!(draft_path)
+
+    try do
+      compile_migration_file(path)
+    catch
+      kind, reason ->
+        File.rm(path)
+        File.write!(draft_path, source)
+
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  # Unloads the module and the modules nested in it, whether a compile loaded them fully, partly or
+  # not at all. A purge first drops any old code, so the delete marks the current code old and the
+  # last purge drops it.
+  defp unload_with_nested(module) do
+    prefix = "#{module}."
+
+    nested =
+      for {loaded, _file} <- :code.all_loaded(),
+          name = Atom.to_string(loaded),
+          String.starts_with?(name, prefix),
+          do: loaded
+
+    Enum.each([module | nested], fn loaded ->
+      :code.purge(loaded)
+      :code.delete(loaded)
+      :code.purge(loaded)
+    end)
+  end
+
+  # An error naming the scratch copy of the finalized file, deleted by the time it's read, names the
+  # draft instead, whose lines the copy's match.
+  defp reraise_naming_draft(:error, reason, stacktrace, scratch_path, draft_path) do
+    exception = Exception.normalize(:error, reason, stacktrace)
+    message = Exception.message(exception)
+    draft_rel_path = Path.relative_to_cwd(draft_path)
+
+    if String.contains?(message, scratch_path) or
+         String.contains?(message, Path.relative_to_cwd(scratch_path)) do
+      message =
+        message
+        |> String.replace(scratch_path, draft_rel_path)
+        |> String.replace(Path.relative_to_cwd(scratch_path), draft_rel_path)
+
+      reraise RuntimeError, [message: message], stacktrace
+    else
+      :erlang.raise(:error, reason, stacktrace)
+    end
+  end
+
+  defp reraise_naming_draft(kind, reason, stacktrace, _scratch_path, _draft_path) do
+    :erlang.raise(kind, reason, stacktrace)
+  end
+
+  # The finalized migration sorts after every finalized one, since the dev database applied the draft
+  # after them, so a clock behind the newest's version starts a millisecond past it.
+  defp after_newest(timestamp, []), do: timestamp
+
+  defp after_newest(timestamp, finalized) do
+    <<date::binary-8, time::binary-6, millisecond::binary-3>> = List.last(finalized).version
+    {:ok, newest, 0} = DateTime.from_iso8601("#{date}T#{time}.#{millisecond}Z", :basic)
+
+    if DateTime.compare(timestamp, newest) == :gt do
+      timestamp
+    else
+      DateTime.add(newest, 1, :millisecond)
+    end
+  end
+
+  # Two finalizations given the same millisecond on one machine would mint the same version, so it
+  # bumps until free. The milliseconds are taken from the microseconds, since a timestamp of a lower
+  # precision formats fewer digits.
+  defp next_version(dir, timestamp, migrations) do
+    {microseconds, _precision} = timestamp.microsecond
+
+    milliseconds =
+      microseconds
+      |> div(1000)
+      |> Integer.to_string()
+      |> String.pad_leading(3, "0")
+
+    version = Calendar.strftime(timestamp, "%Y%m%d%H%M%S") <> milliseconds
+
+    taken? =
+      Enum.any?(migrations, &(&1.version == version)) or
+        dir
+        |> Path.join("#{version}.ex")
+        |> File.exists?()
+
+    if taken? do
+      next_version(dir, DateTime.add(timestamp, 1, :millisecond), migrations)
+    else
+      version
     end
   end
 

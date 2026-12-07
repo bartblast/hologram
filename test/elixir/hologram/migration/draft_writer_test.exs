@@ -25,6 +25,14 @@ defmodule Hologram.Migration.DraftWriterTest do
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
   defp draft_module(opts), do: Module.concat(opts[:namespace], Draft)
 
+  defp file_exists?(opts, name) do
+    opts
+    |> file_path(name)
+    |> File.exists?()
+  end
+
+  defp file_path(opts, name), do: Path.join(opts[:dir], name)
+
   defp history(files) do
     files
     |> Enum.map(fn {version, body} -> compile_migration(version, body) end)
@@ -455,6 +463,185 @@ defmodule Hologram.Migration.DraftWriterTest do
       end)
 
       assert File.read!(path) == source
+    end
+  end
+
+  describe "finalize_draft/4" do
+    # A UTC timestamp whose version is 20260813091522123, after tasks_history/0's.
+    @timestamp ~U[2026-08-13 09:15:22.123456Z]
+
+    @tag :database
+    test "renames the draft after the version and its module, keeping comments, and verifies it" do
+      opts = opts!("finalize")
+
+      write_draft(opts, """
+      # Notes are short.
+      update_entity_type MyApp.Task do
+        # The title shows in lists.
+        add_attribute :title, :string, optional: true
+      end
+      """)
+
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
+
+      migration = finalize_draft(tasks_history(), current, @timestamp, opts)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(opts[:namespace], V20260813091522123)
+      path = file_path(opts, "20260813091522123.ex")
+
+      assert migration.version == "20260813091522123"
+      assert migration.module == module
+      assert [%{op: :add_attribute, name: :title}] = migration.ops
+
+      refute file_exists?(opts, "draft.ex")
+
+      assert File.read!(path) ==
+               normalize_newlines("""
+               defmodule #{inspect(module)} do
+                 use Hologram.Migration
+
+                 # Notes are short.
+                 update_entity_type MyApp.Task do
+                   # The title shows in lists.
+                   add_attribute :title, :string, optional: true
+                 end
+               end
+               """)
+    end
+
+    @tag :database
+    test "bumps the version by a millisecond while a file or a finalized migration takes it" do
+      opts = opts!("finalize_bump")
+
+      finalized =
+        tasks_history() ++ history([{"20260813091522123", "create_entity_type MyApp.Note"}])
+
+      taken_path = file_path(opts, "20260813091522124.ex")
+      File.write!(taken_path, "")
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Note => %{}, MyApp.Task => %{}})
+
+      migration = finalize_draft(finalized, current, @timestamp, opts)
+
+      assert migration.version == "20260813091522125"
+      assert file_exists?(opts, "20260813091522125.ex")
+    end
+
+    @tag :database
+    test "takes a version after the newest finalized migration's when the clock is behind it" do
+      opts = opts!("finalize_after_newest")
+      finalized = history([{"20260813091530500", "create_entity_type MyApp.Task"}])
+
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      migration = finalize_draft(finalized, current, @timestamp, opts)
+
+      assert migration.version == "20260813091530501"
+    end
+
+    test "refuses a draft holding no ops and leaves it as it was" do
+      opts = opts!("finalize_no_ops")
+      draft_path = file_path(opts, "draft.ex")
+
+      write_draft(opts, "# Nothing yet.")
+      source = File.read!(draft_path)
+
+      assert_raise RuntimeError, ~r/draft\.ex holds no ops, so there's nothing to finalize/, fn ->
+        finalize_draft(tasks_history(), model(%{MyApp.Task => %{}}), @timestamp, opts)
+      end
+
+      assert File.read!(draft_path) == source
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
+    end
+
+    test "names the draft, not the renamed copy, when the copy fails to compile" do
+      opts = opts!("finalize_compile_fails")
+      draft_path = file_path(opts, "draft.ex")
+
+      # The file references the entity type by the name it renames away, which fails its compile.
+      source =
+        draft_source(opts, """
+        rename_entity_type MyApp.Task, MyApp.Item
+
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true
+        end
+        """)
+
+      File.write!(draft_path, source)
+
+      capture_io(:stderr, fn ->
+        error =
+          assert_raise RuntimeError, fn ->
+            finalize_draft(tasks_history(), model(%{MyApp.Item => %{}}), @timestamp, opts)
+          end
+
+        assert error.message =~ "#{Path.relative_to_cwd(draft_path)}:7 references MyApp.Task"
+        refute error.message =~ "migration_finalize"
+      end)
+
+      assert File.read!(draft_path) == source
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
+    end
+
+    test "unloads the modules nested in the renamed module when its compile fails" do
+      opts = opts!("finalize_nested_module")
+      draft_path = file_path(opts, "draft.ex")
+
+      # A migration defining a module fails its compile once the nested module has loaded.
+      source =
+        draft_source(opts, """
+        defmodule Texts do
+          def summary(_record), do: ""
+        end
+
+        create_entity_type MyApp.Memo
+        """)
+
+      File.write!(draft_path, source)
+
+      capture_io(:stderr, fn ->
+        assert_raise RuntimeError, ~r/draft\.ex - defines a module besides the migration/, fn ->
+          finalize_draft(tasks_history(), model(%{MyApp.Memo => %{}}), @timestamp, opts)
+        end
+      end)
+
+      assert File.read!(draft_path) == source
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(opts[:namespace], V20260813091522123)
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      nested = Module.concat(module, Texts)
+
+      refute :code.is_loaded(module)
+      refute :code.is_loaded(nested)
+    end
+
+    @tag :database
+    test "leaves the draft as it was when the verification fails" do
+      opts = opts!("finalize_verify_fails")
+      draft_path = file_path(opts, "draft.ex")
+
+      write_draft(opts, "create_entity_type MyApp.Memo")
+      source = File.read!(draft_path)
+
+      # The draft doesn't produce this model.
+      current = model(%{MyApp.Note => %{}, MyApp.Task => %{}})
+
+      assert_raise RuntimeError, fn ->
+        finalize_draft(tasks_history(), current, @timestamp, opts)
+      end
+
+      assert File.read!(draft_path) == source
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(opts[:namespace], V20260813091522123)
+      refute :code.is_loaded(module)
     end
   end
 end

@@ -89,6 +89,40 @@ defmodule Hologram.Migration.Compactor do
     end
   end
 
+  @doc """
+  Returns the given migration draft text with the last segment of its migration module's name
+  replaced by the given one, and its module's code naming it or a module nested in it in full naming
+  the new one, printed with
+  the given formatter options as `compact/2` prints, so comments and hand-written code stay, and the
+  new module name - or :error when the text holds no migration module.
+  """
+  @spec rename_module(String.t(), String.t(), keyword) :: {:ok, String.t(), module} | :error
+  def rename_module(source, last_segment, formatter_opts) do
+    with {:ok, ast, comments} <- parse(source),
+         forms = statements(ast),
+         index when index != nil <- Enum.find_index(forms, &migration_module?/1),
+         {:defmodule, meta, [{:__aliases__, alias_meta, segments}, body]} <- Enum.at(forms, index),
+         true <- Enum.all?(segments, &is_atom/1),
+         [_last | namespace] <- Enum.reverse(segments) do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      new_segments = Enum.reverse([String.to_atom(last_segment) | namespace])
+
+      body = Macro.prewalk(body, &rename_alias(&1, segments, new_segments))
+
+      module = {:defmodule, meta, [{:__aliases__, alias_meta, new_segments}, body]}
+
+      text =
+        ast
+        |> block(List.replace_at(forms, index, module))
+        |> print(comments, formatter_opts)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      {:ok, text, Module.concat(new_segments)}
+    else
+      _unreadable -> :error
+    end
+  end
+
   @doc false
   @spec encode_literal(term, keyword) :: {:ok, Macro.t()}
   def encode_literal(literal, meta), do: {:ok, {:__block__, meta, [literal]}}
@@ -328,6 +362,19 @@ defmodule Hologram.Migration.Compactor do
   rescue
     _error -> :error
   end
+
+  # Code naming the module in full, as a capture of its own helper might, or a module nested in it,
+  # names the new one.
+  defp rename_alias({:__aliases__, meta, names} = node, segments, new_segments)
+       when is_list(names) do
+    if List.starts_with?(names, segments) do
+      {:__aliases__, meta, new_segments ++ Enum.drop(names, length(segments))}
+    else
+      node
+    end
+  end
+
+  defp rename_alias(node, _segments, _new_segments), do: node
 
   defp rules do
     [

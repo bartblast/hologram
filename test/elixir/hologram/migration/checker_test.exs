@@ -29,7 +29,7 @@ defmodule Hologram.Migration.CheckerTest do
     %{Model.empty() | entity_types: entries}
   end
 
-  describe "check!/2" do
+  describe "check!/3" do
     @tag :database
     test "passes a resolved history producing the model" do
       contents = """
@@ -41,7 +41,20 @@ defmodule Hologram.Migration.CheckerTest do
       migrations = history([{"20260813091522000", contents}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      assert check!(migrations, current) == :ok
+      assert check!(migrations, nil, current) == :ok
+    end
+
+    test "refuses a migration draft first" do
+      [draft] = history([{"draft", "create_entity_type MyApp.Task"}])
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      expected_msg =
+        "app/migrations/draft.ex is a migration draft - finalize it with " <>
+          "mix holo.gen.migration --finalize before merging"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        check!([], draft, current)
+      end
     end
 
     test "refuses a migration still holding resolve! ops" do
@@ -61,7 +74,7 @@ defmodule Hologram.Migration.CheckerTest do
         Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
         """)
 
-      assert_error RuntimeError, expected_msg, fn -> check!(migrations, current) end
+      assert_error RuntimeError, expected_msg, fn -> check!(migrations, nil, current) end
     end
 
     test "refuses a history not covering the model" do
@@ -78,7 +91,7 @@ defmodule Hologram.Migration.CheckerTest do
         "migration history does not produce this data model - " <>
           "1 data model change has no migration (MyApp.Task) - run mix holo.gen.migration"
 
-      assert_error RuntimeError, expected_msg, fn -> check!(migrations, current) end
+      assert_error RuntimeError, expected_msg, fn -> check!(migrations, nil, current) end
     end
 
     @tag :database
@@ -113,7 +126,7 @@ defmodule Hologram.Migration.CheckerTest do
           "the migration that picks the survivors"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
-        check!(migrations, current)
+        check!(migrations, nil, current)
       end
     end
   end

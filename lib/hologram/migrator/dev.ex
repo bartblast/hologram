@@ -47,6 +47,8 @@ defmodule Hologram.Migrator.Dev do
           | :out_of_step
           | :rebuild_needed
 
+  @type finalize_result :: {:finalized, String.t()} | :no_draft | run_result
+
   @type status :: :in_step | :mismatch | :out_of_step | :rebuild_needed
 
   @doc """
@@ -139,6 +141,40 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
+  Turns the migration draft into a finalized migration - what mix holo.gen.migration --finalize
+  does - and returns what happened. Takes what `run/5` takes, and runs it first, under the same
+  generator key, so the draft holds everything the model changed and the dev database applied it.
+
+    * `{:finalized, path}` - the run was done or had nothing to do, and draft.ex is now the
+      finalized migration at the path (see `Hologram.Migration.Generator.finalize_draft/4`),
+      shadow-verified after the given finalized migrations. The dev database records it as
+      applied, from the ops it applied as the draft, without running it (see `refresh!/3`)
+    * `:no_draft` - the run was done or had nothing to do, and there's no draft.ex to finalize
+    * `{:failed, reason}` - also when finalizing failed, as when the shadow verification found
+      the finalized migration doesn't produce the model's schema, or the draft holds no ops:
+      draft.ex then stays as it was. Or when the dev database didn't record the finalized
+      migration as applied: the file stays finalized, and the reason says why
+    * anything else `run/5` returns, with nothing finalized
+
+  Finalizing asks no question: the run asked them all while the draft was written.
+
+  Options: as for `run/5`.
+  """
+  @spec finalize(
+          list(%{atom => any}),
+          %{atom => any} | nil,
+          %{atom => any},
+          %{atom => any},
+          keyword
+        ) ::
+          finalize_result
+  def finalize(migrations, draft, model, context, opts) do
+    with_exits_trapped(fn ->
+      run_on_session(&finalize_generator/5, migrations, draft, model, context, opts)
+    end)
+  end
+
+  @doc """
   Applies the given finalized migrations, ordered by version, to the connected dev database when
   it applied no migration draft (see `Hologram.Migrator.draft_row/0`), and records the given data
   model (see `Hologram.DB.ModelHistory`). Returns :ok.
@@ -214,7 +250,9 @@ defmodule Hologram.Migrator.Dev do
   @spec run(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}, keyword) ::
           run_result
   def run(migrations, draft, model, context, opts) do
-    with_exits_trapped(fn -> run_on_session(migrations, draft, model, context, opts) end)
+    with_exits_trapped(fn ->
+      run_on_session(&run_generator/5, migrations, draft, model, context, opts)
+    end)
   end
 
   @doc """
@@ -489,6 +527,12 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  defp draft_exists?(opts) do
+    opts
+    |> draft_path()
+    |> File.exists?()
+  end
+
   defp draft_path(opts) do
     opts
     |> Keyword.fetch!(:dir)
@@ -505,6 +549,40 @@ defmodule Hologram.Migrator.Dev do
     after
       0 -> :ok
     end
+  end
+
+  # Past the run, which left draft.ex holding what the dev database applied. The status is stored
+  # again for the finalized migrations and no draft, whether recording the finalized one went
+  # through or not.
+  defp finalize_generator(migrations, draft, model, context, opts) do
+    with result when result in [:done, :nothing_to_do] <-
+           run_generator(migrations, draft, model, context, opts),
+         true <- draft_exists?(opts) || :no_draft do
+      migration = Generator.finalize_draft(migrations, model, DateTime.utc_now(), opts)
+      path = Path.join(opts[:dir], "#{migration.version}.ex")
+      # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
+      finalized = migrations ++ [migration]
+
+      refreshed = run_refresh(finalized, model, context)
+
+      # In step once the dev database recorded the finalized migration, here or in a dev server's
+      # reload beside.
+      case {refreshed, status(finalized, nil, model, context)} do
+        {:ok, :in_step} ->
+          {:finalized, path}
+
+        {:ok, status} ->
+          {:failed, not_recorded(path, "the dev database's status is #{inspect(status)}")}
+
+        {{:failed, reason}, _status} ->
+          {:failed, not_recorded(path, reason)}
+      end
+    end
+  end
+
+  defp not_recorded(path, reason) do
+    "finalized the migration draft as #{Path.relative_to_cwd(path)}, but the dev database didn't " <>
+      "record it as applied - run mix holo.gen.migration to see what to do: #{reason}"
   end
 
   # The draft finalized: the one migration the database hasn't applied holds the applied draft's ops.
@@ -687,23 +765,25 @@ defmodule Hologram.Migrator.Dev do
     draft
   end
 
-  # A raise or an exit inside, like the session's when PostgreSQL restarts, ends the run as failed.
+  # A raise, a throw or an exit inside, like the session's when PostgreSQL restarts, ends the run
+  # as failed.
   # An exit signal stopping the caller isn't caught here: with_exits_trapped/1 acts on it after.
-  defp run_on_session(migrations, draft, model, context, opts) do
+  defp run_on_session(step, migrations, draft, model, context, opts) do
     Connection.with_timeout(:infinity, fn ->
       Migrator.with_migration_connection(fn ->
-        run_with_generator_key(migrations, draft, model, context, opts)
+        run_with_generator_key(step, migrations, draft, model, context, opts)
       end)
     end)
   rescue
     error -> {:failed, error_message(error)}
   catch
     :exit, reason -> {:failed, error_message(reason)}
+    :throw, value -> {:failed, "uncaught throw: #{inspect(value)}"}
   end
 
-  defp run_with_generator_key(migrations, draft, model, context, opts) do
+  defp run_with_generator_key(step, migrations, draft, model, context, opts) do
     if take_generator_key?() do
-      run_generator(migrations, draft, model, context, opts)
+      step.(migrations, draft, model, context, opts)
     else
       {:failed, "mix holo.gen.migration is already running"}
     end

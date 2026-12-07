@@ -14,6 +14,7 @@ defmodule Hologram.Migrator.DevRunTest do
   import Hologram.Migrator.Dev
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
   alias Hologram.Migration.Generator
@@ -732,6 +733,61 @@ defmodule Hologram.Migrator.DevRunTest do
 
         assert run([@create], nil, model, @context, opts) == :rebuild_needed
       end)
+    end
+  end
+
+  describe "finalize/5" do
+    test "runs, then finalizes the draft and records it as applied from the applied draft", %{
+      scratch: scratch
+    } do
+      opts = opts!("finalize")
+      current_model = model_after([add_attribute(:title, 3)])
+
+      route(scratch, fn ->
+        assert {:finalized, path} = finalize([@create], nil, current_model, @context, opts)
+        assert Path.dirname(path) == opts[:dir]
+        assert Path.basename(path) =~ ~r/\A\d{17}\.ex\z/
+        assert File.read!(path) =~ "add_attribute :title, :string"
+        refute draft_written?(opts)
+
+        assert draft_ops() == nil
+        assert column_exists?("title")
+
+        version = Path.basename(path, ".ex")
+        assert version in Enum.map(ModelHistory.fetch_migrations(), & &1.version)
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "returns :no_draft when the run has nothing to do and there's no draft", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("finalize_no_draft")
+
+      route(scratch, fn ->
+        assert finalize([@create], nil, model, @context, opts) == :no_draft
+      end)
+
+      assert File.ls!(opts[:dir]) == []
+    end
+
+    test "returns the run's question and finalizes nothing", %{scratch: scratch} do
+      opts = opts!("finalize_question")
+
+      required_title = %{add_attribute(:title, 3) | opts: []}
+
+      current_model =
+        Model.empty()
+        |> Model.fold(@create.ops)
+        |> Model.fold([required_title], validate_filled_adds: false)
+
+      route(scratch, fn ->
+        assert {:question, _path, _line} = finalize([@create], nil, current_model, @context, opts)
+      end)
+
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
     end
   end
 end

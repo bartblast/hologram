@@ -1422,4 +1422,35 @@ defmodule Hologram.Migration.CompactorTest do
       assert compact(source, @formatter_opts) == source
     end
   end
+
+  describe "rename_module/3" do
+    test "replaces the last segment of the migration module's name, keeping comments and code" do
+      source = """
+      # The draft.
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        # Tasks get a title.
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true, backfill: &title/1
+          update_attribute :note, backfill: &MyApp.Migrations.Draft.title/1
+          update_attribute :summary, backfill: &MyApp.Migrations.Draft.Texts.summary/1
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected = String.replace(source, ".Draft", ".V20260813091522123")
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
+    test "returns :error when the text holds no migration module" do
+      source = "defmodule MyApp.Migrations.Draft do\nend\n"
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) == :error
+    end
+  end
 end
