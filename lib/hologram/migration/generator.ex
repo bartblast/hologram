@@ -71,6 +71,76 @@ defmodule Hologram.Migration.Generator do
   end
 
   @doc """
+  Writes into the migration draft what takes the given finalized migrations and draft to the given
+  model, and returns :nothing_to_do when they already produce it, or {:ok, path, question_lines},
+  the lines of the written file's new resolve! calls, in order.
+
+  The draft is `draft.ex` in `:dir`. The new sections go below what it holds, before its module's
+  `end`, so its hand-written code and comments stay as they are. Without a draft, a new one is
+  written there. The given draft holds no resolve! - the fold refuses one, and its questions are
+  answered before new ones are asked.
+
+  What the draft created under a name the finalized migrations don't have never reached production,
+  so no tab opened before the deploy reads it: a delete of it asks no question, the rename questions offer no old_clients_get for it, and no note
+  about those tabs is written for it. The other questions about it stay, since the dev rows still
+  need what they ask for.
+
+  The file isn't compiled - `compile_draft/1` does that once it holds no questions.
+
+  Options:
+    * `:dir` - the directory of the draft (required)
+    * `:namespace` - as for `generate/4`, the namespace of a new draft's module
+    * `:format` - as for `generate/4`, formats what's written
+  """
+  @spec amend(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, keyword) ::
+          :nothing_to_do | {:ok, String.t(), list(pos_integer)}
+  def amend(finalized, draft, current_model, opts) do
+    finalized_model = Enum.reduce(finalized, Model.empty(), &Model.fold(&2, &1.ops))
+    replayed = if draft, do: Model.fold(finalized_model, draft.ops), else: finalized_model
+    born = draft_born(draft, finalized_model)
+
+    plan =
+      replayed
+      |> Diff.diff(current_model)
+      |> spare_draft_born(born)
+      |> note_old_tabs(replayed, current_model, born)
+
+    if plan.ops == [] and plan.questions == [] do
+      :nothing_to_do
+    else
+      format = Keyword.get(opts, :format, &format/1)
+
+      {path, text, first_line} = draft_text(plan, finalized, draft, format, opts)
+
+      File.write!(path, text)
+
+      {:ok, path, resolve_lines(text, first_line)}
+    end
+  end
+
+  @doc """
+  Compiles the migration draft at the given path and returns its migration, in the shape
+  `Hologram.Migration.Loader.from_modules!/1` gives.
+
+  The draft's module is usually loaded already, from the build, so it's redefined without a
+  warning. A failing compile raises and leaves the file in place, with the answers written in it.
+  """
+  @spec compile_draft(String.t()) :: %{atom => any}
+  def compile_draft(path) do
+    previous = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      path
+      |> compile_written()
+      |> Enum.filter(&function_exported?(&1, :__hologram_migration__, 0))
+      |> draft_migration!(path)
+    after
+      Code.put_compiler_option(:ignore_module_conflict, previous)
+    end
+  end
+
+  @doc """
   Returns the text of the migration module with the given name expressing the given plan,
   formatted with the given function.
 
@@ -342,6 +412,227 @@ defmodule Hologram.Migration.Generator do
     File.rm(path)
     :code.delete(module)
     :code.purge(module)
+  end
+
+  defp draft_migration!([module], _path) do
+    [migration] = Loader.from_modules!([module])
+
+    migration
+  end
+
+  defp draft_migration!(_modules, path), do: raise("#{path} defines no migration module")
+
+  # What the given draft created and still holds, under a name no name of the given model of the
+  # finalized migrations has, or reaches through the draft's renames: entity types as
+  # {:type, entity_type}, attributes and relationships as {:member, entity_type, name}. Tabs opened
+  # before the deploy read every such name, whatever else the draft did with it on the way.
+  defp draft_born(nil, _finalized_model), do: []
+
+  defp draft_born(draft, finalized_model) do
+    finalized_keys = finalized_keys(finalized_model)
+
+    {born, renamed_keys} =
+      Enum.reduce(draft.ops, {[], finalized_keys}, fn op, {born, keys} ->
+        {trace_born(op, born), rename_keys(op, keys)}
+      end)
+
+    Enum.reject(born, &(&1 in finalized_keys or &1 in renamed_keys))
+  end
+
+  defp draft_born?(%{entity_type: entity_type} = op, born) do
+    {:type, entity_type} in born or {:member, entity_type, op[:attribute] || op[:name]} in born
+  end
+
+  defp draft_born?(_op, _born), do: false
+
+  defp finalized_keys(model) do
+    for {entity_type, entry} <- model.entity_types,
+        key <- [
+          {:type, entity_type}
+          | Enum.map(
+              entry.attributes ++ entry.relationships,
+              &{:member, entity_type, elem(&1, 0)}
+            )
+        ],
+        do: key
+  end
+
+  defp rename_keys(%{op: kind, entity_type: entity_type, from: from, to: to}, keys)
+       when kind in [:rename_attribute, :rename_relationship] do
+    Enum.map(keys, fn
+      {:member, ^entity_type, ^from} -> {:member, entity_type, to}
+      key -> key
+    end)
+  end
+
+  defp rename_keys(%{op: :rename_entity_type, from: from, to: to}, keys) do
+    Enum.map(keys, fn
+      {:type, ^from} -> {:type, to}
+      {:member, ^from, name} -> {:member, to, name}
+      key -> key
+    end)
+  end
+
+  defp rename_keys(_op, keys), do: keys
+
+  defp trace_born(%{op: :create_entity_type, entity_type: entity_type}, born) do
+    [{:type, entity_type} | born]
+  end
+
+  defp trace_born(%{op: kind, entity_type: entity_type, name: name}, born)
+       when kind in [:add_attribute, :add_relationship] do
+    [{:member, entity_type, name} | born]
+  end
+
+  defp trace_born(%{op: kind, entity_type: entity_type, name: name}, born)
+       when kind in [:delete_attribute, :delete_relationship] do
+    List.delete(born, {:member, entity_type, name})
+  end
+
+  defp trace_born(%{op: :delete_entity_type, entity_type: entity_type}, born) do
+    Enum.reject(born, fn
+      {:type, ^entity_type} -> true
+      {:member, ^entity_type, _name} -> true
+      _key -> false
+    end)
+  end
+
+  defp trace_born(%{op: kind} = op, born)
+       when kind in [:rename_attribute, :rename_entity_type, :rename_relationship] do
+    rename_keys(op, born)
+  end
+
+  defp trace_born(_op, born), do: born
+
+  # Drops the questions and the old_clients_get choices about what the draft created. An entity
+  # types question keeps the types it dropped, so its note can tell them from the user entity type.
+  defp spare_draft_born(plan, born) do
+    questions =
+      for question <- plan.questions,
+          not (question.kind == :delete and draft_born?(question.op, born)),
+          do: spare_old_clients_get(question, born)
+
+    %{plan | questions: questions}
+  end
+
+  defp spare_old_clients_get(%{kind: kind, old_clients_get: entries} = question, born)
+       when kind in [:attributes, :entity_types, :relationships] do
+    {born_entries, kept_entries} =
+      Enum.split_with(entries, fn {key, _values} ->
+        if kind == :entity_types,
+          do: {:type, key} in born,
+          else: draft_born?(%{entity_type: question.entity_type, name: key}, born)
+      end)
+
+    cond do
+      born_entries == [] ->
+        question
+
+      kept_entries == [] ->
+        Map.delete(question, :old_clients_get)
+
+      kind == :entity_types ->
+        Map.merge(question, %{
+          old_clients_get: kept_entries,
+          draft_born: Enum.map(born_entries, &elem(&1, 0))
+        })
+
+      true ->
+        %{question | old_clients_get: kept_entries}
+    end
+  end
+
+  defp spare_old_clients_get(question, _born), do: question
+
+  # The path to write, the text and the line its new sections start at. A new draft is the
+  # rendered module, an existing one gets the rendered sections inserted before its module's end.
+  # The module name of a new draft is made once per draft, by a developer's task run.
+  # sobelow_skip ["DOS.ModuleConcat"]
+  defp draft_text(plan, finalized, nil, format, opts) do
+    dir = Keyword.fetch!(opts, :dir)
+
+    module =
+      finalized
+      |> namespace(opts)
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      |> Module.concat(Draft)
+
+    File.mkdir_p!(dir)
+
+    {Path.join(dir, "draft.ex"), render(plan, module, format), 1}
+  end
+
+  # The draft's own path was taken relative to the directory it compiled from, which needn't be this
+  # one.
+  defp draft_text(plan, _finalized, draft, format, opts) do
+    dir = Keyword.fetch!(opts, :dir)
+    path = Path.join(dir, "draft.ex")
+    source = File.read!(path)
+
+    {above, below} =
+      source
+      |> String.split("\n")
+      |> Enum.split(module_end_line(source, path, draft.module) - 1)
+
+    sections =
+      plan
+      |> render(draft.module, format)
+      |> section_lines()
+
+    # The use line is always above, so an empty line sets the sections apart.
+    kept_lines = gap_above(above)
+    text = Enum.join(kept_lines ++ sections ++ below, "\n")
+
+    {path, text, length(kept_lines) + 1}
+  end
+
+  # The given lines with their trailing blank ones replaced by one.
+  defp gap_above(lines) do
+    lines
+    |> Enum.reverse()
+    |> Enum.drop_while(&(String.trim(&1) == ""))
+    |> then(&Enum.reverse(["" | &1]))
+  end
+
+  # The line of the draft module's end, read from the file, which can hold more than the module.
+  defp module_end_line(source, path, module) do
+    module_name = inspect(module)
+
+    {_ast, end_line} =
+      source
+      |> Code.string_to_quoted!(token_metadata: true, file: path)
+      |> Macro.prewalk(nil, fn
+        {:defmodule, meta, [{:__aliases__, _alias_meta, _segments} = alias, _body]} = node, nil ->
+          if Macro.to_string(alias) == module_name,
+            do: {node, get_in(meta, [:end, :line])},
+            else: {node, nil}
+
+        node, end_line ->
+          {node, end_line}
+      end)
+
+    end_line || raise "#{path} holds no do-end block of #{module_name}"
+  end
+
+  # The module body's lines, below its use line.
+  defp section_lines(module_text) do
+    module_text
+    |> String.trim_trailing()
+    |> String.split("\n")
+    |> Enum.drop_while(&(String.trim(&1) != "use Hologram.Migration"))
+    |> Enum.drop(2)
+    |> Enum.drop(-1)
+  end
+
+  # A resolve! call starts its line, with or without parens, whatever the formatter wraps.
+  defp resolve_lines(text, first_line) do
+    text
+    |> String.split("\n")
+    |> Enum.with_index(1)
+    |> Enum.filter(fn {line, index} ->
+      index >= first_line and line =~ ~r/^\s*resolve!(\s|\()/
+    end)
+    |> Enum.map(&elem(&1, 1))
   end
 
   defp generate_file(migrations, current_model, timestamp, opts) do
@@ -653,7 +944,8 @@ defmodule Hologram.Migration.Generator do
   # Puts what old tabs miss beside the ops it's about, and in the questions asking for such an op.
   # One note covers all the values a file adds to an enum. A changed user entity type makes
   # the tabs reload whatever the ops say, and a job's framework fields aren't the app's to answer for.
-  defp note_old_tabs(plan, replayed, current_model) do
+  # What the given draft created is skipped too, since those tabs never read it.
+  defp note_old_tabs(plan, replayed, current_model, born \\ []) do
     if Diff.user_entity_type_changes?(replayed, current_model) do
       plan
     else
@@ -662,11 +954,12 @@ defmodule Hologram.Migration.Generator do
       op_lines =
         for op <- Enum.uniq_by(plan.ops, &noted_change/1),
             not framework_change?(op),
+            not draft_born?(op, born),
             [_line | _lines] = lines <- [old_tab_lines(op, models)],
             into: %{},
             do: {op, lines}
 
-      questions = Enum.map(plan.questions, &put_old_tab_lines(&1, models))
+      questions = Enum.map(plan.questions, &put_old_tab_lines(&1, models, born))
 
       Map.merge(plan, %{questions: questions, old_tab_lines: op_lines})
     end
@@ -676,11 +969,11 @@ defmodule Hologram.Migration.Generator do
 
   defp noted_change(op), do: op
 
-  defp put_old_tab_lines(question, models) do
+  defp put_old_tab_lines(question, models, born) do
     lines =
       question
       |> asked_ops()
-      |> Enum.reject(&framework_change?/1)
+      |> Enum.reject(&(framework_change?(&1) or draft_born?(&1, born)))
       |> Enum.flat_map(&old_tab_lines(&1, models))
 
     Map.put(question, :old_tab_lines, lines)
@@ -934,8 +1227,14 @@ defmodule Hologram.Migration.Generator do
   # The file compiled is the one this run just wrote into the app's own migrations directory -
   # the same code the next mix compile builds.
   # sobelow_skip ["RCE.Compile"]
+  defp compile_written(path) do
+    path
+    |> Code.compile_file()
+    |> Enum.map(&elem(&1, 0))
+  end
+
   defp load_written!(path, module) do
-    Code.compile_file(path)
+    compile_written(path)
 
     [migration] = Loader.from_modules!([module])
 
@@ -1129,10 +1428,10 @@ defmodule Hologram.Migration.Generator do
   defp old_value_entries(_question), do: []
 
   # The only deleted type the option isn't for is the user entity type.
-  defp old_value_note(%{kind: :entity_types, deleted: deleted, old_clients_get: types}) do
+  defp old_value_note(%{kind: :entity_types, deleted: deleted, old_clients_get: types} = question) do
     note = "After a delete without old_clients_get, those tabs ask the user to reload."
 
-    case deleted -- Enum.map(types, &elem(&1, 0)) do
+    case (deleted -- Enum.map(types, &elem(&1, 0))) -- Map.get(question, :draft_born, []) do
       [] ->
         [note]
 
