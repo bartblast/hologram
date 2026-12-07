@@ -1551,6 +1551,21 @@ defmodule Hologram.Migration.RowsTest do
 
       assert Rows.migrate(dropping, MyApp.Probe, %{status: :draft}) == %{}
     end
+
+    test "keeps the label of a row holding an enum value the chunk deleting it turns into text" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            delete_enum_value :status, :draft
+            update_attribute :status, type: :string
+          end
+          """,
+          @enum_base
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{status: :draft}) == %{status: "draft"}
+    end
   end
 
   describe "migrate/3 relationship type changes" do

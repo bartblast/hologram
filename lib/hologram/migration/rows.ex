@@ -621,7 +621,7 @@ defmodule Hologram.Migration.Rows do
   end
 
   # The migrator refuses a row holding the value only when the chunk removes it from the enum, not
-  # when the chunk adds it back or drops the column.
+  # when the chunk adds it back, turns the enum into another type or drops the column.
   defp apply_step({%{op: :delete_enum_value} = op, _pre_model, _post_model, chunk_model}, graph) do
     holding =
       graph.nodes
@@ -657,7 +657,7 @@ defmodule Hologram.Migration.Rows do
       # A type the op states the member already has changes nothing.
       case member(chunk_model, op) do
         {_name, chunk_type, _opts} when pre_type != post_type ->
-          cast_rows(graph, op, {pre_type, pre_opts}, chunk_type)
+          cast_rows(graph, op, {pre_type, cast_opts(graph.chunk_start, op, pre_opts)}, chunk_type)
 
         _same_type ->
           graph
@@ -1444,9 +1444,21 @@ defmodule Hologram.Migration.Rows do
   defp column_type(:id), do: :uuid
   defp column_type(type), do: type
 
+  # The column still holds the labels the chunk found, those an earlier op of it deleted included.
+  defp cast_opts(chunk_start, op, opts) do
+    case member(chunk_start, op) do
+      {_name, :enum, start_opts} ->
+        Keyword.update(opts, :values, start_opts[:values], &Enum.uniq(start_opts[:values] ++ &1))
+
+      _other ->
+        opts
+    end
+  end
+
+  # A chunk that turns the enum into another type casts its labels, removing none.
   defp removes_value?(chunk_model, op) do
     with %{attributes: attributes} <- chunk_model.entity_types[op.entity_type],
-         {_name, _type, opts} <- List.keyfind(attributes, op.attribute, 0) do
+         {_name, :enum, opts} <- List.keyfind(attributes, op.attribute, 0) do
       op.value not in opts[:values]
     else
       _gone -> false
