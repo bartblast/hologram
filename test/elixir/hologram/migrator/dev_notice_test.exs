@@ -61,6 +61,15 @@ defmodule Hologram.Migrator.DevNoticeTest do
     test "stamps the nonce on the script" do
       assert document("token", "abc") =~ ~s(<script type="module" nonce="abc">)
     end
+
+    test "inlines the notice's module and mounts it with the slot's token" do
+      html = document("token", "abc")
+
+      assert html =~ "export default class DatabaseNotice"
+
+      assert html =~
+               ~s|DatabaseNotice.mount(\n  document,\n  document.getElementById("hologram-database-notice").dataset.csrfToken,\n);|
+    end
   end
 
   describe "send_document/1" do

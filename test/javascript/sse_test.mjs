@@ -14,6 +14,7 @@ import Batches from "../../assets/js/batches.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
+import DatabaseNotice from "../../assets/js/database_notice.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import GlobalRegistry from "../../assets/js/global_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -2908,6 +2909,41 @@ describe("Sse", () => {
       await Sse.connect();
 
       Sse.eventSource.listeners.compiled({data: ""});
+
+      sinon.assert.calledOnceWithExactly(hideStub);
+    });
+  });
+
+  describe("database_mismatch event", () => {
+    it("shows the dev database notice over the page, with the page's CSRF token", async () => {
+      stubHandshakeResponse();
+      const mountStub = sinon.stub(DatabaseNotice, "mount");
+      sinon.stub(LiveReload, "hideErrorOverlay");
+
+      const originalCsrfToken = globalThis.Hologram.csrfToken;
+      globalThis.Hologram.csrfToken = "page-token";
+
+      try {
+        await Sse.connect();
+
+        Sse.eventSource.listeners.database_mismatch({data: ""});
+
+        sinon.assert.calledOnceWithExactly(mountStub, document, "page-token");
+      } finally {
+        globalThis.Hologram.csrfToken = originalCsrfToken;
+      }
+    });
+
+    // It comes in place of a compiled event, so a compilation error the code no longer has goes,
+    // rather than covering the notice.
+    it("takes the compilation error overlay down", async () => {
+      stubHandshakeResponse();
+      sinon.stub(DatabaseNotice, "mount");
+      const hideStub = sinon.stub(LiveReload, "hideErrorOverlay");
+
+      await Sse.connect();
+
+      Sse.eventSource.listeners.database_mismatch({data: ""});
 
       sinon.assert.calledOnceWithExactly(hideStub);
     });

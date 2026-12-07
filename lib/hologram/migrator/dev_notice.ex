@@ -12,11 +12,31 @@ defmodule Hologram.Migrator.DevNotice do
   alias Hologram.Runtime.PlugConnUtils
   alias Hologram.Runtime.Session
 
-  # The id of the element the notice's script mounts the notice in.
+  # The id of the element carrying the CSRF token the notice's script sends.
   @slot_id "hologram-database-notice"
 
-  # The script that mounts the notice, inlined in the document.
-  @script ""
+  @script_path Path.join([__DIR__, "..", "..", "..", "assets", "js", "database_notice.mjs"])
+
+  @external_resource @script_path
+
+  # The script that mounts the notice, inlined in the document: the notice's own module, which a
+  # tab with the runtime shows over its page too, and the call that mounts it with the slot's token.
+  @script File.read!(@script_path) <>
+            """
+
+            DatabaseNotice.mount(
+              document,
+              document.getElementById("#{@slot_id}").dataset.csrfToken,
+            );
+            """
+
+  # The HTML parser ends a script element at </script in any case, and treats <!-- in one
+  # specially.
+  @script_lowercase String.downcase(@script)
+
+  if String.contains?(@script_lowercase, ["</script", "<!--"]) do
+    raise "#{@script_path} can't be inlined in a script element, as it holds </script or <!--"
+  end
 
   @doc """
   Returns whether the dev server pauses pages: in dev, while the status the dev server last stored
