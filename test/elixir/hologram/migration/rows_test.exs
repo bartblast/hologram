@@ -1085,9 +1085,9 @@ defmodule Hologram.Migration.RowsTest do
     test "casts a value the way its column is cast, for each pair of types" do
       cases = [
         {:integer, :float, 3, 3.0},
-        {:float, :integer, 2.5, 2},
+        {:float, :integer, -3.0, -3},
         {:date, :datetime, ~D[2026-08-13], ~U[2026-08-13 00:00:00.000000Z]},
-        {:datetime, :date, ~U[2026-08-13 23:59:59.000000Z], ~D[2026-08-13]},
+        {:datetime, :date, ~U[2026-08-13 00:00:00.000000Z], ~D[2026-08-13]},
         {:string, :integer, " 042 ", 42},
         {:string, :float, "1.5e3", 1500.0},
         {:boolean, :string, true, "true"},
@@ -1179,6 +1179,36 @@ defmodule Hologram.Migration.RowsTest do
                    ~s(the update_attribute op at line 5 casts :title of a MyApp.Trip row to ) <>
                      ~s(:integer, but the column's cast refuses its value "Paris"),
                    fn -> migrate(body, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "raises for an instant past midnight and a float with a fraction, as the migrator does" do
+      cases = [
+        {:datetime, :date, ~U[2026-08-13 23:59:59.000000Z]},
+        {:datetime, :date, ~U[2026-08-13 00:00:00.000001Z]},
+        {:float, :integer, 2.5},
+        {:float, :integer, -0.1}
+      ]
+
+      for {from_type, to_type, value} <- cases do
+        context =
+          context(
+            """
+            update_entity_type MyApp.Probe do
+              update_attribute :value, type: #{inspect(to_type)}
+            end
+            """,
+            """
+
+            create_entity_type MyApp.Probe do
+              add_attribute :value, #{inspect(from_type)}, optional: true
+            end
+            """
+          )
+
+        assert_raise RuntimeError, ~r/the column's cast refuses its value/, fn ->
+          Rows.migrate(context, MyApp.Probe, %{value: value})
+        end
+      end
     end
 
     test "casts a value once per chunk, to the type the chunk leaves" do

@@ -695,7 +695,8 @@ defmodule Hologram.Migration.Rows do
   defp cast_row(graph, key, value, op, {from_type, from_opts}, to_type) do
     wire = Codec.encode_wire(value, from_type)
 
-    with {:ok, cast} <- Cast.value(wire, from_type, to_type, from_opts),
+    with false <- preflight_refuses?(value, from_type, to_type),
+         {:ok, cast} <- Cast.value(wire, from_type, to_type, from_opts),
          {:ok, decoded} <- decode_cast(cast, to_type) do
       graph = put_in(graph.nodes[key].fields[op.name], decoded)
 
@@ -703,12 +704,26 @@ defmodule Hologram.Migration.Rows do
         do: graph,
         else: %{graph | chunk_typed: MapSet.put(graph.chunk_typed, {key, op.name})}
     else
-      :error ->
+      _refused ->
         raise "the update_attribute op at line #{op.line} casts #{inspect(op.name)} of a " <>
                 "#{inspect(graph.nodes[key].type)} row to #{inspect(to_type)}, but the " <>
                 "column's cast refuses its value #{inspect(value)}"
     end
   end
+
+  # The migrator's pre-flight check refuses what the column's cast would take but change (see
+  # `Hologram.DB.DDL.cast_check_statement/4`): an instant past midnight, where the write's cast
+  # keeps its day, and a float with a fraction, which the write's cast rounds.
+  defp preflight_refuses?(%DateTime{} = datetime, :datetime, :date) do
+    time = DateTime.to_time(datetime)
+
+    Time.compare(time, ~T[00:00:00]) != :eq
+  end
+
+  defp preflight_refuses?(float, :float, :integer) when is_float(float),
+    do: Float.floor(float) != float
+
+  defp preflight_refuses?(_value, _from_type, _to_type), do: false
 
   defp decode_cast(nil, _type), do: {:ok, nil}
 
