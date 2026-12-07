@@ -9,11 +9,17 @@ defmodule Hologram.Migrator.DevNoticeTest do
   alias Hologram.Runtime.CSRFProtection
 
   setup do
+    original_env = System.get_env("HOLOGRAM_ENV")
+
     on_exit(fn ->
-      System.delete_env("HOLOGRAM_ENV")
+      restore_env("HOLOGRAM_ENV", original_env)
       :persistent_term.erase({Dev, :status})
     end)
   end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+
+  defp restore_env(name, value), do: System.put_env(name, value)
 
   describe "paused?/0" do
     test "true in dev while the dev database isn't in step" do
