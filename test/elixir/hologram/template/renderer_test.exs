@@ -53,15 +53,11 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module132
   alias Hologram.Test.Fixtures.Template.Renderer.Module133
   alias Hologram.Test.Fixtures.Template.Renderer.Module134
-  alias Hologram.Test.Fixtures.Template.Renderer.Module135
-  alias Hologram.Test.Fixtures.Template.Renderer.Module136
-  alias Hologram.Test.Fixtures.Template.Renderer.Module137
   alias Hologram.Test.Fixtures.Template.Renderer.Module138
   alias Hologram.Test.Fixtures.Template.Renderer.Module139
   alias Hologram.Test.Fixtures.Template.Renderer.Module14
   alias Hologram.Test.Fixtures.Template.Renderer.Module140
   alias Hologram.Test.Fixtures.Template.Renderer.Module141
-  alias Hologram.Test.Fixtures.Template.Renderer.Module142
   alias Hologram.Test.Fixtures.Template.Renderer.Module143
   alias Hologram.Test.Fixtures.Template.Renderer.Module16
   alias Hologram.Test.Fixtures.Template.Renderer.Module17
@@ -4445,6 +4441,9 @@ defmodule Hologram.Template.RendererTest do
     end
   end
 
+  # IMPORTANT!
+  # Keep client-side Renderer "HTML nesting" and server-side Renderer "HTML nesting" unit tests
+  # consistent.
   describe "HTML nesting" do
     test "an element a component renders into an element another template wrote" do
       # <Module141 />, where Module141 is <p><Module134 /></p> and Module134 is <div>card</div>
@@ -4518,10 +4517,19 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "the content of a public comment isn't checked" do
-      # <p><!-- <Module134 /> --></p>
-      node = {:element, "p", [], [{:public_comment, [{:component, Module134, [], []}]}]}
+      # <table><!-- abc --></table>
+      node = {:element, "table", [], [{:public_comment, [text: " abc "]}]}
 
-      assert render_dom(node, @env, @server) == {"<p><!--<div>card</div>--></p>", %{}, @server}
+      assert render_dom(node, @env, @server) == {"<table><!-- abc --></table>", %{}, @server}
+    end
+
+    test "an attribute whose value isn't valid UTF-8 counts" do
+      # <svg><font color={<<255>>}></font></svg>
+      node = {:element, "svg", [], [{:element, "font", [{"color", [expression: {<<255>>}]}], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "<font> rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+                   fn -> render_tree(node, @env, @server) end
     end
 
     test "the children of a hologram-fill marker aren't checked" do

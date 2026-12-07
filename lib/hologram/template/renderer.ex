@@ -1648,9 +1648,9 @@ defmodule Hologram.Template.Renderer do
 
   # Checks the element against the elements it sits in, and returns the ones its children sit in. A
   # <hologram-fill> marker is printed as the HTML filed under its name, never as an element with its
-  # children, so neither it nor anything in it is checked. The client renders no markers.
+  # children, so neither it nor anything in it is checked.
   #
-  # WARNING: must match the client renderer's element nesting check (renderer.mjs).
+  # WARNING: must match the client renderer's #nestingChildrenAncestors (renderer.mjs).
   defp nesting_children_ancestors(_tag_name, _attributes, %Env{ancestors: nil}), do: nil
 
   defp nesting_children_ancestors("hologram-fill", _attributes, _env), do: nil
@@ -1674,7 +1674,7 @@ defmodule Hologram.Template.Renderer do
     [entry | ancestors]
   end
 
-  # WARNING: must match the client renderer's nesting message (renderer.mjs).
+  # WARNING: must match the client renderer's #nestingMessage (renderer.mjs).
   defp nesting_message(node_description, module, ancestors, index, explanation)
 
   defp nesting_message(node_description, module, _ancestors, nil, explanation) do
@@ -2316,7 +2316,7 @@ defmodule Hologram.Template.Renderer do
   # it, given the elements it sits in. These can be written in other templates than the element, so
   # the build, which sees one template at a time, can't catch it.
   #
-  # WARNING: must match the client renderer's element nesting check (renderer.mjs).
+  # WARNING: must match the client renderer's #validateElementNesting (renderer.mjs).
   defp validate_element_nesting(tag_name, attributes, %Env{ancestors: ancestors} = env) do
     nesting_attributes =
       Enum.map(attributes, fn
@@ -2436,7 +2436,7 @@ defmodule Hologram.Template.Renderer do
 
   # Refuses text the browser's HTML parser would put somewhere other than where the render puts it.
   #
-  # WARNING: must match the client renderer's text nesting check (renderer.mjs).
+  # WARNING: must match the client renderer's #validateTextNesting (renderer.mjs).
   defp validate_text_nesting(_text, %Env{ancestors: nil}), do: :ok
 
   defp validate_text_nesting(text, %Env{ancestors: ancestors} = env) do

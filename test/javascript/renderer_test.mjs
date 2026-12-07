@@ -31,6 +31,13 @@ import {defineModule124Fixture} from "./support/fixtures/renderer/module_124.mjs
 import {defineModule125Fixture} from "./support/fixtures/renderer/module_125.mjs";
 import {defineModule126Fixture} from "./support/fixtures/renderer/module_126.mjs";
 import {defineModule12Fixture} from "./support/fixtures/renderer/module_12.mjs";
+import {defineModule133Fixture} from "./support/fixtures/renderer/module_133.mjs";
+import {defineModule134Fixture} from "./support/fixtures/renderer/module_134.mjs";
+import {defineModule135Fixture} from "./support/fixtures/renderer/module_135.mjs";
+import {defineModule136Fixture} from "./support/fixtures/renderer/module_136.mjs";
+import {defineModule139Fixture} from "./support/fixtures/renderer/module_139.mjs";
+import {defineModule140Fixture} from "./support/fixtures/renderer/module_140.mjs";
+import {defineModule141Fixture} from "./support/fixtures/renderer/module_141.mjs";
 import {defineModule14Fixture} from "./support/fixtures/renderer/module_14.mjs";
 import {defineModule15Fixture} from "./support/fixtures/renderer/module_15.mjs";
 import {defineModule16Fixture} from "./support/fixtures/renderer/module_16.mjs";
@@ -144,6 +151,13 @@ defineModule124Fixture();
 defineModule125Fixture();
 defineModule126Fixture();
 defineModule12Fixture();
+defineModule133Fixture();
+defineModule134Fixture();
+defineModule135Fixture();
+defineModule136Fixture();
+defineModule139Fixture();
+defineModule140Fixture();
+defineModule141Fixture();
 defineModule14Fixture();
 defineModule15Fixture();
 defineModule16Fixture();
@@ -14569,6 +14583,198 @@ describe("Renderer", () => {
   });
 
   // IMPORTANT!
+  // Keep client-side Renderer "HTML nesting" and server-side Renderer "HTML nesting" unit tests
+  // consistent.
+  describe("HTML nesting", () => {
+    const alias = (name) =>
+      Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${name}`);
+
+    const componentNode = (name, propsDom = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        alias(name),
+        Type.list(propsDom),
+        Type.list(),
+      ]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const textAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    it("an element a component renders into an element another template wrote", () => {
+      // <Module141 />, where Module141 is <p><Module134 /></p> and Module134 is <div>card</div>
+      assertBoxedError(
+        () => render(componentNode("Module141")),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module141, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("text a component renders into an element another template wrote", () => {
+      // <Module140 />, where Module140 is <table><Module135 /></table> and Module135 is abc
+      assertBoxedError(
+        () => render(componentNode("Module140")),
+        "Hologram.MisuseError",
+        "text rendered by Hologram.Test.Fixtures.Template.Renderer.Module135 can't be directly inside the <table> rendered by Hologram.Test.Fixtures.Template.Renderer.Module140, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("slot content placed into an element the component wrote", () => {
+      // <Module139 />, where Module139 is <Module136><div>card</div></Module136> and Module136 is
+      // <p><slot /></p>
+      assertBoxedError(
+        () => render(componentNode("Module139")),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module139 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module136, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an element a stateful component renders into an element another template wrote", () => {
+      // <p><Module134 cid="component_134" /></p>
+      const componentCid = Type.bitstring("component_134");
+
+      ComponentRegistry.putEntry(
+        componentCid,
+        componentRegistryEntryFixture({module: alias("Module134")}),
+      );
+
+      const node = element("p", [
+        componentNode("Module134", [textAttribute("cid", "component_134")]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an interpolated value giving text directly inside a table", () => {
+      // <table>{"abc"}</table>
+      const node = element("table", [expressionNode(Type.bitstring("abc"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "text rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("an element no ancestor is known for that the browser never closes", () => {
+      // <plaintext></plaintext>
+      assertBoxedError(
+        () => render(element("plaintext")),
+        "Hologram.MisuseError",
+        "<plaintext> rendered by a template can't be used, since the browser's HTML parser never closes it, so the rest of the page turns into text",
+      );
+    });
+
+    it("a valid composition renders", () => {
+      // <div><Module134 /></div>
+      const result = render(element("div", [componentNode("Module134")]));
+
+      assert.deepStrictEqual(
+        result,
+        vnode("div", {attrs: {}, on: {}}, [
+          vnode("div", {attrs: {}, on: {}}, ["card"]),
+        ]),
+      );
+    });
+
+    it("whitespace an interpolated value gives directly inside a table renders", () => {
+      // <table>{" "}</table>
+      const result = render(
+        element("table", [expressionNode(Type.bitstring(" "))]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        vnode("table", {attrs: {}, on: {}}, [" "]),
+      );
+    });
+
+    it("the content of a public comment isn't checked", () => {
+      // <table><!-- abc --></table>
+      const node = element("table", [
+        Type.tuple([
+          Type.atom("public_comment"),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" abc ")])]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("table", {attrs: {}, on: {}}, [vnode("!", " abc ")]),
+      );
+    });
+
+    it("an attribute whose value isn't valid UTF-8 counts", () => {
+      // <svg><font color={<<255>>}></font></svg>
+      const node = element("svg", [
+        elementWith(
+          "font",
+          [
+            Type.tuple([
+              Type.bitstring("color"),
+              Type.list([expressionNode(Bitstring.fromBytes([255]))]),
+            ]),
+          ],
+          [],
+        ),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<font> rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("the children of a hologram-fill marker aren't checked", () => {
+      // <p><hologram-fill name="boot_data"><div></div></hologram-fill></p>
+      const node = element("p", [
+        elementWith(
+          "hologram-fill",
+          [textAttribute("name", "boot_data")],
+          [element("div")],
+        ),
+      ]);
+
+      const result = render(node);
+
+      assert.equal(result.children[0].sel, "hologram-fill");
+      assert.equal(result.children[0].children[0].sel, "div");
+    });
+
+    it("a hologram-fill marker isn't checked", () => {
+      // <table><hologram-fill name="boot_data" /></table>
+      const node = element("table", [
+        elementWith("hologram-fill", [textAttribute("name", "boot_data")], []),
+      ]);
+
+      const result = render(node);
+
+      assert.equal(result.children[0].sel, "hologram-fill");
+    });
+  });
+
+  // IMPORTANT!
   // Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
   // can only hold text" unit tests consistent.
   describe("elements that can only hold text", () => {
@@ -14834,7 +15040,6 @@ describe("Renderer", () => {
         "noembed",
         "noframes",
         "noscript",
-        "plaintext",
         "script",
         "style",
         "textarea",
@@ -14847,6 +15052,21 @@ describe("Renderer", () => {
           `trusted HTML can't be interpolated inside a <${tagName}> element, whose content the browser reads as text`,
         );
       }
+    });
+
+    // A <plaintext> is refused as soon as it's rendered, except below a <noscript>, whose content
+    // isn't checked.
+    it("can't be interpolated inside a plaintext element", () => {
+      // <noscript><plaintext>{trust_html("<b>b</b>")}</plaintext></noscript>
+      const node = element("noscript", [
+        element("plaintext", [expression(trustedHtml("<b>b</b>"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <plaintext> element, whose content the browser reads as text",
+      );
     });
 
     it("can't be interpolated inside an element nested in an element whose content is text", () => {
@@ -14967,9 +15187,9 @@ describe("Renderer", () => {
     });
 
     it("can't reach an element whose content is text through a component", () => {
-      // <textarea><Module94 body={trust_html("<b>b</b>")} /></textarea>
+      // <textarea><Module133 body={trust_html("<b>b</b>")} /></textarea>
       const node = element("textarea", [
-        component("Module94", [
+        component("Module133", [
           prop("body", [expression(trustedHtml("<b>b</b>"))]),
         ]),
       ]);
@@ -16975,6 +17195,18 @@ describe("Renderer", () => {
     // A page tree is the document's children, so a single node is wrapped in the list one
     // always is.
     const tree = (...nodes) => Type.list(nodes);
+
+    it("doesn't check nesting the server already checked", () => {
+      // <p><div></div></p>
+      const result = Renderer.renderTree(
+        tree(treeElement("p", [], [treeElement("div")])),
+      );
+
+      const p = result.children[0].children[0];
+
+      assert.equal(p.sel, "p");
+      assert.equal(p.children[0].sel, "div");
+    });
 
     it("keys the server composed for loop items read back unchanged", () => {
       const result = Renderer.renderTree(
