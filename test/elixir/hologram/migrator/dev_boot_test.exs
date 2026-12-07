@@ -1,0 +1,450 @@
+defmodule Hologram.Migrator.DevBootTest do
+  # The dev database built from the finalized migrations at boot and on live reload, and the index
+  # plan's indexes converged when it's in step.
+  #
+  # The scratch tier, since the boot claims a virgin database and takes the migration lock on a
+  # session of its own, as index builds that can't run inside a transaction do.
+  #
+  # async: false - every test of the tier opens raw sessions beside its scratch connection,
+  # several in the contention suites, so the tier's modules run one at a time to keep the
+  # server's connection count bounded. It also stores the status and the plan in persistent terms.
+  use Hologram.Test.ScratchDatabaseCase, async: false
+
+  import ExUnit.CaptureLog
+  import Hologram.Migrator.Dev
+
+  alias Hologram.DB
+  alias Hologram.DB.Connection
+  alias Hologram.DB.IndexPlan
+  alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
+  alias Hologram.DB.SchemaReconciler
+  alias Hologram.Entity.Model
+  alias Hologram.Migrator
+  alias Hologram.Test.Fixtures.Entity.Module1
+
+  @context %{
+    otp_app: "hologram",
+    env: "dev",
+    hologram_version: "0.5.0"
+  }
+
+  @create %{
+    version: "20260813091522000",
+    path: "app/migrations/20260813091522000.ex",
+    ops: [
+      %{op: :create_entity_type, entity_type: MyApp.User, line: 3},
+      %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+      %{
+        op: :add_relationship,
+        entity_type: MyApp.Task,
+        name: :author,
+        type: MyApp.User,
+        opts: [optional: true],
+        line: 5
+      }
+    ]
+  }
+
+  # The index plan's for the author reference.
+  @index "my_app_task_author_id_$idx"
+
+  defp add_title(version) do
+    migration(version, [
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :title,
+        type: :string,
+        opts: [optional: true],
+        line: 3
+      }
+    ])
+  end
+
+  defp applied_versions do
+    Enum.sort(Migrator.applied_versions())
+  end
+
+  defp draft(ops) do
+    %{
+      version: :draft,
+      path: "app/migrations/draft.ex",
+      ops: ops,
+      source_code: "defmodule MyApp.Migrations.Draft do\nend\n"
+    }
+  end
+
+  defp fold(migrations) do
+    Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+  end
+
+  defp index_exists?(index) do
+    {:ok, %{rows: [[exists?]]}} =
+      Connection.query(
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c."relnamespace"
+          WHERE n."nspname" = 'hologram_data' AND c."relname" = $1
+        )
+        """,
+        [index]
+      )
+
+    exists?
+  end
+
+  defp migration(version, ops) do
+    %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
+  end
+
+  defp plan(model) do
+    model
+    |> Mapper.derive_from_model!()
+    |> IndexPlan.framework_plan()
+  end
+
+  defp recorded_model(model) do
+    model
+    |> Model.digest()
+    |> ModelHistory.fetch_model()
+  end
+
+  defp task_columns do
+    {:ok, %{rows: rows}} =
+      Connection.query("""
+      SELECT a."attname"
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a."attrelid"
+      JOIN pg_catalog.pg_namespace n ON n.oid = c."relnamespace"
+      WHERE n."nspname" = 'hologram_data' AND c."relname" = 'my_app_task'
+        AND a."attnum" > 0 AND NOT a."attisdropped"
+      """)
+
+    List.flatten(rows)
+  end
+
+  setup do
+    on_exit(fn ->
+      :persistent_term.erase({Hologram.Migrator.Dev, :status})
+      :persistent_term.erase({Hologram.Migrator.Dev, :plan})
+    end)
+  end
+
+  describe "boot/4" do
+    test "claims a virgin database for migrations and applies the finalized migrations", %{
+      scratch: scratch
+    } do
+      model = fold([@create])
+
+      route(scratch, fn ->
+        assert boot([@create], nil, model, @context) == :in_step
+
+        assert %{otp_app: "hologram", env: "dev", managed_by: "migrations"} =
+                 SchemaReconciler.read_marker()
+
+        assert applied_versions() == [@create.version]
+        assert {:ok, %{model: ^model}} = recorded_model(model)
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "applies the finalized migrations the database hasn't applied", %{scratch: scratch} do
+      add_title = add_title("20260814091522000")
+
+      route(scratch, fn ->
+        boot([@create], nil, fold([@create]), @context)
+
+        assert boot([@create, add_title], nil, fold([@create, add_title]), @context) == :in_step
+
+        assert applied_versions() == [@create.version, add_title.version]
+        assert "title" in task_columns()
+      end)
+    end
+
+    test "records the draft finalized as applied without running it, and deletes the draft row",
+         %{
+           scratch: scratch
+         } do
+      add_title = add_title("20260814091522000")
+      model = fold([@create])
+
+      route(scratch, fn ->
+        boot([@create], nil, model, @context)
+
+        add_title.ops
+        |> draft()
+        |> Migrator.apply_draft_ops!(add_title.ops, model, @context)
+
+        # Running it would add the column the draft added already, which fails.
+        assert boot([@create, add_title], nil, fold([@create, add_title]), @context) == :in_step
+
+        assert applied_versions() == [@create.version, add_title.version]
+        assert Migrator.draft_row() == nil
+      end)
+    end
+
+    test "applies nothing beside an applied draft when another finalized migration is pending", %{
+      scratch: scratch
+    } do
+      add_title = add_title("20260814091522000")
+
+      add_priority =
+        migration("20260815091522000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :priority,
+            type: :integer,
+            opts: [optional: true],
+            line: 3
+          }
+        ])
+
+      model = fold([@create])
+
+      route(scratch, fn ->
+        boot([@create], nil, model, @context)
+
+        add_title.ops
+        |> draft()
+        |> Migrator.apply_draft_ops!(add_title.ops, model, @context)
+
+        migrations = [@create, add_priority]
+
+        assert boot(migrations, draft(add_title.ops), fold(migrations), @context) ==
+                 :out_of_step
+
+        assert applied_versions() == [@create.version]
+        refute "priority" in task_columns()
+      end)
+    end
+
+    test "logs a finalized migration that fails to render, applies none and returns a mismatch",
+         %{
+           scratch: scratch
+         } do
+      add_title = add_title("20260814091522000")
+
+      # A type no migration created.
+      broken =
+        migration("20260815091522000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Missing,
+            name: :title,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          }
+        ])
+
+      route(scratch, fn ->
+        boot([@create], nil, fold([@create]), @context)
+
+        log =
+          capture_log(fn ->
+            assert boot([@create, add_title, broken], nil, fold([@create, add_title]), @context) ==
+                     :mismatch
+          end)
+
+        assert log =~ "Hologram: applying the migrations to the dev database failed"
+        assert applied_versions() == [@create.version]
+      end)
+    end
+
+    test "logs a finalized migration that fails to apply, keeps the ones before it and returns a mismatch",
+         %{
+           scratch: scratch
+         } do
+      add_title = add_title("20260814091522000")
+
+      create_note =
+        migration("20260815091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Note, line: 3}
+        ])
+
+      route(scratch, fn ->
+        boot([@create], nil, fold([@create]), @context)
+
+        # A table in the way of the one the migration creates.
+        {:ok, _result} =
+          Connection.query(~s{CREATE TABLE "hologram_data"."my_app_note" ("id" integer)})
+
+        migrations = [@create, add_title, create_note]
+
+        log =
+          capture_log(fn ->
+            assert boot(migrations, nil, fold(migrations), @context) == :mismatch
+          end)
+
+        assert log =~ "Hologram: applying the migrations to the dev database failed"
+        assert applied_versions() == [@create.version, add_title.version]
+      end)
+    end
+
+    test "leaves a database schema reconciliation manages as it is", %{scratch: scratch} do
+      route(scratch, fn ->
+        SchemaReconciler.ensure_managed!(%{otp_app: "hologram", env: "dev"})
+
+        assert boot([@create], nil, fold([@create]), @context) == :rebuild_needed
+
+        assert applied_versions() == []
+        assert SchemaReconciler.read_marker().managed_by == "reconciliation"
+      end)
+
+      assert stored_status() == :rebuild_needed
+    end
+
+    test "raises for another env's database", %{scratch: scratch} do
+      model = fold([@create])
+
+      route(scratch, fn ->
+        :ok = Migrator.run([@create], model, %{@context | env: "prod"})
+
+        expected_msg =
+          "the configured database belongs to the \"prod\" env - " <>
+            "the current env is \"dev\" - the config points at another env's database"
+
+        assert_raise RuntimeError, expected_msg, fn ->
+          boot([@create], nil, model, @context)
+        end
+      end)
+    end
+  end
+
+  describe "refresh!/3" do
+    test "applies the finalized migrations the database hasn't applied", %{scratch: scratch} do
+      add_title = add_title("20260814091522000")
+      model = fold([@create, add_title])
+
+      route(scratch, fn ->
+        boot([@create], nil, fold([@create]), @context)
+
+        assert refresh!([@create, add_title], model, @context) == :ok
+
+        assert applied_versions() == [@create.version, add_title.version]
+        assert {:ok, %{model: ^model}} = recorded_model(model)
+      end)
+    end
+
+    test "applies nothing to a database schema reconciliation manages", %{scratch: scratch} do
+      route(scratch, fn ->
+        SchemaReconciler.ensure_managed!(%{otp_app: "hologram", env: "dev"})
+
+        assert refresh!([@create], fold([@create]), @context) == :ok
+
+        assert applied_versions() == []
+      end)
+    end
+  end
+
+  describe "converge_plan/2" do
+    test "builds the plan's indexes when the database is in step", %{scratch: scratch} do
+      model = fold([@create])
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, model, @context)
+
+        refute index_exists?(@index)
+
+        assert converge_plan(plan(model), [@create]) == :ok
+
+        assert index_exists?(@index)
+      end)
+    end
+
+    test "skips a database that isn't in step", %{scratch: scratch} do
+      model = fold([@create])
+
+      route(scratch, fn ->
+        :mismatch = boot([@create], draft(add_title("20260814091522000").ops), model, @context)
+
+        assert converge_plan(plan(model), [@create]) == :ok
+
+        refute index_exists?(@index)
+      end)
+    end
+
+    test "logs a step that fails and leaves the plan unstored", %{scratch: scratch} do
+      model = fold([@create])
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, model, @context)
+
+        # A table in the way of the index the plan builds.
+        {:ok, _result} =
+          Connection.query(~s{CREATE TABLE "hologram_data"."#{@index}" ("id" integer)})
+
+        log = capture_log(fn -> assert converge_plan(plan(model), [@create]) == :ok end)
+
+        assert log =~ "Hologram: building the indexes the queries need in the dev database failed"
+        assert :persistent_term.get({Hologram.Migrator.Dev, :plan}, nil) == nil
+      end)
+    end
+
+    test "skips a plan it converged to already", %{scratch: scratch} do
+      model = fold([@create])
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, model, @context)
+        converge_plan(plan(model), [@create])
+        {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{@index}"))
+
+        assert converge_plan(plan(model), [@create]) == :ok
+
+        refute index_exists?(@index)
+      end)
+    end
+  end
+
+  describe "Hologram.Migrator.run/3" do
+    test "refuses a dev database schema reconciliation manages", %{scratch: scratch} do
+      route(scratch, fn ->
+        SchemaReconciler.ensure_managed!(%{otp_app: "hologram", env: "dev"})
+
+        expected_msg =
+          "the configured database is managed by schema reconciliation, which builds test " <>
+            "databases from the data model - migrations never apply to one - " <>
+            "point the config at a database of this environment"
+
+        assert_raise RuntimeError, expected_msg, fn ->
+          Migrator.run([@create], fold([@create]), @context)
+        end
+
+        assert applied_versions() == []
+      end)
+    end
+  end
+
+  describe "Hologram.DB.reload/2" do
+    test "in dev, records the data model of the given modules and computes the status against it",
+         %{scratch: scratch} do
+      mapping = DB.mapping()
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      on_exit(fn ->
+        System.delete_env("HOLOGRAM_ENV")
+        :persistent_term.put(DB.mapping_key(), mapping)
+      end)
+
+      # Fewer modules than the build's, whose model Model.current/0 gives.
+      entity_types = [Module1]
+      role_modules = []
+      model = Model.from_modules(entity_types, role_modules)
+
+      route(scratch, fn ->
+        :in_step = boot([], nil, Model.empty(), @context)
+
+        assert DB.reload(entity_types, role_modules) == :ok
+
+        assert {:ok, %{model: ^model}} = recorded_model(model)
+      end)
+
+      # No migration produces the modules' model.
+      assert stored_status() == :mismatch
+    end
+  end
+end

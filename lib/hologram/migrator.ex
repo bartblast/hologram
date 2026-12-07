@@ -413,12 +413,13 @@ defmodule Hologram.Migrator do
 
   A database containing neither Hologram schema is virgin: both schemas, the bookkeeping
   tables, and the marker are created, and :claimed is returned. A database whose marker
-  matches the given context returns :managed. Every other state raises with a specific
+  matches the given context returns :managed. In the dev env, a database of this app and env
+  that schema reconciliation manages returns :rebuild_needed: it was built from the data model,
+  and mix holo.db.reset rebuilds it from the migrations. Every other state raises with a specific
   message: a virgin database whose encoding isn't UTF8 (see
   Hologram.DB.SchemaReconciler.check_encoding!/0), Hologram schemas without a marker, a marker
-  belonging to another app or env, a database managed by schema reconciliation - dev's mechanism,
-  which never shares a database with production - or system tables at a newer layout than the
-  running one (see Hologram.DB.SchemaReconciler.system_schema_version/1, which reads the context's
+  belonging to another app or env, a database managed by schema reconciliation outside dev, or
+  system tables at a newer layout than the running one (see Hologram.DB.SchemaReconciler.system_schema_version/1, which reads the context's
   optional :system_upgrades). It never upgrades the system tables of a database it finds managed -
   that is Hologram.DB.SchemaReconciler.upgrade_system_tables!/1, which run/3 runs next in the same
   transaction.
@@ -429,7 +430,7 @@ defmodule Hologram.Migrator do
   schemas" and all run CREATE SCHEMA, and the losers of that race fail their boot. The next
   node looks only once the claim has committed, and finds the marker.
   """
-  @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
+  @spec ensure_managed!(%{atom => any}) :: :claimed | :managed | :rebuild_needed
   def ensure_managed!(context) do
     data_schema = Mapper.data_schema()
     system_schema = Mapper.system_schema()
@@ -602,6 +603,19 @@ defmodule Hologram.Migrator do
   end
 
   @doc """
+  Returns the context the migration applier runs with in the running app: the guard facts (otp_app
+  and env as strings) and the Hologram version the migrations and the models are recorded under.
+  """
+  @spec run_context() :: %{atom => any}
+  def run_context do
+    %{
+      otp_app: Atom.to_string(Reflection.otp_app()),
+      env: Atom.to_string(Hologram.env()),
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
+    }
+  end
+
+  @doc """
   Runs the given function on a session of its own, opened against the database currently
   connected, and returns what it returns - the session the migration lock is taken on.
 
@@ -701,6 +715,21 @@ defmodule Hologram.Migrator do
     {:ok, %{rows: [[held?]]}} = Connection.query(statement, [@boot_lock_key])
 
     held?
+  end
+
+  @doc """
+  Runs the given function on a session of its own (see `with_migration_connection/1`) holding the
+  boot key and then the migration lock, the way the boot procedure runs, and returns what it
+  returns. Both free with the session once the function returns or raises.
+  """
+  @spec with_boot_lock((-> any)) :: any
+  def with_boot_lock(fun) do
+    with_migration_connection(fn ->
+      take_boot_key()
+      acquire_migration_lock()
+
+      fun.()
+    end)
   end
 
   @doc """
@@ -1175,10 +1204,11 @@ defmodule Hologram.Migrator do
                 "the current env is \"#{context.env}\" - " <>
                 "the config points at another env's database"
 
+      marker.managed_by == "reconciliation" and context.env == "dev" ->
+        :rebuild_needed
+
       marker.managed_by == "reconciliation" ->
-        raise "the configured database is managed by schema reconciliation, which " <>
-                "converges dev databases from the data model - migrations never apply to " <>
-                "one - point the config at a database of this environment"
+        raise_reconciliation_managed!()
 
       marker.managed_by != @managed_by ->
         raise "the configured database is managed by #{marker.managed_by} - " <>
@@ -1934,14 +1964,6 @@ defmodule Hologram.Migrator do
       end
   end
 
-  defp run_context do
-    %{
-      otp_app: Atom.to_string(Reflection.otp_app()),
-      env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn))
-    }
-  end
-
   # The not-covered check is pure, so it runs BEFORE the lock is taken: a deploy whose model
   # never became migrations refuses without first making the fleet queue for the privilege.
   # The changed files are reported ahead of it, since an edited file can be why it refuses.
@@ -1955,12 +1977,7 @@ defmodule Hologram.Migrator do
     mapping = Mapper.derive_from_model!(current_model)
 
     if !up_to_date?(migrations, mapping, context) do
-      with_migration_connection(fn ->
-        take_boot_key()
-        acquire_migration_lock()
-
-        run_locked(migrations, mapping, context)
-      end)
+      with_boot_lock(fn -> run_locked(migrations, mapping, context) end)
     end
 
     # The files that applied recorded theirs, but with none pending the model can still be new to
@@ -1968,10 +1985,22 @@ defmodule Hologram.Migrator do
     ModelHistory.record_model(current_model, context.hologram_version)
   end
 
+  @spec raise_reconciliation_managed!() :: no_return
+  defp raise_reconciliation_managed! do
+    raise "the configured database is managed by schema reconciliation, which builds test " <>
+            "databases from the data model - migrations never apply to one - point the config " <>
+            "at a database of this environment"
+  end
+
+  # A dev database schema reconciliation manages is refused here too: only the dev boot leaves it
+  # for a rebuild.
   defp run_locked(migrations, mapping, context) do
     {:ok, upgraded} =
       Connection.transaction(fn ->
-        ensure_managed!(context)
+        if ensure_managed!(context) == :rebuild_needed do
+          raise_reconciliation_managed!()
+        end
+
         SchemaReconciler.upgrade_system_tables!(context)
       end)
 

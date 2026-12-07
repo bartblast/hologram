@@ -410,7 +410,7 @@ defmodule Hologram.LiveReload do
   pass is coming or running, until the pass releases it, or ends with it held and none to follow.
   Returns at once when the model is under no hold, when no pass is coming or running, and when live
   reload is not running. Model reads refuse under a hold rather than wait, since a read inside a
-  transaction can hold locks the schema reconcile needs.
+  transaction can hold locks the database reload needs.
 
   Returns after a minute, or when the live reload process goes away, with the hold as it is.
   """
@@ -597,11 +597,11 @@ defmodule Hologram.LiveReload do
   Reloads the application after a file change by recompiling the Elixir code and then running the
   Hologram compile with the given options, `:next_batch` and `:bundles_built`, through which the
   scheduler orders the pages and reloads the tabs batch by batch (see `handle_call/3`). The compile
-  validates the data model and has the database schema reconciled with it (see
-  `reload_database/2`) before it builds anything, and again with the indexes the queries it derived
-  need (see `reload_indexes/0`). The runtime registries are reloaded once more at
-  the end, for a compile that built no bundle. Clients only ever reload into a converged database,
-  since the schema is reconciled before the first batch is built and its tabs told to reload.
+  validates the data model and has the dev database apply the finalized migrations it hasn't (see
+  `reload_database/2`) before it builds anything, then has it build the indexes the queries it
+  derived need (see `reload_indexes/0`). The runtime registries are reloaded once more at the end,
+  for a compile that built no bundle. Clients only ever reload into a database brought along,
+  since that happens before the first batch is built and its tabs told to reload.
 
   Returns `:ok` when the code compiled, and `{:error, lines}` when the Elixir compile or the
   Hologram compile refused it, the lines being what the overlay shows (see
@@ -624,8 +624,9 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
-  Re-derives the database mapping from the given entity type and global role modules and
-  reconciles the schema with it (see `Hologram.DB.reload/2`). An exit, as when the database is
+  Re-derives the database mapping from the given entity type and global role modules, and has the
+  dev database apply the finalized migrations it hasn't and its status computed again (see
+  `Hologram.DB.reload/2`). An exit, as when the database is
   gone, is raised as a `Hologram.CompileError` with the exit's stacktrace, so that the pass reports
   it like any other failure of the Hologram compile (see `reload/3`).
   """
@@ -639,8 +640,8 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
-  Reconciles the database schema with the index plan the compile's dump now gives, when it differs
-  from the one the database was last converged to (see `Hologram.DB.reload_indexes/0`): a compile
+  Converges the indexes of the index plan the compile's dump now gives, when it differs from the one
+  the database was last converged to (see `Hologram.DB.reload_indexes/0`): a compile
   changing only queries changes the plan without touching the model. An exit is raised as a
   `Hologram.CompileError`, like `reload_database/2`'s.
   """

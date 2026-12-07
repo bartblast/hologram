@@ -318,16 +318,16 @@ defmodule HologramClusterTests.MigrationTest do
     end
 
     test "a production node refuses a database managed by schema reconciliation" do
-      # The database dev's mechanism would leave behind: converged from the data model and
+      # The database the test env's mechanism leaves behind: converged from the data model and
       # carrying a reconciliation marker, with no migration history at all.
       with_migrations_db(fn -> SchemaReconciler.reconcile(reconciliation_context()) end)
 
       peer = start_migration_peer(1, boot_app: false)
 
       assert boot_error_message(peer) ==
-               "the configured database is managed by schema reconciliation, which " <>
-                 "converges dev databases from the data model - migrations never apply to " <>
-                 "one - point the config at a database of this environment"
+               "the configured database is managed by schema reconciliation, which builds " <>
+                 "test databases from the data model - migrations never apply to one - " <>
+                 "point the config at a database of this environment"
 
       refute serving?(peer)
     end

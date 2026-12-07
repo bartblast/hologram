@@ -24,7 +24,9 @@ defmodule Hologram.DB do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Migration.Loader
   alias Hologram.Migrator
+  alias Hologram.Migrator.Dev
   alias Hologram.MisuseError
   alias Hologram.Query
   alias Hologram.Query.Stage
@@ -1021,35 +1023,14 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Runs dev schema reconciliation as a one-shot supervision child after the pool starts
-  and returns :ignore (no process stays running). Waits for the database first (see
-  await_database/1). A failed reconciliation fails the boot loudly.
-  """
-  @spec reconcile_at_boot() :: :ignore
-  def reconcile_at_boot do
-    await_database()
-    reconcile_with_plan(reconciliation_context())
-
-    :ignore
-  end
-
-  @doc """
   Returns the context for a schema reconciliation run: the cached mapping, the index plan
   over it (see `Hologram.DB.IndexPlan.plan/2`), the term of the data model (see
-  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings), the
-  Hologram version the model is recorded under, and whether the configured database's host is
-  local (see `Hologram.DB.Config.local_host?/1`), the host being the one
-  `Hologram.DB.Config.resolve!/2` gives for `config :hologram, :database`.
+  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings) and the
+  Hologram version the model is recorded under.
   """
   @spec reconciliation_context() :: %{atom => any}
   def reconciliation_context do
     mapping = mapping()
-
-    host =
-      :hologram
-      |> Application.get_env(:database, [])
-      |> Config.resolve!(Hologram.env())
-      |> Keyword.get(:host)
 
     %{
       mapping: mapping,
@@ -1057,8 +1038,7 @@ defmodule Hologram.DB do
       model: Model.current(),
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn)),
-      local_host?: Config.local_host?(host)
+      hologram_version: to_string(Application.spec(:hologram, :vsn))
     }
   end
 
@@ -1094,9 +1074,11 @@ defmodule Hologram.DB do
   # term reaches the same row through read/1, which is where the stages compose.
 
   @doc """
-  Re-derives and re-caches the mapping from the given entity type and global role modules,
-  then reconciles the schema. A no-op when the database is not running (no entities declared
-  at boot). Returns :ok.
+  Re-derives and re-caches the mapping from the given entity type and global role modules, then
+  brings the schema along. In dev, the database follows the app's finalized migrations (see
+  `Hologram.Migrator.Dev.refresh!/3`), and its status is computed again (see
+  `Hologram.Migrator.Dev.status/4`). Elsewhere, the schema is reconciled with the mapping. A no-op
+  when the database is not running (no entities declared at boot). Returns :ok.
   """
   @spec reload(list(module), list(module)) :: :ok
   def reload(entity_types, role_modules) do
@@ -1104,25 +1086,10 @@ defmodule Hologram.DB do
       mapping = Mapper.derive!(entity_types, role_modules)
       :persistent_term.put(@mapping_key, mapping)
 
-      reconcile_with_plan(reconciliation_context())
-    end
-
-    :ok
-  end
-
-  @doc """
-  Reconciles the schema again when the index plan the build's dump gives now differs from the one
-  this node last converged the database to - the live-reload path once a compile has derived or
-  kept the data layer, since a change to a query alone changes the plan without touching the model. A no-op
-  when the database is not running. Returns :ok.
-  """
-  @spec reload_indexes() :: :ok
-  def reload_indexes do
-    if Process.whereis(__MODULE__) do
-      context = reconciliation_context()
-
-      if context.plan != :persistent_term.get(@plan_key, nil) do
-        reconcile_with_plan(context)
+      if Hologram.env() == :dev do
+        reload_dev_database(Model.from_modules(entity_types, role_modules))
+      else
+        reconcile_with_plan(reconciliation_context())
       end
     end
 
@@ -1130,10 +1097,36 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Starts the database: derives and caches the mapping, then starts the connection pool -
-  in dev, schema reconciliation runs as a one-shot boot step right after the pool is up,
-  and outside dev and test the migration applier runs there instead.
-  The given opts override the resolved connection options - the test helper's ownership pool
+  Converges the indexes of the index plan the build's dump gives now, when it differs from the one
+  this node last converged the database to - the live-reload path once a compile has derived or
+  kept the data layer, since a change to a query alone changes the plan without touching the model.
+  In dev, the plan's indexes are built and dropped, when the database is in step (see
+  `Hologram.Migrator.Dev.converge_plan/2`). Elsewhere, the schema is reconciled again. A no-op when
+  the database is not running. Returns :ok.
+  """
+  @spec reload_indexes() :: :ok
+  def reload_indexes do
+    cond do
+      Process.whereis(__MODULE__) == nil ->
+        :ok
+
+      Hologram.env() == :dev ->
+        mapping()
+        |> IndexPlan.plan()
+        |> Dev.converge_plan(Loader.list!())
+
+      true ->
+        reconcile_changed_plan()
+    end
+  end
+
+  @doc """
+  Starts the database: derives and caches the mapping, then starts the connection pool - in dev,
+  the boot step that builds the database from the finalized migrations runs right after the pool is
+  up (see `Hologram.Migrator.Dev.boot/0`), and outside dev and test the migration applier runs
+  there instead. Option `boot: false` starts the pool alone, for a mix task that works on the
+  database beside a running server, whose boot step it leaves alone. The other given opts override
+  the resolved connection options - the test helper's ownership pool
   among them, and :after_connect, which replaces the session settings, the keepalives, the
   conversion settings and the isolation level alike, rather than adding to them (see
   apply_session_settings/1). The database is a VM-wide singleton - starting while an instance is
@@ -1150,6 +1143,8 @@ defmodule Hologram.DB do
   @impl Supervisor
   def init(opts) do
     put_boot_facts()
+
+    {boot?, opts} = Keyword.pop(opts, :boot, true)
 
     resolved_opts =
       :hologram
@@ -1175,22 +1170,25 @@ defmodule Hologram.DB do
 
     rebuild_child = %{id: :local_database_rebuild, start: {Rebuild, :at_boot, []}}
 
-    # The environment selects the schema mechanism: dev converges from the model, test
-    # manages its schema from the test helpers, and every other env applies the
-    # migration history.
+    # The environment selects the schema mechanism: dev follows the finalized migrations and the
+    # migration draft, test manages its schema from the test helpers, and every other env applies
+    # the migration history.
     children =
-      case Hologram.env() do
-        :dev ->
+      case {boot?, Hologram.env()} do
+        {false, _env} ->
+          [pool_child]
+
+        {true, :dev} ->
           [
             pool_child,
-            %{id: :schema_reconciliation, start: {__MODULE__, :reconcile_at_boot, []}},
+            %{id: :dev_migrations, start: {Dev, :boot, []}},
             rebuild_child
           ]
 
-        :test ->
+        {true, :test} ->
           [pool_child]
 
-        _env ->
+        {true, _env} ->
           [
             pool_child,
             %{id: :migrations, start: {__MODULE__, :migrate_at_boot, []}},
@@ -1299,6 +1297,24 @@ defmodule Hologram.DB do
   # received value.
   defp put_values(attribute_ops) do
     for {name, {:put, value}} <- attribute_ops, into: %{}, do: {name, value}
+  end
+
+  defp reload_dev_database(model) do
+    migrations = Loader.list!()
+    context = Migrator.run_context()
+
+    Dev.refresh!(migrations, model, context)
+    Dev.status(migrations, Loader.draft(), model, context)
+  end
+
+  defp reconcile_changed_plan do
+    context = reconciliation_context()
+
+    if context.plan != :persistent_term.get(@plan_key, nil) do
+      reconcile_with_plan(context)
+    end
+
+    :ok
   end
 
   defp reconcile_with_plan(context) do

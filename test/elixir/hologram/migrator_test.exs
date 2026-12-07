@@ -24,7 +24,7 @@ defmodule Hologram.MigratorTest do
     hologram_version: "0.5.0"
   }
 
-  defp claim_as(managed_by) do
+  defp claim_as(managed_by, env \\ @context.env) do
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
 
@@ -32,7 +32,7 @@ defmodule Hologram.MigratorTest do
 
     SchemaReconciler.write_marker(%{
       otp_app: @context.otp_app,
-      env: @context.env,
+      env: env,
       managed_by: managed_by,
       system_schema_version: SchemaReconciler.system_schema_version(@context)
     })
@@ -1600,11 +1600,17 @@ defmodule Hologram.MigratorTest do
       claim_as("reconciliation")
 
       expected_msg =
-        "the configured database is managed by schema reconciliation, which converges " <>
-          "dev databases from the data model - migrations never apply to one - " <>
+        "the configured database is managed by schema reconciliation, which builds test " <>
+          "databases from the data model - migrations never apply to one - " <>
           "point the config at a database of this environment"
 
       assert_error RuntimeError, expected_msg, fn -> ensure_managed!(@context) end
+    end
+
+    test "says a rebuild is needed in dev for a database managed by schema reconciliation" do
+      claim_as("reconciliation", "dev")
+
+      assert ensure_managed!(%{@context | env: "dev"}) == :rebuild_needed
     end
   end
 
