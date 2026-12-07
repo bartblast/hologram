@@ -2300,6 +2300,22 @@ defmodule Hologram.Migration.GeneratorTest do
       refute File.exists?(opts[:test_dir])
     end
 
+    test "writes no migration when the starting test file can't be written" do
+      opts = test_file_opts!("unwritable_test_file")
+      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      opts[:test_dir]
+      |> Path.dirname()
+      |> File.mkdir_p!()
+
+      File.write!(opts[:test_dir], "")
+
+      assert_raise File.Error, fn -> generate(migrations, current, @timestamp, opts) end
+
+      assert File.ls!(opts[:dir]) == []
+    end
+
     test "writes no test file without a test directory" do
       opts = opts!("no_test_file")
       migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])

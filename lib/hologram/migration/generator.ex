@@ -402,7 +402,7 @@ defmodule Hologram.Migration.Generator do
           entity_type = example_type(plan, replayed, current_model)
           test_text = render_test_file(module, entity_type, format)
 
-          {Path.join(test_dir, "#{version}_test.exs"), test_text}
+          {Path.join(test_dir, "#{version}_test.exs"), test_text, module}
         end
 
       File.mkdir_p!(dir)
@@ -1989,7 +1989,9 @@ defmodule Hologram.Migration.Generator do
 
   defp write_test_file({:ok, path, question_count, nil}), do: {:ok, path, question_count}
 
-  defp write_test_file({:ok, path, question_count, {test_path, text}}) do
+  # A test file that can't be written takes its migration with it, as one left on disk becomes the
+  # history of the next run, which then has nothing to do and writes no test file.
+  defp write_test_file({:ok, path, question_count, {test_path, text, module}}) do
     test_path
     |> Path.dirname()
     |> File.mkdir_p!()
@@ -1997,6 +1999,11 @@ defmodule Hologram.Migration.Generator do
     File.write!(test_path, text)
 
     {:ok, path, question_count}
+  rescue
+    error ->
+      discard_file(path, module)
+
+      reraise error, __STACKTRACE__
   end
 
   defp write_test_file(result), do: result
