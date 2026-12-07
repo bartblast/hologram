@@ -1795,6 +1795,64 @@ defmodule Hologram.Migration.RowsTest do
       assert Rows.migrate(context, MyApp.Guide, row) == %{id: "ann", name: "Ann"}
     end
 
+    test "counts a row the file made and retargeted in the list of the row of the new target" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :code, :string
+
+        add_relationship :holder, MyApp.Trip, optional: true
+      end
+
+      update_entity_type MyApp.Stop do
+        add_relationship :badge, MyApp.Badge, backfill: create(code: place, holder_id: trip_id)
+      end
+
+      update_entity_type MyApp.Badge do
+        update_relationship :holder, type: MyApp.Guide
+      end
+
+      update_entity_type MyApp.Guide do
+        add_attribute :badge_count, :integer,
+          backfill: fn id -> MyApp.Badge |> filter(holder_id == ^id) |> count() end
+      end
+      """
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{id: "lyon", place: "Lyon"}],
+        :guide => %{id: "paris", name: "Ann"},
+        :id => "paris"
+      }
+
+      assert %{guide: %{badge_count: 1}} = migrate(body, MyApp.Trip, row)
+    end
+
+    test "links a row the file made, retargeted and widened, to the row of the new target the graph holds" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :code, :string
+
+        add_relationship :holder, MyApp.Trip, optional: true
+      end
+
+      update_entity_type MyApp.Stop do
+        add_relationship :badge, MyApp.Badge, backfill: create(code: place, holder_id: trip_id)
+      end
+
+      update_entity_type MyApp.Badge do
+        update_relationship :holder, type: [MyApp.Guide]
+      end
+      """
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{id: "lyon", place: "Lyon"}],
+        :guide => %{id: "paris", name: "Ann"},
+        :id => "paris"
+      }
+
+      assert %{{MyApp.Stop, :trip} => [%{badge: %{holder: [%{id: "paris", name: "Ann"}]}}]} =
+               migrate(body, MyApp.Trip, row)
+    end
+
     test "raises for a row under a retargeted to-many that gives no id" do
       context =
         context(

@@ -678,7 +678,7 @@ defmodule Hologram.Migration.Rows do
     graph
     |> then(fn graph ->
       if target(pre_type) != target(post_type),
-        do: retarget_rows(graph, op, target(pre_type), target(post_type)),
+        do: retarget_rows(graph, op, target(pre_type), post_type),
         else: graph
     end)
     |> then(fn graph ->
@@ -779,22 +779,37 @@ defmodule Hologram.Migration.Rows do
 
   # The rows a retargeted link held are left where they are, and the link holds rows of the new
   # target by their ids, as its column keeps them: the ones the graph holds, else rows of only the
-  # id. A row of the old target no longer holds the rows pointing at it by the link.
-  defp retarget_rows(graph, op, old_target, target) do
-    graph =
-      Enum.reduce(graph.nodes, graph, fn
-        {key, %{type: type} = node}, graph when type == op.entity_type ->
-          retarget_row(graph, key, node, op, target)
+  # id. A row of the old target no longer holds the rows pointing at it by the link, and a row of a
+  # to-one's new target holds them where its list is complete, see put_pointing/4.
+  defp retarget_rows(graph, op, old_target, post_type) do
+    target = target(post_type)
 
-        {_key, _node}, graph ->
-          graph
-      end)
+    graph.nodes
+    |> Enum.reduce(graph, fn
+      {key, %{type: type} = node}, graph when type == op.entity_type ->
+        retarget_row(graph, key, node, op, target)
 
-    update_rows(
-      graph,
-      old_target,
-      &drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end)
-    )
+      {_key, _node}, graph ->
+        graph
+    end)
+    |> update_rows(old_target, &drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end))
+    |> then(&if(is_list(post_type), do: &1, else: file_retargeted(&1, op, target)))
+  end
+
+  # Only a row a create backfill made can be in a complete list, and it holds the link by its
+  # reference alone.
+  defp file_retargeted(graph, op, target) do
+    field = reference_field(op.name)
+
+    for {key, %{type: type} = node} <- Enum.sort(graph.nodes),
+        type == op.entity_type,
+        id = Map.get(node.fields, field, node.internal[field]),
+        id != nil,
+        {holder, %{type: ^target} = holder_node} <- Enum.sort(graph.nodes),
+        row_id(holder_node) == id,
+        reduce: graph do
+      graph -> put_pointing(graph, holder, {op.entity_type, op.name}, key)
+    end
   end
 
   defp retarget_row(graph, key, node, op, target) do
