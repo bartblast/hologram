@@ -4746,6 +4746,7 @@ export default class Renderer {
     if (
       ancestors === null ||
       ancestors.length === 0 ||
+      parentTagName === JSON_SCRIPT ||
       TRUSTED_HTML_REFUSED_PARENTS.has(parentTagName)
     ) {
       return;

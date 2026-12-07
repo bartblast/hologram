@@ -14814,6 +14814,27 @@ describe("Renderer", () => {
       );
     });
 
+    it("trusted HTML in a JSON script isn't parsed before the script refuses it", () => {
+      // <div><script type="application/json">{trust_html("<b>a</b>")}</script></div>
+      const node = element("div", [
+        elementWith(
+          "script",
+          [textAttribute("type", "application/json")],
+          [expressionNode(trustedHtml("<b>a</b>"))],
+        ),
+      ]);
+
+      Vdom.trustedHtmlParseCache.clear();
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <script> element, whose content the browser reads as text",
+      );
+
+      assert.equal(Vdom.trustedHtmlParseCache.size, 0);
+    });
+
     it("trusted HTML a component renders into an element another template wrote", () => {
       // <p><Module133 body={trust_html("<div>a</div>")} /></p>, where Module133 is {@body}
       const node = element("p", [
