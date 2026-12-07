@@ -97,6 +97,23 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
+  Claims the connected dev database and brings its system tables to the running layout, as
+  `boot/4` does first, and returns :ok: what `run/5` needs before it runs on a database no boot
+  prepared, as mix holo.gen.migration's. Applies no migration and repairs no index. On a session
+  of its own holding the boot key and the migration lock, so it waits for a booting server. Raises
+  as `boot/4` raises about whose database it is, and leaves a database schema reconciliation
+  manages as it is.
+  """
+  @spec claim!(%{atom => any}) :: :ok
+  def claim!(context) do
+    Connection.with_timeout(:infinity, fn ->
+      Migrator.with_boot_lock(fn -> claim_locked(context) end)
+    end)
+
+    :ok
+  end
+
+  @doc """
   Converges the given index plan's indexes on the connected dev database (see
   `Hologram.DB.IndexBuilder.converge/3`) when its stored status (see `stored_status/0`) is `:in_step`
   and the plan differs from the one it last converged to, and stores the plan. Returns :ok. The
@@ -160,7 +177,7 @@ defmodule Hologram.Migrator.Dev do
     * `:nothing_to_do` - the database, the draft and the model were in step already
     * `{:question, path, line}` - the draft has a question to answer at the line of its file at
       the path, one it held or one the run wrote, and the rest of what the run wrote waits for it
-    * `{:failed, reason}` - something raised, and the reason is the first line of its message: a
+    * `{:failed, reason}` - something raised, and the reason is its message: a
       finalized migration or the draft failed to apply, the draft failed to compile, folding the
       migrations and the draft raised, or another run holds the database. A draft the run wrote
       stays as written, and the next run applies it. Also when draft.ex isn't the text the given
@@ -273,11 +290,7 @@ defmodule Hologram.Migrator.Dev do
   end
 
   defp boot_locked(migrations, draft, model, context) do
-    {:ok, upgraded} = Connection.transaction(fn -> claim_and_upgrade(context) end)
-
-    if upgraded != :rebuild_needed do
-      SchemaReconciler.log_system_upgrades(upgraded)
-
+    if claim_locked(context) != :rebuild_needed do
       migrations
       |> refresh_locked(model, context)
       |> log_refresh_error()
@@ -290,6 +303,17 @@ defmodule Hologram.Migrator.Dev do
     end
 
     status
+  end
+
+  # Returns :rebuild_needed for a database schema reconciliation manages, left as it is.
+  defp claim_locked(context) do
+    {:ok, upgraded} = Connection.transaction(fn -> claim_and_upgrade(context) end)
+
+    if upgraded != :rebuild_needed do
+      SchemaReconciler.log_system_upgrades(upgraded)
+    end
+
+    upgraded
   end
 
   defp claim_and_upgrade(context) do
@@ -442,23 +466,21 @@ defmodule Hologram.Migrator.Dev do
 
   defp finalized?(_pending, _applied_draft), do: false
 
-  # A raise's message, or an exit's reason, to its first line: the full text goes to the log or the
-  # terminal, while a run's result is shown on one line. A statement the database refused raises as
-  # a match on its {:error, exception}, whose own message says what went wrong.
-  defp first_line(%MatchError{term: {:error, error}}) when is_exception(error) do
-    first_line(error)
+  # A raise's message, or an exit's reason, in full: mix holo.gen.migration prints all of it, and
+  # the dev server's notice shows its first line. A statement the database refused raises as a
+  # match on its {:error, exception}, whose own message says what went wrong.
+  defp error_message(%MatchError{term: {:error, error}}) when is_exception(error) do
+    error_message(error)
   end
 
-  defp first_line(error) when is_exception(error) do
+  defp error_message(error) when is_exception(error) do
     error
     |> Exception.message()
-    |> String.split("\n", parts: 2)
-    |> hd()
     |> String.trim()
   end
 
-  defp first_line(reason) do
-    first_line(%RuntimeError{message: Exception.format_exit(reason)})
+  defp error_message(reason) do
+    error_message(%RuntimeError{message: Exception.format_exit(reason)})
   end
 
   defp fold_applied(migrations, applied) do
@@ -594,9 +616,9 @@ defmodule Hologram.Migrator.Dev do
       end)
     end)
   rescue
-    error -> {:failed, first_line(error)}
+    error -> {:failed, error_message(error)}
   catch
-    :exit, reason -> {:failed, first_line(reason)}
+    :exit, reason -> {:failed, error_message(reason)}
   end
 
   defp run_with_generator_key(migrations, draft, model, context, opts) do
@@ -629,7 +651,7 @@ defmodule Hologram.Migrator.Dev do
   defp run_refresh(migrations, model, context) do
     case Migrator.with_migration_lock(fn -> refresh_locked(migrations, model, context) end) do
       :ok -> :ok
-      {:error, _what, error} -> {:failed, first_line(error)}
+      {:error, _what, error} -> {:failed, error_message(error)}
     end
   end
 

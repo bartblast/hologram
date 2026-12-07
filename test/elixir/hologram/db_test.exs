@@ -437,6 +437,16 @@ defmodule Hologram.DBTest do
       refute Keyword.has_key?(opts, :boot)
     end
 
+    test "derives no mapping when told not to boot" do
+      mapping = :persistent_term.get(mapping_key())
+      :persistent_term.put(mapping_key(), :not_derived)
+      on_exit(fn -> :persistent_term.put(mapping_key(), mapping) end)
+
+      {:ok, _spec} = init(boot: false)
+
+      assert :persistent_term.get(mapping_key()) == :not_derived
+    end
+
     test "adds the migration apply and local database rebuild boot steps outside dev and test" do
       System.put_env("HOLOGRAM_ENV", "prod")
       on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)

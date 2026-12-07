@@ -555,7 +555,7 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
     end
 
-    test "fails with the first line of the error when a finalized migration fails to apply", %{
+    test "fails with the database's error when a finalized migration fails to apply", %{
       scratch: scratch
     } do
       opts = opts!("finalized_fails")
@@ -568,7 +568,7 @@ defmodule Hologram.Migrator.DevRunTest do
                  run(migrations, nil, model_after([create_note(3)]), @context, opts)
 
         assert reason =~ "my_app_note"
-        refute reason =~ "\n"
+        refute reason =~ "no match of right hand side value"
       end)
     end
 

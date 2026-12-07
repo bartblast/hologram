@@ -352,6 +352,38 @@ defmodule Hologram.Migrator.DevBootTest do
     end
   end
 
+  describe "claim!/1" do
+    test "claims a virgin database for migrations and applies nothing", %{scratch: scratch} do
+      route(scratch, fn ->
+        assert claim!(@context) == :ok
+
+        assert %{otp_app: "hologram", env: "dev", managed_by: "migrations"} =
+                 SchemaReconciler.read_marker()
+
+        assert applied_versions() == []
+        assert Migrator.draft_row() == nil
+      end)
+    end
+
+    test "leaves a database schema reconciliation manages as it is", %{scratch: scratch} do
+      route(scratch, fn ->
+        SchemaReconciler.ensure_managed!(%{otp_app: "hologram", env: "dev"})
+
+        assert claim!(@context) == :ok
+
+        assert SchemaReconciler.read_marker().managed_by == "reconciliation"
+      end)
+    end
+
+    test "raises for another env's database", %{scratch: scratch} do
+      route(scratch, fn ->
+        :ok = Migrator.run([@create], fold([@create]), %{@context | env: "prod"})
+
+        assert_raise RuntimeError, ~r/belongs to the "prod" env/, fn -> claim!(@context) end
+      end)
+    end
+  end
+
   describe "refresh!/3" do
     test "applies the finalized migrations the database hasn't applied", %{scratch: scratch} do
       add_title = add_title("20260814091522000")

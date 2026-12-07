@@ -1125,10 +1125,10 @@ defmodule Hologram.DB do
   the boot step that builds the database from the finalized migrations runs right after the pool is
   up (see `Hologram.Migrator.Dev.boot/0`), and outside dev and test the migration applier runs
   there instead. Option `boot: false` starts the pool alone, for a mix task that works on the
-  database beside a running server, whose boot step it leaves alone. The other given opts override
-  the resolved connection options - the test helper's ownership pool
-  among them, and :after_connect, which replaces the session settings, the keepalives, the
-  conversion settings and the isolation level alike, rather than adding to them (see
+  database beside a running server, whose boot step it leaves alone, and derives no mapping (see
+  `mapping/0`). The other given opts override the resolved connection options - the test helper's
+  ownership pool among them, and :after_connect, which replaces the session settings, the
+  keepalives, the conversion settings and the isolation level alike, rather than adding to them (see
   apply_session_settings/1). The database is a VM-wide singleton - starting while an instance is
   already running yields :ignore instead of failing the caller's supervision tree.
   """
@@ -1142,9 +1142,13 @@ defmodule Hologram.DB do
 
   @impl Supervisor
   def init(opts) do
-    put_boot_facts()
-
     {boot?, opts} = Keyword.pop(opts, :boot, true)
+
+    # Derived from what Hologram's compile step writes, which a mix task's compile doesn't run, and
+    # read only by the boot steps and what runs once the app has started.
+    if boot? do
+      put_boot_facts()
+    end
 
     resolved_opts =
       :hologram
