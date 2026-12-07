@@ -1016,6 +1016,7 @@ defmodule Hologram.Migration.Rows do
     filled =
       for {key, node} <- graph.nodes,
           node.type == op.entity_type,
+          not stand_in?(graph, node),
           not nulls_only or current_value!(node, op, field) == nil,
           into: %{} do
         value = filled_value(graph, node, fill, pre_model, op)
@@ -1039,6 +1040,10 @@ defmodule Hologram.Migration.Rows do
       |> repoint(key, op, target, value)
     end)
   end
+
+  # A row holding only its id that stands in for a row the graph holds elsewhere takes its fill
+  # through that row, as the migrator holds one row for both.
+  defp stand_in?(graph, node), do: behind_stub(graph, node) != node
 
   # The type a filled to-one points at, or nil for a filled attribute.
   defp filled_target(post_model, %{op: op} = member_op)

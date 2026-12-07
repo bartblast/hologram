@@ -1857,6 +1857,41 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "fills the row of the new target a retargeted link's row of only the id stands in for" do
+      body = """
+      update_entity_type MyApp.Tag do
+        update_relationship :guide, type: MyApp.Trip
+      end
+
+      update_entity_type MyApp.Trip do
+        update_attribute :note, optional: false, default: "none"
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+      """
+
+      row = %{
+        id: "paris",
+        note: nil,
+        tags: [%{label: "Art", guide: %{id: "paris", name: "Ann"}}],
+        title: "Paris"
+      }
+
+      context = context(body, base_extra)
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               id: "paris",
+               note: "none",
+               tags: [%{guide: %{id: "paris"}, label: "Art"}],
+               title: "Paris"
+             }
+    end
+
     test "raises for a row under a retargeted link that gives no id" do
       body = """
       create_entity_type MyApp.Mentor do
