@@ -1697,6 +1697,129 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
+    test "keeps the short names a grouped alias of the module or a module nested in it binds, and renames grouped imports and requires" do
+      source = """
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        alias MyApp.Migrations.{Draft, Draft.Texts, Other}
+        alias MyApp.{Migrations.Draft}, warn: false
+        alias MyApp.Migrations.Draft.{Labels}
+        alias MyApp.Migrations.{Other.Draft, Draft}
+
+        alias MyApp.Migrations.{
+          Draft,
+          Other
+          # The end of the group.
+        }
+
+        alias MyApp.Migrations.{
+          # The helpers.
+          Helpers,
+          # The draft itself.
+          Draft
+        }
+
+        import MyApp.Migrations.{Draft.Formats, Other}
+        require MyApp.Migrations.{Draft.Checks}
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: &Draft.title/1
+          update_attribute :summary, backfill: &Texts.summary/1
+          update_attribute :body, backfill: &Other.body/1
+          update_attribute :label, backfill: &Labels.label/1
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected = """
+      defmodule MyApp.Migrations.V20260813091522123 do
+        use Hologram.Migration
+
+        alias MyApp.Migrations.V20260813091522123, as: Draft
+        alias MyApp.Migrations.V20260813091522123.Texts
+        alias MyApp.Migrations.{Other}
+        alias MyApp.Migrations.V20260813091522123, as: Draft, warn: false
+        alias MyApp.Migrations.V20260813091522123.{Labels}
+        alias MyApp.Migrations.{Other.Draft}
+        alias MyApp.Migrations.V20260813091522123, as: Draft
+
+        alias MyApp.Migrations.V20260813091522123, as: Draft
+
+        alias MyApp.Migrations.{
+          Other
+          # The end of the group.
+        }
+
+        alias MyApp.Migrations.{
+          # The helpers.
+          Helpers
+        }
+
+        # The draft itself.
+        alias MyApp.Migrations.V20260813091522123, as: Draft
+
+        import MyApp.Migrations.V20260813091522123.Formats
+        import MyApp.Migrations.{Other}
+        require MyApp.Migrations.V20260813091522123.Checks
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: &Draft.title/1
+          update_attribute :summary, backfill: &Texts.summary/1
+          update_attribute :body, backfill: &Other.body/1
+          update_attribute :label, backfill: &Labels.label/1
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
+    test "keeps the short name an alias of __MODULE__ binds" do
+      source = """
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        alias __MODULE__
+        alias __MODULE__, as: Self
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: &Draft.title/1
+          update_attribute :body, backfill: &Self.title/1
+        end
+
+        def title(_row), do: "untitled"
+
+        def body(row) do
+          alias __MODULE__
+          Draft.title(row)
+        end
+
+        # Where __MODULE__ names the nested module.
+        defmodule Texts do
+          alias __MODULE__
+        end
+      end
+      """
+
+      expected =
+        source
+        |> String.replace(".Draft do", ".V20260813091522123 do")
+        |> String.replace("alias __MODULE__\n", "alias __MODULE__, as: Draft\n", global: false)
+        |> String.replace(
+          "  alias __MODULE__\n    Draft",
+          "  alias __MODULE__, as: Draft\n    Draft"
+        )
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
     test "returns :error when the text holds no migration module" do
       source = "defmodule MyApp.Migrations.Draft do\nend\n"
 

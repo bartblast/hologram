@@ -113,6 +113,7 @@ defmodule Hologram.Migration.Compactor do
 
       body =
         body
+        |> keep_module_alias(root)
         |> Macro.prewalk(&keep_alias_name(&1, root))
         |> Macro.prewalk(&rename_alias(&1, root, new_root))
 
@@ -418,7 +419,163 @@ defmodule Hologram.Migration.Compactor do
     end
   end
 
+  # A grouped alias binds the last segment of each of its members, so a member naming the module,
+  # or a module nested in it, gets an alias of its own, which the clause above and rename_alias/3
+  # then rewrite as they rewrite any alias. A grouped import or require of a module nested in it
+  # gets its own the same way, for rename_alias/3.
+  defp keep_alias_name({:__block__, meta, statements}, root) when is_list(statements) do
+    {:__block__, meta, Enum.flat_map(statements, &split_group(&1, root))}
+  end
+
   defp keep_alias_name(node, _root), do: node
+
+  # Inside the module, __MODULE__ names the new one, whose last segment its alias would bind. Not
+  # inside a module nested in it, where __MODULE__ names that module, or inside a quote.
+  defp keep_module_alias({form, _meta, _args} = node, _root) when form in [:defmodule, :quote],
+    do: node
+
+  defp keep_module_alias(
+         {:alias, meta, [{:__MODULE__, _module_meta, context} = target | rest]} = node,
+         root
+       )
+       when is_atom(context) do
+    with_as(node, meta, target, rest, root)
+  end
+
+  defp keep_module_alias({form, meta, args}, root) when is_list(args) do
+    {keep_module_alias(form, root), meta, Enum.map(args, &keep_module_alias(&1, root))}
+  end
+
+  defp keep_module_alias({left, right}, root) do
+    {keep_module_alias(left, root), keep_module_alias(right, root)}
+  end
+
+  defp keep_module_alias(list, root) when is_list(list),
+    do: Enum.map(list, &keep_module_alias(&1, root))
+
+  defp keep_module_alias(node, _root), do: node
+
+  defp with_as(node, meta, target, rest, root) do
+    opts = List.first(rest, [])
+
+    if alias_opts?(rest) and not Enum.any?(opts, &as_option?/1) do
+      as = {{:__block__, [format: :keyword], [:as]}, {:__aliases__, [], [List.last(root)]}}
+      {:alias, meta, [target, [as | opts]]}
+    else
+      node
+    end
+  end
+
+  defp alias_opts?(rest), do: rest == [] or (tl(rest) == [] and is_list(hd(rest)))
+
+  defp split_group(
+         {op, _meta,
+          [
+            {{:., _dot_meta, [{:__aliases__, _alias_meta, names}, :{}]}, _group_meta, members}
+            | _rest
+          ]} =
+           node,
+         root
+       )
+       when op in [:alias, :import, :require] and is_list(names) and is_list(members) do
+    {_prefix, segments} = split_root(names)
+    own? = &own_member?(&1, segments, root)
+
+    # A group under the module itself names the new one once its prefix is renamed.
+    if List.starts_with?(segments, root) or not Enum.any?(members, own?) do
+      [node]
+    else
+      split_runs(node, own?)
+    end
+  end
+
+  defp split_group(statement, _root), do: [statement]
+
+  defp own_member?({:__aliases__, _meta, member_names}, segments, root)
+       when is_list(member_names) do
+    List.starts_with?(segments ++ member_names, root)
+  end
+
+  defp own_member?(_member, _segments, _root), do: false
+
+  # The pieces keep the members' order, as a later member binding the same name wins, and each
+  # its first member's line, which the comments above it go with. A run of the group closes at its
+  # last member's line when a piece follows it, so that piece's comments don't stay inside its
+  # braces. Only the last piece keeps the blank line after the group.
+  defp split_runs(
+         {_op, meta, [{{:., _dot_meta, _args}, _group_meta, members} | _rest]} = node,
+         own?
+       ) do
+    runs = Enum.chunk_by(members, own?)
+    last_index = length(runs) - 1
+
+    runs
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {run, index} -> run_pieces(node, run, index < last_index, own?) end)
+    |> List.update_at(-1, &keep_end_of_expression(&1, meta))
+  end
+
+  defp keep_end_of_expression({op, piece_meta, args}, meta) do
+    case Keyword.fetch(meta, :end_of_expression) do
+      {:ok, end_of_expression} ->
+        {op, Keyword.put(piece_meta, :end_of_expression, end_of_expression), args}
+
+      :error ->
+        {op, piece_meta, args}
+    end
+  end
+
+  defp run_pieces(
+         {op, meta, [{{:., dot_meta, [prefix, :{}]}, group_meta, _members} | rest]},
+         [first | _more] = run,
+         followed?,
+         own?
+       ) do
+    if own?.(first) do
+      Enum.map(run, &own_piece(&1, op, meta, prefix, rest))
+    else
+      run_group_meta = if followed?, do: run_meta(group_meta, run), else: group_meta
+      group = {{:., dot_meta, [prefix, :{}]}, run_group_meta, run}
+      [{op, piece_meta(meta, member_meta(first)), [group | rest]}]
+    end
+  end
+
+  defp own_piece(
+         {:__aliases__, member_meta, member_names},
+         op,
+         meta,
+         {:__aliases__, _meta, names},
+         rest
+       ) do
+    {op, piece_meta(meta, member_meta),
+     [{:__aliases__, member_meta, names ++ member_names} | rest]}
+  end
+
+  defp run_meta(group_meta, run) do
+    line =
+      run
+      |> List.last()
+      |> member_meta()
+      |> Keyword.get(:line)
+
+    case Keyword.fetch(group_meta, :closing) do
+      {:ok, closing} when is_integer(line) ->
+        Keyword.put(group_meta, :closing, Keyword.put(closing, :line, line))
+
+      _no_line ->
+        group_meta
+    end
+  end
+
+  defp member_meta({_name, meta, _args}) when is_list(meta), do: meta
+
+  defp member_meta(_member), do: []
+
+  defp piece_meta(meta, member_meta) do
+    meta
+    |> Keyword.delete(:end_of_expression)
+    |> Keyword.put(:line, Keyword.get(member_meta, :line, meta[:line]))
+  end
 
   defp as_option?({{:__block__, _meta, [:as]}, _value}), do: true
 
