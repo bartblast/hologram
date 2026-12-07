@@ -1353,9 +1353,9 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
-  Arms, for every document this tab loads from now on, a gate on the answers to its mutation
+  Arms, for every document this tab loads from now on, a gate on the answers to its write
   requests that skips refusals of the identity, and drops the sync frames of any stream opened for
-  the replica `replica_id`. Returns the `session`. `release_mutations/1` opens the gate.
+  the replica `replica_id`. Returns the `session`. `release_writes/1` opens the gate.
 
   What it buys a test: a page load that has its identity refused and resends its batch under a new
   one, with the rows the new identity's stream brings applied before the batch's answer. A frame
@@ -1376,14 +1376,14 @@ defmodule HologramFeatureTests.Helpers do
         gate.release = resolve;
       });
 
-      globalThis.__hologramMutationGate = gate;
+      globalThis.__hologramWriteGate = gate;
 
       globalThis.fetch = async (url, opts = {}) => {
         const response = await realFetch(url, opts);
 
         if (
           typeof url === "string" &&
-          url.endsWith("/hologram/mutation") &&
+          url.endsWith("/hologram/write") &&
           response.status !== 403
         ) {
           gate.holding = true;
@@ -1562,23 +1562,6 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
-  What the server kept of one browser's batches - the number and the status of each - scoped to
-  the replica that sent them and ordered by number.
-  """
-  @spec mutation_record_rows(String.t()) :: [%{seq: non_neg_integer, status: String.t() | nil}]
-  def mutation_record_rows(replica_id) do
-    statement = """
-    SELECT "seq", "status" FROM "hologram_system"."write_batch"
-    WHERE "replica_id" = $1 ORDER BY "seq"
-    """
-
-    {:ok, %Postgrex.Result{rows: rows}} =
-      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
-
-    Enum.map(rows, fn [seq, status] -> %{seq: seq, status: status} end)
-  end
-
-  @doc """
   Opens `page_module` in another tab of the same browser WITHOUT pointing the session at it, and
   returns the tab's handle.
 
@@ -1645,7 +1628,7 @@ defmodule HologramFeatureTests.Helpers do
     let refusedBatchId = null;
 
     globalThis.fetch = async (url, opts = {}) => {
-      if (typeof url !== "string" || !url.endsWith("/hologram/mutation")) {
+      if (typeof url !== "string" || !url.endsWith("/hologram/write")) {
         return realFetch(url, opts);
       }
 
@@ -2414,6 +2397,23 @@ defmodule HologramFeatureTests.Helpers do
     end
 
     await_script(session, "return globalThis.Hologram?.['sseConnected?'];")
+  end
+
+  @doc """
+  What the server kept of one browser's batches - the number and the status of each - scoped to
+  the replica that sent them and ordered by number.
+  """
+  @spec write_batch_rows(String.t()) :: [%{seq: non_neg_integer, status: String.t() | nil}]
+  def write_batch_rows(replica_id) do
+    statement = """
+    SELECT "seq", "status" FROM "hologram_system"."write_batch"
+    WHERE "replica_id" = $1 ORDER BY "seq"
+    """
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
+
+    Enum.map(rows, fn [seq, status] -> %{seq: seq, status: status} end)
   end
 
   defp apply_at(query, elements) do

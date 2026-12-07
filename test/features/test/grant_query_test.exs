@@ -104,7 +104,7 @@ defmodule HologramFeatureTests.GrantQueryTest do
   } do
     session
     |> sign_in_as_owner(document)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Share with the third user"))
     |> assert_text(css("#result"), "share_ok")
     |> assert_text(css("#grants"), "editor:#{third_user.id}")
@@ -113,7 +113,7 @@ defmodule HologramFeatureTests.GrantQueryTest do
     assert stored_role(third_user.id) == nil
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert stored_role(third_user.id) == :editor

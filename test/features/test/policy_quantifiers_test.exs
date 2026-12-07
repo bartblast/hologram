@@ -221,7 +221,7 @@ defmodule HologramFeatureTests.PolicyQuantifiersTest do
     |> reload()
     |> assert_text(css("#deletable_projects"), ~r/^mu$/)
     |> mark_this_page_load()
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Add a milestone"))
     |> assert_text(css("#result"), "created_omega")
     |> assert_text(css("#deletable_projects"), ~r/^$/)
@@ -233,7 +233,7 @@ defmodule HologramFeatureTests.PolicyQuantifiersTest do
     assert DB.read(Milestone) == []
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert [%Milestone{title: "omega"}] = DB.read(Milestone)

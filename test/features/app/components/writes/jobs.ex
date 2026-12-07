@@ -1,4 +1,4 @@
-defmodule HologramFeatureTests.Components.Mutations.Jobs do
+defmodule HologramFeatureTests.Components.Writes.Jobs do
   use Hologram.Component
   use Hologram.DB
 

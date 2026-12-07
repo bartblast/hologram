@@ -51,19 +51,19 @@ defmodule HologramFeatureTests.StoppedTabTest do
 
   # Counts the batches this tab sends and the answers it handled, from here on. The timer runs once
   # the code waiting for the answer's body went on with it.
-  defp count_mutation_requests(session) do
+  defp count_write_requests(session) do
     execute_script(session, """
     const send = window.fetch;
 
-    globalThis.__mutationAnswers = 0;
-    globalThis.__mutationRequests = 0;
+    globalThis.__writeAnswers = 0;
+    globalThis.__writeRequests = 0;
 
     window.fetch = async (resource, ...rest) => {
-      if (!String(resource).includes("/hologram/mutation")) {
+      if (!String(resource).includes("/hologram/write")) {
         return send(resource, ...rest);
       }
 
-      globalThis.__mutationRequests += 1;
+      globalThis.__writeRequests += 1;
 
       const response = await send(resource, ...rest);
 
@@ -72,7 +72,7 @@ defmodule HologramFeatureTests.StoppedTabTest do
       response.json = async () => {
         const body = await readBody();
 
-        setTimeout(() => (globalThis.__mutationAnswers += 1));
+        setTimeout(() => (globalThis.__writeAnswers += 1));
 
         return body;
       };
@@ -82,12 +82,12 @@ defmodule HologramFeatureTests.StoppedTabTest do
     """)
   end
 
-  defp assert_mutation_requests(session, count) do
-    assert_script_result(session, "return globalThis.__mutationRequests;", count)
+  defp assert_write_requests(session, count) do
+    assert_script_result(session, "return globalThis.__writeRequests;", count)
   end
 
-  defp await_mutation_answers(session, count) do
-    await_script(session, "return globalThis.__mutationAnswers === #{count};")
+  defp await_write_answers(session, count) do
+    await_script(session, "return globalThis.__writeAnswers === #{count};")
   end
 
   feature "shows a notice in a tab the server stopped serving", %{session: session} do
@@ -107,14 +107,14 @@ defmodule HologramFeatureTests.StoppedTabTest do
     |> visit(StoppedTabPage)
     |> mark_this_page_load()
     |> stop()
-    |> count_mutation_requests()
+    |> count_write_requests()
     |> click(button("Create alpha"))
-    |> await_mutation_answers(1)
+    |> await_write_answers(1)
     |> await_pending_writes(1)
     |> click(button("Create alpha"))
     |> await_pending_writes(2)
     |> await_durable_writes()
-    |> assert_mutation_requests(1)
+    |> assert_write_requests(1)
     |> assert_has(css("#todos li", count: 2))
     |> assert_same_page_load()
 

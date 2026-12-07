@@ -1,4 +1,4 @@
-defmodule HologramFeatureTests.MutationsPage do
+defmodule HologramFeatureTests.WritesPage do
   use Hologram.Page
   use Hologram.DB
 
@@ -6,9 +6,9 @@ defmodule HologramFeatureTests.MutationsPage do
 
   alias Hologram.AccessDeniedError
   alias Hologram.MisuseError
-  alias HologramFeatureTests.Components.Mutations.Items
-  alias HologramFeatureTests.Components.Mutations.Jobs
-  alias HologramFeatureTests.Components.Mutations.Notes
+  alias HologramFeatureTests.Components.Writes.Items
+  alias HologramFeatureTests.Components.Writes.Jobs
+  alias HologramFeatureTests.Components.Writes.Notes
   alias HologramFeatureTests.Entities.Channel
   alias HologramFeatureTests.Entities.Item
   alias HologramFeatureTests.Entities.Note
@@ -17,7 +17,7 @@ defmodule HologramFeatureTests.MutationsPage do
   alias HologramFeatureTests.Jobs.HoldRun
   alias HologramFeatureTests.Jobs.RestockItem
 
-  route "/mutations"
+  route "/writes"
 
   layout HologramFeatureTests.Components.DefaultLayout
 

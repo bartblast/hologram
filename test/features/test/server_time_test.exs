@@ -24,7 +24,7 @@ defmodule HologramFeatureTests.ServerTimeTest do
     session
     |> visit(ServerTimePage)
     |> await_local_fill()
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Write mine"))
     |> await_pending_writes(1)
 
@@ -42,7 +42,7 @@ defmodule HologramFeatureTests.ServerTimeTest do
       "order",
       "mine, theirs | theirs, mine | mine, theirs | mine"
     )
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> await_local_read(
       "Show order",

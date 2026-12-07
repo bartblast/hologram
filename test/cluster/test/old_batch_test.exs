@@ -65,7 +65,7 @@ defmodule HologramClusterTests.OldBatchTest do
     }
 
     response =
-      HTTPClient.post_json("http://127.0.0.1:#{peer.port}/hologram/mutation", batch, [
+      HTTPClient.post_json("http://127.0.0.1:#{peer.port}/hologram/write", batch, [
         {"cookie", cookie},
         {"x-csrf-token", boot_data["csrfToken"]}
       ])

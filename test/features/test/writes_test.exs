@@ -1,4 +1,4 @@
-defmodule HologramFeatureTests.MutationsTest do
+defmodule HologramFeatureTests.WritesTest do
   # async: false - each test truncates the shared tables.
   use HologramFeatureTests.TestCase, async: false
 
@@ -25,7 +25,7 @@ defmodule HologramFeatureTests.MutationsTest do
   alias HologramFeatureTests.Jobs.KillRun
   alias HologramFeatureTests.Jobs.RestockItem
   alias HologramFeatureTests.Jobs.SlowRun
-  alias HologramFeatureTests.MutationsPage
+  alias HologramFeatureTests.WritesPage
 
   # Other tables reference the user table, so every table truncates with it.
   setup do
@@ -36,13 +36,13 @@ defmodule HologramFeatureTests.MutationsTest do
   # test cannot read the first one's.
   defp await_response(session) do
     Enum.reduce_while(1..100, nil, fn _attempt, _acc ->
-      case script_result(session, "return globalThis.__mutationResponse;") do
+      case script_result(session, "return globalThis.__writeResponse;") do
         nil ->
           Process.sleep(50)
           {:cont, nil}
 
         response ->
-          execute_script(session, "globalThis.__mutationResponse = null;")
+          execute_script(session, "globalThis.__writeResponse = null;")
           {:halt, response}
       end
     end)
@@ -163,7 +163,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
   defp log_in(session) do
     session
-    |> visit(MutationsPage)
+    |> visit(WritesPage)
     |> click(button("Log in"))
     |> assert_text(css("#result"), "logged_in")
     |> await_stream_of_session_user()
@@ -257,13 +257,13 @@ defmodule HologramFeatureTests.MutationsTest do
       writes: #{Jason.encode!(writes)}
     };
 
-    fetch("/hologram/mutation", {
+    fetch("/hologram/write", {
       method: "POST",
       headers: {"X-Csrf-Token": globalThis.Hologram.csrfToken},
       body: new TextEncoder().encode(JSON.stringify(payload))
     })
       .then((response) => response.ok ? response.json() : {status: response.status})
-      .then((json) => { globalThis.__mutationResponse = json; });
+      .then((json) => { globalThis.__writeResponse = json; });
     """
 
     execute_script(session, script)
@@ -457,7 +457,7 @@ defmodule HologramFeatureTests.MutationsTest do
   end
 
   feature "keeps nothing of a batch refused before anyone is logged in", %{session: session} do
-    session = visit(session, MutationsPage)
+    session = visit(session, WritesPage)
     replica_id = page_replica_id(session)
 
     author =
@@ -817,7 +817,7 @@ defmodule HologramFeatureTests.MutationsTest do
     run_ref = Process.monitor(run)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Cancel held by_action in action"))
     |> assert_text(css("#result"), "cancelled_in_action")
     |> assert_text(css("#held_jobs"), "by_action:cancelled")
@@ -827,7 +827,7 @@ defmodule HologramFeatureTests.MutationsTest do
     assert Process.alive?(run)
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#held_jobs"), "by_action:cancelled")
     |> assert_same_page_load()
@@ -850,7 +850,7 @@ defmodule HologramFeatureTests.MutationsTest do
     run = await_hold_run("ended_first")
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Cancel held ended_first in action"))
     |> assert_text(css("#held_jobs"), "ended_first:cancelled")
     |> await_pending_writes(1)
@@ -860,7 +860,7 @@ defmodule HologramFeatureTests.MutationsTest do
     session
     |> assert_text(css("#held_jobs"), "ended_first:done")
     |> await_pending_writes(1)
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_text(css("#held_jobs"), "ended_first:done")
 
@@ -893,7 +893,7 @@ defmodule HologramFeatureTests.MutationsTest do
     # The browser's message is a copy of the server's, so it's compared with the server's here.
     assert_client_error session, Hologram.MisuseError, Validator.user_delete_message(User), fn ->
       session
-      |> visit(MutationsPage)
+      |> visit(WritesPage)
       |> click(button("Delete user"))
     end
   end
@@ -927,7 +927,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
       session
-      |> visit(MutationsPage)
+      |> visit(WritesPage)
       |> click(button("Put author"))
     end
   end
@@ -938,7 +938,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
       session
-      |> visit(MutationsPage)
+      |> visit(WritesPage)
       |> click(button("Read forgotten pin"))
     end
   end
@@ -949,7 +949,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
       session
-      |> visit(MutationsPage)
+      |> visit(WritesPage)
       |> click(button("Read bound row field"))
     end
   end
@@ -963,7 +963,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
       session
-      |> visit(MutationsPage)
+      |> visit(WritesPage)
       |> click(button("Read mistyped filter"))
     end
   end
@@ -976,7 +976,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
       session
-      |> visit(MutationsPage)
+      |> visit(WritesPage)
       |> click(button("Read query by id"))
     end
   end

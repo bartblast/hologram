@@ -30,7 +30,7 @@ defmodule HologramFeatureTests.UpdatedAtTest do
     |> visit(UpdatedAtPage)
     |> await_local_fill()
     |> await_local_read("Show order", "order", "b(none), a(none)")
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Write notes"))
     |> await_pending_writes(1)
 
@@ -46,7 +46,7 @@ defmodule HologramFeatureTests.UpdatedAtTest do
 
     session
     |> await_local_read("Show order", "order", "a2(mine), b2(none)")
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> await_local_read("Show order", "order", "a2(mine), b2(none)")
 

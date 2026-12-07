@@ -1,4 +1,4 @@
-defmodule HologramFeatureTests.Components.Mutations.Notes do
+defmodule HologramFeatureTests.Components.Writes.Notes do
   use Hologram.Component
   use Hologram.DB
 
