@@ -599,11 +599,16 @@ defmodule Hologram.Mutation.Translation.Fill do
         _retyped_or_gone -> declared
       end
 
-    if from_opts[:optional] == true and from_type == to_type,
+    if from_opts[:optional] == true and column_type(from_type) == column_type(to_type),
       do: default_fill(op, declared, nulls_only: true, chunk_default: false)
   end
 
   defp declared_default(_op, _pre_model, _post_model, _chunk_model), do: nil
+
+  # An id and a uuid share their column's type, so the migrator fills a tightening between them with
+  # the declared default.
+  defp column_type(:id), do: :uuid
+  defp column_type(type), do: type
 
   defp default_fill(op, {_name, type, opts}, nulls_only: nulls_only, chunk_default: chunk?) do
     if opts[:optional] != true and opts[:default] != nil and opts[:unique] != true do

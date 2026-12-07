@@ -1311,6 +1311,27 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "fills a nil from the declared default when one op changes a uuid to an id and requires it" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Probe do
+            update_attribute :value, type: :id, optional: false, default: "035AcivUdKQvzL2LKLOpVu"
+          end
+          """,
+          """
+
+          create_entity_type MyApp.Probe do
+            add_attribute :value, :uuid, optional: true
+          end
+          """
+        )
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: nil}) == %{
+               value: "035AcivUdKQvzL2LKLOpVu"
+             }
+    end
+
     test "raises for an instant past midnight and a float with a fraction, as the migrator does" do
       cases = [
         {:datetime, :date, ~U[2026-08-13 23:59:59.000000Z]},
