@@ -2316,6 +2316,26 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.ls!(opts[:dir]) == []
     end
 
+    test "takes the next version when a test file holds the one the timestamp gives" do
+      opts = test_file_opts!("test_file_taken")
+      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      taken_path = Path.join(opts[:test_dir], "20260813091522000_test.exs")
+
+      File.mkdir_p!(opts[:test_dir])
+      File.write!(taken_path, "# kept")
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert Path.basename(path) == "20260813091522001.ex"
+      assert File.read!(taken_path) == "# kept"
+
+      assert opts[:test_dir]
+             |> Path.join("20260813091522001_test.exs")
+             |> File.exists?()
+    end
+
     test "writes no test file without a test directory" do
       opts = opts!("no_test_file")
       migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])

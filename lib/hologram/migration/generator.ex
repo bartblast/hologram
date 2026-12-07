@@ -389,7 +389,7 @@ defmodule Hologram.Migration.Generator do
       dir = Keyword.fetch!(opts, :dir)
       format = Keyword.get(opts, :format, &format/1)
 
-      version = next_version(dir, timestamp, migrations)
+      version = next_version({dir, opts[:test_dir]}, timestamp, migrations)
       module = module_name(migrations, version, opts)
       path = Path.join(dir, "#{version}.ex")
 
@@ -1050,7 +1050,9 @@ defmodule Hologram.Migration.Generator do
   # Two generations given the same millisecond on one machine would mint the same version - it
   # bumps until free, so the collision closes where versions are minted. The milliseconds are
   # taken from the microseconds, since a timestamp of a lower precision formats fewer digits.
-  defp next_version(dir, timestamp, migrations) do
+  # A version a test file left behind by a deleted migration holds is taken too, so the starting test
+  # file never writes over it.
+  defp next_version({dir, test_dir} = dirs, timestamp, migrations) do
     {microseconds, _precision} = timestamp.microsecond
 
     milliseconds =
@@ -1061,14 +1063,16 @@ defmodule Hologram.Migration.Generator do
 
     version = Calendar.strftime(timestamp, "%Y%m%d%H%M%S") <> milliseconds
 
+    taken_paths =
+      for {dir, name} <- [{dir, "#{version}.ex"}, {test_dir, "#{version}_test.exs"}],
+          dir,
+          do: Path.join(dir, name)
+
     taken? =
-      Enum.any?(migrations, &(&1.version == version)) or
-        dir
-        |> Path.join("#{version}.ex")
-        |> File.exists?()
+      Enum.any?(migrations, &(&1.version == version)) or Enum.any?(taken_paths, &File.exists?/1)
 
     if taken? do
-      next_version(dir, DateTime.add(timestamp, 1, :millisecond), migrations)
+      next_version(dirs, DateTime.add(timestamp, 1, :millisecond), migrations)
     else
       version
     end
