@@ -5700,6 +5700,10 @@ defmodule Hologram.Template.DOMTest do
       assert build_markup("<svg><MyComponent><g><div></div></g></MyComponent></svg>")
       assert build_markup("<math><MyComponent><mrow><div></div></mrow></MyComponent></math>")
       assert build_markup("<svg><{@tag}><g><div></div></g></{@tag}></svg>")
+
+      assert build_markup(
+               "<math><mi><MyComponent><mglyph><div></div></mglyph></MyComponent></mi></math>"
+             )
     end
 
     test "allows whitespace written as entities where only whitespace is kept" do

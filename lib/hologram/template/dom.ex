@@ -470,10 +470,12 @@ defmodule Hologram.Template.DOM do
     end
   end
 
-  # A component or dynamic tag in SVG or MathML may put its content in a foreignObject or another
-  # element that switches it to HTML, so the content is left to the render, which knows.
-  defp unknown_html_nesting_entry(context) when context in [:annotation_xml, :math, :svg],
-    do: :unchecked
+  # A component or dynamic tag in SVG or MathML, a MathML text point included, may put its content in
+  # a foreignObject or another element that switches it to HTML, so the content is left to the
+  # render, which knows.
+  defp unknown_html_nesting_entry(context)
+       when context in [:annotation_xml, :math, :mathml_text, :svg],
+       do: :unchecked
 
   defp unknown_html_nesting_entry(context), do: {:unknown, context}
 
