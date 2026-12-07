@@ -1588,7 +1588,7 @@ defmodule Hologram.Migration.Rows do
     case node.slots[slot] do
       {:many, keys} ->
         for key <- keys, Map.has_key?(graph.nodes, key) do
-          read_row!(graph, graph.nodes[key], model, subpaths, op)
+          read_row!(graph, behind_stub(graph, graph.nodes[key]), model, subpaths, op)
         end
 
       _missing ->
@@ -1624,7 +1624,7 @@ defmodule Hologram.Migration.Rows do
   end
 
   # A row holding only its id stands in for the row of its type and id the graph holds elsewhere,
-  # as one the row it points from nests.
+  # as one the row it points from nests, whether a to-one points at it or a list holds it.
   defp behind_stub(graph, %{fields: %{id: id} = fields, slots: slots} = stub)
        when map_size(fields) == 1 and map_size(slots) == 0 do
     graph.nodes

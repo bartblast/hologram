@@ -2011,6 +2011,36 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "reads a field of the rows a retargeted and widened to-one lists, given as the row it's nested under" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Tag do
+            update_relationship :guide, type: [MyApp.Trip]
+            add_attribute :trip_title, :string, optional: true, backfill: most_common(guide, title)
+          end
+          """,
+          """
+
+          update_entity_type MyApp.Tag do
+            add_relationship :guide, MyApp.Guide, optional: true
+          end
+          """
+        )
+
+      row = %{
+        id: "paris",
+        title: "Paris",
+        tags: [%{label: "Art", guide: %{id: "paris", name: "Ann"}}]
+      }
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               id: "paris",
+               title: "Paris",
+               tags: [%{label: "Art", guide: [%{id: "paris"}], trip_title: "Paris"}]
+             }
+    end
+
     test "links a row the file made, retargeted and widened, to the row of the new target the graph holds" do
       body = """
       create_entity_type MyApp.Badge do
