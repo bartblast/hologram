@@ -170,12 +170,15 @@ defmodule Hologram.Test.Helpers do
   Compiles a migration module with the given version and body in memory, as though its file
   were app/migrations/<version>.ex, and returns the module. The module name is unique, so
   tests can compile the same version concurrently. A module compiled in memory is listed by
-  `Hologram.Reflection.list_migrations/0` only once an application spec names it.
+  `Hologram.Reflection.list_migrations/0` only once an application spec names it. The version
+  "draft" compiles the migration draft, app/migrations/draft.ex, with a module ending in Draft.
   """
   @spec compile_migration(String.t(), String.t()) :: module
   def compile_migration(version, body) do
+    last_segment = if version == "draft", do: "Draft", else: "V#{version}"
+
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    module = Module.concat(random_module(), "V#{version}")
+    module = Module.concat(random_module(), last_segment)
 
     code = """
     defmodule #{inspect(module)} do

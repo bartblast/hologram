@@ -164,9 +164,12 @@ defmodule Mix.Tasks.Compile.Hologram do
     opts = Keyword.merge(build_default_opts(), opts)
 
     # Every build, a release's included - the elixirc_paths are the current environment's. A migration
-    # beam the build reuses from another environment never had its draft refused by its compile.
+    # beam the build reuses from another environment never had its compile refuse a draft or a
+    # resolve! op.
     if not language_server_build?(opts) do
       Loader.validate_migrations_compiled!(opts[:app_dir])
+      # credo:disable-for-next-line Credo.Check.Warning.MixEnv
+      Loader.validate_project_no_draft!(Mix.env())
       # credo:disable-for-next-line Credo.Check.Warning.MixEnv
       Loader.validate_project_resolved!(Mix.env())
 

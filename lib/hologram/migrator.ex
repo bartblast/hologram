@@ -170,18 +170,18 @@ defmodule Hologram.Migrator do
   Pure - it needs no database access, so it runs before anything is touched: a deploy
   whose model changes never became migrations refuses here, whether generation was
   skipped or CI was. A history still holding unanswered resolve! ops refuses first, naming
-  each one's file and line - the build refuses drafts too, but an app can be built without
-  the Hologram compiler.
+  each one's file and line - the build refuses unresolved migrations too, but an app can be
+  built without the Hologram compiler.
   """
   @spec check_covered!(list(%{atom => any}), %{atom => any}) :: :ok
   def check_covered!(migrations, current_model) do
     unresolved = Loader.unresolved_entries(migrations)
 
     if unresolved != [] do
-      raise "the migration draft is not resolved yet:\n" <>
+      raise "the migrations have unanswered questions:\n" <>
               Loader.unresolved_lines(unresolved) <>
               "\nWrite the ops that express what happened, delete the resolve! lines, " <>
-              "then finalize with mix holo.gen.migration."
+              "then run mix holo.gen.migration."
     end
 
     replayed = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))

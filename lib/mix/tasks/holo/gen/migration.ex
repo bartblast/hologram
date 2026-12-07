@@ -107,7 +107,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
     lines = Loader.unresolved_lines(entries)
 
     Mix.raise(
-      "the migration draft is not resolved yet:\n#{lines}\n" <>
+      "the migrations have unanswered questions:\n#{lines}\n" <>
         "Write the ops that express what happened, delete the resolve! lines, " <>
         "then run this task again."
     )

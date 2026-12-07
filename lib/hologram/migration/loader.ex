@@ -6,31 +6,42 @@ defmodule Hologram.Migration.Loader do
   @doc """
   Returns the migrations the given migration modules define, ordered by version.
 
-  Each migration is a map with :version, :path, :ops, :source_code and :module. Raises naming
+  Each migration is a map with :version, :path, :ops, :source_code and :module. The migration
+  draft's version is :draft, and it sorts last. Raises naming
   both files when two modules define the same version - one directory holds every migration of an
   app, but an umbrella's apps each have their own.
   """
   @spec from_modules!(list(module)) :: list(%{atom => any})
   def from_modules!(modules) do
-    migrations =
-      modules
-      |> Enum.map(&Map.put(&1.__hologram_migration__(), :module, &1))
-      |> Enum.sort_by(& &1.version)
-
-    migrations
-    |> Enum.chunk_every(2, 1, :discard)
-    |> Enum.each(&validate_distinct_versions!/1)
-
-    migrations
+    modules
+    |> Enum.map(&migration/1)
+    |> sort_and_validate!()
   end
 
   @doc """
-  Returns the migrations the project's migration modules define, ordered by version (see
+  Returns the finalized migrations the project's migration modules define, ordered by version (see
   `from_modules!/1`).
+
+  The migration draft is left out: it isn't part of the history a deployment runs, and a build
+  outside dev and test refuses it. `draft/0` returns it.
   """
   @spec list!() :: list(%{atom => any})
   def list! do
-    from_modules!(Reflection.list_migrations())
+    Reflection.list_migrations()
+    |> Enum.map(&migration/1)
+    |> Enum.reject(&draft?/1)
+    |> sort_and_validate!()
+  end
+
+  @doc """
+  Returns the migration the project's migration draft, `app/migrations/draft.ex`, defines, in the
+  shape `from_modules!/1` gives, with :draft as its version - or nil when the project has no draft.
+  """
+  @spec draft() :: %{atom => any} | nil
+  def draft do
+    Reflection.list_migrations()
+    |> Enum.map(&migration/1)
+    |> Enum.find(&draft?/1)
   end
 
   @doc """
@@ -97,12 +108,46 @@ defmodule Hologram.Migration.Loader do
   end
 
   @doc """
-  Validates that none of the given migrations is a draft, in a build of the given
+  Validates that none of the given migrations is the migration draft, in a build of the given
   environment.
 
-  A draft compiles in dev and test, so the generator, which compiles the app before it
-  reads the history, can still read it and ask for its answers. Any other build is headed
-  for a deployment, and an unanswered question must not reach one. Returns :ok, or raises
+  The draft compiles in dev and test, where the generator writes it and the dev database applies
+  it. Any other build is headed for a deployment, which runs finalized migrations only. Returns
+  :ok, or raises Hologram.CompileError naming the draft's file.
+  """
+  @spec validate_no_draft!(list(%{atom => any}), atom) :: :ok
+  def validate_no_draft!(migrations, env) do
+    draft = Enum.find(migrations, &draft?/1)
+
+    if draft && env not in [:dev, :test] do
+      raise Hologram.CompileError,
+        message:
+          "#{draft.path} is a migration draft - finalize it with mix holo.gen.migration --finalize"
+    end
+
+    :ok
+  end
+
+  @doc """
+  Validates that the project has no migration draft, in a build of the given environment (see
+  `validate_no_draft!/2`).
+
+  Reads the compiled migration modules, so it covers a beam the build reuses from another
+  environment, as `validate_project_resolved!/1` does. Lists the modules only in a build that
+  refuses the draft.
+  """
+  @spec validate_project_no_draft!(atom) :: :ok
+  def validate_project_no_draft!(env) when env in [:dev, :test], do: :ok
+
+  def validate_project_no_draft!(env), do: validate_no_draft!(List.wrap(draft()), env)
+
+  @doc """
+  Validates that none of the given migrations holds a resolve! op, in a build of the given
+  environment.
+
+  An unresolved migration compiles in dev and test, so the generator, which compiles the app
+  before it reads the history, can still read it and ask for its answers. Any other build is
+  headed for a deployment, and an unanswered question must not reach one. Returns :ok, or raises
   Hologram.CompileError naming each resolve! op's file and line.
   """
   @spec validate_resolved!(list(%{atom => any}), atom) :: :ok
@@ -112,23 +157,23 @@ defmodule Hologram.Migration.Loader do
     if unresolved != [] and env not in [:dev, :test] do
       raise Hologram.CompileError,
         message:
-          "the migration draft is not resolved yet, and a #{env} build refuses it:\n" <>
+          "the migrations have unanswered questions, and a #{env} build refuses them:\n" <>
             unresolved_lines(unresolved) <>
             "\nWrite the ops that express what happened, delete the resolve! lines, " <>
-            "then finalize with mix holo.gen.migration."
+            "then run mix holo.gen.migration."
     end
 
     :ok
   end
 
   @doc """
-  Validates that none of the project's migrations is a draft, in a build of the given
+  Validates that none of the project's migrations holds a resolve! op, in a build of the given
   environment (see `validate_resolved!/2`).
 
   Reads the compiled migration modules, so it covers a beam the build reuses from another
   environment, whose compile never refused it: under `build_per_environment: false` one
   build directory serves every environment. Lists the modules only in a build that refuses
-  drafts.
+  unresolved migrations.
   """
   @spec validate_project_resolved!(atom) :: :ok
   def validate_project_resolved!(env) when env in [:dev, :test], do: :ok
@@ -136,8 +181,8 @@ defmodule Hologram.Migration.Loader do
   def validate_project_resolved!(env), do: validate_resolved!(list!(), env)
 
   @doc """
-  Returns the resolve! ops of the given op list - the unresolved questions that make a
-  migration file a draft.
+  Returns the resolve! ops of the given op list - the unanswered questions that make a
+  migration file unresolved.
   """
   @spec unresolved(list(%{atom => any})) :: list(%{atom => any})
   def unresolved(ops) do
@@ -146,7 +191,7 @@ defmodule Hologram.Migration.Loader do
 
   @doc """
   Returns the lines listing the given unresolved entries (see `unresolved_entries/1`), one
-  per op with its location and kind, as the refusals of a draft print them.
+  per op with its location and kind, as the refusals of an unresolved migration print them.
   """
   @spec unresolved_lines(list({String.t(), %{atom => any}})) :: String.t()
   def unresolved_lines(entries) do
@@ -233,6 +278,21 @@ defmodule Hologram.Migration.Loader do
 
   defp relationship_target?(type, module) do
     type == module or type == [module]
+  end
+
+  defp draft?(migration), do: migration.version == :draft
+
+  defp migration(module), do: Map.put(module.__hologram_migration__(), :module, module)
+
+  # The draft sorts after every finalized migration, where it lands once finalized.
+  defp sort_and_validate!(migrations) do
+    migrations = Enum.sort_by(migrations, &{draft?(&1), &1.version})
+
+    migrations
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.each(&validate_distinct_versions!/1)
+
+    migrations
   end
 
   defp validate_distinct_versions!([%{version: version} = first, %{version: version} = second]) do

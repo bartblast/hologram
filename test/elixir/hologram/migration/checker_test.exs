@@ -44,7 +44,7 @@ defmodule Hologram.Migration.CheckerTest do
       assert check!(migrations, current) == :ok
     end
 
-    test "refuses a draft still holding resolve! ops" do
+    test "refuses a migration still holding resolve! ops" do
       contents = """
       update_entity_type MyApp.Task do
         resolve! :attributes, deleted: [:name], added: [:title]
@@ -56,9 +56,9 @@ defmodule Hologram.Migration.CheckerTest do
 
       expected_msg =
         normalize_newlines("""
-        the migration draft is not resolved yet:
+        the migrations have unanswered questions:
           app/migrations/20260813091522000.ex:5 - :attributes
-        Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
+        Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check!(migrations, current) end

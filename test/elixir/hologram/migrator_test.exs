@@ -1272,9 +1272,9 @@ defmodule Hologram.MigratorTest do
 
       expected_msg =
         normalize_newlines("""
-        the migration draft is not resolved yet:
+        the migrations have unanswered questions:
           app/migrations/20260813142237000.ex:5 - :fill
-        Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
+        Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end

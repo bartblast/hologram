@@ -84,6 +84,55 @@ defmodule Hologram.Migration.LoaderTest do
     end
   end
 
+  describe "from_modules!/1, the migration draft" do
+    test "orders the draft after the finalized migrations" do
+      draft = compile_migration("draft", "create_entity_type MyApp.Note")
+      finalized = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
+
+      assert [%{version: "20260813091522000"}, %{version: :draft, module: ^draft}] =
+               from_modules!([draft, finalized])
+    end
+  end
+
+  describe "validate_no_draft!/2" do
+    setup do
+      [
+        migrations: [
+          %{version: "20260813091522000", path: "app/migrations/20260813091522000.ex", ops: []},
+          %{version: :draft, path: "app/migrations/draft.ex", ops: []}
+        ]
+      ]
+    end
+
+    test "refuses the draft in a prod build", %{migrations: migrations} do
+      expected_msg =
+        "app/migrations/draft.ex is a migration draft - finalize it with " <>
+          "mix holo.gen.migration --finalize"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_no_draft!(migrations, :prod)
+      end
+    end
+
+    test "refuses the draft in any build but dev and test", %{migrations: migrations} do
+      assert_raise Hologram.CompileError, ~r/is a migration draft/, fn ->
+        validate_no_draft!(migrations, :staging)
+      end
+    end
+
+    test "accepts the draft in a dev build", %{migrations: migrations} do
+      assert validate_no_draft!(migrations, :dev) == :ok
+    end
+
+    test "accepts the draft in a test build", %{migrations: migrations} do
+      assert validate_no_draft!(migrations, :test) == :ok
+    end
+
+    test "accepts finalized migrations in a prod build", %{migrations: [finalized | _draft]} do
+      assert validate_no_draft!([finalized], :prod) == :ok
+    end
+  end
+
   describe "list!/0" do
     test "returns an empty list for the project, which defines no migration" do
       assert list!() == []
@@ -191,12 +240,12 @@ defmodule Hologram.Migration.LoaderTest do
       ]
     end
 
-    test "refuses a draft in a prod build", %{migrations: migrations} do
+    test "refuses an unresolved migration in a prod build", %{migrations: migrations} do
       expected_msg =
         normalize_newlines("""
-        the migration draft is not resolved yet, and a prod build refuses it:
+        the migrations have unanswered questions, and a prod build refuses them:
           app/migrations/20260813142237000.ex:4 - :entity_types
-        Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
+        Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn ->
@@ -204,21 +253,23 @@ defmodule Hologram.Migration.LoaderTest do
       end
     end
 
-    test "refuses a draft in any build but dev and test", %{migrations: migrations} do
-      assert_raise Hologram.CompileError, ~r/a staging build refuses it/, fn ->
+    test "refuses an unresolved migration in any build but dev and test", %{
+      migrations: migrations
+    } do
+      assert_raise Hologram.CompileError, ~r/a staging build refuses them/, fn ->
         validate_resolved!(migrations, :staging)
       end
     end
 
-    test "accepts a draft in a dev build", %{migrations: migrations} do
+    test "accepts an unresolved migration in a dev build", %{migrations: migrations} do
       assert validate_resolved!(migrations, :dev) == :ok
     end
 
-    test "accepts a draft in a test build", %{migrations: migrations} do
+    test "accepts an unresolved migration in a test build", %{migrations: migrations} do
       assert validate_resolved!(migrations, :test) == :ok
     end
 
-    test "accepts resolved migrations in a prod build", %{migrations: [resolved | _drafts]} do
+    test "accepts resolved migrations in a prod build", %{migrations: [resolved | _unresolved]} do
       assert validate_resolved!([resolved], :prod) == :ok
     end
   end
