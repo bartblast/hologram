@@ -55,6 +55,9 @@ defmodule Hologram.Migrator.DevRunTest do
   # The generator key, frozen in Hologram.Migrator.Dev.
   @generator_lock_key -2_174_484_243_514_013_754
 
+  # The migration lock's key, frozen in Hologram.Migrator.
+  @migration_lock_key -335_777_576_117_788_795
+
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migrator", "dev_run"])
 
   # A backfill function that saves draft.ex while the run applies the draft, as a developer saving
@@ -268,6 +271,48 @@ defmodule Hologram.Migrator.DevRunTest do
   # a new draft takes the test's namespace.
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops, module: __MODULE__}
+  end
+
+  # Runs the run on the given model while a live reload pass stores the status for the given newer
+  # model, as the run waits for the migration lock past taking the generator key.
+  defp run_superseded(model, newer_model, scratch, scratch_opts, opts) do
+    {:ok, holder} = Postgrex.start_link(scratch_opts)
+
+    %{rows: [[true]]} =
+      Postgrex.query!(holder, "SELECT pg_try_advisory_lock($1)", [@migration_lock_key])
+
+    running =
+      Task.async(fn ->
+        route(scratch, fn -> run([@create], nil, model, @context, opts) end)
+      end)
+
+    wait_until(fn -> generator_key_taken?(holder) end)
+
+    route(scratch, fn -> status([@create], nil, newer_model, @context) end)
+
+    Postgrex.query!(holder, "SELECT pg_advisory_unlock($1)", [@migration_lock_key])
+    GenServer.stop(holder)
+
+    Task.await(running, 30_000)
+  end
+
+  # Whether a session holds the generator key, as the given session sees it.
+  defp generator_key_taken?(session) do
+    %{rows: [[taken?]]} =
+      Postgrex.query!(
+        session,
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_locks
+          WHERE locktype = 'advisory' AND granted AND objsubid = 1
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND ((classid::bigint << 32) | objid::bigint) = $1
+        )
+        """,
+        [@generator_lock_key]
+      )
+
+    taken?
   end
 
   defp read_draft(opts) do
@@ -584,6 +629,34 @@ defmodule Hologram.Migrator.DevRunTest do
 
       assert read_draft(opts) =~ "String.downcase(id)"
       assert read_draft(opts) =~ "add_attribute :note"
+    end
+
+    test "keeps a status a live reload stored for a newer model while it waited", %{
+      model: model,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      opts = opts!("superseded_while_waiting")
+      newer_model = model_after([add_attribute(:note, 3)])
+
+      assert run_superseded(model, newer_model, scratch, scratch_opts, opts) == :nothing_to_do
+      assert stored_status() == :mismatch
+    end
+
+    test "fails and applies nothing when a live reload stored a status for a newer model while it waited",
+         %{scratch: scratch, scratch_opts: scratch_opts} do
+      opts = opts!("superseded_mismatch")
+      current_model = model_after([add_attribute(:title, 3)])
+      newer_model = model_after([add_attribute(:note, 3)])
+
+      assert run_superseded(current_model, newer_model, scratch, scratch_opts, opts) ==
+               {:failed,
+                "the data model changed while the run waited for the dev database - run it again"}
+
+      assert stored_status() == :mismatch
+      refute draft_written?(opts)
+
+      route(scratch, fn -> refute column_exists?("title") end)
     end
 
     test "takes a draft with no text to compare as it is", %{scratch: scratch} do
@@ -1562,6 +1635,33 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
 
       assert stored_status() == :in_step
+    end
+
+    test "keeps a status a live reload stored for a newer model while it finalized", %{
+      scratch: scratch
+    } do
+      current_model = model_after([add_attribute(:title, 3)])
+      newer_model = model_after([add_attribute(:title, 3), add_attribute(:note, 4)])
+
+      # A live reload pass for a newer model, storing its status as the finalized file is written.
+      format = fn text ->
+        if text =~ ~r/\.V\d{17} do/ do
+          refute status([@create], nil, newer_model, @context) == :in_step
+        end
+
+        text
+      end
+
+      opts =
+        "finalize_superseded"
+        |> opts!()
+        |> Keyword.put(:format, format)
+
+      route(scratch, fn ->
+        assert {:finalized, _path} = finalize([@create], nil, current_model, @context, opts)
+      end)
+
+      refute stored_status() == :in_step
     end
 
     test "records the draft it finalized when the formatter rewrites an Elixir fn of it", %{

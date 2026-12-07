@@ -315,8 +315,13 @@ defmodule Hologram.Migrator.Dev do
   """
   @spec run() :: run_result
   def run do
+    status_stamp = status_stamp()
     model = Model.current()
-    opts = Keyword.put(app_run_opts(), :plan, fn -> IndexPlan.plan(DB.mapping()) end)
+
+    opts =
+      app_run_opts()
+      |> Keyword.put(:plan, fn -> IndexPlan.plan(DB.mapping()) end)
+      |> Keyword.put(:status_stamp, status_stamp)
 
     run(Loader.list!(), Loader.draft(), model, Migrator.run_context(), opts)
   rescue
@@ -360,9 +365,11 @@ defmodule Hologram.Migrator.Dev do
 
   No shadow database verifies the draft: the dev database applying it is the check, and finalizing
   it verifies the chain. The status the run leaves is stored for `stored_status/0`, unless a status
-  computed against another data model was stored since the run stored its own, as by a live reload
-  pass beside the run, whose model is the newer one: the run then stores nothing and repairs
-  nothing, leaving both to that pass. A run that was
+  computed against another data model was stored since the run stored its own, or since the caller
+  read the model, before the run stored any, as by a live reload pass beside the run, whose model
+  is the newer one: the run then stores nothing and repairs nothing, leaving both to that pass, and
+  a run that finds that before it applies any draft ops, with draft ops to apply or write for its
+  model, fails, saying to run it again. A run that was
   done or had nothing to do and leaves the database in step repairs the indexes the model derives,
   as `boot/4` does, under the migration lock, so one an earlier apply failed to build after it
   committed is built. It stores `:mismatch` until the repair succeeds and `:in_step` once it did,
@@ -382,6 +389,8 @@ defmodule Hologram.Migrator.Dev do
     * `:plan` - a zero-arity function returning the index plan to converge once the run leaves
       the database in step (see `Hologram.DB.IndexPlan.plan/1`), none by default. It's called
       then, not as the run starts, so a newer plan a reload converged meanwhile isn't undone
+    * `:status_stamp` - the stamp kept beside the status stored when the caller read the model,
+      as `run/0` passes it, by default the one stored as the run starts
   """
   @spec run(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}, keyword) ::
           run_result
@@ -498,7 +507,7 @@ defmodule Hologram.Migrator.Dev do
     with :ok <- stranded_draft(opts),
          :ok <- draft_file_compiled(draft, opts),
          :ok <- run_refresh(migrations, model, context),
-         :mismatch <- held_status(migrations, draft, model, context),
+         :mismatch <- held_run_status(migrations, draft, model, context, opts[:status_stamp]),
          :ok <- draft_question(draft, opts) do
       {:applied, draft != nil and apply_draft_rest(migrations, draft, applied_count(), context)}
     end
@@ -808,7 +817,7 @@ defmodule Hologram.Migrator.Dev do
 
       # In step once the dev database recorded the finalized migration, here or in a dev server's
       # reload beside.
-      case {refreshed, status(finalized, nil, model, context)} do
+      case {refreshed, run_status(finalized, nil, model, context)} do
         {:ok, :in_step} ->
           {:finalized, path}
 
@@ -1149,6 +1158,11 @@ defmodule Hologram.Migrator.Dev do
   # as failed.
   # An exit signal stopping the caller isn't caught here: with_exits_trapped/1 acts on it after.
   defp run_on_session(step, migrations, draft, model, context, opts) do
+    # The stamp of the status stored as the run starts, before it waits for its session, unless the
+    # caller gave the one stored when it read the model, so the run's first store can tell a live
+    # reload pass stored one since (see held_run_status/5).
+    opts = Keyword.put_new_lazy(opts, :status_stamp, &status_stamp/0)
+
     context =
       if Keyword.has_key?(opts, :format),
         do: Map.put_new(context, :format, opts[:format]),
@@ -1209,6 +1223,52 @@ defmodule Hologram.Migrator.Dev do
     end)
   end
 
+  # Computes the status and stores it as held_status/4 does, unless a live reload pass stored one
+  # computed against another model since the run started, under the given stamp: that model is
+  # newer than the one the run read at its start, as a run waits for the pass of the model it reads
+  # (see Hologram.LiveReload.await_model/0), so the pass's status stands, and a pass that computed
+  # in step repairs the indexes itself. An in-step status comes with no stamp then, and the run
+  # repairs nothing (see repair_in_run!/2), and a mismatch fails the run rather than apply draft ops
+  # for the older model.
+  defp held_run_status(migrations, draft, model, context, start_stamp) do
+    with_status_lock(fn ->
+      status = compute_status(migrations, draft, model, context)
+
+      superseded? =
+        :persistent_term.get(@status_stamp_key, nil) != start_stamp and not stored_for?(model)
+
+      cond do
+        not superseded? ->
+          hold_status(status, model)
+
+        status == :in_step ->
+          {:in_step, nil}
+
+        status == :mismatch ->
+          {:failed,
+           "the data model changed while the run waited for the dev database - run it again"}
+
+        true ->
+          status
+      end
+    end)
+  end
+
+  # Computes the status and stores it as status/4 does, unless the stored status was computed
+  # against another model, as by a live reload pass for a newer one (see leave_status/4). Returns
+  # the computed status.
+  defp run_status(migrations, draft, model, context) do
+    with_status_lock(fn ->
+      status = compute_status(migrations, draft, model, context)
+
+      if stored_for?(model) do
+        put_status(status, model)
+      end
+
+      status
+    end)
+  end
+
   # Stores the given status computed against the given model, and returns it - but an in-step one
   # is stored as a mismatch, and returned with the stamp it's stored under, until the repair of the
   # indexes the model derives succeeds (see store_repaired/1): an earlier apply can have committed
@@ -1237,7 +1297,10 @@ defmodule Hologram.Migrator.Dev do
   # is built now rather than at the next boot, as once the rows repeating its key are fixed. A
   # repair that raises or exits fails the run, saying why, and leaves the mismatch the status was
   # held as stored: the dev server's notice stays, rather than reload as if nothing failed, and the
-  # next run repairs again.
+  # next run repairs again. A run whose status a live reload pass superseded holds no stamp (see
+  # held_run_status/5), and leaves the repair to the pass.
+  defp repair_in_run!(_model, nil), do: :ok
+
   defp repair_in_run!(model, stamp) do
     Migrator.with_migration_lock(fn -> repair_indexes!(model) end)
     store_repaired(stamp)
@@ -1327,6 +1390,9 @@ defmodule Hologram.Migrator.Dev do
       end
     end)
   end
+
+  # The stamp of the stored status, nil when none was stored.
+  defp status_stamp, do: :persistent_term.get(@status_stamp_key, nil)
 
   # Whether the stored status was computed against the given model.
   defp stored_for?(model) do
