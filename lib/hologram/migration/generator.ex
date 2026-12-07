@@ -1990,7 +1990,8 @@ defmodule Hologram.Migration.Generator do
   defp write_test_file({:ok, path, question_count, nil}), do: {:ok, path, question_count}
 
   # A test file that can't be written takes its migration with it, as one left on disk becomes the
-  # history of the next run, which then has nothing to do and writes no test file.
+  # history of the next run, which then has nothing to do and writes no test file. A write that
+  # fails partway leaves no part of the test file either, for the next test run to load.
   defp write_test_file({:ok, path, question_count, {test_path, text, module}}) do
     test_path
     |> Path.dirname()
@@ -2001,6 +2002,7 @@ defmodule Hologram.Migration.Generator do
     {:ok, path, question_count}
   rescue
     error ->
+      _result = File.rm(test_path)
       discard_file(path, module)
 
       reraise error, __STACKTRACE__
