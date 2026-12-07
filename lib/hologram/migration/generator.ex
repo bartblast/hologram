@@ -60,7 +60,8 @@ defmodule Hologram.Migration.Generator do
 
   The test file is written once the migration has passed those, so a discarded migration
   leaves none. It holds no tests, only the `use Hologram.Test.MigrationCase` line and a
-  comment showing `up/2`, `down/2` and a round trip, since a draft's backfills don't exist yet.
+  comment showing `up/2`, `down/2` and, for a migration that should keep everything, like a
+  rename, a round trip, since a draft's backfills don't exist yet.
   The comment's entity type is the first one the migration's ops touch, then its questions, that
   stands both before and after it, so both functions take it; else the first one they touch;
   else the model's first; and `MyApp.SomeType` when the model has none.
@@ -1739,7 +1740,7 @@ defmodule Hologram.Migration.Generator do
     #
     #     assert down(#{entity_type}, %{...}) == %{...}
     #
-    # A round trip, the two composed:
+    # For a migration that should keep everything, like a rename, a round trip, the two composed:
     #
     #     row = %{...}
     #

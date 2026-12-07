@@ -2212,7 +2212,7 @@ defmodule Hologram.Migration.GeneratorTest do
         #
         #     assert down(MyApp.Task, %{...}) == %{...}
         #
-        # A round trip, the two composed:
+        # For a migration that should keep everything, like a rename, a round trip, the two composed:
         #
         #     row = %{...}
         #

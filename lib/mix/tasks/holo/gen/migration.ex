@@ -22,7 +22,8 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
   Each migration comes with a starting test file, `test/migrations/<version>_test.exs` in
   the app's directory, which uses `Hologram.Test.MigrationCase` and holds no tests yet, only
-  a comment showing how to write them.
+  a comment showing how to write them: `up/2`, `down/2` and, for a migration that should keep
+  everything, like a rename, a round trip.
 
   A generated file is never amended: when several small files pile up in one branch,
   delete the unmerged ones, with their test files, and run the task again to get a single
