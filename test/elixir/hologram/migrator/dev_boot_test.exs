@@ -618,7 +618,7 @@ defmodule Hologram.Migrator.DevBootTest do
         refute_received :went_on
 
         # The refresh ran to its end before the exit took the caller down.
-        assert applied_versions() == Enum.sort(Enum.map(migrations, & &1.version))
+        assert applied_versions() == [@create.version, add_title.version, finalized.version]
         assert Migrator.draft_row() == nil
       end)
     end
