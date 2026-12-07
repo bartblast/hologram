@@ -1246,6 +1246,33 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
     end
 
+    test "converges the plan it converged before again once a run applied ops", %{
+      scratch: scratch
+    } do
+      opts = opts!("converges_plan_after_ops")
+      current_model = model_after([parent_relationship(3)])
+      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+
+      route(scratch, fn ->
+        assert run([@create], nil, current_model, @context, plan_opts) == :done
+        assert index_exists?(@parent_index)
+
+        # As if the ops the next run applies replaced the indexed table.
+        drop_index(@parent_index)
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
+        next_model = model_after([parent_relationship(3), add_attribute(:note, 4)])
+
+        assert run([@create], draft, next_model, @context, plan_opts) == :done
+        assert column_exists?("note")
+        assert index_exists?(@parent_index)
+      end)
+    end
+
     test "converges no plan when it stops at a question", %{scratch: scratch} do
       opts = opts!("converges_no_plan")
 

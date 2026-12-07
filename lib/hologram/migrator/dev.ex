@@ -158,8 +158,9 @@ defmodule Hologram.Migrator.Dev do
   @doc """
   Converges the given index plan's indexes on the connected dev database (see
   `Hologram.DB.IndexBuilder.converge/3`) when its stored status (see `stored_status/0`) is `:in_step`
-  and the plan differs from the one it last converged to, and stores the plan. Returns :ok. The
-  given migrations are the app's finalized ones.
+  and the plan differs from the one it last converged to, or a run applied ops since, as they can
+  replace the tables its indexes stand on, and stores the plan. Returns :ok. The given migrations
+  are the app's finalized ones.
 
   On a session of its own with no statement timeout, as the index builder runs, and with no pause
   between the steps: dev is one node, and live reload reports done only once the indexes stand. A
@@ -436,6 +437,7 @@ defmodule Hologram.Migrator.Dev do
   defp apply_finalized(migrations, applied, pending, context) do
     pre_model = fold_applied(migrations, applied)
 
+    forget_plan()
     Migrator.create_missing_indexes(pre_model)
     Migrator.apply_pending(pending, pre_model, context)
 
@@ -456,6 +458,8 @@ defmodule Hologram.Migrator.Dev do
 
       {applied_ops, ops} = Enum.split(draft.ops, applied_count)
       pre_model = Model.fold(finalized_model, applied_ops)
+
+      forget_plan()
 
       Migrator.with_migration_lock(fn ->
         Migrator.create_missing_indexes(pre_model)
@@ -578,6 +582,12 @@ defmodule Hologram.Migrator.Dev do
             :mismatch
         end
     end
+  end
+
+  # Ops about to apply can drop or replace the tables the stored plan's indexes stand on, so the
+  # next converge_plan/2 converges the plan again, even when it's the one stored.
+  defp forget_plan do
+    :persistent_term.erase(@plan_key)
   end
 
   # The run's result stands whatever the converge does: a step that fails is logged (see
