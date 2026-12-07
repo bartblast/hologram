@@ -714,11 +714,33 @@ defmodule Hologram.Template.DOM do
 
   # The attributes as Nesting takes them, each with its value as a string, or nil when an expression
   # gives it. Spreads are left out, since what they give is only known at render time.
+  # A spread can set any attribute, and the last value written wins, so a type no literal one
+  # follows the last spread with is known only to the render, which the nil value says.
   defp nesting_attributes(attributes) do
-    Enum.flat_map(attributes, fn
-      {name, value_parts} when is_binary(name) -> [{name, nesting_attribute_value(value_parts)}]
-      _spread -> []
-    end)
+    literal_attributes =
+      Enum.flat_map(attributes, fn
+        {name, value_parts} when is_binary(name) -> [{name, nesting_attribute_value(value_parts)}]
+        _spread -> []
+      end)
+
+    last_type_or_spread =
+      attributes
+      |> Enum.filter(fn
+        {name, _value_parts} when is_binary(name) -> String.downcase(name) == "type"
+        _spread -> true
+      end)
+      |> List.last()
+
+    case last_type_or_spread do
+      {:spread, _expression} ->
+        [
+          {"type", nil}
+          | Enum.reject(literal_attributes, &(String.downcase(elem(&1, 0)) == "type"))
+        ]
+
+      _type_or_nil ->
+        literal_attributes
+    end
   end
 
   defp nesting_attribute_value(value_parts) do

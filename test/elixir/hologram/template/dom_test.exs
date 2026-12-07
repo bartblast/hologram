@@ -5718,6 +5718,22 @@ defmodule Hologram.Template.DOMTest do
                    end
     end
 
+    test "allows an input in a table whose type a spread may set" do
+      assert build_markup(~s(<table><input ...{@attrs}><tbody></tbody></table>))
+      assert build_markup(~s(<table><input type="text" ...{@attrs}><tbody></tbody></table>))
+    end
+
+    test "refuses an input in a table whose literal type follows a spread" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<input> can't be inside <table>, since the browser's HTML parser moves it out of the <table>: " <>
+                     "<table> on line 1 and <input> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<table><input ...{@attrs} type="text"><tbody></tbody></table>)
+                     )
+                   end
+    end
+
     test "doesn't check what's inside a noscript element" do
       assert build_markup("<body><noscript><table><tr></tr></table></noscript></body>")
       assert build_markup("<body><noscript><table>abc</table></noscript></body>")
