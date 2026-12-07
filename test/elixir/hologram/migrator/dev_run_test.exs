@@ -843,8 +843,19 @@ defmodule Hologram.Migrator.DevRunTest do
       plan_opts = Keyword.put(opts, :plan, plan(current_model))
 
       route(scratch, fn ->
+        # The reference's column applied with no plan, so a plan converged at the question would
+        # build its index.
+        assert run([@create], nil, model_after([parent_relationship(3)]), @context, opts) == :done
+        assert column_exists?("parent_id")
+        refute index_exists?(@parent_index)
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
         assert {:question, _path, _line} =
-                 run([@create], nil, current_model, @context, plan_opts)
+                 run([@create], draft, current_model, @context, plan_opts)
 
         refute index_exists?(@parent_index)
       end)
