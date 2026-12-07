@@ -133,6 +133,26 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   @doc """
+  Returns whether the declared default the given op fills a nil with is one the migrator
+  attaches to no column: the chunk of the file it's in, starting from the given model and leaving
+  the given one, changes the attribute's column type. An attribute the chunk adds, or a backfill,
+  fills whatever the type.
+  """
+  @spec retyped_default?(%{atom => any}, %{atom => any}, %{atom => any}) :: boolean
+  def retyped_default?(chunk_start, chunk_model, %{op: :update_attribute} = op) do
+    with :error <- Value.fetch_backfill(op),
+         {_name, start_type, _start_opts} <-
+           member(chunk_start, op.entity_type, :attribute, op.name),
+         {_name, end_type, _end_opts} <- member(chunk_model, op.entity_type, :attribute, op.name) do
+      column_type(start_type) != column_type(end_type)
+    else
+      _filled_or_added -> false
+    end
+  end
+
+  def retyped_default?(_chunk_start, _chunk_model, _op), do: false
+
+  @doc """
   Returns what the create backfill of the op of the given step makes, or nil when the op has none. The
   reference is the fill of the to-one the op is on, whose value is the id of the row made, so its own
   backfill holds none.

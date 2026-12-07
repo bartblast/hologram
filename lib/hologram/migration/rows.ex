@@ -947,7 +947,9 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp fill_or_leave(graph, {op, pre_model, post_model, chunk_model} = step, field, nulls_only) do
-    fill = if retyped_default?(graph.chunk_start, chunk_model, op), do: nil, else: Fill.of(step)
+    fill =
+      if Fill.retyped_default?(graph.chunk_start, chunk_model, op), do: nil, else: Fill.of(step)
+
     required = required?(chunk_model, op)
 
     # A tightening the chunk takes back, nothing filling it, leaves every row as it is, unread.
@@ -1412,7 +1414,7 @@ defmodule Hologram.Migration.Rows do
             unique_default?(chunk_model, op) ->
               "nothing fills it, as a unique attribute takes no declared default"
 
-            retyped_default?(chunk_start, chunk_model, op) ->
+            Fill.retyped_default?(chunk_start, chunk_model, op) ->
               "nothing fills it, as the declared default fills no attribute whose type " <>
                 "the same change changes"
 
@@ -1424,25 +1426,6 @@ defmodule Hologram.Migration.Rows do
     raise "the #{op.op} op at line #{op.line} leaves #{inspect(op.name)} of a " <>
             "#{inspect(node.type)} row nil, but it's required - #{reason}"
   end
-
-  # A declared default fills an attribute turned required only when the change the op's chunk
-  # renders to keeps the column's type, as the migrator attaches it to no type change. An
-  # attribute the chunk adds takes it whatever its type.
-  defp retyped_default?(chunk_start, chunk_model, %{op: :update_attribute} = op) do
-    with :error <- Value.fetch_backfill(op),
-         {_name, start_type, _start_opts} <- member(chunk_start, op),
-         {_name, end_type, _end_opts} <- member(chunk_model, op) do
-      column_type(start_type) != column_type(end_type)
-    else
-      _filled_or_added -> false
-    end
-  end
-
-  defp retyped_default?(_chunk_start, _chunk_model, _op), do: false
-
-  # An id and a uuid share their column's type.
-  defp column_type(:id), do: :uuid
-  defp column_type(type), do: type
 
   # The column still holds the labels the chunk found, those an earlier op of it deleted included.
   defp cast_opts(chunk_start, op, opts) do

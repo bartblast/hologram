@@ -7,6 +7,7 @@ defmodule Hologram.Mutation.TranslationTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Migration.History
   alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
@@ -1643,6 +1644,33 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create(%{"memo" => nil})]), steps([tighten], model))
 
     assert created["new_data"]["memo"] == "none"
+  end
+
+  test "fills no default on an old create for a uuid made a required id that its chunk retypes again" do
+    model = Model.fold_op(@old_model, add(:memo, :uuid, optional: true))
+
+    tighten = %{
+      op: :update_attribute,
+      entity_type: Task,
+      line: 1,
+      name: :memo,
+      changes: [type: :id, optional: false, default: "035AcivUdKQvzL2LKLOpVu"]
+    }
+
+    retype = %{
+      op: :update_attribute,
+      entity_type: Task,
+      line: 2,
+      name: :memo,
+      changes: [type: :string]
+    }
+
+    {steps, _chunk_model} = History.chunk_steps([tighten, retype], model)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"memo" => nil})]), steps)
+
+    assert created["new_data"]["memo"] == nil
   end
 
   test "counts only the links the batch leaves on an old create" do
