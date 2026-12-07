@@ -5860,6 +5860,10 @@ defmodule Hologram.Template.DOMTest do
                    fn -> build_markup(~s(<div class="a" CLASS="b"></div>)) end
     end
 
+    test "accepts element attribute names that differ only in the case of a non-ASCII letter" do
+      assert build_markup(~s(<div data-É="a" data-é="b"></div>))
+    end
+
     test "refuses an attribute written twice on a self-closing tag" do
       assert_error Hologram.TemplateSyntaxError,
                    "the src attribute is written twice on <img>: <img> on line 1 of lib/a.ex",

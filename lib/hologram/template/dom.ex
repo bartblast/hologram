@@ -1381,7 +1381,7 @@ defmodule Hologram.Template.DOM do
         _spread -> []
       end)
       |> Enum.reduce(MapSet.new(), fn name, seen ->
-        key = if component?, do: name, else: String.downcase(name)
+        key = if component?, do: name, else: String.downcase(name, :ascii)
 
         if MapSet.member?(seen, key) do
           tag_text = "<#{tag_name_source(tag_name)}>"
