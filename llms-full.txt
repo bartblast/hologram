@@ -2384,6 +2384,8 @@ route "/posts"
 
 param :sort, :string, default: nil
 
+state :order, :string
+
 def init(params, component, _server) do
   put_state(component, :order, params.sort || "newest")
 end
