@@ -53,6 +53,9 @@ defmodule Hologram.Migrator.DevBootTest do
   # The unique index of unique_slug/1's attribute.
   @slug_index "my_app_task_slug_$uidx"
 
+  # The key of the migration lock (see Hologram.Migrator.with_migration_lock/1).
+  @migration_lock_key -335_777_576_117_788_795
+
   defp add_title(version) do
     migration(version, [
       %{
@@ -820,6 +823,94 @@ defmodule Hologram.Migrator.DevBootTest do
         assert Task.await(reloading, 30_000) == :in_step
         assert index_exists?(@slug_index)
         assert stored_status() == :in_step
+      end)
+    end
+
+    # Another process, as a generator run, takes the migration lock between the reload's refresh and
+    # its repair, and applies a migration the reload's files don't have, one removing the index. The
+    # test holds the status lock until it took the migration lock, as the reload holds it to store
+    # its status once the refresh released the migration lock.
+    test "repairs nothing once the database moved past the model while the repair waited for the migration lock",
+         %{scratch: scratch, scratch_opts: scratch_opts} do
+      migrations = [@create, unique_slug("20260814091522000")]
+      model = fold(migrations)
+      test_pid = self()
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, fold([@create]), @context)
+
+        # An open transaction holding the task table pauses the refresh under the migration lock.
+        {:ok, blocker} = Postgrex.start_link(scratch_opts)
+        Postgrex.query!(blocker, "BEGIN", [])
+
+        Postgrex.query!(
+          blocker,
+          ~s{LOCK TABLE "hologram_data"."my_app_task" IN ROW EXCLUSIVE MODE},
+          []
+        )
+
+        reloading =
+          Task.async(fn ->
+            route(scratch, fn ->
+              send(test_pid, :reloading)
+              reload(migrations, nil, model, @context)
+            end)
+          end)
+
+        assert_receive :reloading
+        wait_for_blocked_sessions(scratch_opts, 1)
+
+        status_lock =
+          Task.async(fn ->
+            :global.trans({{Hologram.Migrator.Dev, :status}, self()}, fn ->
+              send(test_pid, :status_locked)
+
+              receive do
+                :release -> :ok
+              end
+            end)
+          end)
+
+        assert_receive :status_locked
+        stamp_before = :persistent_term.get({Hologram.Migrator.Dev, :status_stamp})
+
+        Postgrex.query!(blocker, "ROLLBACK", [])
+
+        {:ok, holder} = Postgrex.start_link(scratch_opts)
+
+        wait_until(
+          fn ->
+            %Postgrex.Result{rows: [[taken?]]} =
+              Postgrex.query!(holder, "SELECT pg_try_advisory_lock($1)", [@migration_lock_key])
+
+            taken?
+          end,
+          30_000
+        )
+
+        send(status_lock.pid, :release)
+        Task.await(status_lock)
+
+        # The reload stored its held status, and its repair waits for the migration lock.
+        wait_until(fn ->
+          :persistent_term.get({Hologram.Migrator.Dev, :status_stamp}) != stamp_before
+        end)
+
+        drop_index(@slug_index)
+
+        "20260815091522000"
+        |> migration([])
+        |> Migrator.record_applied(
+          DateTime.utc_now(:microsecond),
+          @context.hologram_version,
+          model
+        )
+
+        Postgrex.query!(holder, "SELECT pg_advisory_unlock($1)", [@migration_lock_key])
+
+        assert Task.await(reloading, 30_000) == :out_of_step
+        refute index_exists?(@slug_index)
+        assert stored_status() == :out_of_step
       end)
     end
 

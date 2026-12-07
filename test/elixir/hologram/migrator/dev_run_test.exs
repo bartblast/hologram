@@ -296,6 +296,17 @@ defmodule Hologram.Migrator.DevRunTest do
     Task.await(running, 30_000)
   end
 
+  # Whether the process is alive and inside :global, as one waiting for a lock is.
+  defp waits_in_global?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, stacktrace} ->
+        Enum.any?(stacktrace, &match?({:global, _fun, _arity, _location}, &1))
+
+      nil ->
+        false
+    end
+  end
+
   # Whether a session holds the generator key, as the given session sees it.
   defp generator_key_taken?(session) do
     %{rows: [[taken?]]} =
@@ -657,6 +668,73 @@ defmodule Hologram.Migrator.DevRunTest do
       refute draft_written?(opts)
 
       route(scratch, fn -> refute column_exists?("title") end)
+    end
+
+    # Another process, as a dev server on another node, takes the migration lock between the run's
+    # refresh and its repair, and applies a migration the run's files don't have. The test holds the
+    # status lock until it took the migration lock, as the run holds it to store its status once the
+    # refresh released the migration lock.
+    test "returns the status it finds once another process applied a migration while it waited for the migration lock",
+         %{model: model, scratch: scratch, scratch_opts: scratch_opts} do
+      opts = opts!("moved_on_while_waiting")
+      test_pid = self()
+
+      status_lock =
+        Task.async(fn ->
+          :global.trans({{Hologram.Migrator.Dev, :status}, self()}, fn ->
+            send(test_pid, :status_locked)
+
+            receive do
+              :release -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :status_locked
+      stamp_before = :persistent_term.get({Hologram.Migrator.Dev, :status_stamp})
+
+      running =
+        Task.async(fn ->
+          route(scratch, fn -> run([@create], nil, model, @context, opts) end)
+        end)
+
+      wait_until(fn -> waits_in_global?(running.pid) end, 5_000)
+
+      {:ok, holder} = Postgrex.start_link(scratch_opts)
+
+      wait_until(
+        fn ->
+          %Postgrex.Result{rows: [[taken?]]} =
+            Postgrex.query!(holder, "SELECT pg_try_advisory_lock($1)", [@migration_lock_key])
+
+          taken?
+        end,
+        30_000
+      )
+
+      send(status_lock.pid, :release)
+      Task.await(status_lock)
+
+      # The run stored its held status, and its repair waits for the migration lock.
+      wait_until(fn ->
+        :persistent_term.get({Hologram.Migrator.Dev, :status_stamp}) != stamp_before
+      end)
+
+      route(scratch, fn ->
+        "20260815091522000"
+        |> migration([])
+        |> Migrator.record_applied(
+          DateTime.utc_now(:microsecond),
+          @context.hologram_version,
+          model
+        )
+      end)
+
+      Postgrex.query!(holder, "SELECT pg_advisory_unlock($1)", [@migration_lock_key])
+      GenServer.stop(holder)
+
+      assert Task.await(running, 30_000) == :out_of_step
+      assert stored_status() == :out_of_step
     end
 
     test "takes a draft with no text to compare as it is", %{scratch: scratch} do
