@@ -4725,13 +4725,14 @@ export default class Renderer {
       Erlang_Maps["get/2"](Type.atom("html"), trustedHtml),
     );
 
-    // A form as the context makes the parser drop a form start tag in the HTML, which the server's
-    // parse keeps and refuses, so the check parses it with a div in the form's place: the two
-    // contexts differ in nothing else.
+    // A form or select as the context makes the parser drop a form start tag, or a select or input
+    // one, in the HTML, which the server's parse keeps and refuses, so the check parses it with a
+    // div in their place: the contexts differ in nothing else.
     const parent = ancestors[0];
 
     const context =
-      parent.namespace === "html" && parent.tag === "form"
+      parent.namespace === "html" &&
+      (parent.tag === "form" || parent.tag === "select")
         ? {...parent, tag: "div"}
         : parent;
 

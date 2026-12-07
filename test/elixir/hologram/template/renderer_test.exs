@@ -4587,6 +4587,26 @@ defmodule Hologram.Template.RendererTest do
                    fn -> render_tree(node, @env, @server) end
     end
 
+    test "a select in trusted HTML placed directly into a select" do
+      # <select>{trust_html("<select><option>a</option></select>")}</select>
+      node =
+        {:element, "select", [],
+         [expression: {%TrustedHTML{html: "<select><option>a</option></select>"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<select> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser ends the <select> at it and drops the inner one",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an input in trusted HTML placed directly into a select" do
+      # <select>{trust_html("<input>")}</select>
+      node = {:element, "select", [], [expression: {%TrustedHTML{html: "<input>"}}]}
+
+      assert_error Hologram.MisuseError,
+                   "<input> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser closes the <select> before it",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
     test "an element deeper in trusted HTML that closes an element a template wrote" do
       # <p>{trust_html("<b><div>a</div></b>")}</p>
       node = {:element, "p", [], [expression: {%TrustedHTML{html: "<b><div>a</div></b>"}}]}

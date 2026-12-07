@@ -14833,6 +14833,41 @@ describe("Renderer", () => {
       );
     });
 
+    it("a select in trusted HTML placed directly into a select", () => {
+      // <select>{trust_html("<select><option>a</option></select>")}</select>
+      const node = element("select", [
+        expressionNode(trustedHtml("<select><option>a</option></select>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<select> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser ends the <select> at it and drops the inner one",
+      );
+    });
+
+    it("an input in trusted HTML placed directly into a select", () => {
+      // <select>{trust_html("<input>")}</select>
+      const node = element("select", [expressionNode(trustedHtml("<input>"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<input> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser closes the <select> before it",
+      );
+    });
+
+    it("options in trusted HTML placed into a select render", () => {
+      // <select>{trust_html("<option>a</option><option>b</option>")}</select>
+      const result = render(
+        element("select", [
+          expressionNode(trustedHtml("<option>a</option><option>b</option>")),
+        ]),
+      );
+
+      assert.equal(result.children.length, 1);
+    });
+
     it("a form in trusted HTML placed into a div renders", () => {
       // <div>{trust_html("<form><span>a</span></form>")}</div>
       const result = render(
