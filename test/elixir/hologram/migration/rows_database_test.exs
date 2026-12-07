@@ -70,7 +70,8 @@ defmodule Hologram.Migration.RowsDatabaseTest do
     expected = Enum.map(rows, &Rows.migrate(context, entity_type, &1))
 
     for shape <- expected do
-      assert shape |> Map.keys() |> Enum.sort() == Enum.sort(fields)
+      keys = Map.keys(shape)
+      assert Enum.sort(keys) == Enum.sort(fields)
     end
 
     actual =
