@@ -1,6 +1,7 @@
 defmodule Hologram.Template.ParserTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Template.Parser
+  alias Hologram.Template.Tokenizer
   alias Hologram.TemplateSyntaxError
 
   # Except: { } " ' ` \ < >
@@ -35,6 +36,15 @@ defmodule Hologram.Template.ParserTest do
     "?"
   ]
 
+  defp parse_with_lines(markup) do
+    {tags, lines} =
+      markup
+      |> Tokenizer.tokenize()
+      |> parse()
+
+    Enum.zip(tags, lines)
+  end
+
   defp test_syntax_error_msg(markup, expected_msg) do
     normalized_expected_msg = normalize_newlines(expected_msg)
     regex = ~r/#{Regex.escape(normalized_expected_msg)}/s
@@ -48,6 +58,200 @@ defmodule Hologram.Template.ParserTest do
     markup = "<div id=\"test\"></div>"
 
     assert parse_markup(markup) == [start_tag: {"div", [{"id", [text: "test"]}]}, end_tag: "div"]
+  end
+
+  describe "parse/1" do
+    test "one-line markup" do
+      assert parse_with_lines(~s(<div id="a">abc{@x}</div>)) == [
+               {{:start_tag, {"div", [{"id", [text: "a"]}]}}, 1},
+               {{:text, "abc"}, 1},
+               {{:expression, "{@x}"}, 1},
+               {{:end_tag, "div"}, 1}
+             ]
+    end
+
+    test "empty markup" do
+      assert parse(Tokenizer.tokenize("")) == {[], []}
+    end
+
+    test "tags after newlines in text" do
+      markup = "<div>\n<span>\n</span>\n\n</div>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"div", []}}, 1},
+               {{:text, "\n"}, 1},
+               {{:start_tag, {"span", []}}, 2},
+               {{:text, "\n"}, 2},
+               {{:end_tag, "span"}, 3},
+               {{:text, "\n\n"}, 3},
+               {{:end_tag, "div"}, 5}
+             ]
+    end
+
+    test "start tag with attributes spanning lines starts on the line of its <" do
+      markup = "<div\n  id=\"a\"\n  class={@b}\n/>\n<br\n>"
+
+      assert parse_with_lines(markup) == [
+               {{:self_closing_tag,
+                 {"div", [{"id", [text: "a"]}, {"class", [expression: "{@b}"]}]}}, 1},
+               {{:text, "\n"}, 4},
+               {{:self_closing_tag, {"br", []}}, 5}
+             ]
+    end
+
+    test "text takes the line of its first non-whitespace character" do
+      markup = "<p>\n\n  abc\n  def\n</p>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"p", []}}, 1},
+               {{:text, "\n\n  abc\n  def\n"}, 3},
+               {{:end_tag, "p"}, 5}
+             ]
+    end
+
+    test "whitespace-only text takes the line of its first character" do
+      markup = "<p>\n</p>  \n\n<p></p>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"p", []}}, 1},
+               {{:text, "\n"}, 1},
+               {{:end_tag, "p"}, 2},
+               {{:text, "  \n\n"}, 2},
+               {{:start_tag, {"p", []}}, 4},
+               {{:end_tag, "p"}, 4}
+             ]
+    end
+
+    test "block start, else, block end and expression tags" do
+      markup = "{%if @a}\n{@b}\n{%else}\n{%for x <- @c}\n{x}{/for}\n{/if}"
+
+      assert parse_with_lines(markup) == [
+               {{:block_start, {"if", "{ @a}"}}, 1},
+               {{:text, "\n"}, 1},
+               {{:expression, "{@b}"}, 2},
+               {{:text, "\n"}, 2},
+               {{:block_start, "else"}, 3},
+               {{:text, "\n"}, 3},
+               {{:block_start, {"for", "{ x <- @c}"}}, 4},
+               {{:text, "\n"}, 4},
+               {{:expression, "{x}"}, 5},
+               {{:block_end, "for"}, 5},
+               {{:text, "\n"}, 5},
+               {{:block_end, "if"}, 6}
+             ]
+    end
+
+    test "raw block tags" do
+      markup = "{%raw}\n{@a}\n{/raw}"
+
+      assert parse_with_lines(markup) == [
+               {{:block_start, "raw"}, 1},
+               {{:text, "\n{@a}\n"}, 2},
+               {{:block_end, "raw"}, 3}
+             ]
+    end
+
+    test "text before a raw block, which the parser merges into the block's text" do
+      markup = "abc\n{%raw}\nx{/raw}"
+
+      assert parse_with_lines(markup) == [
+               {{:block_start, "raw"}, 2},
+               {{:text, "abc\n\nx"}, 1},
+               {{:block_end, "raw"}, 3}
+             ]
+    end
+
+    test "expressions written with a # or $ prefix" do
+      markup = "x\n\n\#{@a}\n${@b}"
+
+      assert parse_with_lines(markup) == [
+               {{:text, "x\n\n#"}, 1},
+               {{:expression, "{@a}"}, 3},
+               {{:text, "\n$"}, 4},
+               {{:expression, "{@b}"}, 4}
+             ]
+    end
+
+    test "newlines inside an attribute value and an expression" do
+      markup = "<div class=\"a\nb {@c}\n d\">{\n@e\n}</div>\n<p></p>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag,
+                 {"div", [{"class", [text: "a\nb ", expression: "{@c}", text: "\n d"]}]}}, 1},
+               {{:expression, "{\n@e\n}"}, 3},
+               {{:end_tag, "div"}, 5},
+               {{:text, "\n"}, 5},
+               {{:start_tag, {"p", []}}, 6},
+               {{:end_tag, "p"}, 6}
+             ]
+    end
+
+    test "dynamic tags" do
+      markup = "<{@tag}\n>\n</{@tag}>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {{:expression, "{@tag}"}, []}}, 1},
+               {{:text, "\n"}, 2},
+               {{:end_tag, {:expression, "{@tag}"}}, 3}
+             ]
+    end
+
+    test "public comment" do
+      markup = "<div></div>\n<!--\n abc\n-->\n<p></p>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"div", []}}, 1},
+               {{:end_tag, "div"}, 1},
+               {{:text, "\n"}, 1},
+               {:public_comment_start, 2},
+               {{:text, "\n abc\n"}, 3},
+               {:public_comment_end, 4},
+               {{:text, "\n"}, 4},
+               {{:start_tag, {"p", []}}, 5},
+               {{:end_tag, "p"}, 5}
+             ]
+    end
+
+    test "doctype" do
+      markup = "\n<!DOCTYPE html>\n<html></html>"
+
+      assert parse_with_lines(markup) == [
+               {{:text, "\n"}, 1},
+               {{:doctype, "html"}, 2},
+               {{:text, "\n"}, 2},
+               {{:start_tag, {"html", []}}, 3},
+               {{:end_tag, "html"}, 3}
+             ]
+    end
+
+    test "CRLF counts as one line" do
+      markup = "<div>\r\n\r\n<p>\r\n</p>\r\n</div>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"div", []}}, 1},
+               {{:text, "\r\n\r\n"}, 1},
+               {{:start_tag, {"p", []}}, 3},
+               {{:text, "\r\n"}, 3},
+               {{:end_tag, "p"}, 4},
+               {{:text, "\r\n"}, 4},
+               {{:end_tag, "div"}, 5}
+             ]
+    end
+
+    test "script content" do
+      markup = "<script>\n  const a = \"<p>\n</p>\";\n  const b = {@c};\n</script>\n<p></p>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"script", []}}, 1},
+               {{:text, "\n  const a = \"<p>\n</p>\";\n  const b = "}, 2},
+               {{:expression, "{@c}"}, 4},
+               {{:text, ";\n"}, 4},
+               {{:end_tag, "script"}, 5},
+               {{:text, "\n"}, 5},
+               {{:start_tag, {"p", []}}, 6},
+               {{:end_tag, "p"}, 6}
+             ]
+    end
   end
 
   describe "text" do

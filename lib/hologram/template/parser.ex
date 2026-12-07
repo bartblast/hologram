@@ -111,12 +111,16 @@ defmodule Hologram.Template.Parser do
               attributes: [],
               block_name: nil,
               delimiter_stack: [],
+              line: 1,
+              lines?: false,
               node_type: :text,
               prev_status: nil,
               processed_tags: [],
               processed_tokens: [],
               raw?: false,
               script_or_style?: false,
+              tag_line: 1,
+              tag_lines: [],
               tag_name: nil,
               token_buffer: []
 
@@ -136,6 +140,8 @@ defmodule Hologram.Template.Parser do
             attributes: list({String.t(), list(attribute_value_part())} | {:spread, String.t()}),
             block_name: String.t() | nil,
             delimiter_stack: list(delimiter),
+            line: pos_integer,
+            lines?: boolean,
             node_type:
               :attribute
               | :block
@@ -150,6 +156,8 @@ defmodule Hologram.Template.Parser do
             processed_tokens: list(Tokenizer.token()),
             raw?: boolean,
             script_or_style?: boolean,
+            tag_line: pos_integer,
+            tag_lines: list(pos_integer),
             tag_name: Parser.tag_name() | nil,
             token_buffer: list(Tokenizer.token())
           }
@@ -157,6 +165,24 @@ defmodule Hologram.Template.Parser do
 
   defguardp is_tag_name_token(type, value)
             when type == :string or (type == :symbol and value == "-")
+
+  @doc """
+  Parses tokens into tags, like parse_tokens/1, and also returns the line each tag starts on,
+  in a list parallel to the tags.
+
+  A tag starts on the line of its "<", "{" or "<!--". A text tag starts on the line of its first
+  non-whitespace character, or of its first character when it's whitespace only.
+
+  ## Examples
+
+      iex> tokens = Tokenizer.tokenize("<div>\\n  abc\\n</div>")
+      iex> parse(tokens)
+      {[start_tag: {"div", []}, text: "\\n  abc\\n", end_tag: "div"], [1, 2, 3]}
+  """
+  @spec parse(list(Tokenizer.token())) :: {list(parsed_tag), list(pos_integer)}
+  def parse(tokens) do
+    parse_tokens(%Context{lines?: true}, :text, tokens)
+  end
 
   @doc """
   Parses markup into tags.
@@ -197,7 +223,8 @@ defmodule Hologram.Template.Parser do
       [start_tag: {"div", [{"id", [text: "test"]}]}, end_tag: "div"]
   """
   @intercept true
-  @spec parse_tokens(Context.t(), status, list(Tokenizer.token())) :: list(parsed_tag)
+  @spec parse_tokens(Context.t(), status, list(Tokenizer.token())) ::
+          list(parsed_tag) | {list(parsed_tag), list(pos_integer)}
   def parse_tokens(context \\ %Context{}, status \\ :text, tokens)
 
   # Note: try to keep the pattern matching order from Hologram.Template.Tokenizer where possible.
@@ -789,10 +816,14 @@ defmodule Hologram.Template.Parser do
   end
 
   def parse_tokens(context, :text, []) do
-    context
-    |> maybe_add_text_tag()
-    |> Map.fetch!(:processed_tags)
-    |> Enum.reverse()
+    context = maybe_add_text_tag(context)
+    tags = Enum.reverse(context.processed_tags)
+
+    if context.lines? do
+      {tags, Enum.reverse(context.tag_lines)}
+    else
+      tags
+    end
   end
 
   def parse_tokens(%{node_type: :attribute} = context, :text, [{:symbol, "\""} = token | rest]) do
@@ -876,6 +907,7 @@ defmodule Hologram.Template.Parser do
         {:symbol, "<!--"} = token | rest
       ]) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> reset_token_buffer()
     |> add_public_comment_start_tag()
@@ -903,6 +935,7 @@ defmodule Hologram.Template.Parser do
       [{:string, str} = token_2 | rest_2] ->
         if String.downcase(str) == "doctype" do
           context
+          |> mark_tag_line()
           |> maybe_add_text_tag()
           |> reset_token_buffer()
           |> add_processed_token(token_1)
@@ -921,6 +954,7 @@ defmodule Hologram.Template.Parser do
         {:symbol, "-->"} = token | rest
       ]) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> reset_token_buffer()
     |> add_public_comment_end_tag()
@@ -931,6 +965,7 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(%{raw?: false} = context, :text, [{:symbol, "{%raw}"} = token | rest]) do
     context
+    |> mark_tag_line()
     |> add_processed_token(token)
     |> add_processed_tag({:block_start, "raw"})
     |> enable_raw_mode()
@@ -939,6 +974,7 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(%{raw?: true} = context, :text, [{:symbol, "{/raw}"} = token | rest]) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> reset_token_buffer()
     |> add_processed_token(token)
@@ -949,6 +985,7 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(%{raw?: false} = context, :text, [{:symbol, "{%else}"} = token | rest]) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> add_processed_token(token)
     |> add_processed_tag({:block_start, "else"})
@@ -974,6 +1011,7 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(%{raw?: false} = context, :text, [{:symbol, "\#{"} | rest]) do
     context
+    |> mark_tag_line()
     |> buffer_token({:symbol, "#"})
     |> maybe_add_text_tag()
     |> add_processed_token({:symbol, "#"})
@@ -987,6 +1025,7 @@ defmodule Hologram.Template.Parser do
         {:symbol, "${"} | rest
       ]) do
     context
+    |> mark_tag_line()
     |> buffer_token({:symbol, "$"})
     |> maybe_add_text_tag()
     |> add_processed_token({:symbol, "$"})
@@ -1009,6 +1048,7 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(%{raw?: false} = context, :text, [{:symbol, "{"} = token | rest]) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> reset_token_buffer()
     |> set_prev_status(:text)
@@ -1057,6 +1097,7 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(%{node_type: :text} = context, :text, [{:symbol, "</"} = token | rest]) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> reset_token_buffer()
     |> add_processed_token(token)
@@ -1090,6 +1131,7 @@ defmodule Hologram.Template.Parser do
       ])
       when is_tag_name_token(next_type, next_value) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> reset_token_buffer()
     |> add_processed_token(token)
@@ -1192,8 +1234,18 @@ defmodule Hologram.Template.Parser do
     add_processed_tag(context, new_tag)
   end
 
-  defp add_processed_tag(%{processed_tags: processed_tags} = context, tag) do
-    %{context | processed_tags: [tag | processed_tags]}
+  defp add_processed_tag(context, tag, line \\ nil) do
+    %{
+      context
+      | processed_tags: [tag | context.processed_tags],
+        tag_lines: [line || context.tag_line | context.tag_lines]
+    }
+  end
+
+  # Every token the parser consumes passes through here, so this is where lines are counted.
+  # Only LF counts, so a CRLF line ending counts once (the tokenizer emits CR and LF separately).
+  defp add_processed_token(context, {:whitespace, "\n"} = token) do
+    %{context | line: context.line + 1, processed_tokens: [token | context.processed_tokens]}
   end
 
   defp add_processed_token(%{processed_tokens: processed_tokens} = context, token) do
@@ -1273,10 +1325,18 @@ defmodule Hologram.Template.Parser do
     Enum.map_join(tokens, "", fn {_type, value} -> value end)
   end
 
+  # A tag's line is the line its opening token sits on. Attribute values are parsed in the text
+  # status too, so a block or expression symbol inside one doesn't move the line of its tag.
+  defp mark_tag_line(%{node_type: :attribute} = context), do: context
+
+  defp mark_tag_line(context) do
+    %{context | tag_line: context.line}
+  end
+
   defp maybe_add_text_tag(%{token_buffer: token_buffer} = context) do
     if Enum.any?(token_buffer) do
       text_tag = {:text, encode_tokens(token_buffer)}
-      add_processed_tag(context, text_tag)
+      add_processed_tag(context, text_tag, text_line(context))
     else
       context
     end
@@ -1303,6 +1363,7 @@ defmodule Hologram.Template.Parser do
 
   defp parse_block_end(context, block_name, token, rest) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> add_processed_token(token)
     |> set_prev_status(:text)
@@ -1314,6 +1375,7 @@ defmodule Hologram.Template.Parser do
 
   defp parse_block_start(context, block_name, token, rest) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> add_processed_token(token)
     |> push_delimiter_stack(:expression)
@@ -1327,6 +1389,7 @@ defmodule Hologram.Template.Parser do
 
   defp parse_dynamic_tag_name(context, node_type, token, expression_token, rest) do
     context
+    |> mark_tag_line()
     |> maybe_add_text_tag()
     |> reset_token_buffer()
     |> add_processed_token(token)
@@ -1460,6 +1523,21 @@ defmodule Hologram.Template.Parser do
   defp tag_type({:expression, _source}), do: :element
 
   defp tag_type(tag_name), do: Helpers.tag_type(tag_name)
+
+  # The buffered text ends on the current line, since the clauses that end a text tag haven't
+  # consumed the next token yet. Counting back the newlines from the text's first non-whitespace
+  # token (or its first token, when it's whitespace only) gives the line the text starts on.
+  defp text_line(%{line: line, token_buffer: token_buffer}) do
+    tokens = Enum.reverse(token_buffer)
+
+    counted_tokens =
+      case Enum.drop_while(tokens, &match?({:whitespace, _value}, &1)) do
+        [] -> tokens
+        non_whitespace_start -> non_whitespace_start
+      end
+
+    line - Enum.count(counted_tokens, &(&1 == {:whitespace, "\n"}))
+  end
 
   defp void_element?({:expression, _source}), do: false
 
