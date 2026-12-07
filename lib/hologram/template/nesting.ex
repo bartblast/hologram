@@ -555,6 +555,8 @@ defmodule Hologram.Template.Nesting do
   defp check_text_in_parent(parent_tag, _ancestors) when parent_tag in ["head", "html"],
     do: {:error, 0, "moves the text into the <body>"}
 
+  defp check_text_in_parent("frameset", _ancestors), do: {:error, 0, "drops the text"}
+
   defp check_text_in_parent(_parent_tag, _ancestors), do: :ok
 
   defp check_without_ancestors("plaintext"), do: plaintext_error()

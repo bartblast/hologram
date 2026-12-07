@@ -1260,6 +1260,17 @@ describe("Nesting", () => {
       assert.isNull(Nesting.checkText("\n  ", ancestors(["html"])));
     });
 
+    it("inside frameset", () => {
+      assert.deepStrictEqual(
+        Nesting.checkText("abc", ancestors(["html", "frameset"])),
+        error(0, "drops the text"),
+      );
+    });
+
+    it("whitespace-only text inside frameset", () => {
+      assert.isNull(Nesting.checkText("\n  ", ancestors(["html", "frameset"])));
+    });
+
     it("inside a text-only element", () => {
       assert.isNull(Nesting.checkText("abc", ancestors(["body", "textarea"])));
     });

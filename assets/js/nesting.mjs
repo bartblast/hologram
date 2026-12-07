@@ -1017,6 +1017,10 @@ export default class Nesting {
       return Nesting.#error(0, "moves the text into the <body>");
     }
 
+    if (parentTag === "frameset") {
+      return Nesting.#error(0, "drops the text");
+    }
+
     return null;
   }
 

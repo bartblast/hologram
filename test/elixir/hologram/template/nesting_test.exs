@@ -799,6 +799,14 @@ defmodule Hologram.Template.NestingTest do
       assert check_text("\n  ", ancestors(~w(html))) == :ok
     end
 
+    test "inside frameset" do
+      assert check_text("abc", ancestors(~w(html frameset))) == {:error, 0, "drops the text"}
+    end
+
+    test "whitespace-only text inside frameset" do
+      assert check_text("\n  ", ancestors(~w(html frameset))) == :ok
+    end
+
     test "inside a text-only element" do
       assert check_text("abc", ancestors(~w(body textarea))) == :ok
     end
