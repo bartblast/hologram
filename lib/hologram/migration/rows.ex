@@ -1305,17 +1305,33 @@ defmodule Hologram.Migration.Rows do
   # migrator writes it, unless a later op drops or widens the link. Only a row giving the field
   # has it changed, as the output holds no field the row doesn't give. The links are stamped in file
   # order, so the last create linking a row gives it its time, as the migrator runs them in turn.
+  # The sequence the migrator stamps comes off a database sequence, so a row given with one can't
+  # come out right.
   defp stamp_linked(graph) do
     graph.linked
     |> Enum.reverse()
     |> Enum.reduce(graph, fn {key, made_key, written_at}, graph ->
-      with %{fields: %{server_updated_at: _given}, slots: slots} <- graph.nodes[key],
-           true <- Enum.any?(slots, &match?({_name, {:one, ^made_key}}, &1)) do
-        put_in(graph.nodes[key].fields.server_updated_at, written_at)
-      else
-        _unlinked -> graph
-      end
+      node = graph.nodes[key]
+
+      if node && Enum.any?(node.slots, &match?({_name, {:one, ^made_key}}, &1)),
+        do: stamp(graph, key, node, written_at),
+        else: graph
     end)
+  end
+
+  defp stamp(_graph, _key, %{fields: %{server_updated_seq: _given}} = node, _written_at),
+    do: raise_new_sequence!(node)
+
+  defp stamp(graph, key, %{fields: %{server_updated_at: _given}}, written_at),
+    do: put_in(graph.nodes[key].fields.server_updated_at, written_at)
+
+  defp stamp(graph, _key, _node, _written_at), do: graph
+
+  @spec raise_new_sequence!(map) :: no_return
+  defp raise_new_sequence!(node) do
+    raise ArgumentError,
+          "a create backfill links a #{inspect(node.type)} row given with :server_updated_seq, " <>
+            "which the migrator gives a new one as it writes the link - leave it out of the row"
   end
 
   # A declared default read off the chunk is in the type the chunk leaves already.

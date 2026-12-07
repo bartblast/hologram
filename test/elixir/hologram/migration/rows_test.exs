@@ -2375,6 +2375,32 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "raises for a row given with its server sequence when it keeps the link to the row made" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, backfill: create(name: title)
+      end
+      """
+
+      assert_raise ArgumentError,
+                   "a create backfill links a MyApp.Trip row given with :server_updated_seq, " <>
+                     "which the migrator gives a new one as it writes the link - leave it out of " <>
+                     "the row",
+                   fn -> migrate(body, MyApp.Trip, %{server_updated_seq: 3, title: "Paris"}) end
+
+      dropping = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: title)
+        delete_relationship :leader
+      end
+      """
+
+      assert migrate(dropping, MyApp.Trip, %{server_updated_seq: 3, title: "Paris"}) == %{
+               server_updated_seq: 3,
+               title: "Paris"
+             }
+    end
+
     test "reads the server time a row keeps once an op drops the link a create gave it" do
       body = """
       update_entity_type MyApp.Trip do
