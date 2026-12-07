@@ -7,7 +7,6 @@ defmodule Hologram.Migration.Generator do
   alias Hologram.Migration
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
-  alias Hologram.Migration.ShadowVerifier
   alias Hologram.Reflection
   alias Hologram.Sync.Lens.StandIn
 
@@ -31,46 +30,6 @@ defmodule Hologram.Migration.Generator do
   @before_apply "before the migration is applied"
 
   @doc """
-  Writes the migration module taking the given migration history to the given model, and
-  returns what happened: :nothing_to_do when the history already produces the model,
-  {:ok, path, question_count} when a file was written, or {:error, {:unresolved, entries}}
-  when a draft is still waiting for its answers.
-
-  Options:
-    * `:dir` - the directory the file is written to (required)
-    * `:namespace` - the namespace of the module, unless a migration in `:dir` already has
-      one - the newest of those is followed, so a project that renamed it keeps the new one.
-      Required while `:dir` holds no migration
-    * `:format` - formats the module text, by default with the vocabulary's
-      locals_without_parens alone; the generate task passes the project's formatter
-
-  An unresolved draft blocks generation - its questions are answered while the change is
-  fresh, never stacked behind newer diffs that might change their meaning. The file is
-  named after the given UTC timestamp down to the millisecond, bumped by a millisecond while
-  that version is taken.
-
-  A resolve!-free file is compiled at once, so one the build would refuse never stays
-  behind, and finalization is passing shadow verification - the full chain, the fresh
-  migration included, is applied to a scratch database and must produce the model's schema,
-  raising otherwise. A file that fails to compile or to verify is removed and its module
-  unloaded. A draft still holding questions is neither compiled nor verified: its marker ops
-  carry no physical form yet, and the developer edits it next.
-  """
-  @spec generate(list(%{atom => any}), %{atom => any}, DateTime.t(), keyword) ::
-          :nothing_to_do | {:ok, String.t(), non_neg_integer} | {:error, {:unresolved, list}}
-  def generate(migrations, current_model, timestamp, opts) do
-    unresolved = Loader.unresolved_entries(migrations)
-
-    if unresolved == [] do
-      migrations
-      |> generate_file(current_model, timestamp, opts)
-      |> verify_finalized(migrations, current_model)
-    else
-      {:error, {:unresolved, unresolved}}
-    end
-  end
-
-  @doc """
   Writes into the migration draft what takes the given finalized migrations and draft to the given
   model, and returns :nothing_to_do when they already produce it, or {:ok, path, question_lines},
   the lines of the written file's new resolve! calls, in order.
@@ -89,8 +48,11 @@ defmodule Hologram.Migration.Generator do
 
   Options:
     * `:dir` - the directory of the draft (required)
-    * `:namespace` - as for `generate/4`, the namespace of a new draft's module
-    * `:format` - as for `generate/4`, formats what's written
+    * `:namespace` - the namespace of a new draft's module, unless a migration in `:dir` already
+      has one - the newest of those is followed, so a project that renamed it keeps the new one.
+      Required while `:dir` holds no migration
+    * `:format` - formats what's written, by default with the vocabulary's locals_without_parens
+      alone; the generate task passes the project's formatter
   """
   @spec amend(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, keyword) ::
           :nothing_to_do | {:ok, String.t(), list(pos_integer)}
@@ -405,15 +367,6 @@ defmodule Hologram.Migration.Generator do
     IO.iodata_to_binary([formatted, "\n"])
   end
 
-  # A module that compiled but failed verification is unloaded with its file, so a retry in
-  # the same VM compiles it afresh. One that failed to compile was never left loaded, and the
-  # unload is then a no-op.
-  defp discard_file(path, module) do
-    File.rm(path)
-    :code.delete(module)
-    :code.purge(module)
-  end
-
   defp draft_migration!([module], _path) do
     [migration] = Loader.from_modules!([module])
 
@@ -633,37 +586,6 @@ defmodule Hologram.Migration.Generator do
       index >= first_line and line =~ ~r/^\s*resolve!(\s|\()/
     end)
     |> Enum.map(&elem(&1, 1))
-  end
-
-  defp generate_file(migrations, current_model, timestamp, opts) do
-    replayed = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
-
-    plan =
-      replayed
-      |> Diff.diff(current_model)
-      |> note_old_tabs(replayed, current_model)
-
-    if plan.ops == [] and plan.questions == [] do
-      :nothing_to_do
-    else
-      dir = Keyword.fetch!(opts, :dir)
-      format = Keyword.get(opts, :format, &format/1)
-
-      version = next_version(dir, timestamp, migrations)
-      module = module_name(migrations, version, opts)
-      path = Path.join(dir, "#{version}.ex")
-
-      File.mkdir_p!(dir)
-      File.write!(path, render(plan, module, format))
-
-      question_count = length(plan.questions)
-
-      # A draft is left uncompiled: it is not verified, and a build outside dev and test
-      # refuses it by design, which would read as the file being broken.
-      migration = if question_count == 0, do: load_written!(path, module)
-
-      {:ok, path, question_count, migration}
-    end
   end
 
   # Sections in canonical order: the questions demanding attention first, then the
@@ -945,7 +867,7 @@ defmodule Hologram.Migration.Generator do
   # One note covers all the values a file adds to an enum. A changed user entity type makes
   # the tabs reload whatever the ops say, and a job's framework fields aren't the app's to answer for.
   # What the given draft created is skipped too, since those tabs never read it.
-  defp note_old_tabs(plan, replayed, current_model, born \\ []) do
+  defp note_old_tabs(plan, replayed, current_model, born) do
     if Diff.user_entity_type_changes?(replayed, current_model) do
       plan
     else
@@ -1233,19 +1155,6 @@ defmodule Hologram.Migration.Generator do
     |> Enum.map(&elem(&1, 0))
   end
 
-  defp load_written!(path, module) do
-    compile_written(path)
-
-    [migration] = Loader.from_modules!([module])
-
-    migration
-  rescue
-    error ->
-      discard_file(path, module)
-
-      reraise error, __STACKTRACE__
-  end
-
   defp member(model, op, name) do
     entry = model.entity_types[op.entity_type]
 
@@ -1254,16 +1163,6 @@ defmodule Hologram.Migration.Generator do
 
   defp missing_none_line(name) do
     "#{@old_tabs} expect a value in #{inspect(name)}, so rows with none are missing there."
-  end
-
-  # The module name is new by construction - it holds the version just minted - and is made
-  # once per generated file, by a developer's task run, never from a request.
-  # sobelow_skip ["DOS.ModuleConcat"]
-  defp module_name(migrations, version, opts) do
-    migrations
-    |> namespace(opts)
-    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    |> Module.concat("V#{version}")
   end
 
   # The history spans every app reaching Hologram - an umbrella sibling's or a dependency's
@@ -1292,33 +1191,6 @@ defmodule Hologram.Migration.Generator do
       Module.concat(segments)
     else
       Keyword.fetch!(opts, :namespace)
-    end
-  end
-
-  # Two generations given the same millisecond on one machine would mint the same version - it
-  # bumps until free, so the collision closes where versions are minted. The milliseconds are
-  # taken from the microseconds, since a timestamp of a lower precision formats fewer digits.
-  defp next_version(dir, timestamp, migrations) do
-    {microseconds, _precision} = timestamp.microsecond
-
-    milliseconds =
-      microseconds
-      |> div(1000)
-      |> Integer.to_string()
-      |> String.pad_leading(3, "0")
-
-    version = Calendar.strftime(timestamp, "%Y%m%d%H%M%S") <> milliseconds
-
-    taken? =
-      Enum.any?(migrations, &(&1.version == version)) or
-        dir
-        |> Path.join("#{version}.ex")
-        |> File.exists?()
-
-    if taken? do
-      next_version(dir, DateTime.add(timestamp, 1, :millisecond), migrations)
-    else
-      version
     end
   end
 
@@ -2171,36 +2043,6 @@ defmodule Hologram.Migration.Generator do
   defp user_entity_type_summary(question) do
     "the user entity type is changing from #{inspect(question.from)} to " <>
       "#{inspect(question.to)}"
-  end
-
-  defp verify_finalized(:nothing_to_do, migrations, current_model) do
-    ShadowVerifier.verify!(migrations, current_model)
-
-    :nothing_to_do
-  end
-
-  defp verify_finalized({:ok, path, 0, migration}, migrations, current_model) do
-    # Replayed at its place in version order, as every later load replays it - a migration
-    # already holding a later version sorts after it.
-    history = Enum.sort_by([migration | migrations], & &1.version)
-
-    try do
-      ShadowVerifier.verify!(history, current_model)
-    rescue
-      error ->
-        # A migration that cannot build the model is not history - left on disk it becomes
-        # the history of the next run, which then replays the rejected ops and reports the
-        # same failure forever, with nothing to say the file is the cause.
-        discard_file(path, migration.module)
-
-        reraise error, __STACKTRACE__
-    end
-
-    {:ok, path, 0}
-  end
-
-  defp verify_finalized({:ok, path, question_count, _migration}, _migrations, _current_model) do
-    {:ok, path, question_count}
   end
 
   defp widened_lines(%{name: name}, {_name, _type, opts}) do
