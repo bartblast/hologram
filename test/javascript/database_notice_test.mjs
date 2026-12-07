@@ -322,7 +322,7 @@ describe("DatabaseNotice", () => {
       assert.equal(label().textContent, "Run it again");
     });
 
-    it("points to a reset when the dev database ran a different draft or migrations", async () => {
+    it("points to a reset, keeping the button, when the dev database ran a different draft or migrations", async () => {
       stubServer({runReply: {result: "out_of_step"}});
       DatabaseNotice.mount(doc, "token");
 
@@ -338,12 +338,12 @@ describe("DatabaseNotice", () => {
         "mix holo.db.reset",
       );
 
-      assert.equal(button().style.visibility, "hidden");
-      assert.equal(label().style.visibility, "revert");
+      assert.notEqual(button().style.visibility, "hidden");
+      assert.equal(label().textContent, "Run it again");
       sinon.assert.notCalled(reloadSpy);
     });
 
-    it("points to a reset when the dev database was built from the data model", async () => {
+    it("points to a reset, keeping the button, when the dev database was built from the data model", async () => {
       stubServer({runReply: {result: "rebuild_needed"}});
       DatabaseNotice.mount(doc, "token");
 
@@ -354,8 +354,8 @@ describe("DatabaseNotice", () => {
         "Your dev database was built from the data model. Run mix holo.db.reset",
       );
 
-      assert.equal(button().style.visibility, "hidden");
-      assert.equal(label().style.visibility, "revert");
+      assert.notEqual(button().style.visibility, "hidden");
+      assert.equal(label().textContent, "Run it again");
     });
 
     it("tells the dev server's status when it refuses the run", async () => {

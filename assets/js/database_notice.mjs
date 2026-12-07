@@ -259,7 +259,8 @@ export default class DatabaseNotice {
             "Your dev database ran a different draft or migrations. Run ",
             $.#accent(doc, RESET_COMMAND),
           ],
-          buttonState: "hidden",
+          // The status a reset in the terminal leaves is the dev server's to find, which a run does.
+          buttonState: "shown",
         };
 
       case "rebuild_needed":
@@ -268,7 +269,8 @@ export default class DatabaseNotice {
             "Your dev database was built from the data model. Run ",
             $.#accent(doc, RESET_COMMAND),
           ],
-          buttonState: "hidden",
+          // The status a reset in the terminal leaves is the dev server's to find, which a run does.
+          buttonState: "shown",
         };
 
       default: {
