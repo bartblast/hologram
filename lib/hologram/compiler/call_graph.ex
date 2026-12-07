@@ -459,6 +459,7 @@ defmodule Hologram.Compiler.CallGraph do
       {Exception, :normalize, 3},
       {Macro, :inspect_atom, 3},
       {:erlang, :error, 1},
+      {:erlang, :float_to_binary, 2},
       {:erlang, :hd, 1},
       {:erlang, :tl, 1},
       {:lists, :keyfind, 3},

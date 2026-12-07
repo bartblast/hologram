@@ -2299,12 +2299,21 @@ export default class Interpreter {
     return `<<${leftoverBitsStr})>>`;
   }
 
+  // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)
+  // 1.0e16 print as their integer digits plus ".0", the rest as the shortest
+  // round-tripping form.
+  // Deps: [:erlang.float_to_binary/2]
   static #inspectFloat(term, _opts) {
-    if (Number.isInteger(term.value)) {
-      return term.value.toString() + ".0";
+    const value = term.value;
+    const abs = Math.abs(value);
+
+    if (abs >= 1 && abs < 1e16 && Number.isInteger(value)) {
+      return BigInt(value).toString() + ".0";
     }
 
-    return term.value.toString();
+    return Bitstring.toText(
+      Erlang["float_to_binary/2"](term, Type.list([Type.atom("short")])),
+    );
   }
 
   static #inspectKeywordList(term, opts) {
