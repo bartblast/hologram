@@ -56,8 +56,9 @@ defmodule Hologram.Migration.RowsDatabaseTest do
   """
 
   # Runs the migration of the given body on the given rows of the given type, both with the
-  # migrator and with Rows, and asserts each row comes out the same.
-  defp assert_agrees(scratch, body, entity_type, rows) do
+  # migrator and with Rows, and asserts each row comes out the same. The tables are read in the
+  # shape Rows gives, so each row Rows gives must first hold the given fields, no more and no less.
+  defp assert_agrees(scratch, body, entity_type, rows, fields) do
     base = compile_migration(@base_version, @base)
     migration = compile_migration(@version, body)
     [base_migration, _migration] = migrations = Loader.from_modules!([base, migration])
@@ -67,6 +68,10 @@ defmodule Hologram.Migration.RowsDatabaseTest do
 
     context = Rows.context(migrations, @version)
     expected = Enum.map(rows, &Rows.migrate(context, entity_type, &1))
+
+    for shape <- expected do
+      assert shape |> Map.keys() |> Enum.sort() == Enum.sort(fields)
+    end
 
     actual =
       route(scratch, fn ->
@@ -84,7 +89,8 @@ defmodule Hologram.Migration.RowsDatabaseTest do
         |> Enum.map(fn {row, shape} -> view(model, mapping, entity_type, row.id, shape) end)
       end)
 
-    assert actual == expected
+    # Strict, so an integer where the tables hold a float fails.
+    assert actual === expected
   end
 
   defp column(mapping, entity_type, name) do
@@ -338,7 +344,28 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       }
     ]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows)
+    fields = [
+      :id,
+      :title,
+      :note,
+      :seats,
+      :status,
+      :guide,
+      :tags,
+      {MyApp.Stop, :trip},
+      :code,
+      :kind,
+      :banner,
+      :city,
+      :memo,
+      :tag_count,
+      :top_tag,
+      :leader,
+      :stop_count,
+      :loud
+    ]
+
+    assert_agrees(scratch, body, MyApp.Trip, rows, fields)
   end
 
   test "makes rows with create backfills", %{scratch: scratch} do
@@ -368,7 +395,7 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       %{id: generate_id(), title: "Rome", note: nil, guide: nil}
     ]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows)
+    assert_agrees(scratch, body, MyApp.Trip, rows, [:id, :title, :guide, :address, :leader])
   end
 
   test "keeps a row made through a temporary to-one among the rows pointing at its source", %{
@@ -400,7 +427,9 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       %{id: generate_id(), title: "Rome", note: nil}
     ]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows)
+    fields = [:id, :title, :note, :street, {MyApp.Address, :trip}]
+
+    assert_agrees(scratch, body, MyApp.Trip, rows, fields)
   end
 
   test "casts a changed type, maps a renamed enum value and widens a to-one", %{
@@ -426,6 +455,6 @@ defmodule Hologram.Migration.RowsDatabaseTest do
       %{id: generate_id(), title: "Oslo", seats: 0, status: nil, guide: nil}
     ]
 
-    assert_agrees(scratch, body, MyApp.Trip, rows)
+    assert_agrees(scratch, body, MyApp.Trip, rows, [:id, :title, :seats, :status, :guide])
   end
 end
