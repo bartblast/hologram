@@ -1026,6 +1026,18 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, body)
     end
 
+    test "is false for an edited function the fn calls through an alias of an alias of the module" do
+      applied_body =
+        "alias __MODULE__, as: Self\nalias Self, as: AlsoSelf\n" <>
+          (@fn_body
+           |> edit("-> slug(title)", "-> AlsoSelf.slug(title)")
+           |> edit("defp slug", "def slug"))
+
+      body = edit(applied_body, "String.replace(", "String.replace_leading(")
+
+      refute same_fn_code_of?(applied_body, body)
+    end
+
     test "is true for functions the fn calls moved around each other" do
       applied_body = """
       update_entity_type MyApp.Task do

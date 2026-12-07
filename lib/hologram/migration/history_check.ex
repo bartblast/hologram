@@ -538,24 +538,34 @@ defmodule Hologram.Migration.HistoryCheck do
 
   defp own_module?(_module, _own_names), do: false
 
-  # The names the module goes by in its code: its own, and the ones its top-level aliases of it give.
+  # The names the module goes by in its code: its own, and the ones its top-level aliases of it give,
+  # an alias of one of those too, as alias Self, as: AlsoSelf.
   defp own_names(statements, name) do
-    aliased_names = Enum.flat_map(statements, &own_alias_names(&1, name))
+    names = if name, do: [name], else: []
 
-    if name, do: [name | aliased_names], else: aliased_names
+    own_names(statements, name, names)
   end
 
-  defp own_alias_names({:alias, _meta, [_target | _opts]} = statement, name) do
+  defp own_names(statements, name, names) do
+    aliased_names = Enum.flat_map(statements, &own_alias_names(&1, name, names))
+    new_names = Enum.uniq(names ++ aliased_names)
+
+    if length(new_names) == length(names),
+      do: names,
+      else: own_names(statements, name, new_names)
+  end
+
+  defp own_alias_names({:alias, _meta, [_target | _opts]} = statement, name, names) do
     case alias_entries(statement, name) do
       {:ok, entries} ->
-        for {short_name, target} <- entries, own_module?(target, [name]), do: [short_name]
+        for {short_name, target} <- entries, own_module?(target, names), do: [short_name]
 
       :error ->
         []
     end
   end
 
-  defp own_alias_names(_statement, _name), do: []
+  defp own_alias_names(_statement, _name, _names), do: []
 
   # The short names an alias statement brings in, each with the module it stands for, or :error
   # when they can't be told.
