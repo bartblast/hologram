@@ -569,11 +569,7 @@ defmodule Hologram.Migration.Rows do
     graph
     |> update_rows(op.entity_type, fn node ->
       node
-      |> then(fn node ->
-        if to_one?,
-          do: rename_field(node, reference_field(op.from), reference_field(op.to)),
-          else: node
-      end)
+      |> rename_reference(to_one?, op.from, op.to)
       |> rename_slots(&if(&1 == op.from, do: op.to, else: &1))
     end)
     |> update_all_rows(fn node ->
@@ -1390,6 +1386,11 @@ defmodule Hologram.Migration.Rows do
       entry -> List.keyfind(entry[list_key], op.name, 0)
     end
   end
+
+  defp rename_reference(node, true, from, to),
+    do: rename_field(node, reference_field(from), reference_field(to))
+
+  defp rename_reference(node, false, _from, _to), do: node
 
   # Only a to-one has a reference field: an attribute can be named like a to-many's would be.
   defp to_one?(model, op) do

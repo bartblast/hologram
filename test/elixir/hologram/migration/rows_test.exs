@@ -779,7 +779,9 @@ defmodule Hologram.Migration.RowsTest do
       end
       """
 
-      assert deleting |> context(tags_id) |> Rows.migrate(MyApp.Trip, row) == %{
+      deleting_context = context(deleting, tags_id)
+
+      assert Rows.migrate(deleting_context, MyApp.Trip, row) == %{
                tags_id: "x",
                title: "Paris"
              }
@@ -790,7 +792,9 @@ defmodule Hologram.Migration.RowsTest do
       end
       """
 
-      assert renaming |> context(tags_id) |> Rows.migrate(MyApp.Trip, row) == %{
+      renaming_context = context(renaming, tags_id)
+
+      assert Rows.migrate(renaming_context, MyApp.Trip, row) == %{
                labels: [%{label: "food"}],
                tags_id: "x",
                title: "Paris"
