@@ -1320,6 +1320,12 @@ defmodule Hologram.Migration.RowsTest do
       assert migrate(@widen, MyApp.Trip, %{guide: %{name: "Ann"}}) == %{guide: [%{name: "Ann"}]}
     end
 
+    test "widens a reference given beside its nested row into a list of the row with that id" do
+      row = %{guide_id: "ann", guide: %{name: "Ann"}}
+
+      assert migrate(@widen, MyApp.Trip, row) == %{guide: [%{id: "ann", name: "Ann"}]}
+    end
+
     test "widens nil into no link" do
       assert migrate(@widen, MyApp.Trip, %{guide_id: nil}) == %{guide: []}
       assert migrate(@widen, MyApp.Trip, %{guide: nil}) == %{guide: []}

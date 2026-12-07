@@ -830,11 +830,32 @@ defmodule Hologram.Migration.Rows do
 
     case {node.slots[op.name], node.fields, node.internal} do
       {{:one, nil}, _fields, _internal} -> {[], graph}
-      {{:one, key}, _fields, _internal} -> {[key], graph}
+      {{:one, key}, _fields, _internal} -> {[key], expose_given_id(graph, key)}
       {nil, %{^reference_field => nil}, _internal} -> {[], graph}
       {nil, %{^reference_field => id}, _internal} -> stub_keys(graph, target, id)
       {nil, _fields, %{^reference_field => id}} -> stub_keys(graph, target, id)
       {nil, _fields, _internal} -> refuse_missing!(node, op, reference_field)
+    end
+  end
+
+  # A row under a to-one takes the reference given beside it as its id, kept internal while the
+  # reference shows it. Once the reference is gone the row shows the id, unless the graph gave it.
+  defp expose_given_id(graph, key) do
+    node = graph.nodes[key]
+
+    case node.internal do
+      %{id: id} when not is_map_key(node.fields, :id) ->
+        if id in graph.generated,
+          do: graph,
+          else:
+            put_in(graph.nodes[key], %{
+              node
+              | fields: Map.put(node.fields, :id, id),
+                internal: Map.delete(node.internal, :id)
+            })
+
+      _shown_or_none ->
+        graph
     end
   end
 
