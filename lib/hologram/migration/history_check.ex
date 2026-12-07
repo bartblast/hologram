@@ -638,19 +638,15 @@ defmodule Hologram.Migration.HistoryCheck do
   # that the code can use: an alias by each short name the code uses and the module it stands for,
   # an import of listed functions by the module and the ones the code calls, and an import of a
   # whole module when the code makes a local call that neither the module's functions nor Kernel
-  # answer, as such an import doesn't change what any other call is.
+  # answer, as such an import doesn't change what any other call is. A require with as: counts as
+  # the alias it binds, and an import kept brings in the alias its module is named by.
   defp directives(code, index, indexed_statements, module_name) do
     statements = Enum.map(indexed_statements, fn {statement, _index} -> statement end)
 
-    used_aliases =
-      code
-      |> Macro.prewalker()
-      |> Enum.flat_map(fn
-        {:__aliases__, _meta, [first | _rest]} when is_atom(first) -> [first]
-        _node -> []
-      end)
-      |> Enum.uniq()
-      |> with_chained_aliases(Enum.take(statements, index), module_name)
+    above =
+      statements
+      |> Enum.take(index)
+      |> Enum.map(&require_as_alias/1)
 
     calls = bare_calls(code)
 
@@ -665,17 +661,48 @@ defmodule Hologram.Migration.HistoryCheck do
       |> Enum.any?(&match?({:%, _meta, [struct, _fields]} when struct != nil, &1))
 
     used = %{
-      aliases: used_aliases,
+      aliases: [],
       calls: calls,
       module_name: module_name,
       struct?: struct?,
       unanswered_call?: unanswered_call?
     }
 
-    statements
-    |> Enum.take(index)
-    |> Enum.flat_map(&directive(&1, used))
+    # An import kept names its module by an alias, whose binding is compared too.
+    imported_aliases =
+      for {:import, _meta, _args} = statement <- above,
+          kept <- directive(statement, used),
+          {:__aliases__, _alias_meta, [first | _rest]} <- [imported_module(kept)],
+          is_atom(first),
+          do: first
+
+    used_aliases =
+      code
+      |> Macro.prewalker()
+      |> Enum.flat_map(fn
+        {:__aliases__, _meta, [first | _rest]} when is_atom(first) -> [first]
+        _node -> []
+      end)
+      |> Enum.concat(imported_aliases)
+      |> Enum.uniq()
+      |> with_chained_aliases(above, module_name)
+
+    Enum.flat_map(above, &directive(&1, %{used | aliases: used_aliases}))
   end
+
+  defp imported_module([:import, module, _called]), do: module
+
+  defp imported_module({:import, _meta, [module | _opts]}), do: module
+
+  # A require with as: binds the name as an alias with as: does.
+  defp require_as_alias({:require, meta, [target, opts]} = statement) do
+    case keyword_get(opts, :as) do
+      {:ok, as} -> {:alias, meta, [target, [as: as]]}
+      :error -> statement
+    end
+  end
+
+  defp require_as_alias(statement), do: statement
 
   # The short names, with the ones the aliases of those name their modules by in turn, as Base in
   # alias Base, as: Text, so the alias each of those stands for is compared too.

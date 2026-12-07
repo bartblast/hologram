@@ -1044,6 +1044,52 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, body)
     end
 
+    test "is false for an edited alias an import the fn calls through names its module by" do
+      applied_body = """
+      import Kernel, except: [to_string: 1]
+      alias String.Chars, as: Text
+      import Text, only: [to_string: 1]
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "alias String.Chars,", "alias Macro,")
+
+      assert same_fn_code_of?(applied_body, applied_body)
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited require with as: the fn calls through" do
+      applied_body = """
+      require String.Chars, as: Text
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> Text.to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "require String.Chars,", "require Macro,")
+
+      assert same_fn_code_of?(applied_body, applied_body)
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is true for a require with as: the fn doesn't call through, edited" do
+      applied_body = """
+      require String.Chars, as: Text
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> Integer.to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "require String.Chars,", "require Macro,")
+
+      assert same_fn_code_of?(applied_body, body)
+    end
+
     test "is false for an edited function the fn calls through an alias of the module" do
       applied_body =
         "alias __MODULE__, as: M\n" <>
@@ -1053,6 +1099,23 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
       body = edit(applied_body, "String.replace(", "String.replace_leading(")
 
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited alias an import named through a require with as: stands for" do
+      applied_body = """
+      import Kernel, except: [to_string: 1]
+      require String.Chars, as: Text
+      import Text, only: [to_string: 1]
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "require String.Chars,", "require Macro,")
+
+      assert same_fn_code_of?(applied_body, applied_body)
       refute same_fn_code_of?(applied_body, body)
     end
 
