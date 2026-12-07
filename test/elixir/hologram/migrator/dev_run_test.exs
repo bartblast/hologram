@@ -760,6 +760,28 @@ defmodule Hologram.Migrator.DevRunTest do
       refute text =~ "rename_attribute"
     end
 
+    test "deletes the applied draft row when compacting leaves the draft no ops", %{
+      scratch: scratch
+    } do
+      opts = opts!("compacts_to_nothing")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        File.write!(path, append_block(read_draft(opts), "delete_attribute :title"))
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, model_after([]), @context, opts) == :done
+        refute column_exists?("title")
+        assert Migrator.draft_row() == nil
+        assert stored_status() == :in_step
+      end)
+
+      refute read_draft(opts) =~ "title"
+    end
+
     test "applies a rename answered for an entity type the applied draft creates", %{
       scratch: scratch
     } do

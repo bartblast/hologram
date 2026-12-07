@@ -896,7 +896,12 @@ defmodule Hologram.Migrator.Dev do
       raise "the finalized migrations and the compacted draft don't produce the data model"
     end
 
-    Migrator.with_migration_lock(fn -> Migrator.replace_draft_row(compacted, model, context) end)
+    # A row with no ops would hold back the pending finalized migrations, which match no draft.
+    Migrator.with_migration_lock(fn ->
+      if compacted.ops == [],
+        do: Migrator.delete_draft_row(),
+        else: Migrator.replace_draft_row(compacted, model, context)
+    end)
 
     opts
     |> compacting_path()
