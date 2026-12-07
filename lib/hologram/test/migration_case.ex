@@ -55,7 +55,7 @@ defmodule Hologram.Test.MigrationCase do
   Rows nested this way go through the migration too, so a nested row is given as the model has
   its type at the same point. A row in a `{Type, :ref}` list that gives the row under `:ref` gives
   the row holding the list again: in `up/2` its fields merge into that row and come out there. One
-  that disagrees with that row, or gives rows of its own, raises `ArgumentError`.
+  that disagrees with that row, or gives rows of its own, raises `Hologram.MisuseError`.
 
   In `up/2`, a row given without an `:id`, and a row a `create(...)` backfill makes, gets one the
   test never sees, so references and lists of rows pointing at it work. The output leaves those ids
@@ -63,17 +63,21 @@ defmodule Hologram.Test.MigrationCase do
 
   ## Errors
 
-  Both functions raise `ArgumentError` for a type the model doesn't have at that point, a field the
-  type doesn't have there (`:id` and the system fields are always allowed), and a field a backfill
-  or an `old_clients_get:` reads that the row doesn't give, so a row written for the wrong side of
-  the migration fails at once. The one exception is a type the migration deletes: `down/2` gives
-  `:withheld` for its rows, spelled as the model has it right before the migration, without
-  checking their fields.
+  Both functions raise `Hologram.MisuseError` for a row the test gets wrong: one that isn't a map, a
+  type the model doesn't have at that point, a field the type doesn't have there (`:id` and the
+  system fields are always allowed), a value of the wrong kind for a to-one or a to-many, and a
+  field a backfill or an `old_clients_get:` reads that the row doesn't give, so a row written for
+  the wrong side of the migration fails at once. The one exception is a type the migration deletes:
+  `down/2` gives `:withheld` for its rows, spelled as the model has it right before the migration,
+  without checking their fields.
 
   Both raise `Hologram.CompileError` for any file the migrator refuses whatever the rows hold, such
   as a constant backfill or default that doesn't suit the member's type or rules, an
   `old_clients_get:` constant of the wrong type, a backfill on an op that also changes the member's
   type, or a backfill using an enum value the same file adds.
+
+  `up/2` raises `ArgumentError` for a migration whose rows it can't work out, such as an op that
+  reads a field only the migrator gives a row a `create(...)` backfill makes.
 
   `up/2` raises `RuntimeError` where the migration itself would fail on the row: a required member
   left nil, a filled value breaking the attribute's rules or too long for its unique indexes, a
@@ -101,8 +105,9 @@ defmodule Hologram.Test.MigrationCase do
       assert up(MyApp.Trip, down(MyApp.Trip, row)) == row
 
   `up/2` gives every field the migration adds, so a row compared this way has to hold the fields
-  added with a constant or a default too. Each function raises `ArgumentError` when given `:deleted`
-  or `:withheld` in place of a row, so a composed call that loses the row fails with a clear message.
+  added with a constant or a default too. Each function raises `Hologram.MisuseError` when given
+  `:deleted` or `:withheld` in place of a row, so a composed call that loses the row fails with a
+  clear message.
 
   ## The generated test file
 
@@ -256,7 +261,7 @@ defmodule Hologram.Test.MigrationCase do
         :withheld -> "down/2 gives it when old tabs aren't given the row"
       end
 
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{function}/2 was given #{inspect(marker)} in place of a row - #{given_by}"
   end
 

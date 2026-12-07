@@ -886,9 +886,10 @@ defmodule Hologram.Sync.Lens do
   holding nil in a member the tab's model requires, or one a given member has no value for the tab
   of.
 
-  Raises `ArgumentError` for a type the model doesn't have, a field its type doesn't have there, or
-  a field a given member is computed from that the row doesn't give, the keys leading to related
-  rows included. A fn an `old_clients_get:` runs that raises lets the exception through, and one
+  Raises `Hologram.MisuseError` for a row that isn't a map, a type the model doesn't have, a field
+  its type doesn't have there, a value of the wrong kind for a to-one or a to-many, or a field a
+  given member is computed from that the row doesn't give, the keys leading to related rows
+  included. A fn an `old_clients_get:` runs that raises lets the exception through, and one
   giving a value of another type than the member had raises.
   """
   @spec old_row(t, module, %{(atom | {module, atom}) => any}, %{atom => any}) ::
@@ -902,14 +903,15 @@ defmodule Hologram.Sync.Lens do
         if entity_type in lens.deleted_types do
           :withheld
         else
-          raise ArgumentError,
+          raise Hologram.MisuseError,
                 "there is no entity type #{inspect(entity_type)} right after the migration"
         end
     end
   end
 
   def old_row(_lens, entity_type, row, _model) do
-    raise ArgumentError, "expected a #{inspect(entity_type)} row as a map, got: #{inspect(row)}"
+    raise Hologram.MisuseError,
+          "expected a #{inspect(entity_type)} row as a map, got: #{inspect(row)}"
   end
 
   @doc """
@@ -1277,7 +1279,7 @@ defmodule Hologram.Sync.Lens do
   defp refuse_missing!(walked, key, {entity_type, name}) do
     given = if walked == [], do: key, else: List.insert_at(walked, -1, key)
 
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "a #{inspect(entity_type)} row gives no #{inspect(given)}, which what old tabs get for " <>
             "#{inspect(name)} is computed from - give it in the row"
   end
@@ -1429,7 +1431,7 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp old_one(_lens, _target, value, _model, {entity_type, name}) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(name)} of a #{inspect(entity_type)} row is a to-one, given as a row or nil, " <>
             "got: #{inspect(value)}"
   end
@@ -1443,20 +1445,20 @@ defmodule Hologram.Sync.Lens do
         end
 
       row ->
-        raise ArgumentError,
+        raise Hologram.MisuseError,
               "#{inspect(field)} of a #{inspect(entity_type)} row holds rows as maps, got: " <>
                 inspect(row)
     end)
   end
 
   defp old_rows(_lens, _target, value, _model, {entity_type, field}) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(field)} of a #{inspect(entity_type)} row is a list of rows, got: " <>
             inspect(value)
   end
 
   defp refuse_row_field!(entity_type, field) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(entity_type)} has no field #{inspect(field)} right after the migration - " <>
             "a row is given in the shape the model has there"
   end

@@ -78,7 +78,7 @@ defmodule Hologram.Migration.RowsTest do
                rating: 5
              }
 
-      assert_raise ArgumentError, ~r/MyApp.Trip has no field :title/, fn ->
+      assert_raise Hologram.MisuseError, ~r/MyApp.Trip has no field :title/, fn ->
         Rows.migrate(context, MyApp.Trip, %{title: "Paris"})
       end
     end
@@ -595,7 +595,7 @@ defmodule Hologram.Migration.RowsTest do
           end
           """)
 
-        assert_raise ArgumentError,
+        assert_raise Hologram.MisuseError,
                      ~r/the add_attribute op at line 5 reads #{Regex.escape(read)}, which the row doesn't give/,
                      fn -> Rows.migrate(context, MyApp.Trip, row) end
       end
@@ -734,7 +734,7 @@ defmodule Hologram.Migration.RowsTest do
       # A list can't hold the only copy of the row it's nested under.
       nested_only = Map.delete(trip_twice, {MyApp.Stop, :trip})
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    "the update_relationship op at line 5 points :alternate_trip of a " <>
                      "MyApp.Stop row at the MyApp.Trip row nested under it, which gives " <>
                      "{MyApp.Stop, :alternate_trip}, so the list would hold the row it's " <>
@@ -762,7 +762,7 @@ defmodule Hologram.Migration.RowsTest do
         end
         """)
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    ~r/the update_attribute op at line 5 reads :note of a MyApp.Trip row/,
                    fn -> Rows.migrate(context, MyApp.Trip, %{title: "Paris"}) end
     end
@@ -892,7 +892,7 @@ defmodule Hologram.Migration.RowsTest do
       end
       """
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    "the add_attribute op at line 17 reads {MyApp.Badge, :trip} of a MyApp.Trip " <>
                      "row, which the row doesn't give - give it in the row",
                    fn -> migrate(body, MyApp.Trip, %{id: "paris"}) end
@@ -971,7 +971,7 @@ defmodule Hologram.Migration.RowsTest do
             %{{MyApp.Stop, :place} => []},
             %{tags_id: "food"}
           ] do
-        assert_raise ArgumentError, ~r/has no field/, fn ->
+        assert_raise Hologram.MisuseError, ~r/has no field/, fn ->
           Rows.migrate(context, MyApp.Trip, row)
         end
       end
@@ -980,7 +980,7 @@ defmodule Hologram.Migration.RowsTest do
     test "raises for a type the model doesn't have right before the migration" do
       context = context("rename_entity_type MyApp.Stop, MyApp.Halt\n")
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    "there is no entity type MyApp.Halt right before the migration",
                    fn -> Rows.migrate(context, MyApp.Halt, %{place: "Lyon"}) end
     end
@@ -988,11 +988,11 @@ defmodule Hologram.Migration.RowsTest do
     test "raises for a to-one or to-many given in another shape" do
       context = context("delete_entity_type MyApp.Stop\n")
 
-      assert_raise ArgumentError, ~r/:guide of a MyApp.Trip row is a to-one/, fn ->
+      assert_raise Hologram.MisuseError, ~r/:guide of a MyApp.Trip row is a to-one/, fn ->
         Rows.migrate(context, MyApp.Trip, %{guide: "ann"})
       end
 
-      assert_raise ArgumentError, ~r/:tags of a MyApp.Trip row is a list of rows/, fn ->
+      assert_raise Hologram.MisuseError, ~r/:tags of a MyApp.Trip row is a list of rows/, fn ->
         Rows.migrate(context, MyApp.Trip, %{tags: %{label: "food"}})
       end
     end
@@ -1000,27 +1000,33 @@ defmodule Hologram.Migration.RowsTest do
     test "raises for a reference and the row it's nested in that disagree" do
       context = context("delete_entity_type MyApp.Stop\n")
 
-      assert_raise ArgumentError, ~r/:id of a MyApp.Guide row is "bob", but .* says "ann"/, fn ->
-        Rows.migrate(context, MyApp.Trip, %{guide: %{id: "bob"}, guide_id: "ann"})
-      end
+      assert_raise Hologram.MisuseError,
+                   ~r/:id of a MyApp.Guide row is "bob", but .* says "ann"/,
+                   fn ->
+                     Rows.migrate(context, MyApp.Trip, %{guide: %{id: "bob"}, guide_id: "ann"})
+                   end
 
-      assert_raise ArgumentError, ~r/:guide_id of a MyApp.Trip row is nil, but the row/, fn ->
-        Rows.migrate(context, MyApp.Trip, %{guide: %{name: "Ann"}, guide_id: nil})
-      end
+      assert_raise Hologram.MisuseError,
+                   ~r/:guide_id of a MyApp.Trip row is nil, but the row/,
+                   fn ->
+                     Rows.migrate(context, MyApp.Trip, %{guide: %{name: "Ann"}, guide_id: nil})
+                   end
 
-      assert_raise ArgumentError, ~r/:guide_id of a MyApp.Trip row is "ann", but .* is nil/, fn ->
-        Rows.migrate(context, MyApp.Trip, %{guide: nil, guide_id: "ann"})
-      end
+      assert_raise Hologram.MisuseError,
+                   ~r/:guide_id of a MyApp.Trip row is "ann", but .* is nil/,
+                   fn ->
+                     Rows.migrate(context, MyApp.Trip, %{guide: nil, guide_id: "ann"})
+                   end
 
       other_stop = %{{MyApp.Stop, :trip} => [%{trip_id: "other"}], :id => "trip"}
 
-      assert_raise ArgumentError, ~r/:trip_id of a MyApp.Stop row is "other"/, fn ->
+      assert_raise Hologram.MisuseError, ~r/:trip_id of a MyApp.Stop row is "other"/, fn ->
         Rows.migrate(context, MyApp.Trip, other_stop)
       end
 
       other_trip = %{{MyApp.Stop, :trip} => [%{trip: %{id: "other"}}], :id => "trip"}
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    ~r/:id of the MyApp.Trip row under :trip of a MyApp.Stop row is "other", .* says "trip"/,
                    fn ->
                      Rows.migrate(context, MyApp.Trip, other_trip)
@@ -1028,7 +1034,7 @@ defmodule Hologram.Migration.RowsTest do
 
       nil_trip = %{{MyApp.Stop, :trip} => [%{trip: nil}], :id => "trip"}
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    ~r/:trip of a MyApp.Stop row is nil, but the row is in a list/,
                    fn ->
                      Rows.migrate(context, MyApp.Trip, nil_trip)
@@ -1041,14 +1047,14 @@ defmodule Hologram.Migration.RowsTest do
       for stop <- [%{trip_id: "trip"}, %{trip: %{id: "trip"}}] do
         row = %{{MyApp.Stop, :trip} => [stop], :title => "Paris"}
 
-        assert_raise ArgumentError,
+        assert_raise Hologram.MisuseError,
                      ~r/the MyApp.Trip row holding it gives no :id - give it :id "trip"/,
                      fn -> Rows.migrate(context, MyApp.Trip, row) end
       end
 
       nil_reference = %{{MyApp.Stop, :trip} => [%{trip_id: nil}], :title => "Paris"}
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    ~r/gives :trip_id nil, but it points at the MyApp.Trip row/,
                    fn ->
                      Rows.migrate(context, MyApp.Trip, nil_reference)
@@ -1104,7 +1110,7 @@ defmodule Hologram.Migration.RowsTest do
         :title => "Paris"
       }
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    ~r/:(note|title) of the MyApp.Trip row under :trip of a MyApp.Stop row is "(kept|Other)", but the row holding the list, which it is, says (nil|"Paris")/,
                    fn -> Rows.migrate(context, MyApp.Trip, row) end
     end
@@ -1119,7 +1125,7 @@ defmodule Hologram.Migration.RowsTest do
         :id => "trip"
       }
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    ~r/:guide_id .* is nil, but the row holding the list, which it is, points at a row given without an :id$/,
                    fn -> Rows.migrate(context, MyApp.Trip, row) end
     end
@@ -1130,7 +1136,7 @@ defmodule Hologram.Migration.RowsTest do
 
       row = %{{MyApp.Stop, :trip} => [%{trip: %{tags: []}}], :id => "trip"}
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    ~r/gives :tags, but it is the row holding the list, so its nested rows are given there/,
                    fn -> Rows.migrate(context, MyApp.Trip, row) end
     end
@@ -1759,7 +1765,7 @@ defmodule Hologram.Migration.RowsTest do
     end
 
     test "raises for a widened to-one the row doesn't give" do
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    "the update_relationship op at line 5 reads :guide_id of a MyApp.Trip row, " <>
                      "which the row doesn't give - give it in the row",
                    fn -> migrate(@widen, MyApp.Trip, %{title: "Paris"}) end
@@ -1903,7 +1909,7 @@ defmodule Hologram.Migration.RowsTest do
       end
       """
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    "the update_relationship op at line 9 points :guide of a MyApp.Trip row at a " <>
                      "MyApp.Mentor by the id of the row under it, which gives no :id - give it one",
                    fn -> migrate(body, MyApp.Trip, %{guide: %{name: "Ann"}}) end
@@ -2127,9 +2133,11 @@ defmodule Hologram.Migration.RowsTest do
           @mentor
         )
 
-      assert_raise ArgumentError, ~r/points :tags of a MyApp.Trip row at a MyApp.Mentor/, fn ->
-        Rows.migrate(context, MyApp.Trip, %{tags: [%{label: "food"}]})
-      end
+      assert_raise Hologram.MisuseError,
+                   ~r/points :tags of a MyApp.Trip row at a MyApp.Mentor/,
+                   fn ->
+                     Rows.migrate(context, MyApp.Trip, %{tags: [%{label: "food"}]})
+                   end
     end
   end
 
@@ -2543,7 +2551,7 @@ defmodule Hologram.Migration.RowsTest do
       end
       """
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    "a create backfill links a MyApp.Trip row given with :server_updated_seq, " <>
                      "which the migrator gives a new one as it writes the link - leave it out of " <>
                      "the row",

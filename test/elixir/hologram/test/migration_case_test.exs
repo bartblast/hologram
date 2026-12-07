@@ -100,12 +100,12 @@ defmodule Hologram.Test.MigrationCaseTest do
   test "up given :withheld or :deleted in place of a row raises" do
     context = context(@split)
 
-    assert_raise ArgumentError,
+    assert_raise Hologram.MisuseError,
                  "up/2 was given :withheld in place of a row - down/2 gives it when old tabs " <>
                    "aren't given the row",
                  fn -> MigrationCase.up(context, MyApp.Trip, :withheld) end
 
-    assert_raise ArgumentError, ~r/^up\/2 was given :deleted in place of a row/, fn ->
+    assert_raise Hologram.MisuseError, ~r/^up\/2 was given :deleted in place of a row/, fn ->
       MigrationCase.up(context, MyApp.Trip, :deleted)
     end
   end
@@ -113,12 +113,12 @@ defmodule Hologram.Test.MigrationCaseTest do
   test "down given :deleted or :withheld in place of a row raises" do
     context = context(@split)
 
-    assert_raise ArgumentError,
+    assert_raise Hologram.MisuseError,
                  "down/2 was given :deleted in place of a row - up/2 gives it when the " <>
                    "migration deletes the row's entity type",
                  fn -> MigrationCase.down(context, MyApp.Trip, :deleted) end
 
-    assert_raise ArgumentError, ~r/^down\/2 was given :withheld in place of a row/, fn ->
+    assert_raise Hologram.MisuseError, ~r/^down\/2 was given :withheld in place of a row/, fn ->
       MigrationCase.down(context, MyApp.Trip, :withheld)
     end
   end

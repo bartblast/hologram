@@ -145,10 +145,15 @@ defmodule Hologram.Migration.Rows do
   without the id and times it's given. A row nested under `ref` in a `{Type, ref}` list is the row
   holding the list, so its fields merge into that row and come out there.
 
-  Raises `ArgumentError` for a type that model doesn't have, a field its type doesn't have there,
-  a field a fill reads that the row doesn't give, a row nested under `ref` in a `{Type, ref}` list
-  that disagrees with the row holding the list or gives rows of its own, or a row under a
-  retargeted link that gives no id. Raises `RuntimeError` where the migrator would refuse the
+  Raises `Hologram.MisuseError` for a row the test gets wrong: one that isn't a map, a type that
+  model doesn't have, a field its type doesn't have there, a value of the wrong kind for a to-one
+  or a to-many, a field a fill reads that the row doesn't give, a row nested under `ref` in a
+  `{Type, ref}` list that disagrees with the row holding the list or gives rows of its own, a row
+  under a retargeted link that gives no id, or a row a create backfill links given with
+  `:server_updated_seq`. Raises `ArgumentError` for a migration whose rows it can't work out: an
+  op it doesn't handle yet, one reading a field only the migrator gives a row a create backfill
+  makes or links, one pointing a link at a row a create backfill made, or one nesting a row in a
+  list the migration fills under it. Raises `RuntimeError` where the migrator would refuse the
   migration over the row: a required member left nil, an Elixir fn backfill returning a value of
   the wrong type, a filled value breaking the attribute's rules or its unique indexes' byte bound,
   a value the column's cast refuses, an enum value deleted while the row holds it, or a to-many
@@ -186,7 +191,7 @@ defmodule Hologram.Migration.Rows do
   end
 
   def migrate(_context, _entity_type, row) do
-    raise ArgumentError, "expected a row as a map, got: #{inspect(row)}"
+    raise Hologram.MisuseError, "expected a row as a map, got: #{inspect(row)}"
   end
 
   defp refuse_draft!(migration) do
@@ -211,7 +216,7 @@ defmodule Hologram.Migration.Rows do
     Enum.each(implied, fn {field, value} ->
       case Map.fetch(row, field) do
         {:ok, given} when given != value ->
-          raise ArgumentError,
+          raise Hologram.MisuseError,
                 "#{inspect(field)} of a #{inspect(entity_type)} row is #{inspect(given)}, " <>
                   "but the row it is nested in says #{inspect(value)}"
 
@@ -280,7 +285,7 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp put_merge(_graph, node, name, _holder_key, nil) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(name)} of a #{inspect(node.type)} row is nil, but the row is in a list " <>
             "of the row it points at by #{inspect(name)}"
   end
@@ -310,7 +315,7 @@ defmodule Hologram.Migration.Rows do
 
     Enum.reduce(row, node, fn {field, value}, node ->
       if field_kind(model, entry, node.type, field) != :value do
-        raise ArgumentError,
+        raise Hologram.MisuseError,
               "the #{inspect(node.type)} row under #{inspect(ref)} of a " <>
                 "#{inspect(pointing_type)} row gives #{inspect(field)}, but it is the row " <>
                 "holding the list, so its nested rows are given there"
@@ -340,7 +345,7 @@ defmodule Hologram.Migration.Rows do
         do: "points at a row given without an :id",
         else: "says #{inspect(holding)}"
 
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(field)} of the #{inspect(node.type)} row under #{inspect(ref)} of a " <>
             "#{inspect(pointing_type)} row is #{inspect(value)}, but the row holding the list, " <>
             "which it is, #{says}"
@@ -359,7 +364,7 @@ defmodule Hologram.Migration.Rows do
         {put_in(node.slots[name], {:one, nil}), graph}
 
       {{:ok, reference}, row} when is_nil(reference) or is_nil(row) ->
-        raise ArgumentError,
+        raise Hologram.MisuseError,
               "#{inspect(reference_field)} of a #{inspect(node.type)} row is " <>
                 "#{inspect(reference)}, but the row under #{inspect(name)} is #{inspect(row)}"
 
@@ -379,7 +384,7 @@ defmodule Hologram.Migration.Rows do
   defp put_one(node, _graph, _model, _target, name, value), do: refuse_one!(node, name, value)
 
   defp refuse_one!(node, name, value) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(name)} of a #{inspect(node.type)} row is a to-one, given as a row or nil, " <>
             "got: #{inspect(value)}"
   end
@@ -399,7 +404,7 @@ defmodule Hologram.Migration.Rows do
           put_row(graph, model, target, row, implied, holder)
 
         row, _graph ->
-          raise ArgumentError,
+          raise Hologram.MisuseError,
                 "#{inspect(field)} of a #{inspect(node.type)} row holds rows as maps, got: " <>
                   inspect(row)
       end)
@@ -408,7 +413,7 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp put_many(node, _graph, _model, _target, field, value, _key) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(field)} of a #{inspect(node.type)} row is a list of rows, got: " <>
             inspect(value)
   end
@@ -432,12 +437,12 @@ defmodule Hologram.Migration.Rows do
         :ok
 
       {given, nil} ->
-        raise ArgumentError,
+        raise Hologram.MisuseError,
               "a #{inspect(target)} row under #{inspect(field)} gives #{inspect(given)} nil, " <>
                 "but it points at the #{inspect(node.type)} row holding it"
 
       {given, id} ->
-        raise ArgumentError,
+        raise Hologram.MisuseError,
               "a #{inspect(target)} row under #{inspect(field)} gives #{inspect(given)} " <>
                 "#{inspect(id)}, but the #{inspect(node.type)} row holding it gives no :id - " <>
                 "give it :id #{inspect(id)}"
@@ -492,7 +497,7 @@ defmodule Hologram.Migration.Rows do
   defp to_one_reference?({name, _target, _opts}, field), do: reference_field(name) == field
 
   defp refuse_field!(_entry, entity_type, field) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "#{inspect(entity_type)} has no field #{inspect(field)} right before the migration - " <>
             "a row is given in the shape the model has there"
   end
@@ -503,7 +508,7 @@ defmodule Hologram.Migration.Rows do
         entry
 
       _missing ->
-        raise ArgumentError,
+        raise Hologram.MisuseError,
               "there is no entity type #{inspect(entity_type)} right before the migration"
     end
   end
@@ -847,7 +852,7 @@ defmodule Hologram.Migration.Rows do
     end
 
     if id in graph.generated do
-      raise ArgumentError,
+      raise Hologram.MisuseError,
             "the update_relationship op at line #{op.line} points #{inspect(op.name)} of a " <>
               "#{inspect(node.type)} row at a #{inspect(target)} by the id of the row under it, " <>
               "which gives no :id - give it one"
@@ -1098,7 +1103,10 @@ defmodule Hologram.Migration.Rows do
         do: {"which gives #{inspect(slot)}", " - give the list in another place of the row"},
         else: {"whose #{inspect(slot)} list the migration fills", ""}
 
-    raise ArgumentError,
+    # A list the test gives is a mistake in the test, one the migration fills a case not handled.
+    exception = if given?, do: Hologram.MisuseError, else: ArgumentError
+
+    raise exception,
           "the #{op.op} op at line #{op.line} points #{inspect(op.name)} of a " <>
             "#{inspect(op.entity_type)} row at the #{inspect(target)} row nested under it, " <>
             "#{list}, so the list would hold the row it's nested under" <> fix
@@ -1354,7 +1362,7 @@ defmodule Hologram.Migration.Rows do
 
   @spec raise_new_sequence!(map) :: no_return
   defp raise_new_sequence!(node) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "a create backfill links a #{inspect(node.type)} row given with :server_updated_seq, " <>
             "which the migrator gives a new one as it writes the link - leave it out of the row"
   end
@@ -1715,7 +1723,7 @@ defmodule Hologram.Migration.Rows do
 
   @spec refuse_missing!(map, %{atom => any}, atom | {module, atom}) :: no_return
   defp refuse_missing!(node, op, field) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "the #{op.op} op at line #{op.line} reads #{inspect(field)} of a " <>
             "#{inspect(node.type)} row, which the row doesn't give - give it in the row"
   end
