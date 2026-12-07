@@ -81,6 +81,8 @@ export default class DatabaseNotice {
       gap: "28px",
       inset: "0",
       justifyContent: "center",
+      // It takes the focus only so the page loses it, and shows no ring for that.
+      outline: "none",
       overflow: "auto",
       // Room for the footer at the bottom, and as much at the top, so the column stays centred.
       padding: "110px 48px",
@@ -92,6 +94,7 @@ export default class DatabaseNotice {
     });
 
     notice.id = ID;
+    notice.tabIndex = -1;
 
     const heading = $.#element(doc, "h1", {
       color: "#ffffff",
@@ -203,6 +206,15 @@ export default class DatabaseNotice {
     });
 
     doc.body.appendChild(notice);
+
+    // The page under the notice takes no focus and no input, so typing goes nowhere and Tab
+    // reaches only the button. The focus moves to the notice itself, not the button, so a key
+    // pressed while typing in the page doesn't start a run.
+    for (const element of doc.body.children) {
+      if (element !== notice) element.setAttribute("inert", "");
+    }
+
+    notice.focus();
 
     const poll = async () => {
       if (!notice.isConnected || state.isReloading) return;

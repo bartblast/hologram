@@ -117,6 +117,19 @@ describe("DatabaseNotice", () => {
       );
     });
 
+    it("makes the page under it inert and takes the focus from it", () => {
+      doc.body.innerHTML = "<input id='field'><div id='content'></div>";
+      doc.getElementById("field").focus();
+
+      DatabaseNotice.mount(doc, "token");
+
+      assert.isTrue(doc.getElementById("field").hasAttribute("inert"));
+      assert.isTrue(doc.getElementById("content").hasAttribute("inert"));
+      assert.isFalse(notice().hasAttribute("inert"));
+      assert.equal(doc.activeElement, notice());
+      assert.equal(notice().tabIndex, -1);
+    });
+
     it("shows no result before a run", () => {
       DatabaseNotice.mount(doc, "token");
 
