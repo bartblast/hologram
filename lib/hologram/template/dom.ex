@@ -575,9 +575,10 @@ defmodule Hologram.Template.DOM do
   # The open elements known here, innermost first, cut at the innermost component or dynamic tag:
   # its content is slot content another template places, or sits in an element only the render
   # knows. Nothing inside a public comment is checked, since the browser reads its content as text,
-  # and nothing inside an element whose children sit in a context only the render knows.
+  # and nothing inside an element whose children sit in a context only the render knows. Nor is
+  # anything below a <noscript>, also past a component, see Nesting.check_element/3.
   defp known_nesting_ancestors(stack) do
-    if :unchecked in stack do
+    if Enum.any?(stack, &(&1 == :unchecked or match?(%{scopes: %{noscript?: true}}, &1))) do
       :skip
     else
       {:ok, Enum.take_while(stack, &is_map/1)}

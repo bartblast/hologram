@@ -5753,6 +5753,12 @@ defmodule Hologram.Template.DOMTest do
       assert build_markup("<body><noscript><table>abc</table></noscript></body>")
     end
 
+    test "doesn't check what's inside a noscript element past a component" do
+      assert build_markup(
+               "<body><noscript><MyComponent><table><tr></tr></table></MyComponent></noscript></body>"
+             )
+    end
+
     test "refuses an HTML element in SVG" do
       assert_error Hologram.TemplateSyntaxError,
                    "<div> can't be inside <svg>, since the browser's HTML parser ends the <svg> before it: " <>
