@@ -117,9 +117,9 @@ defmodule Hologram.Migration.HistoryCheck do
   returning it formatted, which the given function returns. What the formatter rewrites, as a plugin
   can rewrite an fn, is then rewritten the same way on both sides, so only an edit of the code
   itself counts. Each op is found in its formatted source by the place its call holds among the
-  calls of its name, as formatting keeps their order. The formatter is taken only when an op holds
-  an Elixir fn, and a source it fails on, or whose calls it doesn't keep, is compared as it is, as
-  both are when taking it fails.
+  calls of its name, as formatting keeps their order, and an op whose call isn't found there is
+  compared by the whole formatted sources. The formatter is taken only when an op holds an Elixir
+  fn. When it fails on either source, or taking it fails, both sources are compared as they are.
   """
   @spec same_formatted_fn_code?(
           list(%{atom => any}),
@@ -131,10 +131,17 @@ defmodule Hologram.Migration.HistoryCheck do
   def same_formatted_fn_code?(ops_1, source_1, ops_2, source_2, take_format) do
     if function_backfill?(ops_1) or function_backfill?(ops_2) do
       format = take_format(take_format)
-      {formatted_ops_1, formatted_source_1} = formatted(ops_1, source_1, format)
-      {formatted_ops_2, formatted_source_2} = formatted(ops_2, source_2, format)
 
-      same_fn_code?(formatted_ops_1, formatted_source_1, formatted_ops_2, formatted_source_2)
+      # Both sources go through one representation: formatted when the formatter takes both, as
+      # they are otherwise, so a rewrite on only one side doesn't count as an edit.
+      case {formatted(ops_1, source_1, format), formatted(ops_2, source_2, format)} do
+        {{:ok, {formatted_ops_1, formatted_source_1}},
+         {:ok, {formatted_ops_2, formatted_source_2}}} ->
+          same_fn_code?(formatted_ops_1, formatted_source_1, formatted_ops_2, formatted_source_2)
+
+        _either_failed ->
+          same_fn_code?(ops_1, source_1, ops_2, source_2)
+      end
     else
       true
     end
@@ -189,10 +196,11 @@ defmodule Hologram.Migration.HistoryCheck do
 
   # The source formatted, with each op's line moved to where its call is in the formatted text. An
   # op whose call isn't found there gets line 0, which no call is on, so its fn isn't found and the
-  # formatted sources are compared whole.
-  defp formatted(ops, nil, _format), do: {ops, nil}
+  # formatted sources are compared whole. :error when there's no formatter, the formatter fails, or
+  # the source or its formatted text doesn't parse.
+  defp formatted(ops, nil, _format), do: {:ok, {ops, nil}}
 
-  defp formatted(ops, source, nil), do: {ops, source}
+  defp formatted(_ops, _source, nil), do: :error
 
   defp formatted(ops, source, format) do
     with {:ok, formatted_source} <- format_source(source, format),
@@ -206,9 +214,7 @@ defmodule Hologram.Migration.HistoryCheck do
           {moved_op(op, rank, calls, formatted_calls), Map.put(ranks, key, rank + 1)}
         end)
 
-      {moved_ops, formatted_source}
-    else
-      :error -> {ops, source}
+      {:ok, {moved_ops, formatted_source}}
     end
   end
 

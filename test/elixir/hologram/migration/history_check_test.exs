@@ -1217,6 +1217,27 @@ defmodule Hologram.Migration.HistoryCheckTest do
              )
     end
 
+    test "compares both sources as they are when the formatter fails on one of them" do
+      applied = migration(@fn_body <> "\n# unformattable\n", "draft")
+      finalized = migration(@fn_body)
+
+      take_format = fn ->
+        fn text ->
+          if text =~ "# unformattable",
+            do: raise("formatting failed"),
+            else: rewriting_format(text)
+        end
+      end
+
+      assert same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               finalized.ops,
+               finalized.source_code,
+               take_format
+             )
+    end
+
     test "compares the sources as they are when taking the formatter fails" do
       applied = migration(@fn_body, "draft")
       rewritten = migration(rewriting_format(@fn_body))
