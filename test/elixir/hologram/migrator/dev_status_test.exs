@@ -469,6 +469,62 @@ defmodule Hologram.Migrator.DevStatusTest do
     end
   end
 
+  describe "status/4 beside another status/4" do
+    test "stores the status computed last, not one computed before it and stored after it", %{
+      model: model,
+      scratch: scratch
+    } do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      applied = compiled_migration("draft", body)
+      finalized = compiled_migration("20260814080000000", body)
+      current_model = fold([@create.ops, applied.ops])
+      test_pid = self()
+
+      # Pauses the first status in its computation, once it read the database.
+      format = fn text ->
+        if !Process.get(:paused?) do
+          Process.put(:paused?, true)
+          send(test_pid, {:computing, self()})
+
+          receive do
+            :go -> :ok
+          end
+        end
+
+        text
+      end
+
+      route(scratch, fn -> Migrator.apply_draft_ops!(applied, applied.ops, model, @context) end)
+
+      first =
+        Task.async(fn ->
+          route(scratch, fn ->
+            status([@create, finalized], nil, current_model, Map.put(@context, :format, format))
+          end)
+        end)
+
+      assert_receive {:computing, first_pid}
+
+      # Computed after the first: no draft beside the applied one is out of step.
+      second =
+        Task.async(fn -> route(scratch, fn -> status([@create], nil, model, @context) end) end)
+
+      # Given the time to store before the first goes on.
+      early_result = Task.yield(second, 200)
+      send(first_pid, :go)
+
+      assert Task.await(first) == :mismatch
+      assert (early_result || Task.yield(second, 5_000)) == {:ok, :out_of_step}
+
+      assert stored_status() == :out_of_step
+    end
+  end
+
   describe "stored_status/0" do
     test "is in step when no status was stored" do
       :persistent_term.erase({Hologram.Migrator.Dev, :status})

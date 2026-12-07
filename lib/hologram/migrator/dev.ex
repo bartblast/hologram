@@ -375,7 +375,8 @@ defmodule Hologram.Migrator.Dev do
   Returns whether the connected dev database matches the given finalized migrations, ordered by
   version, the given migration draft (see `Hologram.Migration.Loader.draft/0`), or nil for none, and
   the given data model, and stores the answer for `stored_status/0`. Only reads the database. The
-  context carries the running :hologram_version.
+  node computes and stores one status at a time, so the one stored last is the one computed last.
+  The context carries the running :hologram_version.
 
     * `:rebuild_needed` - its marker says schema reconciliation manages it, which built it from the
       data model rather than the migrations
@@ -403,11 +404,12 @@ defmodule Hologram.Migrator.Dev do
   @spec status(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}) ::
           status
   def status(migrations, draft, model, context) do
-    status = compute_status(migrations, draft, model, context)
+    with_status_lock(fn ->
+      status = compute_status(migrations, draft, model, context)
+      put_status(status, model)
 
-    with_status_lock(fn -> put_status(status, model) end)
-
-    status
+      status
+    end)
   end
 
   @doc """
@@ -909,19 +911,17 @@ defmodule Hologram.Migrator.Dev do
   # and the pass repairs the indexes itself. The status the run computed decides the repair, not the
   # stored one.
   defp leave_status(migrations, draft, model, context) do
-    status = compute_status(migrations, draft, model, context)
-
-    stored? =
+    stored_status =
       with_status_lock(fn ->
         if :persistent_term.get(@status_model_key, nil) == :erlang.phash2(model) do
+          status = compute_status(migrations, draft, model, context)
           put_status(status, model)
-          true
-        else
-          false
+
+          status
         end
       end)
 
-    if stored? and status == :in_step do
+    if stored_status == :in_step do
       repair_in_run!(model)
     end
 
@@ -1280,8 +1280,10 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
-  # Serializes the status stores of this node, so a run's check of the model the stored status was
-  # computed against and its store are one step against a live reload pass's store.
+  # Serializes the status computations of this node with their stores, so the status stored last is
+  # the one computed last: one computed before a run's own, and stored after it, would replace what
+  # the run left with what the database was before. And a run's check of the model the stored status
+  # was computed against, its computation and its store are one step against a live reload pass's.
   defp with_status_lock(fun) do
     :global.trans({@status_key, self()}, fun, [node()])
   end
