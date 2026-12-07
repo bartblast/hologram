@@ -47,6 +47,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   the last validation that passed in the same build dir, which leaves the data model inputs dump
   there (see `Hologram.Compiler.DataModelInputs`). A language server's build validates nothing.
 
+  In dev, each validation that passes also folds the finalized migrations and the migration draft
+  (see `Hologram.Migration.Loader`), with no database, and prints a warning when they don't produce
+  the data model, or when the draft holds unanswered questions, saying to run
+  `mix holo.gen.migration`. A warning, not a failure: the build doesn't stop on a data model change
+  in progress. Live reload compiles through here, so the dev server prints it too.
+
   ## Build dir
 
   A compile leaves ten files in the build dir, so that the first compile in the next VM (the next
@@ -121,6 +127,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator, as: EntityValidator
   alias Hologram.Migration.Loader
+  alias Hologram.Migrator
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Policy.Validator, as: PolicyValidator
@@ -216,6 +223,32 @@ defmodule Mix.Tasks.Compile.Hologram do
     result
   end
 
+  @doc false
+  # The warning a dev build prints when the given finalized migrations and migration draft (nil for
+  # none) don't cover the given data model, or nil when they do (see the moduledoc). A fold that
+  # raises doesn't cover it: mix holo.gen.migration reports what raised.
+  @spec uncovered_data_model_warning(
+          list(%{atom => any}),
+          %{atom => any} | nil,
+          %{atom => any}
+        ) :: String.t() | nil
+  def uncovered_data_model_warning(migrations, draft, model) do
+    questions = if draft, do: Loader.unresolved(draft.ops), else: []
+
+    cond do
+      questions != [] ->
+        "warning: the migration draft has questions at #{draft.path}:#{hd(questions).line} - " <>
+          "answer them and run mix holo.gen.migration"
+
+      covered?(migrations ++ List.wrap(draft), model) ->
+        nil
+
+      true ->
+        "warning: the data model has changes the migrations and the draft don't cover - " <>
+          "run mix holo.gen.migration"
+    end
+  end
+
   defp beam_dir(beam_path) do
     beam_path
     |> to_string()
@@ -233,6 +266,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       bundles_built: fn _built -> :ok end,
       data_model_failed: fn _kind, _reason -> :ok end,
       data_model_ready: fn _entity_types, _role_modules -> :ok end,
+      # credo:disable-for-next-line Credo.Check.Warning.MixEnv
+      env: Mix.env(),
       esbuild_dir: Reflection.esbuild_dir(),
       index_needs_ready: fn -> :ok end,
       js_dir: Path.join([Reflection.hologram_dep_dir(), "assets", "js"]),
@@ -2331,6 +2366,25 @@ defmodule Mix.Tasks.Compile.Hologram do
     Mix.env() not in [:dev, :test] or System.get_env("HOLOGRAM_START") == "1"
   end
 
+  defp covered?(migrations, model) do
+    Migrator.covered?(migrations, model)
+  rescue
+    _exception -> false
+  end
+
+  # Dev only: the test database follows the data model, and a production boot refuses a data model
+  # the migrations don't cover already.
+  defp maybe_warn_uncovered_data_model(entity_types, role_modules, opts) do
+    if opts[:env] == :dev do
+      model = Model.from_modules(entity_types, role_modules)
+      warning = uncovered_data_model_warning(Loader.list!(), Loader.draft(), model)
+
+      if warning, do: Mix.shell().info([:yellow, warning, :reset])
+    end
+
+    :ok
+  end
+
   defp language_server_build?(opts) do
     path_components = Path.split(opts[:build_dir])
     Enum.any?(@ls_build_dirs, fn dir -> dir in path_components end)
@@ -2550,6 +2604,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     put_model_facts(entity_types, role_modules, user_entity)
     validate_data_model!(entity_types, role_modules)
     opts[:data_model_ready].(entity_types, role_modules)
+    maybe_warn_uncovered_data_model(entity_types, role_modules, opts)
 
     :ok
   catch
@@ -2881,6 +2936,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       put_model_facts(entity_types, role_modules, user_entity)
       validate_data_model!(entity_types, role_modules)
+      maybe_warn_uncovered_data_model(entity_types, role_modules, opts)
 
       # An invocation that never compiles may be the first thing to run in a fresh build.
       File.mkdir_p!(opts[:build_dir])

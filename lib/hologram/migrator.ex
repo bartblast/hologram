@@ -231,7 +231,7 @@ defmodule Hologram.Migrator do
               "then run mix holo.gen.migration."
     end
 
-    replayed = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+    replayed = replay(migrations)
 
     if replayed != current_model do
       differing = differing_changes(replayed, current_model)
@@ -243,6 +243,17 @@ defmodule Hologram.Migrator do
     end
 
     :ok
+  end
+
+  @doc """
+  Returns whether folding the given migrations from the empty model produces the given model.
+
+  Pure, like `check_covered!/2`, which it is the yes-or-no part of. Raises when a fold op does,
+  an unanswered resolve! op included.
+  """
+  @spec covered?(list(%{atom => any}), %{atom => any}) :: boolean
+  def covered?(migrations, current_model) do
+    replay(migrations) == current_model
   end
 
   @doc """
@@ -1956,6 +1967,11 @@ defmodule Hologram.Migrator do
   # logged rather than skipped, so a report that stopped working is noticed.
   defp report_changed_files(migrations, context) do
     if managed_at_running_layout?(context), do: log_changed_files(migrations, context)
+  end
+
+  # The model the given migrations leave, folded from the empty one.
+  defp replay(migrations) do
+    Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
   end
 
   # The deadlock comes as a Postgrex.Error, raised by a statement or by

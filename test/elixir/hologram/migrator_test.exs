@@ -1357,6 +1357,35 @@ defmodule Hologram.MigratorTest do
     end
   end
 
+  describe "covered?/2" do
+    test "true for a history that produces the model" do
+      migrations = [
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
+      ]
+
+      model = %{
+        Model.empty()
+        | entity_types: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          }
+      }
+
+      assert covered?(migrations, model)
+    end
+
+    test "false for a history that doesn't produce the model" do
+      migrations = [
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
+      ]
+
+      refute covered?(migrations, Model.empty())
+    end
+  end
+
   describe "check_drift!/1" do
     setup do
       ensure_managed!(@context)
