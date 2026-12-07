@@ -1122,11 +1122,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                [
                  "new_data",
-                 "What the change wrote. All fields the app declared for a create, the changed fields for an update, relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity's ID and times are left out."
+                 "What the change wrote. All fields the app declared for a create, the changed fields for an update (none for one a migration made by dropping fields), relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity's ID and times are left out."
                ],
                [
                  "old_data",
-                 "What the change replaced or removed. All fields the app declared and the entity's four times for a delete, the old values of the changed references for an update that changed any, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity's ID is left out."
+                 "What the change replaced or removed. All fields the app declared and the entity's four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added or filled only where they held nil, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity's ID is left out."
                ]
              ]
     end
@@ -1622,6 +1622,52 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
         ensure_managed!(%{@context | env: "dev"})
+      end
+    end
+
+    test "names the reset in dev for Hologram schemas without a marker on a local host" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
+
+      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
+        @context
+        |> Map.merge(%{env: "dev", local_host?: true})
+        |> ensure_managed!()
+      end
+    end
+
+    test "doesn't name the reset in dev for Hologram schemas without a marker on a remote host" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
+
+      assert_error RuntimeError, @not_managed_msg, fn ->
+        @context
+        |> Map.merge(%{env: "dev", local_host?: false})
+        |> ensure_managed!()
+      end
+    end
+
+    test "doesn't name the reset in dev for a lone Hologram schema without a marker on a remote host" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
+
+      assert_error RuntimeError, @not_managed_msg, fn ->
+        @context
+        |> Map.merge(%{env: "dev", local_host?: false})
+        |> ensure_managed!()
+      end
+    end
+
+    test "names the reset in dev for a lone system schema whose marker matches on a remote host" do
+      drop_hologram_schemas()
+      dev_context = Map.merge(@context, %{env: "dev", local_host?: false})
+      ensure_managed!(dev_context)
+      {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
+
+      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
+        ensure_managed!(dev_context)
       end
     end
 

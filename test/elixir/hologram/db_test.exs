@@ -512,6 +512,23 @@ defmodule Hologram.DBTest do
       assert context.env == "test"
       assert context.hologram_version == Mix.Project.config()[:version]
     end
+
+    test "says the host of the configured database is local" do
+      assert reconciliation_context().local_host? == true
+    end
+
+    test "says the host of the configured database is remote" do
+      database_config = Application.get_env(:hologram, :database, [])
+
+      Application.put_env(:hologram, :database,
+        url: "postgres://user:secret@db.example.com/app_test",
+        ssl: false
+      )
+
+      on_exit(fn -> Application.put_env(:hologram, :database, database_config) end)
+
+      assert reconciliation_context().local_host? == false
+    end
   end
 
   describe "apply_session_settings/1" do

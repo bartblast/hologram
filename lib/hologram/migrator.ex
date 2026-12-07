@@ -23,6 +23,8 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
+  alias Hologram.Migration.Value.FillLog
+  alias Hologram.Migration.Value.RemovalLog
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Reflection
@@ -130,14 +132,18 @@ defmodule Hologram.Migrator do
   Index builds that cannot run inside a transaction follow after the commit, under that same
   held lock.
 
+  A file PostgreSQL stops as the victim of a deadlock runs again from its start, with a warning in
+  the log.
+
   Every file is rendered before the first one applies, each from the model the one before it
   leaves: a change that meets an unbuilt unique index over rows repeating its key needs to
   know whether a later op takes that index away (see drop_removed_indexes/3). So a file the
   renderer refuses is refused with no file applied.
 
-  The entity types the files leave are added to the oplog's enum of them before the first file
-  applies, outside of any file's transaction, since a file that makes rows logs them in its own. The
-  ones of a file that then fails stay, which is harmless.
+  The entity types the files leave, and the ones of the given model, are added to the oplog's enum of
+  them before the first file applies, outside of any file's transaction, since a file that makes or
+  removes rows or values logs them in its own. The ones of a file that then fails stay, which is
+  harmless.
 
   The registry of reconciled schema objects is deliberately left alone - it is schema
   reconciliation's record of what it created, and a migration-managed database has no use for it.
@@ -146,12 +152,15 @@ defmodule Hologram.Migrator do
   def apply_pending(migrations, pre_model, context) do
     {renders, post_model} =
       Enum.map_reduce(migrations, pre_model, fn migration, model ->
-        render = Renderer.render(migration.ops, model)
+        render =
+          migration.ops
+          |> Renderer.render(model)
+          |> Map.put(:pre_model, model)
 
         {render, render.post_model}
       end)
 
-    add_oplog_entity_types(renders)
+    add_oplog_entity_types(pre_model, renders)
 
     migrations
     |> Enum.zip(renders)
@@ -640,9 +649,17 @@ defmodule Hologram.Migrator do
   # READ COMMITTED whatever the database's default: the locks only help while each statement after
   # them reads what committed before it, and a stronger level reads from the transaction's first
   # snapshot, which is older than they are.
+  #
+  # A file PostgreSQL stops as the victim of a deadlock runs again from its start, which is safe:
+  # the file rolls back as a whole, and the other transaction in the cycle holds what the file
+  # waited for, so it commits. The rerun re-reads applied_versions/0 inside its own transaction,
+  # takes its table locks again, and its fills read the rows as they stand then, while the tail
+  # runs only after the commit, so it runs once. Nothing in the transaction leaves state outside
+  # the database for a rerun to trip over: temp tables drop on commit, lock_timeout is set
+  # locally, the session's migration lock survives a rollback, and fill functions are pure.
   defp apply_migration(migration, render, later_ops, context) do
     {:ok, status} =
-      Connection.transaction(fn ->
+      transaction_rerun_on_deadlock(migration, fn ->
         execute_statements(["SET TRANSACTION ISOLATION LEVEL READ COMMITTED"])
 
         if migration.version in applied_versions() do
@@ -716,6 +733,8 @@ defmodule Hologram.Migrator do
   # the parameter of an UPDATE that matches no row. Asked before the fill: under a unique
   # index that stands, a fill making rows repeat a key would fail in PostgreSQL - and so would
   # one writing a row that already repeats the key of an invalid one that still checks writes.
+  # The filled rows' ids are kept for their log entries, so a role that may not create temporary
+  # tables can't turn a column required over rows holding nil - see FillLog.create_filled!/0.
   defp apply_op(%{op: :alter_column, fill: value} = op, later_ops) do
     if nulls?(op) do
       drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
@@ -767,6 +786,7 @@ defmodule Hologram.Migrator do
 
       check_filled!(op)
       FillCheck.check!(op, on_page: fill_companions_writer(op))
+      FillLog.keep_filled_ids!(op.fill_number)
       FillCheck.drop_filled_ids!()
       log_row_fill(op, count)
     end
@@ -794,6 +814,7 @@ defmodule Hologram.Migrator do
       FillCheck.fill_nulls!(op)
       check_filled!(op)
       FillCheck.check!(op, on_page: fill_companions_writer(op))
+      FillLog.keep_filled_ids!(op.fill_number)
       FillCheck.drop_filled_ids!()
     end
   end
@@ -955,11 +976,12 @@ defmodule Hologram.Migrator do
     end
   end
 
-  # Of every file's model, so a type one file creates and a later one renames or deletes is among them.
-  defp add_oplog_entity_types(renders) do
-    renders
-    |> Enum.flat_map(fn render ->
-      render.post_model
+  # Of every file's model, so a type one file creates and a later one renames or deletes is among
+  # them, and of the model before the first, which the entries of what that file removes name.
+  defp add_oplog_entity_types(pre_model, renders) do
+    [pre_model | Enum.map(renders, & &1.post_model)]
+    |> Enum.flat_map(fn model ->
+      model
       |> Mapper.derive_from_model!()
       |> Map.keys()
     end)
@@ -974,6 +996,18 @@ defmodule Hologram.Migrator do
     mapping = Mapper.derive_from_model!(render.post_model)
 
     lock_tables!(render, mapping)
+
+    # What the file removes is logged before its ops run, since this is the one point where every
+    # value it removes is still there, under the names of the model before it, which the entries
+    # name. That model is recorded only then: a file removing nothing names it nowhere, and a fresh
+    # database would otherwise record the empty model.
+    if render.removals != [] do
+      pre_digest = Model.digest(render.pre_model)
+
+      ModelHistory.record_model(pre_digest, render.pre_model, context.hologram_version)
+
+      RemovalLog.log!(render.removals, Mapper.derive_from_model!(render.pre_model), pre_digest)
+    end
 
     render.transactional
     |> Enum.map(&put_grant_id_page_size(&1, page_size))
@@ -1009,9 +1043,14 @@ defmodule Hologram.Migrator do
     )
 
     # The log names a row's type and fields by the model the file leaves, so the entries of the rows
-    # this file made are read from them here, once every op has run. They name that model by its ID, so
-    # they come after the record of it.
-    RowCreate.log!(render.created_rows, mapping, Model.digest(render.post_model))
+    # this file filled and made, and of the pairs its widenings made, are read from them here, once
+    # every op has run. They name that model by its ID, so they come after the record of it. The
+    # fills' go first: they leave the rows the creates made to their create entries, which RowCreate
+    # tells until its log! ends.
+    post_digest = Model.digest(render.post_model)
+
+    FillLog.log!(render.filled, render.widened, mapping, post_digest)
+    RowCreate.log!(render.created_rows, mapping, post_digest)
 
     :applied
   end
@@ -1633,6 +1672,10 @@ defmodule Hologram.Migrator do
     end)
   end
 
+  defp deadlock?(%Postgrex.Error{postgres: %{code: :deadlock_detected}}), do: true
+
+  defp deadlock?(_error), do: false
+
   defp execute_statements(statements) do
     Enum.each(statements, fn statement ->
       {:ok, _result} = Connection.query(statement)
@@ -1763,8 +1806,13 @@ defmodule Hologram.Migrator do
 
     table = ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(op.table)})
     column = Mapper.quote_identifier(op.column)
-    statement = "UPDATE #{table} SET #{set_sql} WHERE #{column} IS NULL"
+    update = ~s|UPDATE #{table} SET #{set_sql} WHERE #{column} IS NULL RETURNING "id"|
 
+    # The filled rows' ids are kept in the same statement, since nothing tells them apart after.
+    statement =
+      ~s|WITH "$filled" AS (#{update}) #{FillLog.insert_filled(op.fill_number)} FROM "$filled"|
+
+    FillLog.create_filled!()
     FillCheck.query_fill!(op, statement, Enum.map(assignments, &elem(&1, 1)))
   end
 
@@ -1981,6 +2029,21 @@ defmodule Hologram.Migrator do
 
   defp put_grant_id_page_size(op, _page_size), do: op
 
+  # A statement of the file's transaction matches {:ok, _} on its result, so a deadlock reaches the
+  # transaction as a MatchError. Raised as the PostgreSQL error, it reaches rerun_on_deadlock/2.
+  defp raise_deadlock_match_errors(fun) do
+    fun.()
+  rescue
+    error in MatchError ->
+      case error.term do
+        {:error, %Postgrex.Error{postgres: %{code: :deadlock_detected}} = deadlock} ->
+          reraise deadlock, __STACKTRACE__
+
+        _other ->
+          reraise error, __STACKTRACE__
+      end
+  end
+
   defp raise_not_managed! do
     raise "the configured database contains Hologram schemas but no managed-database " <>
             "marker - it is not managed by migrations - drop the " <>
@@ -2109,6 +2172,23 @@ defmodule Hologram.Migrator do
     if managed_at_running_layout?(context), do: log_changed_files(migrations, context)
   end
 
+  # The deadlock comes as a Postgrex.Error, raised by a statement or by
+  # raise_deadlock_match_errors/1 from the MatchError holding it.
+  defp rerun_on_deadlock(migration, fun) do
+    Connection.transaction(fun)
+  rescue
+    error in Postgrex.Error ->
+      if deadlock?(error) do
+        Logger.warning(
+          "Hologram: migration #{migration.version} was stopped by a deadlock, running it again"
+        )
+
+        rerun_on_deadlock(migration, fun)
+      else
+        reraise error, __STACKTRACE__
+      end
+  end
+
   defp run_context do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
@@ -2234,6 +2314,20 @@ defmodule Hologram.Migrator do
       Connection.query("SELECT pg_try_advisory_lock_shared($1)", [@boot_lock_key])
 
     :ok
+  end
+
+  # Only a transaction this call opens is rerun, by the rule of Connection.retry_on_deadlock/1: inside
+  # an enclosing transaction, the test sandbox's included, the rollback reaches the savepoint alone,
+  # and a cycle through a lock the enclosing one took before would be found again on every rerun.
+  # Not that function itself, since it has no place for the log line.
+  defp transaction_rerun_on_deadlock(migration, fun) do
+    transaction_fun = fn -> raise_deadlock_match_errors(fun) end
+
+    if Connection.in_transaction?() or Connection.sandboxed?() do
+      Connection.transaction(transaction_fun)
+    else
+      rerun_on_deadlock(migration, transaction_fun)
+    end
   end
 
   defp try_migration_lock? do

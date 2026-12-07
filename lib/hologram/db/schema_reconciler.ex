@@ -31,7 +31,8 @@ defmodule Hologram.DB.SchemaReconciler do
   @rename_ops [:rename_enum_type, :rename_index, :rename_table]
 
   # Appended in dev to the refusals the reset clears: every one but those for another app's,
-  # another env's or a migration-managed database, which the reset refuses too.
+  # another env's or a migration-managed database, which the reset refuses too, and the one for
+  # Hologram schemas with no marker on a host that isn't local, which the reset refuses as well.
   @reset_hint " - or run mix holo.db.reset to start over, which deletes this database's " <>
                 "Hologram data"
 
@@ -134,7 +135,9 @@ defmodule Hologram.DB.SchemaReconciler do
   env and managed-by checks. It never upgrades the system tables of a database it finds managed -
   that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction. In the
   dev env, the messages of the states mix holo.db.reset clears name it: the Hologram schemas
-  without a marker and the newer layout.
+  without a marker and the newer layout. The no-marker message names it only when the context's
+  optional :local_host? (whether the database's host is local, true when absent) is true or a
+  marker was found, since the reset refuses a database with no marker on a host that isn't local.
   """
   @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
   def ensure_managed!(context) do
@@ -253,8 +256,9 @@ defmodule Hologram.DB.SchemaReconciler do
   data.
 
   In the dev env, every refusal mix holo.db.reset clears names it: those of ensure_managed!/1
-  that it clears, a failed system table upgrade, an alien object, a primary key edited by hand
-  and a preflight refusal.
+  that it clears (not Hologram schemas with no marker on a host that isn't local, which it
+  refuses), a failed system table upgrade, an alien object, a primary key edited by hand and a
+  preflight refusal.
   """
   @spec reconcile(%{atom => any}) :: %{atom => any}
   def reconcile(context) do
@@ -621,7 +625,7 @@ defmodule Hologram.DB.SchemaReconciler do
     marker = existing_marker()
 
     if marker == nil do
-      raise_not_managed!(context)
+      raise_not_managed!(context, false)
     end
 
     check_guard_facts!(marker, context)
@@ -632,14 +636,16 @@ defmodule Hologram.DB.SchemaReconciler do
 
   # A marker left beside one Hologram schema still says whose database it is, and the reset
   # refuses another app's, another env's or the migrator's database, so the refusal that names
-  # the reset waits until the marker's guard facts match.
+  # the reset waits until the marker's guard facts match. With no marker, the reset refuses a
+  # host that isn't local, so the refusal names it only on a local host.
   defp check_partial!(context) do
-    case existing_marker() do
-      nil -> :ok
-      marker -> check_guard_facts!(marker, context)
+    marker = existing_marker()
+
+    if marker != nil do
+      check_guard_facts!(marker, context)
     end
 
-    raise_not_managed!(context)
+    raise_not_managed!(context, marker != nil)
   end
 
   defp claim(context) do
@@ -879,13 +885,21 @@ defmodule Hologram.DB.SchemaReconciler do
             "move the object to another schema or remove it"
   end
 
-  defp raise_not_managed!(context) do
-    with_reset_hint(context, fn ->
+  # The reset refuses a database with no marker on a host that isn't local, so the hint is left
+  # out there. A marker that passed the guard facts makes the reset clear it on any host.
+  defp raise_not_managed!(context, marker_found?) do
+    raise_fun = fn ->
       raise "the configured database contains Hologram schemas but no managed-database " <>
               "marker - it is not managed by schema reconciliation - drop the " <>
               ~s("#{Mapper.system_schema()}" and "#{Mapper.data_schema()}" schemas or point the config ) <>
               "at another database"
-    end)
+    end
+
+    if marker_found? or Map.get(context, :local_host?, true) do
+      with_reset_hint(context, raise_fun)
+    else
+      raise_fun.()
+    end
   end
 
   defp qualified_table(table) do
@@ -1088,7 +1102,11 @@ defmodule Hologram.DB.SchemaReconciler do
   #
   # The oplog's new_data column holds what a change wrote, and old_data what it replaced or removed.
   # An update has only its changed to-one references in old_data, which is what points sync at the
-  # rows a move took a row away from, so it's NULL for an update that changed none.
+  # rows a move took a row away from, so it's NULL for an update that changed none. An update a
+  # migration made by dropping fields is the exception: its new_data is empty and its old_data holds
+  # the values the dropped fields held. So is one a migration made by filling fields, whose old_data
+  # holds only the references it knows were nil: of to-ones the migration added, or filled only
+  # where they held nil.
   #
   # The oplog's replica_id and write_batch_seq columns name the batch of client writes that wrote the
   # row, by the replica_id and seq of its write_batch row. Both are NULL for a change made outside a
@@ -1297,11 +1315,11 @@ defmodule Hologram.DB.SchemaReconciler do
       """,
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."new_data" IS
-      'What the change wrote. All fields the app declared for a create, the changed fields for an update, relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity''s ID and times are left out.'
+      'What the change wrote. All fields the app declared for a create, the changed fields for an update (none for one a migration made by dropping fields), relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity''s ID and times are left out.'
       """,
       """
       COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
-      'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
+      'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added or filled only where they held nil, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
       """,
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost

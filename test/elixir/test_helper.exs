@@ -91,13 +91,12 @@ if :database in excluded_tags do
 else
   # Boot the test database: server connectivity check (fail fast with instructions), then a
   # fresh database of this run's own, which the config is pointed at, so runs that overlap
-  # leave each other's tables alone. Positioned after ExUnit.start and before the pool boots -
-  # the env guard recognizes the test env by the running ExUnit server.
+  # leave each other's tables alone. Positioned before the pool boots. Under mix test, the env
+  # guard sees the test env unless HOLOGRAM_ENV or MIX_ENV names another env.
   Hologram.Test.DatabaseBootstrap.run!()
 
   # Boot the database gateway for the whole suite with a per-process ownership pool, so that
-  # every test process transparently gets its own connection. Positioned after ExUnit.start,
-  # because environment detection recognizes the test env by the running ExUnit server.
+  # every test process transparently gets its own connection.
   {:ok, _database_pid} = Hologram.DB.start_link(pool: DBConnection.Ownership)
 
   # Create the fixture schema layout from scratch: reconciliation claims the virgin database

@@ -34,6 +34,7 @@ defmodule Hologram.Controller do
   alias Hologram.Runtime.Session
   alias Hologram.Server
   alias Hologram.Server.Middleware
+  alias Hologram.Sync.Frame
   alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
   alias Phoenix.Controller
@@ -327,11 +328,12 @@ defmodule Hologram.Controller do
         target: target
       } = payload
 
-      # The identity the tab follows and the model its bundle is of, which a tab with no data layer
-      # doesn't send.
+      # The identity the tab follows and the model and sync protocol its bundle is of, which a tab
+      # with no data layer doesn't send.
       client_identity = %{
         data_model_digest: Map.get(payload, :data_model_digest),
-        identity_tag: Map.get(payload, :identity_tag)
+        identity_tag: Map.get(payload, :identity_tag),
+        protocol_version: Map.get(payload, :protocol_version)
       }
 
       if caller_owns_instance_id?(conn, instance_id) do
@@ -773,13 +775,30 @@ defmodule Hologram.Controller do
   Runs the same lifecycle the initial request runs - session, middleware, render, subscription
   transition, broadcasts - and differs only in what it sends back, so a page behaves the same way
   however it is reached.
+
+  A tab of another build - another data model or sync protocol - is answered 409 with no page
+  before anything runs, since the rows a page carries would be filed under the tab's model. The
+  client loads the page as a new document then, which comes with this build's bundle.
   """
   @spec handle_subsequent_page_request(Plug.Conn.t(), module) :: Plug.Conn.t()
   def handle_subsequent_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    {instance_id, client_claimed_sub_keys} = extract_page_request_payload(conn)
+    {instance_id, client_claimed_sub_keys, client_build} = extract_page_request_payload(conn)
 
+    if other_build?(client_build) do
+      refuse_other_build_page_request(conn)
+    else
+      answer_subsequent_page_request(
+        conn,
+        page_module,
+        instance_id,
+        client_claimed_sub_keys
+      )
+    end
+  end
+
+  defp answer_subsequent_page_request(conn, page_module, instance_id, client_claimed_sub_keys) do
     params =
       conn
       |> Plug.Conn.fetch_query_params()
@@ -1390,14 +1409,20 @@ defmodule Hologram.Controller do
   end
 
   # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
-  # pulls out the two fields the page-render path needs from the client:
-  # the stable JS-context `instance_id` and the subscription keys the client claims to
-  # currently hold in its subscription receipt registry.
+  # pulls out what the page-render path needs from the client:
+  # the stable JS-context `instance_id`, the subscription keys the client claims to
+  # currently hold in its subscription receipt registry, and the build the tab runs,
+  # which a tab with no data layer doesn't send.
   defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
-      Deserializer.deserialize(json)
+      payload = Deserializer.deserialize(json)
 
-    {instance_id, client_claimed_sub_keys}
+    client_build = %{
+      data_model_digest: Map.get(payload, :data_model_digest),
+      protocol_version: Map.get(payload, :protocol_version)
+    }
+
+    {instance_id, client_claimed_sub_keys, client_build}
   end
 
   defp forbid(conn, log_message) do
@@ -1604,9 +1629,11 @@ defmodule Hologram.Controller do
       identityTag: identity_tag
     }
 
+    # The row is filed under the tab's model, by its bundle's sync code.
     {user_rows, sync_tokens_digest} =
       Renderer.try_session_user_rows(user_id, fn ->
-        client_identity.data_model_digest == Model.digest()
+        client_identity.data_model_digest == Model.digest() and
+          client_identity.protocol_version == Frame.protocol_version()
       end)
 
     identity_with_row =
@@ -2079,6 +2106,23 @@ defmodule Hologram.Controller do
     end
   catch
     _kind, _reason -> nil
+  end
+
+  # Whether the tab runs a build other than the server's. A tab that sends no digest has no data
+  # layer, so no rows to file, and isn't checked.
+  defp other_build?(%{data_model_digest: nil}), do: false
+
+  defp other_build?(%{data_model_digest: data_model_digest, protocol_version: protocol_version}) do
+    data_model_digest != Model.digest() or protocol_version != Frame.protocol_version()
+  end
+
+  # No page for the client to file, and no page-data header, so the client loads the page as a new
+  # document. Never cached, since the same request from a tab of this build gets the page.
+  defp refuse_other_build_page_request(conn) do
+    conn
+    |> Plug.Conn.put_resp_header("cache-control", "no-store")
+    |> Plug.Conn.send_resp(409, "")
+    |> Plug.Conn.halt()
   end
 
   defp send_text(conn, status, text) do

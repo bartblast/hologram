@@ -12,6 +12,8 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("Overlay", () => {
+  let originalSync;
+
   const JOB = "MyApp.Jobs.Notify";
   const TODO = "MyApp.Todo";
 
@@ -22,6 +24,8 @@ describe("Overlay", () => {
   const timestamp = "2025-08-25T05:33:20.123000Z";
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [TODO]: {
@@ -54,6 +58,8 @@ describe("Overlay", () => {
   // here would fold itself into another file's reads.
   afterEach(() => {
     Overlay.reset();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   const base = (overrides = {}) =>

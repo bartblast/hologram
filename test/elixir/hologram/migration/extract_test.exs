@@ -1452,7 +1452,7 @@ defmodule Hologram.Migration.ExtractTest do
 
       route(scratch, fn ->
         owner_id = insert_row("my_app_user", [])
-        insert_trip("a", street: "Main", owner_id: owner_id)
+        held_id = insert_trip("a", street: "Main", owner_id: owner_id)
         trip_id = insert_trip("b", street: "Side")
         insert_trips(1200)
         trips = rows("my_app_trip", @source_columns, "id")
@@ -1464,7 +1464,13 @@ defmodule Hologram.Migration.ExtractTest do
         made = for [_source_id, target_id] = pair <- pairs, target_id != owner_id, do: pair
         assert length(made) == 1201
 
-        logged = entries("add_relationship", "MyApp.Tour")
+        # The pair of the link standing before the file comes first, with the file's fills.
+        assert [held | logged] = entries("add_relationship", "MyApp.Tour")
+
+        assert [held.entity_id, held.new_data] == [
+                 held_id,
+                 %{"relationship" => "guests", "target_id" => id_text(owner_id)}
+               ]
 
         assert for(entry <- logged, do: [entry.entity_id, entry.new_data]) ==
                  for(
@@ -1483,7 +1489,10 @@ defmodule Hologram.Migration.ExtractTest do
         creates = entries("create", "MyApp.User")
         assert length(creates) == 1201
         assert List.last(creates).seq < hd(logged).seq
-        assert length(log()) == 2402
+
+        # And the street each trip held, which the file drops.
+        assert length(entries("update", "MyApp.Trip")) == 1202
+        assert length(log()) == 3605
       end)
     end
 
@@ -1501,7 +1510,11 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{entity_type: "MyApp.Address", op: "create"}] = log()
+
+        assert [
+                 %{entity_type: "MyApp.Trip", op: "update", old_data: %{"street" => "Main"}},
+                 %{entity_type: "MyApp.Address", op: "create"}
+               ] = log()
       end)
     end
 
@@ -1558,16 +1571,18 @@ defmodule Hologram.Migration.ExtractTest do
               do: [source_id, id_text(target_id)]
 
         assert length(made) == 1201
-        assert logged.("trips") == made
+
+        # The pair of the row standing before the file comes first, with the file's fills.
+        assert logged.("trips") == [[standing_id, id_text(guided_id)] | made]
 
         [[guided_place_id]] = for [id, target] <- made, target == id_text(guided_id), do: [id]
         assert logged.("guides") == [[guided_place_id, id_text(owner_id)]]
 
         creates = entries("create", "MyApp.Place")
         assert length(creates) == 1201
-        assert [first_pair | _rest] = entries("add_relationship", "MyApp.Place")
+        assert [_standing_pair, first_pair | _rest] = entries("add_relationship", "MyApp.Place")
         assert List.last(creates).seq < first_pair.seq
-        assert length(log()) == 2403
+        assert length(log()) == 2404
       end)
     end
 

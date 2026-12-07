@@ -1036,12 +1036,20 @@ defmodule Hologram.DB do
   @doc """
   Returns the context for a schema reconciliation run: the cached mapping, the index plan
   over it (see `Hologram.DB.IndexPlan.plan/2`), the term of the data model (see
-  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings), and the
-  Hologram version the model is recorded under.
+  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings), the
+  Hologram version the model is recorded under, and whether the configured database's host is
+  local (see `Hologram.DB.Config.local_host?/1`), the host being the one
+  `Hologram.DB.Config.resolve!/2` gives for `config :hologram, :database`.
   """
   @spec reconciliation_context() :: %{atom => any}
   def reconciliation_context do
     mapping = mapping()
+
+    host =
+      :hologram
+      |> Application.get_env(:database, [])
+      |> Config.resolve!(Hologram.env())
+      |> Keyword.get(:host)
 
     %{
       mapping: mapping,
@@ -1049,7 +1057,8 @@ defmodule Hologram.DB do
       model: Model.current(),
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
-      hologram_version: to_string(Application.spec(:hologram, :vsn))
+      hologram_version: to_string(Application.spec(:hologram, :vsn)),
+      local_host?: Config.local_host?(host)
     }
   end
 

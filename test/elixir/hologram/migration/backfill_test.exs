@@ -19,6 +19,7 @@ defmodule Hologram.Migration.BackfillTest do
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.Mapper
   alias Hologram.DB.SortKey
   alias Hologram.Entity.Model
   alias Hologram.Migration.Renderer
@@ -324,6 +325,36 @@ defmodule Hologram.Migration.BackfillTest do
       end)
     end
 
+    # Schema reconciliation fills from a declared default in dev, so the applier has to leave the
+    # same rows behind for the same declaration, not merely the same column.
+    test "fills the rows that predate a required column with its declared default", %{
+      chain: [create | _rest],
+      first_model: first_model,
+      scratch: scratch
+    } do
+      defaulted =
+        migration("20260813142237000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :priority,
+            type: :integer,
+            opts: [default: 1],
+            line: 3
+          }
+        ])
+
+      route(scratch, fn ->
+        assert run([create], first_model, @context) == :ok
+
+        insert_task("existing")
+
+        assert run([create, defaulted], Model.fold(first_model, defaulted.ops), @context) == :ok
+
+        assert task_rows() == [["existing", 1]]
+      end)
+    end
+
     test "fills a required attribute's declared default before the same file renames it", %{
       chain: [create | _rest],
       first_model: first_model,
@@ -568,6 +599,115 @@ defmodule Hologram.Migration.BackfillTest do
 
         assert rows_of("my_app_task", ["title", "amount"]) == [["one", "0"], ["two", "0"]]
       end)
+    end
+  end
+
+  describe "run/3, a type change over existing rows" do
+    setup do
+      create =
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :title,
+            type: :string,
+            opts: [],
+            line: 4
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :item_status,
+            type: :enum,
+            opts: [values: [:done, :todo], optional: true],
+            line: 5
+          }
+        ])
+
+      [create: create, first_model: Model.fold(Model.empty(), create.ops)]
+    end
+
+    defp converter(line) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :item_status,
+        changes: [type: :string],
+        line: line
+      }
+    end
+
+    defp insert_task_status(title, status) do
+      statement = """
+      INSERT INTO "hologram_data"."my_app_task" ("id", "title", "item_status", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+      VALUES (gen_random_uuid(), $1, $2, now(), now(), 0, now(), 0, now(), '{}')
+      """
+
+      {:ok, _result} = Connection.query(statement, [title, status])
+    end
+
+    test "changes an enum attribute to a string", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      update = migration("20260813142237000", [converter(3)])
+      post_model = Model.fold(first_model, update.ops)
+
+      route(scratch, fn ->
+        assert run([create], first_model, @context) == :ok
+
+        insert_task_status("one", "todo")
+
+        assert run([create, update], post_model, @context) == :ok
+
+        assert rows_of("my_app_task", ["item_status", "item_status_$sort"]) == [
+                 ["todo", SortKey.compute("todo")]
+               ]
+
+        assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
+      end)
+    end
+
+    # MyApp.Task.item_status and MyApp.TaskItem.status derive one enum type name.
+    for {label, order} <- [{"below", :converter_first}, {"above", :taker_first}] do
+      test "gives a converted enum's type name to a new attribute written #{label} it", %{
+        create: create,
+        first_model: first_model,
+        scratch: scratch
+      } do
+        taker = [
+          %{op: :create_entity_type, entity_type: MyApp.TaskItem, line: 4},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.TaskItem,
+            name: :status,
+            type: :enum,
+            opts: [values: [:x, :y], optional: true],
+            line: 5
+          }
+        ]
+
+        ops =
+          if unquote(order) == :converter_first,
+            do: [converter(3) | taker],
+            else: Enum.concat(taker, [converter(3)])
+
+        update = migration("20260813142237000", ops)
+        post_model = Model.fold(first_model, update.ops)
+
+        route(scratch, fn ->
+          assert run([create], first_model, @context) == :ok
+
+          insert_task_status("one", "done")
+
+          assert run([create, update], post_model, @context) == :ok
+
+          assert rows_of("my_app_task", ["item_status"]) == [["done"]]
+          assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
+        end)
+      end
     end
   end
 

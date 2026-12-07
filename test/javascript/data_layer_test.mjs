@@ -58,11 +58,37 @@ const clearHandshakeWake = () => {
 };
 
 describe("DataLayer", () => {
+  let originalSync;
+
+  beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+  });
+
   afterEach(() => {
     // Any test that follows another user sets it, and renders nothing that would clear it.
     DataLayer.isRenderedForPreviousUser = false;
 
     sinon.restore();
+
+    globalThis.Hologram.sync = originalSync;
+  });
+
+  describe("actorKeyChanges()", () => {
+    let actorKeyChanges;
+
+    beforeEach(() => {
+      actorKeyChanges = LocalDatabase.actorKeyChanges;
+    });
+
+    afterEach(() => {
+      LocalDatabase.actorKeyChanges = actorKeyChanges;
+    });
+
+    it("answers how many times the logged-in user changed", () => {
+      LocalDatabase.actorKeyChanges = 3;
+
+      assert.strictEqual(DataLayer.actorKeyChanges(), 3);
+    });
   });
 
   describe("answerDerivedQuery()", () => {
@@ -2033,7 +2059,10 @@ describe("DataLayer", () => {
 
     beforeEach(() => {
       wasFollowed = SyncStream.followedTag;
-      globalThis.Hologram.sync = {dataModelDigest: "model-1"};
+      globalThis.Hologram.sync = {
+        dataModelDigest: "model-1",
+        protocolVersion: 3,
+      };
     });
 
     afterEach(() => {
@@ -2041,12 +2070,13 @@ describe("DataLayer", () => {
       delete globalThis.Hologram.sync;
     });
 
-    it("names the identity the tab follows and its model", () => {
+    it("names the identity the tab follows, its model and its protocol version", () => {
       SyncStream.followedTag = "1.tag-1";
 
       assert.deepStrictEqual(DataLayer.commandIdentity(), {
         dataModelDigest: "model-1",
         identityTag: "1.tag-1",
+        protocolVersion: 3,
       });
     });
 
@@ -4483,6 +4513,7 @@ describe("DataLayer", () => {
 
       globalThis.Hologram.sync = {
         dataModelDigest: "model-1",
+        protocolVersion: 3,
         model: {
           [TASK]: {
             attributes: {id: "id", title: "string"},

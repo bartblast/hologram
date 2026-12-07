@@ -328,6 +328,44 @@ defmodule Hologram.Sync.SearchTest do
       assert candidates(effects, @chain_edges).rows == %{PolicyModule12 => ids(bottoms)}
     end
 
+    # Logged by a migration dropping the field, and read under the same model when a later file of
+    # the deploy declares it again.
+    test "an update with empty new data and the dropped values in old data moves every update's times" do
+      %{bottoms: bottoms, top: top} = seed_chain()
+
+      effects = [effect(:update, PolicyModule1, top.id, %{}, %{"public" => true})]
+
+      edges = %{
+        {PolicyModule12, :read} => [
+          {:relationship_attributes, [:parent, :parent], PolicyModule1, [:public, :updated_at]}
+        ]
+      }
+
+      assert candidates(effects, edges) == %{
+               rows: %{PolicyModule12 => ids(bottoms)},
+               whole_types: %{}
+             }
+    end
+
+    test "lists the rows a chain leads back to from an attribute an update dropped" do
+      %{bottoms: bottoms, top: top} = seed_chain()
+
+      effects = [effect(:update, PolicyModule1, top.id, %{}, %{"public" => true})]
+
+      assert candidates(effects, @chain_edges) == %{
+               rows: %{PolicyModule12 => ids(bottoms)},
+               whole_types: %{}
+             }
+    end
+
+    test "lists nothing for an update dropping a column the edges don't name" do
+      %{top: top} = seed_chain()
+
+      effects = [effect(:update, PolicyModule1, top.id, %{}, %{"priority" => 3})]
+
+      assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
+    end
+
     test "unions the rows of effects reaching the same chain" do
       %{bottoms: bottoms, other_bottom: other_bottom, other_top: other_top, top: top} =
         seed_chain()
