@@ -108,7 +108,8 @@ defmodule Hologram.Migrator.Dev do
   boot built the database from the finalized migrations - and returns what happened. Takes what
   `run/5` takes and runs its steps up to the amend, under the same generator key: first the
   finalized migrations, as `refresh!/3` applies them, then the draft ops past the ones the
-  database applied. Writes nothing to the draft, and compacts nothing.
+  database applied. Writes nothing to the draft, and compacts nothing. Repairs the indexes the
+  model derives as `run/5` repairs them.
 
     * `:done` - the database applied draft ops
     * `:nothing_to_do` - there were no draft ops to apply
@@ -236,6 +237,23 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
+  Repairs the indexes the given data model derives on the connected dev database (see
+  `Hologram.Migrator.repair_indexes/1`), as `boot/4` does when the database is in step, and
+  returns :ok: for the caller to run once `refresh!/3` and `status/4` find it in step, so an index
+  a finalized migration's apply failed to build after it committed is built then. On a session of
+  its own, under the migration lock. A repair that raises is logged as an error.
+
+  The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
+  take the caller down: the call that finds the session gone raises or exits in the caller.
+  """
+  @spec repair_indexes(%{atom => any}) :: :ok
+  def repair_indexes(model) do
+    with_exits_trapped(fn -> repair_on_session(model) end)
+
+    :ok
+  end
+
+  @doc """
   Returns the options a generator run on the app's migration draft takes (see `run/5`): the
   directory of the draft (see `Hologram.Migration.Loader.migrations_dir!/0`), the namespace of the
   app's migrations, and the project's own formatter and its options, its line length among them, so
@@ -263,14 +281,15 @@ defmodule Hologram.Migrator.Dev do
   @doc """
   Runs `run/5` - the generator run the dev server's button makes - on the app's finalized
   migrations, its migration draft and the current data model (see
-  `Hologram.Entity.Model.current/0`), with `app_run_opts/0`, and returns what `run/5` returns. The
-  caller waits for the model first (see `Hologram.LiveReload.await_model/0`). Reading any of them
+  `Hologram.Entity.Model.current/0`), with `app_run_opts/0` and the index plan of the current
+  mapping (see `Hologram.DB.IndexPlan.plan/1`), and returns what `run/5` returns. The caller waits
+  for the model first (see `Hologram.LiveReload.await_model/0`). Reading any of them
   raising, as with the model under a hold, returns failed with the error's message.
   """
   @spec run() :: run_result
   def run do
     model = Model.current()
-    opts = app_run_opts()
+    opts = Keyword.put(app_run_opts(), :plan, IndexPlan.plan(DB.mapping()))
 
     run(Loader.list!(), Loader.draft(), model, Migrator.run_context(), opts)
   rescue
@@ -308,7 +327,11 @@ defmodule Hologram.Migrator.Dev do
   with a warning logged.
 
   No shadow database verifies the draft: the dev database applying it is the check, and finalizing
-  it verifies the chain. The status the run leaves is stored for `stored_status/0`.
+  it verifies the chain. The status the run leaves is stored for `stored_status/0`. A run that was
+  done or had nothing to do and leaves the database in step repairs the indexes the model derives,
+  as `boot/4` does, under the migration lock, so one an earlier apply failed to build after it
+  committed is built, and fails when the repair raises, as over rows repeating a unique key. Then,
+  given a plan, it converges the plan's indexes (see `converge_plan/2`).
 
   The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
   take the caller down: the run returns failed.
@@ -319,12 +342,20 @@ defmodule Hologram.Migrator.Dev do
       formatting the compacted draft
     * `:formatter_opts` - the formatter options the compacted draft is printed with, by default
       the vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
+    * `:plan` - the index plan to converge once the run leaves the database in step (see
+      `Hologram.DB.IndexPlan.plan/1`), none by default
   """
   @spec run(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}, keyword) ::
           run_result
   def run(migrations, draft, model, context, opts) do
     with_exits_trapped(fn ->
-      run_on_session(&run_generator/5, migrations, draft, model, context, opts)
+      result = run_on_session(&run_generator/5, migrations, draft, model, context, opts)
+
+      if result in [:done, :nothing_to_do] and Keyword.has_key?(opts, :plan) do
+        converge_after_run(opts[:plan], migrations)
+      end
+
+      result
     end)
   end
 
@@ -424,13 +455,14 @@ defmodule Hologram.Migrator.Dev do
   defp apply_draft_generator(migrations, draft, model, context, opts) do
     case apply_draft_steps(migrations, draft, model, context, opts) do
       {:applied, true} ->
-        status(migrations, draft, model, context)
+        leave_status(migrations, draft, model, context)
         :done
 
       {:applied, false} ->
         :nothing_to_do
 
       :in_step ->
+        repair_in_run!(model)
         :nothing_to_do
 
       result ->
@@ -448,7 +480,7 @@ defmodule Hologram.Migrator.Dev do
     status = status(migrations, draft, model, context)
 
     if status == :in_step do
-      repair_indexes(model)
+      repair_logged(model)
     end
 
     status
@@ -523,6 +555,18 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  # The run's result stands whatever the converge does: a step that fails is logged (see
+  # converge_plan/2), and so is an exit, as of its session gone when PostgreSQL restarts.
+  defp converge_after_run(plan, migrations) do
+    converge_plan(plan, migrations)
+  catch
+    :exit, reason ->
+      Logger.error(
+        "Hologram: building the indexes the queries need in the dev database failed: " <>
+          Exception.format_exit(reason)
+      )
+  end
+
   # A step that fails, like an index over values too long for it, is logged and the plan left
   # unstored, so the next boot or reload tries it again: the boot never raises on data.
   defp converge_and_store(plan, migrations) do
@@ -556,7 +600,7 @@ defmodule Hologram.Migrator.Dev do
   defp finish_run(:nothing_to_do, true, migrations, draft, model, context, opts) do
     compacted = compact_draft(migrations, draft, model, context, opts)
 
-    status(migrations, compacted, model, context)
+    leave_status(migrations, compacted, model, context)
     :done
   end
 
@@ -582,7 +626,7 @@ defmodule Hologram.Migrator.Dev do
 
     compacted = compact_draft(migrations, written, model, context, opts)
 
-    status(migrations, compacted, model, context)
+    leave_status(migrations, compacted, model, context)
     :done
   end
 
@@ -750,6 +794,16 @@ defmodule Hologram.Migrator.Dev do
     :exit, reason -> restore_uncompacted(draft, reason, opts)
   end
 
+  # Stores the status the run leaves, and repairs the indexes when it's in step. The status the
+  # run computed, not the stored one, which a live reload pass beside the run can store too.
+  defp leave_status(migrations, draft, model, context) do
+    if status(migrations, draft, model, context) == :in_step do
+      repair_in_run!(model)
+    end
+
+    :ok
+  end
+
   defp log_refresh_error(:ok), do: :ok
 
   defp log_refresh_error({:error, what, error}) do
@@ -901,8 +955,12 @@ defmodule Hologram.Migrator.Dev do
       |> Generator.amend(draft, model, opts)
       |> finish_run(applied?, migrations, draft, model, context, opts)
     else
-      :in_step -> :nothing_to_do
-      result -> result
+      :in_step ->
+        repair_in_run!(model)
+        :nothing_to_do
+
+      result ->
+        result
     end
   end
 
@@ -913,10 +971,32 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
-  defp repair_indexes(model) do
+  # A run that ends in step repairs the indexes the model derives, as the boot does: an index the
+  # tail of an earlier apply left unbuilt, after the draft row or the migration's row committed,
+  # is built now rather than at the next boot, as once the rows repeating its key are fixed. A
+  # repair that raises fails the run, saying why.
+  defp repair_in_run!(model) do
+    Migrator.with_migration_lock(fn -> repair_indexes!(model) end)
+  end
+
+  defp repair_on_session(model) do
+    Connection.with_timeout(:infinity, fn ->
+      Migrator.with_migration_connection(fn -> repair_with_lock(model) end)
+    end)
+  end
+
+  defp repair_with_lock(model) do
+    Migrator.with_migration_lock(fn -> repair_logged(model) end)
+  end
+
+  defp repair_indexes!(model) do
     model
     |> Mapper.derive_from_model!()
     |> Migrator.repair_indexes()
+  end
+
+  defp repair_logged(model) do
+    repair_indexes!(model)
   rescue
     error ->
       Logger.error(

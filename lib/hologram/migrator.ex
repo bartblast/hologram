@@ -850,10 +850,10 @@ defmodule Hologram.Migrator do
   end
 
   # A required column with no explicit backfill carries its declared default as one - the
-  # renderer stamps it, which is what schema reconciliation does for the same declaration in
-  # dev: the two mechanisms have to leave the same rows behind, not merely the same columns.
-  # The default is the one the add's chunk leaves, which reconciliation's one diff also uses
-  # when the declaration arrives in one go.
+  # renderer stamps it, which is what schema reconciliation does for the same declaration when it
+  # builds a test database: the two mechanisms have to leave the same rows behind, not merely the
+  # same columns. The default is the one the add's chunk leaves, which reconciliation's one diff
+  # also uses when the declaration arrives in one go.
   #
   # The fill writes every row, so an invalid unique index that still checks writes, over
   # rows repeating its key, is asked about first - see drop_removed_indexes/3.

@@ -1076,9 +1076,11 @@ defmodule Hologram.DB do
   @doc """
   Re-derives and re-caches the mapping from the given entity type and global role modules, then
   brings the schema along. In dev, the database follows the app's finalized migrations (see
-  `Hologram.Migrator.Dev.refresh!/3`), and its status is computed again (see
-  `Hologram.Migrator.Dev.status/4`). Elsewhere, the schema is reconciled with the mapping. A no-op
-  when the database is not running (no entities declared at boot). Returns :ok.
+  `Hologram.Migrator.Dev.refresh!/3`), its status is computed again (see
+  `Hologram.Migrator.Dev.status/4`), and the indexes the model derives are repaired when it's in
+  step (see `Hologram.Migrator.Dev.repair_indexes/1`). Elsewhere, the schema is reconciled with
+  the mapping. A no-op when the database is not running (no entities declared at boot). Returns
+  :ok.
   """
   @spec reload(list(module), list(module)) :: :ok
   def reload(entity_types, role_modules) do
@@ -1308,7 +1310,10 @@ defmodule Hologram.DB do
     context = Migrator.run_context()
 
     Dev.refresh!(migrations, model, context)
-    Dev.status(migrations, Loader.draft(), model, context)
+
+    if Dev.status(migrations, Loader.draft(), model, context) == :in_step do
+      Dev.repair_indexes(model)
+    end
   end
 
   defp reconcile_changed_plan do

@@ -309,7 +309,7 @@ describe("DatabaseNotice", () => {
       assert.equal(label().textContent, "Run it again");
     });
 
-    it("points to a reset when the dev database ran a different draft", async () => {
+    it("points to a reset when the dev database ran a different draft or migrations", async () => {
       stubServer({runReply: {result: "out_of_step"}});
       DatabaseNotice.mount(doc, "token");
 
@@ -317,7 +317,7 @@ describe("DatabaseNotice", () => {
 
       assert.equal(
         resultLine().textContent,
-        "Your dev database ran a different draft. Run mix holo.db.reset",
+        "Your dev database ran a different draft or migrations. Run mix holo.db.reset",
       );
 
       assert.equal(

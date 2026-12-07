@@ -236,7 +236,7 @@ export default class DatabaseNotice {
       case "out_of_step":
         return {
           parts: [
-            "Your dev database ran a different draft. Run ",
+            "Your dev database ran a different draft or migrations. Run ",
             $.#accent(doc, RESET_COMMAND),
           ],
           buttonState: "hidden",

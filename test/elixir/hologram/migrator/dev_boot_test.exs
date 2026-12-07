@@ -50,6 +50,9 @@ defmodule Hologram.Migrator.DevBootTest do
   # The index plan's for the author reference.
   @index "my_app_task_author_id_$idx"
 
+  # The unique index of unique_slug/1's attribute.
+  @slug_index "my_app_task_slug_$uidx"
+
   defp add_title(version) do
     migration(version, [
       %{
@@ -130,6 +133,40 @@ defmodule Hologram.Migrator.DevBootTest do
       )
 
     :ok
+  end
+
+  # A task with the given slug.
+  defp insert_slug_task(slug) do
+    {:ok, _result} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "created_at", | <>
+          ~s|"server_created_at", "server_created_seq", "server_updated_at", | <>
+          ~s|"server_updated_seq", "updated_at", "$revisions") | <>
+          ~s|VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')|,
+        [slug]
+      )
+
+    :ok
+  end
+
+  # What an index build failing after its migration committed leaves: the index absent.
+  defp drop_index(index) do
+    {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{index}"))
+
+    :ok
+  end
+
+  defp unique_slug(version) do
+    migration(version, [
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :slug,
+        type: :string,
+        opts: [optional: true, unique: true],
+        line: 3
+      }
+    ])
   end
 
   defp migration(version, ops) do
@@ -505,6 +542,43 @@ defmodule Hologram.Migrator.DevBootTest do
         assert converge_plan(plan(model), [@create]) == :ok
 
         refute index_exists?(@index)
+      end)
+    end
+  end
+
+  describe "repair_indexes/1" do
+    test "builds an index the model derives that's absent", %{
+      scratch: scratch
+    } do
+      migrations = [@create, unique_slug("20260814091522000")]
+      model = fold(migrations)
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+        drop_index(@slug_index)
+
+        assert repair_indexes(model) == :ok
+
+        assert index_exists?(@slug_index)
+      end)
+    end
+
+    test "logs a repair that raises", %{scratch: scratch} do
+      migrations = [@create, unique_slug("20260814091522000")]
+      model = fold(migrations)
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+        drop_index(@slug_index)
+        insert_slug_task("taken")
+        insert_slug_task("taken")
+
+        log = capture_log(fn -> assert repair_indexes(model) == :ok end)
+
+        assert log =~
+                 "Hologram: repairing the indexes of the dev database failed: found 1 duplicate key"
+
+        refute index_exists?(@slug_index)
       end)
     end
   end

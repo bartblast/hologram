@@ -15,6 +15,8 @@ defmodule Hologram.Migrator.DevRunTest do
   import Hologram.Migrator.Dev
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.IndexPlan
+  alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
@@ -36,6 +38,12 @@ defmodule Hologram.Migrator.DevRunTest do
     ops: [%{op: :create_entity_type, entity_type: MyApp.Task, line: 3}],
     module: __MODULE__
   }
+
+  # The unique index of unique_slug/1's attribute.
+  @slug_index "my_app_task_slug_$uidx"
+
+  # The index plan's for parent_relationship/1's reference.
+  @parent_index "my_app_task_parent_id_$idx"
 
   # Where save_draft_on_fill/1 saves the draft, set by the test using it.
   @saved_draft_key {__MODULE__, :saved_draft}
@@ -101,6 +109,29 @@ defmodule Hologram.Migrator.DevRunTest do
     exists?
   end
 
+  defp index_exists?(index) do
+    {:ok, %{rows: [[exists?]]}} =
+      Connection.query(
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c."relnamespace"
+          WHERE n."nspname" = 'hologram_data' AND c."relname" = $1
+        )
+        """,
+        [index]
+      )
+
+    exists?
+  end
+
+  # What an index build failing after the draft row committed leaves: the index absent.
+  defp drop_index(index) do
+    {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{index}"))
+
+    :ok
+  end
+
   defp create_note(line) do
     %{op: :create_entity_type, entity_type: MyApp.Note, line: line}
   end
@@ -155,6 +186,41 @@ defmodule Hologram.Migrator.DevRunTest do
     :ok
   end
 
+  # A task with the given slug.
+  defp insert_slug_task(slug) do
+    {:ok, _result} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "created_at", | <>
+          ~s|"server_created_at", "server_created_seq", "server_updated_at", | <>
+          ~s|"server_updated_seq", "updated_at", "$revisions") | <>
+          ~s|VALUES (gen_random_uuid(), $1, now(), now(), 0, now(), 0, now(), '{}')|,
+        [slug]
+      )
+
+    :ok
+  end
+
+  defp parent_relationship(line) do
+    %{
+      op: :add_relationship,
+      entity_type: MyApp.Task,
+      name: :parent,
+      type: MyApp.Task,
+      opts: [optional: true],
+      line: line
+    }
+  end
+
+  defp plan(model) do
+    model
+    |> Mapper.derive_from_model!()
+    |> IndexPlan.framework_plan()
+  end
+
+  defp unique_slug(line) do
+    %{add_attribute(:slug, line) | opts: [optional: true, unique: true]}
+  end
+
   # The model the given ops leave on top of @create's.
   defp model_after(ops) do
     Model.empty()
@@ -198,7 +264,10 @@ defmodule Hologram.Migrator.DevRunTest do
 
     route(scratch, fn -> :in_step = boot([@create], nil, model, @context) end)
 
-    on_exit(fn -> :persistent_term.erase({Hologram.Migrator.Dev, :status}) end)
+    on_exit(fn ->
+      :persistent_term.erase({Hologram.Migrator.Dev, :status})
+      :persistent_term.erase({Hologram.Migrator.Dev, :plan})
+    end)
 
     [model: model]
   end
@@ -699,6 +768,88 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
     end
 
+    test "builds an index the model derives that an earlier apply left unbuilt", %{
+      scratch: scratch
+    } do
+      opts = opts!("repairs_index")
+      current_model = model_after([unique_slug(3)])
+
+      route(scratch, fn ->
+        assert run([@create], nil, current_model, @context, opts) == :done
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
+        drop_index(@slug_index)
+
+        assert run([@create], draft, current_model, @context, opts) == :nothing_to_do
+        assert index_exists?(@slug_index)
+      end)
+    end
+
+    test "fails when an index it repairs meets rows repeating its key, and builds it once they're fixed",
+         %{scratch: scratch} do
+      opts = opts!("repair_fails")
+      current_model = model_after([unique_slug(3)])
+
+      route(scratch, fn ->
+        assert run([@create], nil, current_model, @context, opts) == :done
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
+        drop_index(@slug_index)
+        insert_slug_task("taken")
+        insert_slug_task("taken")
+
+        assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
+        assert reason =~ ~s{found 1 duplicate key in "my_app_task" over ("slug")}
+        refute index_exists?(@slug_index)
+
+        {:ok, _result} = Connection.query(~s{DELETE FROM "hologram_data"."my_app_task"})
+
+        assert run([@create], draft, current_model, @context, opts) == :nothing_to_do
+        assert index_exists?(@slug_index)
+      end)
+    end
+
+    test "converges the given plan's indexes when it leaves the database in step", %{
+      scratch: scratch
+    } do
+      opts = opts!("converges_plan")
+      current_model = model_after([parent_relationship(3)])
+      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+
+      route(scratch, fn ->
+        assert run([@create], nil, current_model, @context, plan_opts) == :done
+        assert index_exists?(@parent_index)
+      end)
+    end
+
+    test "converges no plan when it stops at a question", %{scratch: scratch} do
+      opts = opts!("converges_no_plan")
+
+      required_title = %{add_attribute(:title, 3) | opts: []}
+
+      current_model =
+        Model.empty()
+        |> Model.fold(@create.ops)
+        |> Model.fold([parent_relationship(3), required_title], validate_filled_adds: false)
+
+      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+
+      route(scratch, fn ->
+        assert {:question, _path, _line} =
+                 run([@create], nil, current_model, @context, plan_opts)
+
+        refute index_exists?(@parent_index)
+      end)
+    end
+
     test "returns :out_of_step when the draft no longer begins with the ops the database applied",
          %{
            model: model,
@@ -817,6 +968,27 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
 
       assert read_draft(opts) == draft.source_code
+    end
+
+    test "builds an index the model derives that an earlier apply left unbuilt", %{
+      scratch: scratch
+    } do
+      opts = opts!("apply_draft_repairs_index")
+      current_model = model_after([unique_slug(3)])
+
+      route(scratch, fn ->
+        assert run([@create], nil, current_model, @context, opts) == :done
+
+        draft =
+          opts
+          |> draft_path()
+          |> Generator.compile_draft()
+
+        drop_index(@slug_index)
+
+        assert apply_draft([@create], draft, current_model, @context, opts) == :nothing_to_do
+        assert index_exists?(@slug_index)
+      end)
     end
 
     test "fails with the database's error when the draft fails to apply", %{scratch: scratch} do
