@@ -23,7 +23,11 @@ defmodule Hologram.Migration.Rows do
   alias Hologram.Mutation.Translation.Cast
   alias Hologram.Mutation.Translation.Fill
 
-  @type context :: %{model: %{atom => any}, steps: list(History.step())}
+  @type context :: %{
+          model: %{atom => any},
+          post_model: %{atom => any},
+          steps: list(History.step())
+        }
 
   @type row :: %{optional(atom | {module, atom}) => any}
 
@@ -61,7 +65,8 @@ defmodule Hologram.Migration.Rows do
   @doc """
   Returns the context of the migration of the given version among the given migrations, as
   `Hologram.Migration.Loader.list!/0` gives them: the model right before it, folded file by file
-  from every earlier migration, and its steps (see `Hologram.Migration.History.chunk_steps/2`).
+  from every earlier migration, the model right after it, and its steps (see
+  `Hologram.Migration.History.chunk_steps/2`).
 
   Raises `Hologram.MisuseError` when a migration at or before it is a draft, and `ArgumentError`
   when none has the version.
@@ -76,8 +81,8 @@ defmodule Hologram.Migration.Rows do
       {earlier, [%{version: ^version} = migration]} ->
         model = Enum.reduce(earlier, Model.empty(), &Model.fold(&2, &1.ops))
 
-        # The file's own checks, which folding it op by op leaves out.
-        Model.fold(model, migration.ops)
+        # Folded as a file, for the file's own checks, which folding it op by op leaves out.
+        post_model = Model.fold(model, migration.ops)
 
         # Each computed fill's byte bound, as the migrator renders it.
         bounded = %{migration | ops: Check.put_byte_bounds(migration.ops, model)}
@@ -87,7 +92,7 @@ defmodule Hologram.Migration.Rows do
           |> History.chunks()
           |> Enum.flat_map_reduce(model, &History.chunk_steps/2)
 
-        %{model: model, steps: steps}
+        %{model: model, post_model: post_model, steps: steps}
 
       _no_migration ->
         raise ArgumentError, "there is no migration of version #{version}"
