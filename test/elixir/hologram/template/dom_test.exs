@@ -5696,13 +5696,10 @@ defmodule Hologram.Template.DOMTest do
       assert build_markup("<table><MyComponent>abc</MyComponent></table>")
     end
 
-    test "keeps the SVG context through a component's children" do
-      assert_error Hologram.TemplateSyntaxError,
-                   "<div> can't be inside <g>, since the browser's HTML parser ends the <g> before it: " <>
-                     "<g> on line 1 and <div> on line 1 of lib/a.ex",
-                   fn ->
-                     build_markup("<svg><MyComponent><g><div></div></g></MyComponent></svg>")
-                   end
+    test "doesn't check a component's or dynamic tag's children in SVG or MathML" do
+      assert build_markup("<svg><MyComponent><g><div></div></g></MyComponent></svg>")
+      assert build_markup("<math><MyComponent><mrow><div></div></mrow></MyComponent></math>")
+      assert build_markup("<svg><{@tag}><g><div></div></g></{@tag}></svg>")
     end
 
     test "allows whitespace written as entities where only whitespace is kept" do

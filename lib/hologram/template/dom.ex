@@ -185,10 +185,10 @@ defmodule Hologram.Template.DOM do
   #
   # The stack holds the open tags, innermost first: an element as the ancestor Nesting takes, with
   # the line it starts on, a component, dynamic tag or tag in @html_nesting_unknown_tags as
-  # {:unknown, context}, and a public comment, or an element whose children sit in a context only
-  # the render knows, as :unchecked. Blocks leave no entry: the tags in an {%if} branch, an {%else}
-  # branch or a loop are closed inside it, so each branch starts from the elements the block sits
-  # in, as do the tags after the block.
+  # {:unknown, context}, and a public comment, an element whose children sit in a context only the
+  # render knows, or a component or dynamic tag in SVG or MathML, as :unchecked. Blocks leave no
+  # entry: the tags in an {%if} branch, an {%else} branch or a loop are closed inside it, so each
+  # branch starts from the elements the block sits in, as do the tags after the block.
   defp check_html_nesting({{:start_tag, {tag_name, attributes}}, line}, stack, source) do
     [html_nesting_entry(tag_name, attributes, line, stack, source) | stack]
   end
@@ -463,9 +463,16 @@ defmodule Hologram.Template.DOM do
 
       checked_html_nesting_entry(entry, attributes, stack, source)
     else
-      _unknown -> {:unknown, context}
+      _unknown -> unknown_html_nesting_entry(context)
     end
   end
+
+  # A component or dynamic tag in SVG or MathML may put its content in a foreignObject or another
+  # element that switches it to HTML, so the content is left to the render, which knows.
+  defp unknown_html_nesting_entry(context) when context in [:annotation_xml, :math, :svg],
+    do: :unchecked
+
+  defp unknown_html_nesting_entry(context), do: {:unknown, context}
 
   defp checked_html_nesting_entry(entry, attributes, stack, source) do
     case known_nesting_ancestors(stack) do
