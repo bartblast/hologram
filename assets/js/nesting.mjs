@@ -1136,13 +1136,15 @@ export default class Nesting {
     );
   }
 
-  // Whether the stack shows the element sits in HTML: it reaches the <html> or the <body>, or an SVG
-  // or MathML element whose HTML integration point the element is in. A template for a part of an
-  // SVG image can't see the <svg> another template puts it in, so its root looks like HTML.
+  // Whether the stack shows the element sits in HTML: it reaches the <html>, the <head> or the
+  // <body>, or an SVG or MathML element whose HTML integration point the element is in. A template
+  // for a part of an SVG image can't see the <svg> another template puts it in, so its root looks
+  // like HTML.
   static #isHtmlContextKnown(ancestors) {
     return ancestors.some(
       (ancestor) =>
         Nesting.#isHtml(ancestor, "html") ||
+        Nesting.#isHtml(ancestor, "head") ||
         Nesting.#isHtml(ancestor, "body") ||
         ancestor.namespace !== "html",
     );

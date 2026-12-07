@@ -650,11 +650,15 @@ defmodule Hologram.Template.Nesting do
       (parent.tag != "title" or html_context_known?(ancestors))
   end
 
-  # Whether the stack shows the element sits in HTML: it reaches the <html> or the <body>, or an SVG
-  # or MathML element whose HTML integration point the element is in. A template for a part of an
-  # SVG image can't see the <svg> another template puts it in, so its root looks like HTML.
+  # Whether the stack shows the element sits in HTML: it reaches the <html>, the <head> or the
+  # <body>, or an SVG or MathML element whose HTML integration point the element is in. A template
+  # for a part of an SVG image can't see the <svg> another template puts it in, so its root looks
+  # like HTML.
   defp html_context_known?(ancestors) do
-    Enum.any?(ancestors, &(html?(&1, "html") or html?(&1, "body") or &1.namespace != :html))
+    Enum.any?(
+      ancestors,
+      &(html?(&1, "html") or html?(&1, "head") or html?(&1, "body") or &1.namespace != :html)
+    )
   end
 
   defp plaintext_error do

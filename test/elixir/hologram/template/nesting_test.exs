@@ -185,6 +185,11 @@ defmodule Hologram.Template.NestingTest do
       assert check_element("span", [], ancestors(~w(g title))) == :ok
     end
 
+    test "an element inside a title in a stack that reaches only head" do
+      assert check_element("span", [], ancestors(~w(head title))) ==
+               {:error, 0, "reads it as text"}
+    end
+
     test "an element inside a title in HTML that an SVG foreignObject in the stack starts" do
       assert check_element("span", [], ancestors(~w(svg foreignObject div title))) ==
                {:error, 0, "reads it as text"}

@@ -274,6 +274,13 @@ describe("Nesting", () => {
       );
     });
 
+    it("an element inside a title in a stack that reaches only head", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("span", [], ancestors(["head", "title"])),
+        error(0, "reads it as text"),
+      );
+    });
+
     it("an element inside a title in HTML that an SVG foreignObject in the stack starts", () => {
       assert.deepStrictEqual(
         Nesting.checkElement(
