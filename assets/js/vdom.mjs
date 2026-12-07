@@ -248,10 +248,15 @@ export default class Vdom {
   // WARNING: must match what Hologram.Template.HTMLNormalizer drops, or a range the server printed
   // wouldn't be the range the client builds from the same HTML.
   static parseTrustedHtml(html, parent) {
+    return $.#cloneNodes($.#parsedTrustedHtmlForParent(html, parent));
+  }
+
+  // Returns the nodes parseTrustedHtml() returns for the given trusted HTML on the given parent,
+  // without copying them: they're shared with the cache and must not be changed or put in a
+  // document.
+  static #parsedTrustedHtmlForParent(html, parent) {
     if (parent?.nodeType !== Node.ELEMENT_NODE) {
-      return $.#cloneNodes(
-        $.#parsedTrustedHtml(html, NAMESPACE_URIS.html, "div", false),
-      );
+      return $.#parsedTrustedHtml(html, NAMESPACE_URIS.html, "div", false);
     }
 
     // An element the client created keeps the case an attribute's name is written in, while the
@@ -269,13 +274,11 @@ export default class Vdom {
         encoding.value.toLowerCase(),
       );
 
-    return $.#cloneNodes(
-      $.#parsedTrustedHtml(
-        html,
-        parent.namespaceURI,
-        parent.localName,
-        htmlEncoding,
-      ),
+    return $.#parsedTrustedHtml(
+      html,
+      parent.namespaceURI,
+      parent.localName,
+      htmlEncoding,
     );
   }
 
@@ -726,7 +729,9 @@ export default class Vdom {
     const end = domNodes[endIndex];
     const content = Array.from(domNodes).slice(startIndex + 1, endIndex);
     const {html, module} = renderedVnode.data.hologramHtml;
-    const parsedNodes = $.parseTrustedHtml(html, start.parentNode);
+
+    // The nodes are only compared, so the cached ones are read without copying them.
+    const parsedNodes = $.#parsedTrustedHtmlForParent(html, start.parentNode);
 
     // An empty range for HTML that isn't empty is the browser's parser moving all of it out, as it
     // moves what a table can't hold before the table. Nothing else empties a range: an extension
