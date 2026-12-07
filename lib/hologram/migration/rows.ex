@@ -959,10 +959,15 @@ defmodule Hologram.Migration.Rows do
   end
 
   defp fill_or_leave(graph, {op, pre_model, post_model, chunk_model} = step, field, nulls_only) do
-    fill =
-      if Fill.retyped_default?(graph.chunk_start, chunk_model, op), do: nil, else: Fill.of(step)
-
     required = required?(chunk_model, op)
+
+    # The migrator renders the chunk as one change, so a declared default fills nothing the chunk
+    # leaves optional, whatever an op of it requires on the way.
+    fill =
+      if Fill.retyped_default?(graph.chunk_start, chunk_model, op) or
+           (Value.fetch_backfill(op) == :error and not required),
+         do: nil,
+         else: Fill.of(step)
 
     # A tightening the chunk takes back, nothing filling it, leaves every row as it is, unread.
     if nulls_only and is_nil(fill) and not required,
