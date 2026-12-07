@@ -289,17 +289,73 @@ describe("defineElixirHologramRouterHelpersModule", () => {
       );
     });
 
-    // Only nil and "" count as not given. The value written as empty text is :"" rather than [],
-    // because the stubbed String.Chars.to_string/1 doesn't convert lists.
-    it("required query param given a value written as empty text other than nil or empty string", () => {
+    // Only nil and "" count as not given, so [] gets the value type error rather than the missing
+    // param error.
+    it("required query param given an empty list", () => {
       const params = keywordList([
         ["id", Type.integer(7)],
-        ["q", Type.atom("")],
+        ["q", Type.list()],
       ]);
 
-      assert.deepStrictEqual(
-        page_path(module5, params),
-        Type.bitstring(`${module5Path}/7?q=`),
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        "invalid param value type (only atom, float, integer and string types are allowed), got: []",
+      );
+    });
+
+    it("route param given a list", () => {
+      const params = keywordList([
+        ["param_1", Type.atom("abc")],
+        ["param_2", Type.list([Type.integer(1), Type.integer(2)])],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module2, params),
+        "ArgumentError",
+        "invalid param value type (only atom, float, integer and string types are allowed), got: [1, 2]",
+      );
+    });
+
+    it("required query param given a tuple", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.tuple([Type.integer(1), Type.integer(2)])],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        "invalid param value type (only atom, float, integer and string types are allowed), got: {1, 2}",
+      );
+    });
+
+    it("query param with a default given a map", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["category", Type.map([[Type.atom("a"), Type.integer(1)]])],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        "invalid param value type (only atom, float, integer and string types are allowed), got: %{a: 1}",
+      );
+    });
+
+    // The charlist's text equals the default, so it would be left out without the type check.
+    it("query param with a default given a charlist", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["sort by&x", Type.charlist("name")],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        'invalid param value type (only atom, float, integer and string types are allowed), got: ~c"name"',
       );
     });
 

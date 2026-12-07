@@ -56,7 +56,8 @@ defmodule Hologram.Router.Helpers do
   page takes its default.
 
   Raises if the page module is an error page, which has no route, if a route param or a query param
-  without a default isn't given or is nil or "", or if a param isn't declared by the page.
+  without a default isn't given or is nil or "", if a param isn't declared by the page, or if a
+  given value isn't an atom, float, integer or string, which the client can't send.
   """
   @spec page_path(module, keyword | map) :: String.t()
 
@@ -151,6 +152,18 @@ defmodule Hologram.Router.Helpers do
           ~s/page "#{Reflection.module_name(page_module)}" doesn't expect "#{key}" param/
   end
 
+  # Mirrors the value type check in Client.buildPageQueryString, so a link fails when it's built
+  # rather than when it's clicked.
+  defp ensure_param_value_type!(value) do
+    if not (is_atom(value) or is_float(value) or is_integer(value) or is_binary(value)) do
+      raise ArgumentError,
+            "invalid param value type (only atom, float, integer and string types are allowed), got: " <>
+              inspect(value)
+    end
+
+    :ok
+  end
+
   defp ensure_query_param_not_blank!(value, key, page_module) do
     case value do
       nil -> raise_missing_param!(key, page_module, ", got nil")
@@ -178,14 +191,11 @@ defmodule Hologram.Router.Helpers do
   defp put_query_param(query_acc, key, opts, params, page_module) do
     case {:lists.keyfind(key, 1, params), :lists.keyfind(:default, 1, opts)} do
       {{_key, value}, {:default, default}} ->
-        if default?(value, default) or blank?(value) do
-          query_acc
-        else
-          [{key, value} | query_acc]
-        end
+        put_query_param_with_default(query_acc, key, value, default)
 
       {{_key, value}, false} ->
         ensure_query_param_not_blank!(value, key, page_module)
+        ensure_param_value_type!(value)
         [{key, value} | query_acc]
 
       {false, {:default, _default}} ->
@@ -193,6 +203,20 @@ defmodule Hologram.Router.Helpers do
 
       {false, false} ->
         raise_missing_param!(key, page_module, "")
+    end
+  end
+
+  defp put_query_param_with_default(query_acc, key, value, default) do
+    if blank?(value) do
+      query_acc
+    else
+      ensure_param_value_type!(value)
+
+      if default?(value, default) do
+        query_acc
+      else
+        [{key, value} | query_acc]
+      end
     end
   end
 
@@ -206,6 +230,8 @@ defmodule Hologram.Router.Helpers do
     if blank?(value) do
       raise_missing_param!(key, page_module, "")
     end
+
+    ensure_param_value_type!(value)
 
     String.replace(path, ":#{key}", encode_param_value(value))
   end

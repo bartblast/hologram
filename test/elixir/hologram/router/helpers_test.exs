@@ -284,10 +284,46 @@ defmodule Hologram.Router.HelpersTest do
     end
 
     # Only nil and "" count as not given, the same values the client's page fetch leaves out or
-    # sends empty, so a value like [] isn't taken as missing.
-    test "required query param given a value written as empty text other than nil or empty string" do
-      assert page_path(Module5, id: 7, q: []) ==
-               "/hologram-test-fixtures-router-helpers-module5/7?q="
+    # sends empty, so [] gets the value type error rather than the missing param error.
+    test "required query param given an empty list" do
+      assert_raise ArgumentError,
+                   "invalid param value type (only atom, float, integer and string types are allowed), got: []",
+                   fn ->
+                     page_path(Module5, id: 7, q: [])
+                   end
+    end
+
+    test "route param given a list" do
+      assert_raise ArgumentError,
+                   "invalid param value type (only atom, float, integer and string types are allowed), got: [1, 2]",
+                   fn ->
+                     page_path(Module2, param_1: :abc, param_2: [1, 2])
+                   end
+    end
+
+    test "required query param given a tuple" do
+      assert_raise ArgumentError,
+                   "invalid param value type (only atom, float, integer and string types are allowed), got: {1, 2}",
+                   fn ->
+                     page_path(Module5, id: 7, q: {1, 2})
+                   end
+    end
+
+    test "query param with a default given a map" do
+      assert_raise ArgumentError,
+                   "invalid param value type (only atom, float, integer and string types are allowed), got: %{a: 1}",
+                   fn ->
+                     page_path(Module5, id: 7, q: "elixir", category: %{a: 1})
+                   end
+    end
+
+    # The charlist's text equals the default, so it would be left out without the type check.
+    test "query param with a default given a charlist" do
+      assert_raise ArgumentError,
+                   ~s'invalid param value type (only atom, float, integer and string types are allowed), got: ~c"name"',
+                   fn ->
+                     page_path(Module5, id: 7, q: "elixir", "sort by&x": ~c"name")
+                   end
     end
 
     test "required query param given empty string" do

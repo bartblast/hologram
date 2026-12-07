@@ -621,6 +621,20 @@ function defineElixirHologramRouterHelpersModule() {
       const isBlank = (value) =>
         Type.isNil(value) || (Type.isBinary(value) && toText(value) === "");
 
+      // Mirrors ensure_param_value_type!/1.
+      const ensureValueType = (value) => {
+        if (
+          !Type.isAtom(value) &&
+          !Type.isFloat(value) &&
+          !Type.isInteger(value) &&
+          !Type.isBinary(value)
+        ) {
+          Interpreter.raiseArgumentError(
+            `invalid param value type (only atom, float, integer and string types are allowed), got: ${Interpreter.inspect(value)}`,
+          );
+        }
+      };
+
       // Mirrors URI.encode(value, &URI.char_unreserved?/1).
       const encode = (term) =>
         encodeURIComponent(toText(term)).replace(
@@ -660,6 +674,8 @@ function defineElixirHologramRouterHelpersModule() {
             raiseMissingParam(key, "");
           }
 
+          ensureValueType(value);
+
           path = path.replaceAll(`:${key.value}`, encode(value));
           continue;
         }
@@ -683,6 +699,8 @@ function defineElixirHologramRouterHelpersModule() {
 
           raiseMissingParam(key, Type.isNil(value) ? ", got nil" : ', got ""');
         }
+
+        ensureValueType(value);
 
         if (hasDefault && isDefault(value, opts)) {
           continue;
