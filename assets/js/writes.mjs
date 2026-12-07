@@ -9,9 +9,9 @@ import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
-// The client side of the mutation endpoint: the envelope a batch of writes ships as, and the
+// The client side of the write endpoint: the envelope a batch of writes ships as, and the
 // request that carries it to the server and reads back its answer.
-export default class Mutations {
+export default class Writes {
   // The envelope a batch ships as. Plain JSON, the spelling a sync frame uses in reverse - the
   // client holds rows as the wire spells them, so what goes back is what came in.
   //
@@ -44,7 +44,7 @@ export default class Mutations {
 
   // The envelope's JSON as bytes, since a browser adds a content type to a string and none to
   // bytes. The host's Plug.Parsers leaves a body without one unread, whatever it is configured with,
-  // so the server's mutation endpoint reads it, with a limit of its own.
+  // so the server's write endpoint reads it, with a limit of its own.
   static encodePayload(batch, origin) {
     return new TextEncoder().encode(
       Utils.stringifyWellFormed($.buildPayload(batch, origin)),
@@ -103,12 +103,12 @@ export default class Mutations {
     };
 
     const uploadTimeoutMs = Math.ceil(
-      (body.byteLength / Config.mutationUploadBytesPerSecond) * 1_000,
+      (body.byteLength / Config.writeUploadBytesPerSecond) * 1_000,
     );
 
     const deadline = setTimeout(
       () => controller.abort(),
-      Config.mutationTimeoutMs + uploadTimeoutMs,
+      Config.writeTimeoutMs + uploadTimeoutMs,
     );
 
     // Checked once the answer is taken in, whatever came of it.
@@ -126,7 +126,7 @@ export default class Mutations {
 
       if (response.status === 400) {
         throw new HologramRuntimeError(
-          `mutation failed: ${await response.text()}`,
+          `write failed: ${await response.text()}`,
         );
       }
 
@@ -157,4 +157,4 @@ export default class Mutations {
   }
 }
 
-const $ = Mutations;
+const $ = Writes;

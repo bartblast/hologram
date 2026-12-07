@@ -203,7 +203,6 @@ defmodule Hologram.CompilerTest do
     "elixir/hologram/query/stage.mjs",
     "local_database.mjs",
     "model.mjs",
-    "mutations.mjs",
     "overlay.mjs",
     "query_check.mjs",
     "query_kernel.mjs",
@@ -213,7 +212,8 @@ defmodule Hologram.CompilerTest do
     "sha1.mjs",
     "sort_key.mjs",
     "sync_stream.mjs",
-    "tabs.mjs"
+    "tabs.mjs",
+    "writes.mjs"
   ]
 
   @empty_sync_constants %{

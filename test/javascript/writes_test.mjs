@@ -8,12 +8,12 @@ import Config from "../../assets/js/config.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
-import Mutations from "../../assets/js/mutations.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
+import Writes from "../../assets/js/writes.mjs";
 
-describe("Mutations", () => {
+describe("Writes", () => {
   describe("send()", () => {
     let fetchStub, originalHologram, originalInstanceId;
 
@@ -37,9 +37,9 @@ describe("Mutations", () => {
 
     // The body's upload time included.
     const deadlineFor = (sentBatch) => {
-      const size = Mutations.encodePayload(sentBatch).length;
+      const size = Writes.encodePayload(sentBatch).length;
 
-      return Config.mutationTimeoutMs + Math.ceil(size / 4);
+      return Config.writeTimeoutMs + Math.ceil(size / 4);
     };
 
     const hanging = () =>
@@ -84,10 +84,10 @@ describe("Mutations", () => {
       Replica.reset();
     });
 
-    it("posts the batch to the mutation endpoint", async () => {
+    it("posts the batch to the write endpoint", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send(batch);
+      await Writes.send(batch);
 
       assert.equal(fetchStub.firstCall.args[0], "/hologram/write");
       assert.equal(fetchStub.firstCall.args[1].method, "POST");
@@ -101,7 +101,7 @@ describe("Mutations", () => {
     it("sends the body as bytes", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({...batch, writes: [{new_data: {title: "zażółć"}}]});
+      await Writes.send({...batch, writes: [{new_data: {title: "zażółć"}}]});
 
       assert.instanceOf(fetchStub.firstCall.args[1].body, Uint8Array);
 
@@ -115,7 +115,7 @@ describe("Mutations", () => {
     it("sends the envelope the endpoint parses", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send(batch);
+      await Writes.send(batch);
 
       assert.deepStrictEqual(JSON.parse(sentBody()), {
         actor_key: "i42",
@@ -132,7 +132,7 @@ describe("Mutations", () => {
     it("sends a batch under the given data model digest and pair", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send(batch, {
+      await Writes.send(batch, {
         dataModelDigest: "old-data-model-digest",
         replica: {id: "old-replica-id", token: "old-replica-token"},
       });
@@ -150,7 +150,7 @@ describe("Mutations", () => {
     it("sends under the pair in use when given only a data model digest", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send(batch, {dataModelDigest: "old-data-model-digest"});
+      await Writes.send(batch, {dataModelDigest: "old-data-model-digest"});
 
       const body = JSON.parse(sentBody());
 
@@ -162,7 +162,7 @@ describe("Mutations", () => {
     it("sends under the current data model digest when given only a pair", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send(batch, {
+      await Writes.send(batch, {
         replica: {id: "old-replica-id", token: "old-replica-token"},
       });
 
@@ -177,7 +177,7 @@ describe("Mutations", () => {
     it("names a visitor's batch as nobody's", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({...batch, actorKey: null});
+      await Writes.send({...batch, actorKey: null});
 
       const body = JSON.parse(sentBody());
 
@@ -188,7 +188,7 @@ describe("Mutations", () => {
     it("sends a big integer as its digits", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({
+      await Writes.send({
         ...batch,
         writes: [
           {
@@ -211,7 +211,7 @@ describe("Mutations", () => {
     it("sends a lone surrogate as U+FFFD", async () => {
       responding({overridden_values: {}, status: "confirmed"});
 
-      await Mutations.send({
+      await Writes.send({
         ...batch,
         writes: [{new_data: {title: "a\uD800b"}}],
       });
@@ -238,7 +238,7 @@ describe("Mutations", () => {
         status: "confirmed",
       });
 
-      assert.deepStrictEqual(await Mutations.send(batch), {
+      assert.deepStrictEqual(await Writes.send(batch), {
         overridden_values: {0: {title: "Standup"}},
         replacement_values: {
           0: {title: "Retro", $revisions: {title: 1_756_100_000_123_004}},
@@ -254,7 +254,7 @@ describe("Mutations", () => {
         status: "confirmed",
       });
 
-      assert.deepStrictEqual(await Mutations.send(batch), {
+      assert.deepStrictEqual(await Writes.send(batch), {
         overridden_values: {},
         replacement_values: {},
         status: "confirmed",
@@ -271,7 +271,7 @@ describe("Mutations", () => {
         status: "rejected",
       });
 
-      assert.deepStrictEqual(await Mutations.send(batch), {
+      assert.deepStrictEqual(await Writes.send(batch), {
         rejection_reason: 'Type.atom("unknown_data_model")',
         rejection_write_index: null,
         status: "rejected",
@@ -285,7 +285,7 @@ describe("Mutations", () => {
         status: "rejected",
       });
 
-      assert.equal((await Mutations.send(batch)).rejection_write_index, 2);
+      assert.equal((await Writes.send(batch)).rejection_write_index, 2);
     });
 
     // A 403 says the identity was refused before the writes were read, so it is not a verdict
@@ -293,7 +293,7 @@ describe("Mutations", () => {
     it("answers a failure for a status carrying no verdict", async () => {
       responding({}, 403);
 
-      assert.deepStrictEqual(await Mutations.send(batch), {
+      assert.deepStrictEqual(await Writes.send(batch), {
         httpStatus: 403,
         status: "failed",
       });
@@ -302,7 +302,7 @@ describe("Mutations", () => {
     it("answers a failure for a server error", async () => {
       responding({}, 500);
 
-      assert.deepStrictEqual(await Mutations.send(batch), {
+      assert.deepStrictEqual(await Writes.send(batch), {
         httpStatus: 500,
         status: "failed",
       });
@@ -318,7 +318,7 @@ describe("Mutations", () => {
       response.json = sinon.spy();
       response.text = sinon.spy();
 
-      assert.deepStrictEqual(await Mutations.send(batch), {
+      assert.deepStrictEqual(await Writes.send(batch), {
         rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
         rejection_write_index: null,
         status: "rejected",
@@ -344,7 +344,7 @@ describe("Mutations", () => {
         });
       });
 
-      await Mutations.send(batch);
+      await Writes.send(batch);
       await timers.tickAsync(deadlineFor(batch));
 
       assert.isFalse(signal.aborted);
@@ -357,14 +357,14 @@ describe("Mutations", () => {
       let errorThrown = false;
 
       try {
-        await Mutations.send(batch);
+        await Writes.send(batch);
       } catch (error) {
         errorThrown = true;
         assert.instanceOf(error, HologramRuntimeError);
 
         assert.equal(
           error.message,
-          "mutation failed: seq must be a non-negative integer",
+          "write failed: seq must be a non-negative integer",
         );
       }
 
@@ -407,7 +407,7 @@ describe("Mutations", () => {
           "2.tag-2",
         );
 
-        await Mutations.send(batch);
+        await Writes.send(batch);
 
         assert.equal(tagSeen, "2.tag-2");
       });
@@ -415,7 +415,7 @@ describe("Mutations", () => {
       it("checks on a conflict", async () => {
         responding({}, 409, "2.tag-2");
 
-        assert.deepStrictEqual(await Mutations.send(batch), {
+        assert.deepStrictEqual(await Writes.send(batch), {
           httpStatus: 409,
           status: "failed",
         });
@@ -426,7 +426,7 @@ describe("Mutations", () => {
       it("checks on a 413, taking in the tag the server's carries", async () => {
         responding({}, 413, "2.tag-2");
 
-        assert.equal((await Mutations.send(batch)).status, "rejected");
+        assert.equal((await Writes.send(batch)).status, "rejected");
 
         assert.equal(IdentityTracker.tag, "2.tag-2");
         sinon.assert.calledOnce(catchingUp);
@@ -436,7 +436,7 @@ describe("Mutations", () => {
       it("keeps the identity it knows on a 413 with no tag", async () => {
         responding({}, 413);
 
-        assert.equal((await Mutations.send(batch)).status, "rejected");
+        assert.equal((await Writes.send(batch)).status, "rejected");
 
         assert.equal(IdentityTracker.tag, "1.tag-1");
       });
@@ -447,7 +447,7 @@ describe("Mutations", () => {
         let thrownError = null;
 
         try {
-          await Mutations.send(batch);
+          await Writes.send(batch);
         } catch (error) {
           thrownError = error;
         }
@@ -468,7 +468,7 @@ describe("Mutations", () => {
 
         responding({}, 409, "2.tag-2");
 
-        await Mutations.send(batch);
+        await Writes.send(batch);
 
         sinon.assert.notCalled(catchingUp);
 
@@ -482,7 +482,7 @@ describe("Mutations", () => {
         sinon.stub(globalThis, "fetch").rejects(new Error("offline"));
 
         try {
-          await Mutations.send(batch);
+          await Writes.send(batch);
         } catch {
           // The failure reaches the caller.
         }
@@ -497,7 +497,7 @@ describe("Mutations", () => {
       let errorThrown = false;
 
       try {
-        await Mutations.send(batch);
+        await Writes.send(batch);
       } catch (error) {
         errorThrown = true;
         assert.equal(error.message, "offline");
@@ -515,7 +515,7 @@ describe("Mutations", () => {
 
       let errorThrown = false;
 
-      const caught = Mutations.send(batch).catch((error) => {
+      const caught = Writes.send(batch).catch((error) => {
         errorThrown = true;
 
         return error;
@@ -541,10 +541,10 @@ describe("Mutations", () => {
       hanging();
 
       const empty = {...batch, writes: [{new_data: {title: ""}}]};
-      const envelopeSize = Mutations.encodePayload(empty).length;
+      const envelopeSize = Writes.encodePayload(empty).length;
       const title = "a".repeat(1_000_000 - envelopeSize);
 
-      Mutations.send({...batch, writes: [{new_data: {title}}]}).catch(() => {});
+      Writes.send({...batch, writes: [{new_data: {title}}]}).catch(() => {});
 
       const {body, signal} = fetchStub.firstCall.args[1];
 
@@ -581,7 +581,7 @@ describe("Mutations", () => {
         });
       });
 
-      Mutations.send(batch);
+      Writes.send(batch);
 
       await timers.tickAsync(deadlineFor(batch));
 
