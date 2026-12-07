@@ -302,7 +302,7 @@ defmodule Hologram.Migrator.DevStatusTest do
       end)
     end
 
-    test "takes the one pending migration holding the applied draft's ops for the draft finalized, its Elixir fn written otherwise",
+    test "takes the one pending migration holding the applied draft's ops for the draft finalized, its Elixir fn rewritten by the formatter",
          %{model: model, scratch: scratch} do
       body = """
       update_entity_type MyApp.Task do
@@ -310,21 +310,43 @@ defmodule Hologram.Migrator.DevStatusTest do
       end
       """
 
-      applied = compiled_migration("draft", body)
-
       # As a formatter plugin can rewrite it when finalize formats the file.
-      finalized =
-        compiled_migration(
-          "20260814080000000",
-          String.replace(body, "String.upcase(title)", "title |> String.upcase()")
-        )
+      format = &String.replace(&1, "String.upcase(title)", "title |> String.upcase()")
 
+      applied = compiled_migration("draft", body)
+      finalized = compiled_migration("20260814080000000", format.(body))
       current_model = fold([@create.ops, applied.ops])
+      context = Map.put(@context, :format, format)
 
       route(scratch, fn ->
         Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
 
-        assert status([@create, finalized], nil, current_model, @context) == :mismatch
+        assert status([@create, finalized], nil, current_model, context) == :mismatch
+      end)
+    end
+
+    test "is out of step when the one pending migration holds the applied draft's ops with an Elixir fn edited",
+         %{model: model, scratch: scratch} do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      format = &String.replace(&1, "String.upcase(title)", "title |> String.upcase()")
+
+      applied = compiled_migration("draft", body)
+
+      # As another branch's, finalized from a draft of the same ops.
+      other = compiled_migration("20260814080000000", String.replace(body, "upcase", "downcase"))
+
+      current_model = fold([@create.ops, applied.ops])
+      context = Map.put(@context, :format, format)
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
+
+        assert status([@create, other], nil, current_model, context) == :out_of_step
       end)
     end
 

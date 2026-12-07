@@ -169,6 +169,21 @@ defmodule Hologram.Migrator.DevBootTest do
     ])
   end
 
+  # A migration compiled from the given body, with the text it compiled from, as the files give.
+  defp compiled_migration(version, body) do
+    module = compile_migration(version, body)
+
+    source_code = """
+    defmodule #{inspect(module)} do
+      use Hologram.Migration
+
+    #{body}
+    end
+    """
+
+    Map.put(module.__hologram_migration__(), :source_code, source_code)
+  end
+
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
   end
@@ -257,6 +272,36 @@ defmodule Hologram.Migrator.DevBootTest do
 
         assert applied_versions() == [@create.version, add_title.version]
         assert Migrator.draft_row() == nil
+      end)
+    end
+
+    test "applies and records nothing when the one pending migration holds the applied draft's ops with an Elixir fn written otherwise",
+         %{scratch: scratch} do
+      add_title = add_title("20260814091522000")
+
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, optional: true, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      applied = compiled_migration("draft", body)
+
+      # As another branch's, finalized from a draft of the same ops.
+      other = compiled_migration("20260815091522000", String.replace(body, "upcase", "downcase"))
+
+      model = fold([@create, add_title])
+      migrations = [@create, add_title, other]
+
+      route(scratch, fn ->
+        boot([@create, add_title], nil, model, @context)
+        Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
+
+        assert boot(migrations, nil, fold(migrations), Map.put(@context, :format, & &1)) ==
+                 :out_of_step
+
+        assert applied_versions() == [@create.version, add_title.version]
+        assert Migrator.draft_row() != nil
       end)
     end
 

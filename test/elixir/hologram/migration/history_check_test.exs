@@ -1141,4 +1141,141 @@ defmodule Hologram.Migration.HistoryCheckTest do
       assert same_fn_code?(row.ops, row.source_code, draft.ops, nil)
     end
   end
+
+  describe "same_formatted_fn_code?/5" do
+    # As a formatter plugin can: an fn rewritten, and lines moved.
+    defp rewriting_format(text) do
+      text
+      |> String.replace("fn title -> slug(title) end", "fn title -> title |> slug() end")
+      |> then(&Regex.replace(~r/use Hologram.Migration\n+/, &1, "use Hologram.Migration\n\n\n\n"))
+    end
+
+    test "is true for an fn the formatter rewrote on one side, its op on another line there" do
+      applied = migration(@fn_body, "draft")
+
+      # A helper no fn calls, which only a compare of the whole sources would count.
+      finalized =
+        @fn_body
+        |> rewriting_format()
+        |> Kernel.<>("\ndefp unused(title), do: title\n")
+        |> migration()
+
+      assert same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               finalized.ops,
+               finalized.source_code,
+               fn -> &rewriting_format/1 end
+             )
+    end
+
+    test "is false for an fn edited, whatever the formatter rewrites" do
+      applied = migration(@fn_body, "draft")
+
+      finalized =
+        @fn_body
+        |> edit("String.replace(title", "String.replace(String.trim(title)")
+        |> rewriting_format()
+        |> migration()
+
+      refute same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               finalized.ops,
+               finalized.source_code,
+               fn -> &rewriting_format/1 end
+             )
+    end
+
+    test "compares the sources as they are when the formatter fails" do
+      applied = migration(@fn_body, "draft")
+      finalized = migration(@fn_body)
+      rewritten = migration(rewriting_format(@fn_body))
+      take_format = fn -> fn _text -> raise "formatting failed" end end
+
+      assert same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               finalized.ops,
+               finalized.source_code,
+               take_format
+             )
+
+      refute same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               rewritten.ops,
+               rewritten.source_code,
+               take_format
+             )
+    end
+
+    test "compares the sources as they are when taking the formatter fails" do
+      applied = migration(@fn_body, "draft")
+      rewritten = migration(rewriting_format(@fn_body))
+      take_format = fn -> raise "no formatter" end
+
+      refute same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               rewritten.ops,
+               rewritten.source_code,
+               take_format
+             )
+    end
+
+    test "finds each of the ops of one name written on one line, once the formatter split the line" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> String.downcase(title) end; add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      split = fn text -> String.replace(text, "; add_attribute", "\n  add_attribute") end
+      applied = migration(body, "draft")
+      finalized = migration(split.(body))
+
+      edited =
+        body
+        |> edit("String.upcase(", "String.capitalize(")
+        |> split.()
+        |> migration()
+
+      assert same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               finalized.ops,
+               finalized.source_code,
+               fn -> split end
+             )
+
+      refute same_formatted_fn_code?(
+               applied.ops,
+               applied.source_code,
+               edited.ops,
+               edited.source_code,
+               fn -> split end
+             )
+    end
+
+    test "doesn't format sources whose ops hold no Elixir fn" do
+      migration = migration(@ops_body)
+      test_pid = self()
+
+      take_format = fn ->
+        send(test_pid, :formatted)
+        & &1
+      end
+
+      assert same_formatted_fn_code?(
+               migration.ops,
+               migration.source_code,
+               migration.ops,
+               migration.source_code,
+               take_format
+             )
+
+      refute_received :formatted
+    end
+  end
 end

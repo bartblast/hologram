@@ -111,6 +111,35 @@ defmodule Hologram.Migration.HistoryCheck do
     pairs == [] or same_pairs_fn_code?(pairs, source_1, source_2)
   end
 
+  @doc """
+  Returns whether the Elixir fns of the given ops are the same code, as `same_fn_code?/4` compares
+  them, once both sources went through the given formatter, a function taking a source's text and
+  returning it formatted, which the given function returns. What the formatter rewrites, as a plugin
+  can rewrite an fn, is then rewritten the same way on both sides, so only an edit of the code
+  itself counts. Each op is found in its formatted source by the place its call holds among the
+  calls of its name, as formatting keeps their order. The formatter is taken only when an op holds
+  an Elixir fn, and a source it fails on, or whose calls it doesn't keep, is compared as it is, as
+  both are when taking it fails.
+  """
+  @spec same_formatted_fn_code?(
+          list(%{atom => any}),
+          String.t() | nil,
+          list(%{atom => any}),
+          String.t() | nil,
+          (-> (String.t() -> String.t()))
+        ) :: boolean
+  def same_formatted_fn_code?(ops_1, source_1, ops_2, source_2, take_format) do
+    if function_backfill?(ops_1) or function_backfill?(ops_2) do
+      format = take_format(take_format)
+      {formatted_ops_1, formatted_source_1} = formatted(ops_1, source_1, format)
+      {formatted_ops_2, formatted_source_2} = formatted(ops_2, source_2, format)
+
+      same_fn_code?(formatted_ops_1, formatted_source_1, formatted_ops_2, formatted_source_2)
+    else
+      true
+    end
+  end
+
   # A block of one expression is that expression: parentheses make one of it, as does a body left
   # with one after an ignored attribute is taken out.
   defp comparable_node({:__block__, _meta, statements}) when is_list(statements) do
@@ -157,6 +186,90 @@ defmodule Hologram.Migration.HistoryCheck do
         not (sources? and same_source?(recorded_source, source))
     end
   end
+
+  # The source formatted, with each op's line moved to where its call is in the formatted text. An
+  # op whose call isn't found there gets line 0, which no call is on, so its fn isn't found and the
+  # formatted sources are compared whole.
+  defp formatted(ops, nil, _format), do: {ops, nil}
+
+  defp formatted(ops, source, nil), do: {ops, source}
+
+  defp formatted(ops, source, format) do
+    with {:ok, formatted_source} <- format_source(source, format),
+         {:ok, calls} <- call_lines(source),
+         {:ok, formatted_calls} <- call_lines(formatted_source) do
+      {moved_ops, _ranks} =
+        Enum.map_reduce(ops, %{}, fn op, ranks ->
+          key = {Map.get(op, :op), Map.get(op, :line)}
+          rank = Map.get(ranks, key, 0)
+
+          {moved_op(op, rank, calls, formatted_calls), Map.put(ranks, key, rank + 1)}
+        end)
+
+      {moved_ops, formatted_source}
+    else
+      :error -> {ops, source}
+    end
+  end
+
+  defp format_source(source, format) do
+    {:ok, format.(source)}
+  rescue
+    _error -> :error
+  end
+
+  defp take_format(take_format) do
+    take_format.()
+  rescue
+    _error -> nil
+  end
+
+  # The lines of the source's calls, by the name called, in the order they're written.
+  defp call_lines(text) do
+    lf_text = String.replace(text, "\r\n", "\n")
+
+    case Code.string_to_quoted(lf_text, emit_warnings: false) do
+      {:ok, ast} ->
+        calls =
+          ast
+          |> Macro.prewalker()
+          |> Enum.flat_map(&call_line/1)
+          |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+        {:ok, calls}
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
+  defp call_line({name, meta, args}) when is_atom(name) and is_list(args) do
+    if meta[:line], do: [{name, meta[:line]}], else: []
+  end
+
+  defp call_line(_node), do: []
+
+  # The op is the given rank's among the ops of its name on its line, as their calls are written.
+  defp moved_op(%{op: name, line: line} = op, rank, calls, formatted_calls) do
+    lines = Map.get(calls, name, [])
+    formatted_lines = Map.get(formatted_calls, name, [])
+
+    index =
+      lines
+      |> Enum.with_index()
+      |> Enum.filter(fn {call_line, _index} -> call_line == line end)
+      |> Enum.at(rank)
+
+    case index do
+      {_line, index} when length(lines) == length(formatted_lines) ->
+        %{op | line: Enum.at(formatted_lines, index)}
+
+      _not_found ->
+        %{op | line: 0}
+    end
+  end
+
+  defp moved_op(op, _rank, _calls, _formatted_calls), do: op
 
   # The code an op's fns run: the fns in its statement, the definitions of the module's functions
   # they call, and theirs in turn, each with the values of the module attributes it reads. An op

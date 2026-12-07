@@ -21,6 +21,7 @@ defmodule Hologram.Migrator.DevRunTest do
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
   alias Hologram.Migration.Generator
+  alias Hologram.Migration.Loader
   alias Hologram.Migration.Value
   alias Hologram.Migrator
   alias Hologram.Reflection
@@ -1244,6 +1245,51 @@ defmodule Hologram.Migrator.DevRunTest do
         assert column_exists?("title")
 
         version = Path.basename(path, ".ex")
+        assert version in Enum.map(ModelHistory.fetch_migrations(), & &1.version)
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "records the draft it finalized when the formatter rewrites an Elixir fn of it", %{
+      model: model,
+      scratch: scratch
+    } do
+      # As a formatter plugin can rewrite an fn.
+      format = &String.replace(&1, "String.slice(id, 0, 8)", "id |> String.slice(0, 8)")
+
+      opts =
+        "finalize_formatter_rewrite"
+        |> opts!()
+        |> Keyword.put(:format, format)
+
+      path = draft_path(opts)
+
+      write_draft(opts, """
+      defmodule #{inspect(opts[:namespace])}.Draft do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          add_attribute :code, :string, optional: true, backfill: fn id -> String.slice(id, 0, 8) end
+        end
+      end
+      """)
+
+      [{module, _bytecode}] = Code.compile_file(path)
+      draft = Loader.draft([module])
+
+      current_model = model_after(draft.ops)
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(draft, draft.ops, model, @context)
+
+        assert {:finalized, finalized_path} =
+                 finalize([@create], draft, current_model, @context, opts)
+
+        assert File.read!(finalized_path) =~ "id |> String.slice(0, 8)"
+        assert draft_ops() == nil
+
+        version = Path.basename(finalized_path, ".ex")
         assert version in Enum.map(ModelHistory.fetch_migrations(), & &1.version)
       end)
 

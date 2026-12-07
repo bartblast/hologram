@@ -204,6 +204,9 @@ defmodule Hologram.Migrator.Dev do
         ) ::
           finalize_result
   def finalize(migrations, draft, model, context, opts) do
+    # The formatter finalize_draft formats the finalized file with.
+    context = Map.put_new(context, :format, Keyword.get(opts, :format, & &1))
+
     with_exits_trapped(fn ->
       run_on_session(&finalize_generator/5, migrations, draft, model, context, opts)
     end)
@@ -217,10 +220,10 @@ defmodule Hologram.Migrator.Dev do
   On a session of its own, under the migration lock. A database that applied a draft gets nothing
   applied, since a finalized migration it hasn't applied beside a draft is out of step (see
   `status/4`) - except the draft finalized: the one pending migration holds the applied draft's
-  ops, so it's recorded as applied, from the ops the database applied as the draft, without
-  running it, and the draft row deleted, in one transaction. A database that applied a migration
-  the code doesn't have, or a migration file edited since, gets nothing applied either, being out
-  of step too. Nor does one schema reconciliation manages.
+  ops and Elixir fns (see `status/4`), so it's recorded as applied, from the ops the database
+  applied as the draft, without running it, and the draft row deleted, in one transaction. A
+  database that applied a migration the code doesn't have, or a migration file edited since, gets
+  nothing applied either, being out of step too. Nor does one schema reconciliation manages.
 
   The session is linked to the caller, but its exit, as when PostgreSQL restarts midway, doesn't
   take the caller down: the call that finds the session gone raises or exits in the caller.
@@ -267,10 +270,7 @@ defmodule Hologram.Migrator.Dev do
   def app_run_opts do
     dir = Loader.migrations_dir!()
 
-    {format, formatter_opts} =
-      dir
-      |> Path.join("migration.ex")
-      |> Format.formatter_for_file()
+    {format, formatter_opts} = app_formatter()
 
     [
       dir: dir,
@@ -380,7 +380,7 @@ defmodule Hologram.Migrator.Dev do
       (see `Hologram.Migrator.draft_row/0`) the draft no longer begins with (no draft counts as
       one with no ops), or a draft beside a finalized migration it hasn't applied, like one a
       teammate merged or another branch's. The one such migration holding the very ops of the
-      applied draft is the draft finalized, which isn't out of step
+      applied draft, and its Elixir fns' code, is the draft finalized, which isn't out of step
     * `:mismatch` - what `mix holo.gen.migration` brings in step: finalized migrations it hasn't
       applied, the draft finalized, a draft with unanswered questions or with ops past the ones it
       applied, or a data model the finalized migrations and the draft don't produce, folding them
@@ -390,6 +390,11 @@ defmodule Hologram.Migrator.Dev do
   The ops are compared as `Hologram.Migration.HistoryCheck.comparable_ops/1` compares them. The
   draft's code of the Elixir fns in the ops the database applied from it is compared too, as
   `Hologram.Migration.HistoryCheck.same_fn_code?/4` compares it, so an edit to one is out of step.
+  So is the draft finalized's, against the applied draft's, once both went through the formatter
+  finalize formats with (see `Hologram.Migration.HistoryCheck.same_formatted_fn_code?/5`): the
+  context's :format, a function taking a source's text and returning it formatted, or by default
+  the project's formatter, which requires a Mix project context then. A migration of the same ops
+  with an fn written otherwise, as another branch's, is out of step.
   """
   @spec status(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}) ::
           status
@@ -745,14 +750,36 @@ defmodule Hologram.Migrator.Dev do
       "record it as applied - run mix holo.gen.migration to see what to do: #{reason}"
   end
 
-  # The draft finalized: the one migration the database hasn't applied holds the applied draft's ops.
-  # Their Elixir fns aren't compared: finalize runs the draft first, so they're the code that ran,
-  # and it formats the finalized file with the project's formatter, whose plugins can rewrite them.
-  defp finalized?([migration], applied_draft) do
-    HistoryCheck.comparable_ops(migration.ops) == HistoryCheck.comparable_ops(applied_draft.ops)
+  # The draft finalized: the one migration the database hasn't applied holds the applied draft's
+  # ops, and their Elixir fns are the code that ran. Finalize formats the finalized file with the
+  # project's formatter, whose plugins can rewrite an fn, so both sides go through it before their
+  # fns are compared.
+  defp finalized?([migration], applied_draft, context) do
+    HistoryCheck.comparable_ops(migration.ops) == HistoryCheck.comparable_ops(applied_draft.ops) and
+      HistoryCheck.same_formatted_fn_code?(
+        applied_draft.ops,
+        applied_draft.source_code,
+        migration.ops,
+        Map.get(migration, :source_code),
+        fn -> fn_format(context) end
+      )
   end
 
-  defp finalized?(_pending, _applied_draft), do: false
+  defp finalized?(_pending, _applied_draft, _context), do: false
+
+  # The formatter finalize formats the finalized file with: the run's, or the project's.
+  defp fn_format(context) do
+    case Map.fetch(context, :format) do
+      {:ok, format} -> format
+      :error -> elem(app_formatter(), 0)
+    end
+  end
+
+  defp app_formatter do
+    Loader.migrations_dir!()
+    |> Path.join("migration.ex")
+    |> Format.formatter_for_file()
+  end
 
   # A raise's message, or an exit's reason, in full: mix holo.gen.migration prints all of it, and
   # the dev server's notice shows its first line. A statement the database refused raises as a
@@ -889,7 +916,7 @@ defmodule Hologram.Migrator.Dev do
 
   defp out_of_step?(recorded, migrations, pending, applied_draft, draft, context) do
     history_changed?(recorded, migrations, context) or
-      (applied_draft != nil and not finalized?(pending, applied_draft) and
+      (applied_draft != nil and not finalized?(pending, applied_draft, context) and
          (pending != [] or not applied_prefix?(applied_draft, draft)))
   end
 
@@ -969,7 +996,7 @@ defmodule Hologram.Migrator.Dev do
           applied_draft == nil ->
             apply_finalized(migrations, applied, pending, context)
 
-          finalized?(pending, applied_draft) ->
+          finalized?(pending, applied_draft, context) ->
             record_finalized(hd(pending), migrations, applied, context)
 
           true ->
@@ -1023,6 +1050,11 @@ defmodule Hologram.Migrator.Dev do
   # as failed.
   # An exit signal stopping the caller isn't caught here: with_exits_trapped/1 acts on it after.
   defp run_on_session(step, migrations, draft, model, context, opts) do
+    context =
+      if Keyword.has_key?(opts, :format),
+        do: Map.put_new(context, :format, opts[:format]),
+        else: context
+
     Connection.with_timeout(:infinity, fn ->
       Migrator.with_migration_connection(fn ->
         run_with_generator_key(step, migrations, draft, model, context, opts)
