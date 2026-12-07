@@ -14,6 +14,7 @@ defmodule Hologram.Controller do
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
   alias Hologram.Migrator.Dev
+  alias Hologram.Migrator.DevNotice
   alias Hologram.Mutation
   alias Hologram.Mutation.Body, as: MutationBody
   alias Hologram.Page
@@ -692,7 +693,9 @@ defmodule Hologram.Controller do
 
   Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
   unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
-  raises or closes the connection first), and 400 when it isn't a JSON object.
+  raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
+  before any of that while the dev database isn't in step with the code (see
+  `Hologram.Migrator.DevNotice.paused?/0`), and the client sends the batch again later.
 
   Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
   the batch was made for the session's user and that its replica id is one the session presenting
@@ -727,6 +730,10 @@ defmodule Hologram.Controller do
       |> put_identity_tag_header()
 
     cond do
+      # Checked once the wait is over, since a live reload pass changes the status.
+      DevNotice.paused?() ->
+        DevNotice.refuse(conn)
+
       not validate_csrf_token(conn) ->
         forbid(conn, "CSRF token validation failed")
 

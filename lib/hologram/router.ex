@@ -7,6 +7,7 @@ defmodule Hologram.Router do
   alias Hologram.DB.Instance.Request
   alias Hologram.DB.Instance.Store
   alias Hologram.LiveReload
+  alias Hologram.Migrator.DevNotice
   alias Hologram.Realtime.SSE
   alias Hologram.Router.PageModuleResolver
   alias Hologram.Runtime.Connection
@@ -50,7 +51,12 @@ defmodule Hologram.Router do
 
   post "/hologram/command" do
     maybe_await_model()
-    Controller.handle_command_request(conn)
+
+    if DevNotice.paused?() do
+      DevNotice.refuse(conn)
+    else
+      Controller.handle_command_request(conn)
+    end
   end
 
   # The dev database notice's routes, there in dev only. They read no data model: the run waits for
@@ -87,7 +93,13 @@ defmodule Hologram.Router do
       not_found(conn)
     else
       maybe_await_model()
-      Controller.handle_subsequent_page_request(conn, page_module)
+
+      # The notice document isn't a page, so the client loads it as a new document.
+      if DevNotice.paused?() do
+        DevNotice.send_document(conn)
+      else
+        Controller.handle_subsequent_page_request(conn, page_module)
+      end
     end
   end
 
@@ -126,12 +138,16 @@ defmodule Hologram.Router do
   end
 
   # A request for a path that is no page goes on to the app's own routes, which can read the data
-  # model too.
+  # model too. A page waits behind the notice while the dev database isn't in step.
   match _ do
     maybe_await_model()
 
     if page_module = PageModuleResolver.resolve(conn.request_path) do
-      Controller.handle_initial_page_request(conn, page_module)
+      if DevNotice.paused?() do
+        DevNotice.send_document(conn)
+      else
+        Controller.handle_initial_page_request(conn, page_module)
+      end
     else
       conn
     end

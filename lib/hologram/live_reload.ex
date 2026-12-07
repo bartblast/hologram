@@ -276,17 +276,30 @@ defmodule Hologram.LiveReload do
   def handle_cast(:database_status_changed, state) do
     idle? = state.pass == nil and state.timer_ref == nil
 
-    if idle? and not match?({:compilation_error, _lines}, state.outcome) and
-         Dev.stored_status() == :in_step do
-      Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", :compiled)
-      {:noreply, %{state | outcome: :compiled}}
+    if idle? and not match?({:compilation_error, _lines}, state.outcome) do
+      outcome = database_outcome()
+      Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", outcome)
+      {:noreply, %{state | outcome: outcome}}
     else
       {:noreply, state}
     end
   end
 
+  # Before any pass reported, the dev database can be behind already, as the boot found it: a tab
+  # left open across a restart of the dev server is told so too. Not while a pass is coming or
+  # running, which reports on the database it reloads.
   def handle_cast({:replay_outcome, pid}, state) do
-    if state.outcome, do: send(pid, state.outcome)
+    cond do
+      state.outcome ->
+        send(pid, state.outcome)
+
+      state.pass == nil and state.timer_ref == nil and Dev.stored_status() != :in_step ->
+        send(pid, :database_mismatch)
+
+      true ->
+        :ok
+    end
+
     {:noreply, state}
   end
 
@@ -510,7 +523,8 @@ defmodule Hologram.LiveReload do
       # What each tab showed at its last render, by instance id, with when it was first seen without
       # an SSE connection (nil while it holds one).
       open_pages: %{},
-      # The outcome the last pass reported, as broadcast, nil before any did and while a pass runs.
+      # The outcome the last pass, or a change of the dev database's status, reported, as broadcast:
+      # nil before any did, while a pass runs and after one crashed.
       outcome: nil,
       # The live reload pass running, if any, with the hold the data model was under as it started,
       # and whether it compared the cursor digest and found it moved (see check_cursor_digest/1).
@@ -672,10 +686,10 @@ defmodule Hologram.LiveReload do
   @doc """
   Tells the tabs what the dev database's stored status (see
   `Hologram.Migrator.Dev.stored_status/0`) now says, after a generator run the dev server made
-  changed it: `:compiled` when it's in step, broadcast and kept as the outcome to replay, as a pass
-  that compiled is. Tells nothing while a pass is coming or running, which reports on the database
-  it reloads, nor over a compilation error, which the database doesn't fix. Returns at once, and
-  does nothing when live reload is not running.
+  changed it: `:compiled` when it's in step and `:database_mismatch` when it isn't, broadcast and
+  kept as the outcome to replay, as a pass that compiled is. Tells nothing while a pass is coming
+  or running, which reports on the database it reloads, nor over a compilation error, which the
+  database doesn't fix. Returns at once, and does nothing when live reload is not running.
   """
   @spec database_status_changed() :: :ok
   def database_status_changed do
@@ -697,9 +711,10 @@ defmodule Hologram.LiveReload do
 
   @doc """
   Sends the given process the outcome the last live reload pass reported, the message it was
-  broadcast as. Sends nothing while a pass runs, before any pass reported, and when live reload is
-  not running. The outcome comes from the process that broadcasts the outcomes, so it arrives in
-  order with them.
+  broadcast as. Before any pass reported, sends `:database_mismatch` when the dev database isn't in
+  step (see `Hologram.Migrator.Dev.stored_status/0`), and nothing otherwise. Sends nothing while a
+  pass is coming or runs, and when live reload is not running. The outcome comes from the process
+  that broadcasts the outcomes, so it arrives in order with them.
   """
   @spec replay_outcome(pid) :: :ok
   def replay_outcome(pid) do
@@ -1080,8 +1095,16 @@ defmodule Hologram.LiveReload do
     %{state | outcome: nil, pass: pass}
   end
 
+  # The outcome of code that compiled: :database_mismatch while the dev database isn't in step with
+  # it (see Hologram.Migrator.Dev.stored_status/0), which has the tabs show the dev database
+  # notice (see Hologram.Migrator.DevNotice), and :compiled once it is. Outside dev nothing stores
+  # a status, which reads as in step.
+  defp database_outcome do
+    if Dev.stored_status() == :in_step, do: :compiled, else: :database_mismatch
+  end
+
   # The message a pass's outcome is broadcast as. The tabs' SSE streams forward it: a tab takes its
   # compilation error down once a pass compiled, and shows the error when a pass did not.
-  defp to_outcome(:ok), do: :compiled
+  defp to_outcome(:ok), do: database_outcome()
   defp to_outcome({:error, lines}), do: {:compilation_error, lines}
 end

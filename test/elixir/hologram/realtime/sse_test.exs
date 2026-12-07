@@ -378,6 +378,13 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "encode_database_mismatch_envelope/1" do
+    test "wraps the id in a database_mismatch SSE event envelope with no data" do
+      assert encode_database_mismatch_envelope(42) ==
+               "event: database_mismatch\nid: 42\ndata:\n\n"
+    end
+  end
+
   describe "encode_drop_sub_receipts_envelope/2" do
     test "wraps the keys list in a drop_sub_receipts SSE event envelope" do
       keys = [{:notifications, "c1"}]
@@ -1539,6 +1546,27 @@ defmodule Hologram.Realtime.SSETest do
       assert [_chunk, data] = Regex.run(envelope_regex, updated_conn.resp_body)
 
       assert JSON.decode!(data) == app_asset_paths
+    end
+  end
+
+  describe "process_message/4 on :database_mismatch" do
+    test "pushes a database_mismatch SSE event" do
+      conn = prepared_test_conn()
+      send(self(), :database_mismatch)
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert updated_conn.resp_body =~ ~r/\Aevent: database_mismatch\nid: \d+\ndata:\n\n\z/
+    end
+
+    test "starts no syncing in a stream that connected while the data model was held" do
+      conn = prepared_greeting_conn()
+      send(self(), :database_mismatch)
+
+      assert {:cont, _conn} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      refute_received {:sync_reload, _reason}
     end
   end
 

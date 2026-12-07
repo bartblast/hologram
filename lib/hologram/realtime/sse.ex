@@ -139,6 +139,17 @@ defmodule Hologram.Realtime.SSE do
   end
 
   @doc """
+  Builds the SSE event-stream chunk for a `database_mismatch` event: the standard
+  `event:`/`id:`/`data:` framing with the given id and an empty data payload, since the event says
+  only that the code compiled while the dev database isn't in step with it. The empty `data:` line
+  is still sent: the browser drops an event that carries no data field.
+  """
+  @spec encode_database_mismatch_envelope(integer) :: String.t()
+  def encode_database_mismatch_envelope(id) do
+    "event: database_mismatch\nid: #{id}\ndata:\n\n"
+  end
+
+  @doc """
   Builds the SSE event-stream chunk for a `drop_sub_receipts` event: the
   standard `event:`/`id:`/`data:` framing with the given id and the serialized
   list of `{channel, cid}` keys as the data payload.
@@ -487,6 +498,19 @@ defmodule Hologram.Realtime.SSE do
 
           {:error, _reason} ->
             {:halt, conn}
+        end
+
+      # A live reload compiled, but the dev database isn't in step with the code. Forwarded to
+      # every tab, which shows the dev database notice over its page, a compilation error it shows
+      # included. A stream held by the data model starts no sync: the database it would read is
+      # behind, and the tab reloads once it is in step.
+      :database_mismatch ->
+        id = System.unique_integer([:positive, :monotonic])
+        chunk_data = encode_database_mismatch_envelope(id)
+
+        case Plug.Conn.chunk(conn, chunk_data) do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _reason} -> {:halt, conn}
         end
 
       # The app's CSS changed. Forwarded to every tab, which swaps its stylesheets in place, with
