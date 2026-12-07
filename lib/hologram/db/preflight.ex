@@ -10,6 +10,14 @@ defmodule Hologram.DB.Preflight do
   alias Hologram.Entity.Validator
   alias Hologram.Migration.Value.SQL
 
+  @typedoc "A write to a table's rows, as the checks of the indexes it goes through take it."
+  @type change ::
+          {:rewrite, [String.t()]}
+          | :update
+          | {:fill, String.t()}
+          | {:link, String.t(), {String.t(), list}}
+          | {:insert, %{atom => any}, {String.t(), list}}
+
   @doc """
   Validates that the existing rows can follow the given op, against the database as it
   stands now, the way run!/3 does for a list of ops.
@@ -249,15 +257,8 @@ defmodule Hologram.DB.Preflight do
   An index introspection marks as not plain is hand-made, and is skipped, as check_cast!/1
   skips it.
   """
-  @spec check_invalid_unique_indexes!(
-          String.t(),
-          {:rewrite, [String.t()]}
-          | :update
-          | {:fill, String.t()}
-          | {:link, String.t(), {String.t(), list}}
-          | {:insert, %{atom => any}, {String.t(), list}},
-          (String.t(), boolean -> boolean)
-        ) :: [String.t()]
+  @spec check_invalid_unique_indexes!(String.t(), change, (String.t(), boolean -> boolean)) ::
+          [String.t()]
   def check_invalid_unique_indexes!(table, change, removable?) do
     invalid = invalid_indexes()
 
@@ -275,6 +276,13 @@ defmodule Hologram.DB.Preflight do
   end
 
   @doc """
+  Returns whether the given change writes the key of a unique index over the given columns: fills
+  or converts one of them, or creates rows. Only such a change can make the index's keys repeat.
+  """
+  @spec writes_key?(change, [String.t()]) :: boolean
+  def writes_key?(change, index_columns), do: covers?(change, index_columns)
+
+  @doc """
   Validates that the rows the given unique index op's table holds at this moment repeat no key
   of the index.
 
@@ -286,9 +294,18 @@ defmodule Hologram.DB.Preflight do
   """
   @spec check_unique_index!(%{atom => any}) :: :ok
   def check_unique_index!(op) do
-    statement = DDL.duplicate_check_statement(op.table, op.columns, DDL.not_null_columns(op))
+    raise_duplicate_keys!(op, duplicate_key_count(op))
+  end
 
-    raise_duplicate_keys!(op, count_result(statement))
+  @doc """
+  Returns how many keys of the given unique index op the rows its table holds at this moment
+  repeat - the count check_unique_index!/1 refuses on, for a caller that decides for itself.
+  """
+  @spec duplicate_key_count(%{atom => any}) :: non_neg_integer
+  def duplicate_key_count(op) do
+    op.table
+    |> DDL.duplicate_check_statement(op.columns, DDL.not_null_columns(op))
+    |> count_result()
   end
 
   @doc """
@@ -439,9 +456,10 @@ defmodule Hologram.DB.Preflight do
   # cannot drift. An add carrying its backfill, a tightening carrying its fill, a plain
   # index and a safe cast never are; the keys a fill or a cast could make repeat are asked
   # about as it applies (check_fill!/1, check_cast!/1), and the rows a create backfill makes
-  # are too (check_created_keys!/2). A migration's in-transaction unique index sits on a table
-  # the file creates and no op above has made rows in, so its clause never counts a row there;
-  # it stays for parity with check_op!/3.
+  # are too (check_created_keys!/2). A migration's in-transaction unique index mostly sits on a
+  # table the file creates and no op above has made rows in, where its clause counts no row, but
+  # one replacing a key whose columns the file writes builds on a standing table at the end of the
+  # transaction, and its clause counts the rows those writes left.
   defp refusable?(%{op: :add_column} = op) do
     not op.definition.null and not Map.has_key?(op, :backfill)
   end

@@ -56,7 +56,12 @@ defmodule Hologram.Migration.Renderer do
 
   The ops are split by how they execute: :transactional runs inside the migration file's
   transaction, :tail after it commits - index builds on tables that already carry rows
-  go concurrently, which PostgreSQL forbids inside a transaction. :added_columns names
+  go concurrently, which PostgreSQL forbids inside a transaction. A unique index the tail
+  replaces with one over the same columns is retired rather than dropped in the transaction
+  (:retire_index renames it to its retired name), so it keeps enforcing its key while the new
+  one builds, and the tail drops it concurrently after every build - unless the transactional
+  ops write the key's columns after the drop, where the old index would check those writes too:
+  it is dropped then, and the new one built at the end of the transaction. :added_columns names
   each column the transactional ops add, as the file leaves it, for the companion fill
   that runs after them. :created_rows names where the file leaves the rows of each create
   backfill, which is what their log entries are written from at its end: the number its
@@ -121,7 +126,7 @@ defmodule Hologram.Migration.Renderer do
     Check.validate_enum_uses!(physical_ops, cut?(chunks))
 
     physical_ops
-    |> walk_ops()
+    |> walk_ops(term(pre_model))
     |> Map.put(:post_model, post_model)
   end
 
@@ -1306,46 +1311,226 @@ defmodule Hologram.Migration.Renderer do
   # the index those ops leave: a rename after it renames the build itself - nothing stands
   # under the old name to rename yet - and a drop after it takes the build back.
   #
+  # A unique index the database holds before the file, dropped on a table the file didn't create
+  # while the tail builds a unique index over the same columns on it - a key reordered, gaining,
+  # losing or changing its condition - is retired rather than dropped: renamed in the transaction,
+  # so it keeps refusing repeats under the old rules until the tail has built the new index, and
+  # dropped at the tail's end, from the table the file leaves it on. Dropped
+  # instead, nothing would enforce the key between the commit and the end of the build, and a node
+  # on the release before could store repeats that fail the build. The rename also frees the name
+  # for the new index when both derive the same one. A key over other columns is another key, so
+  # its index is dropped as before, and so is one whose column or table a later op drops, which
+  # takes the index with it.
+  #
+  # A file that writes the key's columns after the drop - a fill or a type change of one, an enum
+  # rebuild over one, or a create backfill making rows in the table or linking them through one -
+  # would have those writes checked under the old rules by a retired index, which refuses valid
+  # files, as a key gaining a condition with a fill writing rows the condition leaves out does.
+  # Its index is dropped as before, and the new one builds at the end of the transaction instead
+  # of in the tail, as the file leaves it: the table is held from the drop on, so no other session
+  # meets it without an index, at the cost of keeping it held for the build too.
+  #
   # The added columns are the same: their companions fill after every op has run, so each
   # is named as the file leaves it, and one the file drops again has nothing to fill. So are
   # the link and the target table of each create backfill, for the log entries of the rows
   # it makes, and the join table a widening moves the link to. Its op has to know whether
   # the link stays too: a source row whose link the file drops or widens is left unchanged,
   # so it can't take a serial.
-  defp walk_ops(physical_ops) do
+  defp walk_ops(physical_ops, pre_term) do
     initial = %{
       added: [],
       born: MapSet.new(),
       created: [],
+      indexes: start_indexes(pre_term),
       names: @initial_names,
       pending: [],
+      retiring: [],
       transactional: []
     }
 
     walked =
-      Enum.reduce(physical_ops, initial, fn op, walked ->
-        op = put_fill_number(op, walked.names)
+      Enum.reduce(physical_ops, initial, fn op, acc ->
+        op = put_fill_number(op, acc.names)
+        walked = %{walk_op(op, acc) | names: track_names(op, acc.names)}
 
-        %{walk_op(op, walked) | names: track_names(op, walked.names)}
+        op
+        |> follow_indexes(walked)
+        |> note_key_writes(op)
       end)
 
-    tail =
+    {written, unwritten} =
+      walked.retiring
+      |> Enum.reverse()
+      |> Enum.split_with(& &1.written?)
+
+    {moved_builds, tail_builds} =
       walked.pending
       |> Enum.reverse()
-      |> Enum.map(&Map.put(&1, :concurrently, true))
+      |> Enum.split_with(fn build -> Enum.any?(written, &replaced_by?(&1, build)) end)
+
+    builds = Enum.map(tail_builds, &Map.put(&1, :concurrently, true))
+    retired = Enum.filter(unwritten, &replaced?(&1, builds))
+
+    retired_drops =
+      Enum.map(
+        retired,
+        &%{
+          op: :drop_index,
+          table: &1.table,
+          index: &1.retired,
+          key_columns: &1.columns,
+          concurrently: true,
+          if_exists: true
+        }
+      )
+
+    transactional =
+      walked.transactional
+      |> Enum.reverse()
+      |> retire_drops(retired)
+      |> Kernel.++(moved_builds)
+      |> Enum.map(&put_link_kept(&1, walked.created))
 
     %{
       added_columns: Enum.reverse(walked.added),
       created_rows: Enum.reverse(walked.created),
       filled: Enum.reverse(walked.names.filled),
       removals: Enum.reverse(walked.names.removals),
-      tail: tail,
+      tail: builds ++ retired_drops,
       widened: widened(walked.names.widenings, walked.created),
-      transactional:
-        walked.transactional
-        |> Enum.reverse()
-        |> Enum.map(&put_link_kept(&1, walked.created))
+      transactional: transactional
     }
+  end
+
+  # Only what telling a replaced unique index apart needs: the indexes the database holds before
+  # the file, which a retirement can only be one of, and those the file makes.
+  defp start_indexes(term) do
+    for {table, definition} <- term.tables,
+        {name, index} <- definition.indexes,
+        into: %{} do
+      {name, %{columns: index.columns, start?: true, table: table, unique: index.unique}}
+    end
+  end
+
+  defp follow_indexes(%{op: :create_index} = op, walked) do
+    index = %{columns: op.columns, start?: false, table: op.table, unique: op.unique}
+
+    put_in(walked.indexes[op.index], index)
+  end
+
+  defp follow_indexes(%{op: :drop_column} = op, walked) do
+    on_column? = &(&1.table == op.table and op.column in &1.columns)
+
+    %{
+      walked
+      | indexes: Map.reject(walked.indexes, fn {_name, index} -> on_column?.(index) end),
+        retiring: Enum.reject(walked.retiring, on_column?)
+    }
+  end
+
+  defp follow_indexes(%{op: :drop_index} = op, walked) do
+    %{walked | indexes: Map.delete(walked.indexes, op.index)}
+  end
+
+  defp follow_indexes(%{op: :drop_table} = op, walked) do
+    on_table? = &(&1.table == op.table)
+
+    %{
+      walked
+      | indexes: Map.reject(walked.indexes, fn {_name, index} -> on_table?.(index) end),
+        retiring: Enum.reject(walked.retiring, on_table?)
+    }
+  end
+
+  defp follow_indexes(%{op: :rename_column} = op, walked) do
+    rename = fn
+      %{table: table} = index when table == op.table ->
+        %{index | columns: Enum.map(index.columns, &if(&1 == op.from, do: op.to, else: &1))}
+
+      index ->
+        index
+    end
+
+    %{
+      walked
+      | indexes: Map.new(walked.indexes, fn {name, index} -> {name, rename.(index)} end),
+        retiring: Enum.map(walked.retiring, rename)
+    }
+  end
+
+  defp follow_indexes(%{op: :rename_index} = op, walked) do
+    case Map.pop(walked.indexes, op.from) do
+      {nil, _indexes} -> walked
+      {index, indexes} -> %{walked | indexes: Map.put(indexes, op.to, index)}
+    end
+  end
+
+  defp follow_indexes(%{op: :rename_table} = op, walked) do
+    rename = &if(&1.table == op.from, do: %{&1 | table: op.to}, else: &1)
+
+    %{
+      walked
+      | indexes: Map.new(walked.indexes, fn {name, index} -> {name, rename.(index)} end),
+        retiring: Enum.map(walked.retiring, rename)
+    }
+  end
+
+  defp follow_indexes(_op, walked), do: walked
+
+  # A write of a key's columns, following renames, as the walk meets it after the key's drop.
+  defp note_key_writes(walked, op) do
+    written = written_columns(op)
+
+    %{walked | retiring: Enum.map(walked.retiring, &note_key_write(&1, written))}
+  end
+
+  defp note_key_write(retiring, written) do
+    if Enum.any?(written, &writes_key?(&1, retiring)),
+      do: %{retiring | written?: true},
+      else: retiring
+  end
+
+  # A backfilled add writes a column no index the database held before the file is over, and
+  # leaves the key's values alone.
+  defp written_columns(%{op: :alter_column} = op) do
+    if Map.has_key?(op, :fill) or op.before.type != op.after.type,
+      do: [{op.table, op.column}],
+      else: []
+  end
+
+  defp written_columns(%{op: :create_rows} = op),
+    do: [{op.entry.table, :rows}, {op.table, op.column}]
+
+  defp written_columns(%{op: :fill_column} = op), do: [{op.table, op.column}]
+
+  defp written_columns(%{op: :rebuild_enum_type} = op), do: op.columns
+
+  defp written_columns(_op), do: []
+
+  defp writes_key?({table, :rows}, retiring), do: table == retiring.table
+
+  defp writes_key?({table, column}, retiring),
+    do: table == retiring.table and column in retiring.columns
+
+  defp replaced?(retiring, builds), do: Enum.any?(builds, &replaced_by?(retiring, &1))
+
+  defp replaced_by?(retiring, build) do
+    build.unique and build.table == retiring.table and
+      MapSet.new(build.columns) == MapSet.new(retiring.columns)
+  end
+
+  defp retire_drops(transactional, retired) do
+    Enum.reduce(retired, transactional, fn retiring, ops ->
+      retire_op = %{
+        op: :retire_index,
+        table: retiring.dropped_on,
+        index: retiring.index,
+        retired: retiring.retired,
+        key_columns: retiring.key_columns
+      }
+
+      List.replace_at(ops, retiring.position, retire_op)
+    end)
   end
 
   # The removals name what the file drops as the database stood before it, which is how the log
@@ -1620,10 +1805,36 @@ defmodule Hologram.Migration.Renderer do
     %{keep_op(op, walked) | added: added, created: created}
   end
 
+  # A drop that may retire its index instead is kept where it stands, and the end of the walk
+  # tells.
   defp walk_op(%{op: :drop_index} = op, walked) do
-    if Enum.any?(walked.pending, &(&1.index == op.index)),
-      do: %{walked | pending: Enum.reject(walked.pending, &(&1.index == op.index))},
-      else: keep_op(op, walked)
+    cond do
+      Enum.any?(walked.pending, &(&1.index == op.index)) ->
+        %{walked | pending: Enum.reject(walked.pending, &(&1.index == op.index))}
+
+      retirable?(walked.indexes[op.index], walked.born) ->
+        index = walked.indexes[op.index]
+
+        retiring = %{
+          columns: index.columns,
+          dropped_on: index.table,
+          index: op.index,
+          key_columns: index.columns,
+          position: length(walked.transactional),
+          retired: free_retired_name(op.index, walked.retiring),
+          table: index.table,
+          written?: false
+        }
+
+        # The migrator drops a retired index a stopped node left over the key's columns with it -
+        # see its apply_op/2 clause for :drop_index.
+        dropped = Map.merge(op, %{columns: index.columns, table: index.table})
+
+        %{keep_op(dropped, walked) | retiring: [retiring | walked.retiring]}
+
+      true ->
+        keep_op(op, walked)
+    end
   end
 
   # A dropped table takes its indexes with it, and the diff emits no drop for them.
@@ -1751,6 +1962,24 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp walk_op(op, walked), do: keep_op(op, walked)
+
+  # The name the key's index is retired under: numbered when a retirement earlier in the file took
+  # the plain one - its table or column renames gave this key's index the name that one was retired
+  # from.
+  defp free_retired_name(index, retiring) do
+    taken = MapSet.new(retiring, & &1.retired)
+
+    1
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(&Mapper.retired_index_name(index, &1))
+    |> Enum.find(&(not MapSet.member?(taken, &1)))
+  end
+
+  defp retirable?(%{start?: true, unique: true} = index, born) do
+    not MapSet.member?(born, index.table)
+  end
+
+  defp retirable?(_index, _born), do: false
 
   # A sort key an earlier op of this file added is filled only after every op, so a fill ordering
   # by it has it filled first. Named by the mapping of the fill's chunk, as the database stands

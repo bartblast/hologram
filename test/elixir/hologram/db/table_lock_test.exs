@@ -214,6 +214,13 @@ defmodule Hologram.DB.TableLockTest do
              }
     end
 
+    test "create_rows with a target a retired unique index stands on" do
+      ops = [create_rows_op("tag", "card_id", "card", ["name", "previous_id"])]
+      schema = put_in(@schema.tables["card"].indexes, %{"card_name_$old_uidx" => @unique_index})
+
+      assert plan(ops, schema) == %{"card" => :access_exclusive, "tag" => :access_exclusive}
+    end
+
     test "create_rows with an invalid unique index on another table" do
       ops = [create_rows_op("tag", "card_id", "card", ["name"])]
 
@@ -268,6 +275,12 @@ defmodule Hologram.DB.TableLockTest do
       assert plan([%{op: :drop_index, index: "card_name_index"}], @schema) == %{
                "card" => :access_exclusive
              }
+    end
+
+    test "retire_index" do
+      op = %{op: :retire_index, table: "card", index: "card_name_index", retired: "retired"}
+
+      assert plan([op], @schema) == %{"card" => :access_exclusive}
     end
 
     test "drop_table" do
@@ -761,6 +774,25 @@ defmodule Hologram.DB.TableLockTest do
       ]
 
       assert plan(ops, @schema) == %{"card" => :access_exclusive}
+    end
+
+    test "an index retired after its rename" do
+      ops = [
+        %{op: :rename_index, from: "card_name_index", to: "renamed"},
+        %{op: :retire_index, table: "card", index: "renamed", retired: "retired"}
+      ]
+
+      assert plan(ops, @schema) == %{"card" => :access_exclusive}
+    end
+
+    test "a missing index dropped with its table and columns" do
+      op = %{op: :drop_index, table: "tag", index: "tag_missing_index", columns: ["name"]}
+
+      assert plan([op], @schema) == %{"tag" => :access_exclusive}
+    end
+
+    test "a missing index dropped without its table" do
+      assert plan([%{op: :drop_index, index: "missing_index"}], @schema) == %{}
     end
 
     test "an index created and then dropped" do

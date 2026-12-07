@@ -75,6 +75,30 @@ defmodule Hologram.Test.ScratchDatabaseCase do
   def start_scratch_database!, do: start_scratch_database!(encoding_clause(%{}), make_ref())
 
   @doc """
+  Starts a task that runs the given statement in a transaction on a session of its own, holding
+  its locks until the task is sent :release. The task sends the caller {:holding, pid}, with its
+  own pid, once the statement returned, so a statement that queues for a lock says so only once it
+  is granted. Its result is {:ok, :ok}.
+  """
+  @spec hold_in_transaction(keyword, String.t()) :: Task.t()
+  def hold_in_transaction(scratch_opts, statement) do
+    parent = self()
+
+    Task.async(fn ->
+      {:ok, session} = Postgrex.start_link(scratch_opts)
+
+      Postgrex.transaction(session, fn connection ->
+        Postgrex.query!(connection, statement, [])
+        send(parent, {:holding, self()})
+
+        receive do
+          :release -> :ok
+        end
+      end)
+    end)
+  end
+
+  @doc """
   Returns :ok once exactly the given number of sessions of the database the given
   connection options reach are waiting on a lock, failing the test when that does not
   happen in time.

@@ -524,5 +524,21 @@ defmodule Hologram.Migration.DriftTest do
         assert check_drift!(mapping) == :ok
       end)
     end
+
+    # What a node stopped before the end of a file's tail leaves: the index the file replaced,
+    # still enforcing the key under its retired name.
+    test "passes a database holding a retired unique index", %{
+      mapping: mapping,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        {:ok, _result} =
+          Connection.query(
+            ~s{CREATE UNIQUE INDEX "my_app_task_author_id_$old_uidx" ON "hologram_data"."my_app_task" ("author_id")}
+          )
+
+        assert check_drift!(mapping) == :ok
+      end)
+    end
   end
 end

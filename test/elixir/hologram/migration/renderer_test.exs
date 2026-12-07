@@ -2285,6 +2285,253 @@ defmodule Hologram.Migration.RendererTest do
     end
   end
 
+  describe "render/2, a replaced key whose columns the file writes" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:grade, :enum, [values: [:a, :b]]},
+              {:kind, :string, []},
+              {:seats, :integer, []},
+              {:slug, :string, [optional: true]}
+            ],
+            uniques: [{[:kind, :slug], []}, {[:grade, :seats], []}]
+          },
+          MyApp.User => %{
+            attributes: [{:handle, :string, []}, {:name, :string, []}],
+            uniques: [{[:handle, :name], []}]
+          }
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp loosened_key_ops(later_ops) do
+      [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 4
+        }
+        | later_ops
+      ]
+    end
+
+    defp reordered_key_ops(entity_type, fields, later_ops) do
+      [
+        %{op: :delete_unique, entity_type: entity_type, fields: fields, line: 3},
+        %{
+          op: :add_unique,
+          entity_type: entity_type,
+          fields: Enum.reverse(fields),
+          opts: [],
+          line: 4
+        }
+        | later_ops
+      ]
+    end
+
+    defp slug_fill(backfill) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :slug,
+        changes: [optional: false, backfill: backfill],
+        line: 5
+      }
+    end
+
+    defp assert_built_in_transaction(result, dropped_index, built_index) do
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert result.tail == []
+
+      assert %{op: :drop_index} =
+               Enum.find(result.transactional, &(&1[:index] == dropped_index))
+
+      assert %{op: :create_index, unique: true} = build = List.last(result.transactional)
+      assert build.index == built_index
+      refute Map.has_key?(build, :concurrently)
+
+      build
+    end
+
+    test "drops the old index and builds the new one at the end of the transaction after a fill",
+         %{pre_model: pre_model} do
+      fill = slug_fill(%Value{term: {:coalesce, [{:name, [:slug]}, {:name, [:kind]}]}})
+
+      result = render(loosened_key_ops([fill]), pre_model)
+
+      assert %{op: :fill_column, column: "slug"} =
+               Enum.find(result.transactional, &(&1.op == :fill_column))
+
+      build =
+        assert_built_in_transaction(
+          result,
+          "my_app_task_kind_slug_$uidx",
+          "my_app_task_kind_slug_$uidx"
+        )
+
+      assert build.not_null == ["slug"]
+    end
+
+    test "does the same after a constant fill of a tightening", %{pre_model: pre_model} do
+      result = render(loosened_key_ops([slug_fill("none")]), pre_model)
+
+      assert %{fill: "none"} =
+               Enum.find(result.transactional, &(&1.op == :alter_column and &1.column == "slug"))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_kind_slug_$uidx",
+        "my_app_task_kind_slug_$uidx"
+      )
+    end
+
+    test "does the same after a type change", %{pre_model: pre_model} do
+      retype = %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :seats,
+        changes: [type: :string],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:grade, :seats], [retype]), pre_model)
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_grade_seats_$uidx",
+        "my_app_task_seats_grade_$uidx"
+      )
+    end
+
+    test "does the same after an enum rebuild", %{pre_model: pre_model} do
+      delete_value = %{
+        op: :delete_enum_value,
+        entity_type: MyApp.Task,
+        attribute: :grade,
+        value: :b,
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:grade, :seats], [delete_value]), pre_model)
+
+      assert Enum.any?(result.transactional, &(&1.op == :rebuild_enum_type))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_grade_seats_$uidx",
+        "my_app_task_seats_grade_$uidx"
+      )
+    end
+
+    test "does the same after a create backfill making rows in the table", %{
+      pre_model: pre_model
+    } do
+      extract = %{
+        op: :add_relationship,
+        entity_type: MyApp.Task,
+        name: :owner,
+        type: MyApp.User,
+        opts: [
+          optional: true,
+          backfill: %Value{term: {:create, [handle: {:name, [:kind]}, name: {:name, [:kind]}]}}
+        ],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.User, [:handle, :name], [extract]), pre_model)
+
+      assert Enum.any?(result.transactional, &(&1.op == :create_rows))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_user_handle_name_$uidx",
+        "my_app_user_name_handle_$uidx"
+      )
+    end
+
+    test "does the same after a create backfill linking rows through a key's column" do
+      pre_model =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}],
+            relationships: [{:owner, MyApp.User, [optional: true]}],
+            uniques: [{[:owner, :kind], []}]
+          },
+          MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}
+        })
+
+      tighten = %{
+        op: :update_relationship,
+        entity_type: MyApp.Task,
+        name: :owner,
+        changes: [
+          optional: false,
+          backfill: %Value{term: {:create, [name: {:name, [:kind]}]}}
+        ],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:owner, :kind], [tighten]), pre_model)
+
+      assert %{table: "my_app_task", column: "owner_id"} =
+               Enum.find(result.transactional, &(&1.op == :create_rows))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_owner_id_kind_$uidx",
+        "my_app_task_kind_owner_id_$uidx"
+      )
+    end
+
+    test "still retires the old index after a backfilled add to the table", %{
+      pre_model: pre_model
+    } do
+      add = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :code,
+        type: :string,
+        opts: [backfill: "none"],
+        line: 5
+      }
+
+      result = render(loosened_key_ops([add]), pre_model)
+
+      assert %{op: :retire_index, index: "my_app_task_kind_slug_$uidx"} =
+               Enum.find(result.transactional, &(&1.op == :retire_index))
+
+      assert [
+               %{op: :create_index, index: "my_app_task_kind_slug_$uidx", concurrently: true},
+               %{op: :drop_index, index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "builds the new index as a later table rename leaves it", %{pre_model: pre_model} do
+      ops =
+        loosened_key_ops([
+          slug_fill("none"),
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 6}
+        ])
+
+      result = render(ops, pre_model)
+
+      build =
+        assert_built_in_transaction(
+          result,
+          "my_app_task_kind_slug_$uidx",
+          "my_app_chore_kind_slug_$uidx"
+        )
+
+      assert build.table == "my_app_chore"
+    end
+  end
+
   describe "render/2" do
     test "renders an entity creation as its table with columns and constraints" do
       ops = [
@@ -2848,7 +3095,7 @@ defmodule Hologram.Migration.RendererTest do
       assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}] = result.transactional
     end
 
-    test "renders a key whose field order changed as its index dropped and built again" do
+    test "retires the index of a key whose field order changed until its new index is built" do
       pre =
         model(%{
           MyApp.Task => %{
@@ -2864,16 +3111,276 @@ defmodule Hologram.Migration.RendererTest do
 
       result = render(ops, pre)
 
-      assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}] = result.transactional
+      assert result.transactional == [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
+               }
+             ]
 
       assert [
                %{
                  op: :create_index,
                  index: "my_app_task_slug_kind_$uidx",
-                 columns: ["slug", "kind"]
+                 columns: ["slug", "kind"],
+                 concurrently: true
+               },
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"],
+                 concurrently: true,
+                 if_exists: true
                }
-             ] =
-               result.tail
+             ] = result.tail
+    end
+
+    test "stamps a retirement with the key's columns at its place and the tail's drop with them at the end of the file" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 5}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :retire_index,
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
+               }
+               | _renames
+             ] = result.transactional
+
+      assert %{key_columns: ["kind", "handle"]} =
+               Enum.find(result.tail, &(&1.op == :drop_index))
+    end
+
+    test "numbers the retired name of a key whose index a column rename gave a name already retired from" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}, {:code, :string, []}],
+            uniques: [{[:slug, :kind], []}, {[:code, :kind], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 5},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :code, to: :slug, line: 6},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 7},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 8}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 index: "my_app_task_slug_kind_$uidx",
+                 retired: "my_app_task_slug_kind_$old_uidx",
+                 key_columns: ["slug", "kind"]
+               },
+               %{
+                 index: "my_app_task_slug_kind_$uidx",
+                 retired: "my_app_task_slug_kind_$old_uidx_2",
+                 key_columns: ["slug", "kind"]
+               }
+             ] = Enum.filter(result.transactional, &(&1.op == :retire_index))
+
+      assert [
+               %{index: "my_app_task_slug_kind_$old_uidx", key_columns: ["handle", "kind"]},
+               %{index: "my_app_task_slug_kind_$old_uidx_2", key_columns: ["slug", "kind"]}
+             ] = Enum.filter(result.tail, &(&1.op == :drop_index))
+    end
+
+    test "retires the index of a key whose condition changed, freeing its name for the new index" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, [optional: true]}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 4
+        }
+      ]
+
+      result = render(ops, pre)
+
+      assert result.transactional == [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
+               }
+             ]
+
+      assert [
+               %{op: :create_index, index: "my_app_task_kind_slug_$uidx", not_null: ["slug"]},
+               %{op: :drop_index, table: "my_app_task", index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "drops the index of a key replaced by one over other fields" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:size, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:size, :slug], opts: [], line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert result.transactional == [
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 columns: ["kind", "slug"]
+               }
+             ]
+
+      assert [%{op: :create_index, index: "my_app_task_size_slug_$uidx"}] = result.tail
+    end
+
+    test "drops the index of a key replaced on a table born in the file" do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :kind,
+          type: :string,
+          opts: [],
+          line: 4
+        },
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :slug,
+          type: :string,
+          opts: [],
+          line: 5
+        },
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 6},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 7},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :handle], line: 8},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:handle, :kind], opts: [], line: 9}
+      ]
+
+      result = render(ops, Model.empty())
+
+      assert result.tail == []
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert %{op: :drop_index} = Enum.find(result.transactional, &(&1.op == :drop_index))
+
+      assert %{op: :create_index} =
+               Enum.find(result.transactional, &(&1[:index] == "my_app_task_handle_kind_$uidx"))
+    end
+
+    test "retires the index of a key replaced before its entity type is renamed" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 5}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx"
+               }
+               | _renames
+             ] = result.transactional
+
+      refute Enum.any?(result.transactional, &(&1.op == :drop_index))
+
+      assert [
+               %{
+                 op: :create_index,
+                 table: "my_app_chore",
+                 index: "my_app_chore_slug_kind_$uidx"
+               },
+               %{op: :drop_index, table: "my_app_chore", index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "drops the index of a replaced key whose field's column the file drops after it" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :kind, line: 4},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :kind,
+          type: :string,
+          opts: [optional: true],
+          line: 5
+        },
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 6}
+      ]
+
+      result = render(ops, pre)
+
+      assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"} | _rest] =
+               result.transactional
+
+      assert %{op: :drop_column, column: "kind"} =
+               Enum.find(result.transactional, &(&1.op == :drop_column))
+
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert [%{op: :create_index, index: "my_app_task_slug_kind_$uidx"}] = result.tail
     end
 
     test "builds a unique reference index of a table born in the file inside the transaction" do
@@ -3661,7 +4168,12 @@ defmodule Hologram.Migration.RendererTest do
                  from: "my_app_task_kind_slug_$uidx",
                  to: "my_app_task_kind_handle_$uidx"
                },
-               %{op: :drop_index, index: "my_app_task_kind_handle_$uidx"}
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_handle_$uidx",
+                 columns: ["kind", "handle"]
+               }
              ]
 
       assert [%{op: :create_index, index: "my_app_task_handle_size_$uidx"}] = result.tail
