@@ -188,7 +188,20 @@ defmodule Hologram.Template.NestingTest do
     end
 
     test "an element deeper inside select isn't checked" do
-      assert check_element("tr", [], ancestors(~w(body select option div))) == :ok
+      assert check_element("table", [], ancestors(~w(body select option div))) == :ok
+    end
+
+    test "a table structure tag inside select in a table cell" do
+      assert check_element(
+               "tr",
+               [],
+               ancestors(~w(table tbody tr td select option))
+             ) == {:error, 2, "closes the <td> before it"}
+    end
+
+    test "a table structure tag inside select outside a table" do
+      assert check_element("tr", [], ancestors(~w(body select option))) ==
+               {:error, 0, "drops the <tr> start tag outside a table"}
     end
 
     test "select inside select" do

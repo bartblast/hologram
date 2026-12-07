@@ -949,6 +949,13 @@ export default class Nesting {
       );
     }
 
+    // A table structure tag ends the <select> and gets the treatment it gets anywhere else, since a
+    // browser with customizable select reads it in the table cell the <select> sits in, and one
+    // without closes the <select> first.
+    if (Nesting.#TABLE_STRUCTURE_TAGS.has(tagName)) {
+      return Nesting.#checkAnywhere(tagName, ancestors);
+    }
+
     if (tagName !== "option" && tagName !== "optgroup" && tagName !== "hr") {
       return null;
     }

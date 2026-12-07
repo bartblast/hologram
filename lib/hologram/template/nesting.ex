@@ -531,6 +531,12 @@ defmodule Hologram.Template.Nesting do
     end
   end
 
+  # A table structure tag ends the <select> and gets the treatment it gets anywhere else, since a
+  # browser with customizable select reads it in the table cell the <select> sits in, and one without
+  # closes the <select> first.
+  defp check_in_select(tag_name, _parent, ancestors) when tag_name in @table_structure_tags,
+    do: check_anywhere(tag_name, ancestors)
+
   defp check_in_select(_tag_name, _parent, _ancestors), do: :ok
 
   # The text points at its parent, since it can't be directly inside it, while the explanation names

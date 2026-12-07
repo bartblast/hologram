@@ -278,10 +278,28 @@ describe("Nesting", () => {
     it("an element deeper inside select isn't checked", () => {
       assert.isNull(
         Nesting.checkElement(
-          "tr",
+          "table",
           [],
           ancestors(["body", "select", "option", "div"]),
         ),
+      );
+    });
+
+    it("a table structure tag inside select in a table cell", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "tr",
+          [],
+          ancestors(["table", "tbody", "tr", "td", "select", "option"]),
+        ),
+        error(2, "closes the <td> before it"),
+      );
+    });
+
+    it("a table structure tag inside select outside a table", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("tr", [], ancestors(["body", "select", "option"])),
+        error(0, "drops the <tr> start tag outside a table"),
       );
     });
 
