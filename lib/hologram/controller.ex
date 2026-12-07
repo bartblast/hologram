@@ -706,8 +706,10 @@ defmodule Hologram.Controller do
   Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
   unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
   raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
-  before any of that while the dev database isn't in step with the code (see
-  `Hologram.Migrator.DevNotice.paused?/0`), and the client sends the batch again later.
+  while the dev database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`),
+  and the client sends the batch again later. The 503 comes once the body is read and the wait for
+  the data model is over, so a slow upload delays it, and it takes precedence over the CSRF check
+  and those body errors.
 
   Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
   the batch was made for the session's user and that its replica id is one the session presenting
