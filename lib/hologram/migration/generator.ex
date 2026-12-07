@@ -393,22 +393,26 @@ defmodule Hologram.Migration.Generator do
       module = module_name(migrations, version, opts)
       path = Path.join(dir, "#{version}.ex")
 
+      text = render(plan, module, format)
+
+      # Rendered before the migration is written, so a format that fails on it leaves no
+      # migration behind for a retry to find.
+      test_file =
+        if test_dir = opts[:test_dir] do
+          entity_type = example_type(plan, replayed, current_model)
+          test_text = render_test_file(module, entity_type, format)
+
+          {Path.join(test_dir, "#{version}_test.exs"), test_text}
+        end
+
       File.mkdir_p!(dir)
-      File.write!(path, render(plan, module, format))
+      File.write!(path, text)
 
       question_count = length(plan.questions)
 
       # A draft is left uncompiled: it is not verified, and a build outside dev and test
       # refuses it by design, which would read as the file being broken.
       migration = if question_count == 0, do: load_written!(path, module)
-
-      test_file =
-        if test_dir = opts[:test_dir] do
-          entity_type = example_type(plan, replayed, current_model)
-          text = render_test_file(module, entity_type, format)
-
-          {Path.join(test_dir, "#{version}_test.exs"), text}
-        end
 
       {:ok, path, question_count, migration, test_file}
     end

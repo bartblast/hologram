@@ -2283,6 +2283,23 @@ defmodule Hologram.Migration.GeneratorTest do
              |> String.contains?("up(MyApp.Task, down(MyApp.Task, row))")
     end
 
+    test "writes no migration when the format fails on the starting test file" do
+      opts = test_file_opts!("unformattable_test_file")
+      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      format = fn text ->
+        if text =~ "Hologram.Test.MigrationCase", do: raise("format failed"), else: text
+      end
+
+      assert_raise RuntimeError, "format failed", fn ->
+        generate(migrations, current, @timestamp, Keyword.put(opts, :format, format))
+      end
+
+      assert File.ls!(opts[:dir]) == []
+      refute File.exists?(opts[:test_dir])
+    end
+
     test "writes no test file without a test directory" do
       opts = opts!("no_test_file")
       migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
