@@ -200,6 +200,81 @@ defmodule Hologram.Template.NestingTest do
       assert check_element("select", [], ancestors(~w(body select option span))) ==
                {:error, 2, "ends the <select> at it and drops the inner one"}
     end
+
+    test "select inside a template inside select" do
+      assert check_element("select", [], ancestors(~w(body select template div))) == :ok
+    end
+
+    test "input inside select" do
+      assert check_element("input", [], ancestors(~w(body select))) ==
+               {:error, 0, "closes the <select> before it"}
+    end
+
+    test "input deeper inside select" do
+      assert check_element("input", [], ancestors(~w(body select option span))) ==
+               {:error, 2, "closes the <select> before it"}
+    end
+
+    test "input inside a template inside select" do
+      assert check_element("input", [], ancestors(~w(body select template div))) == :ok
+    end
+
+    test "option inside option inside select" do
+      assert check_element("option", [], ancestors(~w(body select option))) ==
+               {:error, 0, "closes the <option> before it"}
+    end
+
+    test "optgroup inside option inside select" do
+      assert check_element("optgroup", [], ancestors(~w(body select option))) ==
+               {:error, 0, "closes the <option> before it"}
+    end
+
+    test "hr inside option inside select" do
+      assert check_element("hr", [], ancestors(~w(body select option))) ==
+               {:error, 0, "closes the <option> before it"}
+    end
+
+    test "optgroup inside optgroup inside select" do
+      assert check_element("optgroup", [], ancestors(~w(body select optgroup))) ==
+               {:error, 0, "closes the <optgroup> before it"}
+    end
+
+    test "hr inside optgroup inside select" do
+      assert check_element("hr", [], ancestors(~w(body select optgroup))) ==
+               {:error, 0, "closes the <optgroup> before it"}
+    end
+
+    test "option inside optgroup inside select" do
+      assert check_element("option", [], ancestors(~w(body select optgroup))) == :ok
+    end
+
+    test "optgroup inside option inside a template inside select" do
+      assert check_element("optgroup", [], ancestors(~w(body select template option))) ==
+               {:error, 0, "closes the <option> before it"}
+    end
+
+    test "an element inside a template inside select is checked" do
+      assert check_element("div", [], ancestors(~w(body select template p))) ==
+               {:error, 0, "closes the <p> before it"}
+    end
+
+    test "hr inside option inside optgroup inside select" do
+      assert check_element("hr", [], ancestors(~w(body select optgroup option))) ==
+               {:error, 1, "closes the <optgroup> before it"}
+    end
+
+    test "optgroup inside option inside optgroup inside select" do
+      assert check_element("optgroup", [], ancestors(~w(body select optgroup option))) ==
+               {:error, 1, "closes the <optgroup> before it"}
+    end
+
+    test "an SVG element inside select" do
+      assert check_element("circle", [], ancestors(~w(body select svg))) == :ok
+    end
+
+    test "option deeper inside option inside select" do
+      assert check_element("option", [], ancestors(~w(body select option span))) == :ok
+    end
   end
 
   describe "check_element/3, html parent" do
@@ -695,8 +770,8 @@ defmodule Hologram.Template.NestingTest do
                dd_dt: nil,
                li: nil,
                p: nil,
-               noscript?: false,
-               select?: false
+               select: nil,
+               noscript?: false
              }
     end
 
@@ -730,11 +805,22 @@ defmodule Hologram.Template.NestingTest do
       assert svg_p.scopes.p == nil
     end
 
-    test "noscript and select are carried down" do
-      [element | _ancestors] = ancestors(~w(noscript select div span))
+    test "noscript is carried down" do
+      [element | _ancestors] = ancestors(~w(noscript div span))
 
       assert element.scopes.noscript?
-      assert element.scopes.select?
+    end
+
+    test "the select a rule looks for is further up" do
+      [span | _ancestors] = ancestors(~w(select option span))
+
+      assert span.scopes.select == 2
+    end
+
+    test "a template bounds the select scope" do
+      [div | _ancestors] = ancestors(~w(select template div))
+
+      assert div.scopes.select == nil
     end
   end
 end

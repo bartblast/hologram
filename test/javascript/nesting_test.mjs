@@ -308,6 +308,169 @@ describe("Nesting", () => {
         },
       );
     });
+
+    it("select inside a template inside select", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "select",
+          [],
+          ancestors(["body", "select", "template", "div"]),
+        ),
+      );
+    });
+
+    it("input inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("input", [], ancestors(["body", "select"])),
+        {index: 0, explanation: "closes the <select> before it"},
+      );
+    });
+
+    it("input deeper inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "input",
+          [],
+          ancestors(["body", "select", "option", "span"]),
+        ),
+        {index: 2, explanation: "closes the <select> before it"},
+      );
+    });
+
+    it("input inside a template inside select", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "input",
+          [],
+          ancestors(["body", "select", "template", "div"]),
+        ),
+      );
+    });
+
+    it("option inside option inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "option",
+          [],
+          ancestors(["body", "select", "option"]),
+        ),
+        {index: 0, explanation: "closes the <option> before it"},
+      );
+    });
+
+    it("optgroup inside option inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "optgroup",
+          [],
+          ancestors(["body", "select", "option"]),
+        ),
+        {index: 0, explanation: "closes the <option> before it"},
+      );
+    });
+
+    it("hr inside option inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement("hr", [], ancestors(["body", "select", "option"])),
+        {index: 0, explanation: "closes the <option> before it"},
+      );
+    });
+
+    it("optgroup inside optgroup inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "optgroup",
+          [],
+          ancestors(["body", "select", "optgroup"]),
+        ),
+        {index: 0, explanation: "closes the <optgroup> before it"},
+      );
+    });
+
+    it("hr inside optgroup inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "hr",
+          [],
+          ancestors(["body", "select", "optgroup"]),
+        ),
+        {index: 0, explanation: "closes the <optgroup> before it"},
+      );
+    });
+
+    it("option inside optgroup inside select", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "option",
+          [],
+          ancestors(["body", "select", "optgroup"]),
+        ),
+      );
+    });
+
+    it("optgroup inside option inside a template inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "optgroup",
+          [],
+          ancestors(["body", "select", "template", "option"]),
+        ),
+        {index: 0, explanation: "closes the <option> before it"},
+      );
+    });
+
+    it("an element inside a template inside select is checked", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "div",
+          [],
+          ancestors(["body", "select", "template", "p"]),
+        ),
+        {index: 0, explanation: "closes the <p> before it"},
+      );
+    });
+
+    it("hr inside option inside optgroup inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "hr",
+          [],
+          ancestors(["body", "select", "optgroup", "option"]),
+        ),
+        {index: 1, explanation: "closes the <optgroup> before it"},
+      );
+    });
+
+    it("optgroup inside option inside optgroup inside select", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "optgroup",
+          [],
+          ancestors(["body", "select", "optgroup", "option"]),
+        ),
+        {index: 1, explanation: "closes the <optgroup> before it"},
+      );
+    });
+
+    it("an SVG element inside select", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "circle",
+          [],
+          ancestors(["body", "select", "svg"]),
+        ),
+      );
+    });
+
+    it("option deeper inside option inside select", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "option",
+          [],
+          ancestors(["body", "select", "option", "span"]),
+        ),
+      );
+    });
   });
 
   describe("checkElement(), html parent", () => {
@@ -1131,8 +1294,8 @@ describe("Nesting", () => {
           ddDt: null,
           li: null,
           p: null,
+          select: null,
           noscript: false,
-          select: false,
         },
       );
     });
@@ -1157,11 +1320,16 @@ describe("Nesting", () => {
       assert.isNull(ancestors(["svg", "p"])[0].scopes.p);
     });
 
-    it("noscript and select are carried down", () => {
-      const scopes = ancestors(["noscript", "select", "div", "span"])[0].scopes;
+    it("noscript is carried down", () => {
+      assert.isTrue(ancestors(["noscript", "div", "span"])[0].scopes.noscript);
+    });
 
-      assert.isTrue(scopes.noscript);
-      assert.isTrue(scopes.select);
+    it("the select a rule looks for is further up", () => {
+      assert.equal(ancestors(["select", "option", "span"])[0].scopes.select, 2);
+    });
+
+    it("a template bounds the select scope", () => {
+      assert.isNull(ancestors(["select", "template", "div"])[0].scopes.select);
     });
   });
 

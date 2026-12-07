@@ -29,17 +29,17 @@ defmodule Hologram.Template.Nesting do
         }
 
   # What the children of an element find in scope from where they sit, so a check doesn't walk the
-  # ancestors: the index in the children's ancestors of the nearest HTML a, button, dd or dt, li and
-  # p each rule looks for in its scope (nil when it finds none), and whether an HTML noscript or
-  # select is among them.
+  # ancestors: the index in the children's ancestors of the nearest HTML a, button, dd or dt, li, p
+  # and select each rule looks for in its scope (nil when it finds none), and whether an HTML
+  # noscript is among them.
   @type scopes :: %{
           a: non_neg_integer | nil,
           button: non_neg_integer | nil,
           dd_dt: non_neg_integer | nil,
           li: non_neg_integer | nil,
           p: non_neg_integer | nil,
-          noscript?: boolean,
-          select?: boolean
+          select: non_neg_integer | nil,
+          noscript?: boolean
         }
 
   @type result :: :ok | {:error, non_neg_integer | nil, String.t()}
@@ -117,8 +117,8 @@ defmodule Hologram.Template.Nesting do
     dd_dt: nil,
     li: nil,
     p: nil,
-    noscript?: false,
-    select?: false
+    select: nil,
+    noscript?: false
   }
 
   # Which scopes an element bounds: the default scope, button scope, the list item scope and the
@@ -255,8 +255,8 @@ defmodule Hologram.Template.Nesting do
       dd_dt: scope_index(target == :dd_dt, list_item_boundary?, parent_scopes.dd_dt),
       li: scope_index(target == :li, list_item_boundary?, parent_scopes.li),
       p: scope_index(target == :p, button_boundary?, parent_scopes.p),
-      noscript?: target == :noscript or parent_scopes.noscript?,
-      select?: target == :select or parent_scopes.select?
+      select: scope_index(target == :select, default_boundary?, parent_scopes.select),
+      noscript?: target == :noscript or parent_scopes.noscript?
     }
 
     Map.put(element, :scopes, scopes)
@@ -471,13 +471,10 @@ defmodule Hologram.Template.Nesting do
         :ok
 
       # Rule 4: <select> content isn't modelled, since customizable select differs across browsers,
-      # except a <select> in it, which every browser's parser ends the open one at and drops.
-      parent.scopes.select? and tag_name == "select" and parent.context in [:html, :mathml_text] ->
-        {:error, Enum.find_index(ancestors, &html?(&1, "select")),
-         "ends the <select> at it and drops the inner one"}
-
-      parent.scopes.select? ->
-        :ok
+      # except what every browser's parser does in it, see check_in_select/3. Past a scope boundary,
+      # like a <template>, the parser no longer sees the <select>.
+      parent.scopes.select != nil ->
+        check_in_select(tag_name, parent, ancestors)
 
       parent.namespace == :html ->
         check_in_html_parent(tag_name, attrs, parent.tag, ancestors)
@@ -486,6 +483,34 @@ defmodule Hologram.Template.Nesting do
         check_anywhere(tag_name, ancestors)
     end
   end
+
+  # A <select> or <input> start tag ends the <select> in scope, an <option> one closes the <option>
+  # it's directly in, and an <optgroup> or <hr> one closes the <option> and <optgroup> it's directly
+  # in, the outermost of which the error names.
+  defp check_in_select("select", parent, _ancestors),
+    do: {:error, parent.scopes.select, "ends the <select> at it and drops the inner one"}
+
+  defp check_in_select("input", parent, _ancestors),
+    do: {:error, parent.scopes.select, "closes the <select> before it"}
+
+  defp check_in_select("option", %{tag: "option", namespace: :html}, _ancestors),
+    do: {:error, 0, "closes the <option> before it"}
+
+  defp check_in_select(tag_name, %{tag: "option", namespace: :html}, [
+         _parent,
+         grandparent | _rest
+       ])
+       when tag_name in ["optgroup", "hr"] do
+    if html?(grandparent, "optgroup"),
+      do: {:error, 1, "closes the <optgroup> before it"},
+      else: {:error, 0, "closes the <option> before it"}
+  end
+
+  defp check_in_select(tag_name, %{tag: tag, namespace: :html}, _ancestors)
+       when tag_name in ["optgroup", "hr"] and tag in ["option", "optgroup"],
+       do: {:error, 0, "closes the <#{tag}> before it"}
+
+  defp check_in_select(_tag_name, _parent, _ancestors), do: :ok
 
   # The text points at its parent, since it can't be directly inside it, while the explanation names
   # the table the text is moved out of.

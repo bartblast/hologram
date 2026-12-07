@@ -351,8 +351,8 @@ export default class Nesting {
     ddDt: null,
     li: null,
     p: null,
+    select: null,
     noscript: false,
-    select: false,
   };
 
   static #TABLE_CELL_TAGS = new Set(["caption", "td", "th"]);
@@ -427,8 +427,8 @@ export default class Nesting {
   // the same at any depth.
   //
   // The scopes hold the index in the children's ancestors of the nearest HTML a, button, dd or dt,
-  // li and p each rule looks for in its scope (null when it finds none), and whether an HTML
-  // noscript or select is among them, so a check doesn't walk the ancestors.
+  // li, p and select each rule looks for in its scope (null when it finds none), and whether an HTML
+  // noscript is among them, so a check doesn't walk the ancestors.
   static putScopes(element, ancestors) {
     const parentScopes =
       ancestors.length === 0 ? Nesting.#NO_SCOPES : ancestors[0].scopes;
@@ -466,8 +466,12 @@ export default class Nesting {
         isButtonBoundary,
         parentScopes.p,
       ),
+      select: Nesting.#scopeIndex(
+        isHtml && tagName === "select",
+        isDefaultBoundary,
+        parentScopes.select,
+      ),
       noscript: (isHtml && tagName === "noscript") || parentScopes.noscript,
-      select: (isHtml && tagName === "select") || parentScopes.select,
     };
 
     return element;
@@ -885,20 +889,10 @@ export default class Nesting {
     }
 
     // Rule 4: <select> content isn't modelled, since customizable select differs across browsers,
-    // except a <select> in it, which every browser's parser ends the open one at and drops.
-    if (
-      parent.scopes.select &&
-      tagName === "select" &&
-      (parent.context === "html" || parent.context === "mathml_text")
-    ) {
-      return Nesting.#error(
-        ancestors.findIndex((ancestor) => Nesting.#isHtml(ancestor, "select")),
-        "ends the <select> at it and drops the inner one",
-      );
-    }
-
-    if (parent.scopes.select) {
-      return null;
+    // except what every browser's parser does in it, see #checkInSelect(). Past a scope boundary,
+    // like a <template>, the parser no longer sees the <select>.
+    if (parent.scopes.select !== null) {
+      return Nesting.#checkInSelect(tagName, parent, ancestors);
     }
 
     if (parent.namespace === "html") {
@@ -906,6 +900,50 @@ export default class Nesting {
     }
 
     return Nesting.#checkAnywhere(tagName, ancestors);
+  }
+
+  // A <select> or <input> start tag ends the <select> in scope, an <option> one closes the <option>
+  // it's directly in, and an <optgroup> or <hr> one closes the <option> and <optgroup> it's directly
+  // in, the outermost of which the error names.
+  static #checkInSelect(tagName, parent, ancestors) {
+    if (tagName === "select") {
+      return Nesting.#error(
+        parent.scopes.select,
+        "ends the <select> at it and drops the inner one",
+      );
+    }
+
+    if (tagName === "input") {
+      return Nesting.#error(
+        parent.scopes.select,
+        "closes the <select> before it",
+      );
+    }
+
+    if (tagName === "option" && Nesting.#isHtml(parent, "option")) {
+      return Nesting.#error(0, "closes the <option> before it");
+    }
+
+    if (tagName !== "optgroup" && tagName !== "hr") {
+      return null;
+    }
+
+    if (
+      Nesting.#isHtml(parent, "option") &&
+      ancestors.length > 1 &&
+      Nesting.#isHtml(ancestors[1], "optgroup")
+    ) {
+      return Nesting.#error(1, "closes the <optgroup> before it");
+    }
+
+    if (
+      Nesting.#isHtml(parent, "option") ||
+      Nesting.#isHtml(parent, "optgroup")
+    ) {
+      return Nesting.#error(0, `closes the <${parent.tag}> before it`);
+    }
+
+    return null;
   }
 
   // The text points at its parent, since it can't be directly inside it, while the explanation names
