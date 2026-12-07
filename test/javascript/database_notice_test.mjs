@@ -307,6 +307,22 @@ describe("DatabaseNotice", () => {
       sinon.assert.calledOnce(reloadSpy);
     });
 
+    it("says the code changed while it ran, with the button to run again, without reloading", async () => {
+      stubServer({runReply: {result: "changed"}});
+      DatabaseNotice.mount(doc, "token");
+
+      await clickAndSettle();
+
+      assert.equal(
+        resultLine().textContent,
+        "The code changed while it ran. Run it again.",
+      );
+
+      assert.notEqual(button().style.visibility, "hidden");
+      assert.equal(label().textContent, "Run it again");
+      sinon.assert.notCalled(reloadSpy);
+    });
+
     it("points to the question, with the button to run again", async () => {
       stubServer({
         runReply: {

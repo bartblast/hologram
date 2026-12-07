@@ -3354,20 +3354,40 @@ defmodule Hologram.ControllerTest do
     end
   end
 
-  describe "dev_database_run_reply/1" do
-    test "done" do
-      assert dev_database_run_reply(:done) == %{result: "done"}
+  describe "dev_database_run_reply/2" do
+    test "done, with the database in step" do
+      assert dev_database_run_reply(:done, :in_step) == %{result: "done"}
     end
 
     # The notice shows both alike.
-    test "nothing to do answers done" do
-      assert dev_database_run_reply(:nothing_to_do) == %{result: "done"}
+    test "nothing to do answers done, with the database in step" do
+      assert dev_database_run_reply(:nothing_to_do, :in_step) == %{result: "done"}
+    end
+
+    # A live reload pass beside the run stored a mismatch for a newer data model, and done would
+    # reload the page into the notice again.
+    test "done or nothing to do answers changed while a mismatch is stored" do
+      assert dev_database_run_reply(:done, :mismatch) == %{result: "changed"}
+      assert dev_database_run_reply(:nothing_to_do, :mismatch) == %{result: "changed"}
+    end
+
+    test "done or nothing to do answers the stored status when it is out of step" do
+      assert dev_database_run_reply(:done, :out_of_step) == %{result: "out_of_step"}
+      assert dev_database_run_reply(:nothing_to_do, :out_of_step) == %{result: "out_of_step"}
+    end
+
+    test "done or nothing to do answers the stored status when it says a rebuild is needed" do
+      assert dev_database_run_reply(:done, :rebuild_needed) == %{result: "rebuild_needed"}
+
+      assert dev_database_run_reply(:nothing_to_do, :rebuild_needed) == %{
+               result: "rebuild_needed"
+             }
     end
 
     test "question, with its path relative to the working directory, and its line" do
       path = Path.join([File.cwd!(), "app", "migrations", "draft.ex"])
 
-      assert dev_database_run_reply({:question, path, 12}) == %{
+      assert dev_database_run_reply({:question, path, 12}, :mismatch) == %{
                result: "question",
                path: "app/migrations/draft.ex",
                line: 12
@@ -3377,22 +3397,27 @@ defmodule Hologram.ControllerTest do
     test "failed, with the first line of its reason" do
       reason = "applying the draft failed: boom\n\n    more detail"
 
-      assert dev_database_run_reply({:failed, reason}) == %{
+      assert dev_database_run_reply({:failed, reason}, :mismatch) == %{
                result: "failed",
                reason: "applying the draft failed: boom"
              }
     end
 
     test "failed, with a one-line reason" do
-      assert dev_database_run_reply({:failed, "boom"}) == %{result: "failed", reason: "boom"}
+      assert dev_database_run_reply({:failed, "boom"}, :in_step) == %{
+               result: "failed",
+               reason: "boom"
+             }
     end
 
     test "out of step" do
-      assert dev_database_run_reply(:out_of_step) == %{result: "out_of_step"}
+      assert dev_database_run_reply(:out_of_step, :out_of_step) == %{result: "out_of_step"}
     end
 
     test "rebuild needed" do
-      assert dev_database_run_reply(:rebuild_needed) == %{result: "rebuild_needed"}
+      assert dev_database_run_reply(:rebuild_needed, :rebuild_needed) == %{
+               result: "rebuild_needed"
+             }
     end
   end
 

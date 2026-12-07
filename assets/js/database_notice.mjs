@@ -264,6 +264,14 @@ export default class DatabaseNotice {
       case "done":
         return {parts: [DONE_TEXT], buttonState: "hidden"};
 
+      // The run was done, but the code changed while it ran, so the dev database isn't in step with
+      // the newer code yet.
+      case "changed":
+        return {
+          parts: ["The code changed while it ran. Run it again."],
+          buttonState: "shown",
+        };
+
       case "question":
         return {
           parts: [

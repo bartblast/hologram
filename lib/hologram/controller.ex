@@ -552,7 +552,7 @@ defmodule Hologram.Controller do
   Handles the dev database notice's HTTP POST asking for a generator run: brings the dev database,
   the migration draft and the data model in step, as mix holo.gen.migration does (see
   `Hologram.Migrator.Dev.run/0`), and answers with what happened as JSON (see
-  `dev_database_run_reply/1`). Dev only: the router answers 404 elsewhere.
+  `dev_database_run_reply/2`). Dev only: the router answers 404 elsewhere.
 
   Answers 403 when the CSRF token doesn't check out, before running anything. Waits for the data
   model a live reload holds first (see `Hologram.LiveReload.await_model/0`), runs in the request
@@ -574,7 +574,7 @@ defmodule Hologram.Controller do
 
       conn
       |> Plug.Conn.put_resp_header("cache-control", "no-store")
-      |> send_json(dev_database_run_reply(result))
+      |> send_json(dev_database_run_reply(result, Dev.stored_status()))
       |> Plug.Conn.halt()
     else
       forbid(conn, "CSRF token validation failed")
@@ -597,29 +597,40 @@ defmodule Hologram.Controller do
 
   @doc """
   Returns the JSON reply to the dev database notice's run request for the given result of a
-  generator run (see `Hologram.Migrator.Dev.run/5`). Nothing to do answers done, as the notice shows
-  both alike. A question carries its path, relative to the working directory, and line, and a
+  generator run (see `Hologram.Migrator.Dev.run/5`) and the dev database status stored once it
+  returned (see `Hologram.Migrator.Dev.stored_status/0`). Nothing to do answers done, as the notice
+  shows both alike. A question carries its path, relative to the working directory, and line, and a
   failure the first line of its reason.
-  """
-  @spec dev_database_run_reply(Dev.run_result()) :: %{atom => String.t() | pos_integer}
-  def dev_database_run_reply(result)
 
-  def dev_database_run_reply(result) when result in [:done, :nothing_to_do] do
-    %{result: "done"}
+  A run that was done or had nothing to do answers done only when the stored status is in step,
+  since the notice reloads the page on done. A status stored meanwhile for a newer data model, as by
+  a live reload pass beside the run, can say otherwise: a mismatch answers changed, which a run
+  for the newer model brings in step, and out of step or rebuild needed answer as those results do.
+  """
+  @spec dev_database_run_reply(Dev.run_result(), Dev.status()) ::
+          %{atom => String.t() | pos_integer}
+  def dev_database_run_reply(result, stored_status)
+
+  def dev_database_run_reply(result, stored_status) when result in [:done, :nothing_to_do] do
+    case stored_status do
+      :in_step -> %{result: "done"}
+      :mismatch -> %{result: "changed"}
+      status -> dev_database_run_reply(status, stored_status)
+    end
   end
 
-  def dev_database_run_reply({:question, path, line}) do
+  def dev_database_run_reply({:question, path, line}, _stored_status) do
     %{result: "question", path: Path.relative_to_cwd(path), line: line}
   end
 
-  def dev_database_run_reply({:failed, reason}) do
+  def dev_database_run_reply({:failed, reason}, _stored_status) do
     [first_line | _lines] = String.split(reason, "\n", parts: 2)
     %{result: "failed", reason: first_line}
   end
 
-  def dev_database_run_reply(:out_of_step), do: %{result: "out_of_step"}
+  def dev_database_run_reply(:out_of_step, _stored_status), do: %{result: "out_of_step"}
 
-  def dev_database_run_reply(:rebuild_needed), do: %{result: "rebuild_needed"}
+  def dev_database_run_reply(:rebuild_needed, _stored_status), do: %{result: "rebuild_needed"}
 
   @doc """
   Handles the identity tag HTTP GET request: answers with no body and the tag of the identity the
