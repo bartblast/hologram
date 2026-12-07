@@ -935,9 +935,24 @@ defmodule Hologram.Migration.Rows do
     {stub, graph} =
       if id in graph.generated,
         do: put_id_row(graph, target, %{}, %{id: id}),
-        else: reuse_or_stub(graph, key, target, id)
+        else: shown_id_copy(reuse_or_stub(graph, key, target, id))
 
     {[stub], graph}
+  end
+
+  # A reused row whose id only the reference beside it shows keeps it hidden there, so the list,
+  # which no reference stands beside, takes a copy of it showing the id.
+  defp shown_id_copy({key, graph}) do
+    case graph.nodes[key] do
+      %{internal: %{id: id}, fields: fields} = node when not is_map_key(fields, :id) ->
+        shown = Map.put(fields, :id, id)
+        {copy, graph} = put_id_row(graph, node.type, shown, Map.delete(node.internal, :id))
+
+        {copy, put_in(graph.nodes[copy].slots, node.slots)}
+
+      _shown_or_stub ->
+        {key, graph}
+    end
   end
 
   # Fills the given field of every row of the op's type with what the op fills (see

@@ -1662,6 +1662,23 @@ defmodule Hologram.Migration.RowsTest do
       assert migrate(@widen, MyApp.Trip, row) == %{guide: [%{id: "ann", name: "Ann"}]}
     end
 
+    test "shows the id of the row a reference given alone widens into, given elsewhere beside its reference" do
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+      """
+
+      context = context(@widen, base_extra)
+      row = %{guide_id: "ann", tags: [%{guide: %{name: "Ann"}, guide_id: "ann", label: "Art"}]}
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               guide: [%{id: "ann", name: "Ann"}],
+               tags: [%{guide: %{name: "Ann"}, guide_id: "ann", label: "Art"}]
+             }
+    end
+
     test "widens a reference given alone into the row of the target the graph holds with its id" do
       body = """
       update_entity_type MyApp.Trip do
