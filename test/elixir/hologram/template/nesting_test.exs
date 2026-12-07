@@ -1,0 +1,517 @@
+defmodule Hologram.Template.NestingTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Template.Nesting
+
+  alias Hologram.Template.HTMLNormalizer
+
+  # Builds the ancestors of a node from the elements above it, written outermost first, each a tag
+  # name or a {tag name, attributes} tuple, the way the browser's parser places them from <html>
+  # down when the first one sits in HTML content.
+  defp ancestors(elements) do
+    Enum.reduce(elements, [], fn element, acc ->
+      {tag_name, attrs} = if is_tuple(element), do: element, else: {element, []}
+      context = if acc == [], do: :html, else: hd(acc).context
+      namespace = HTMLNormalizer.element_namespace(tag_name, context)
+
+      [
+        %{
+          tag: tag_name,
+          namespace: namespace,
+          context: HTMLNormalizer.children_context(tag_name, attrs, namespace)
+        }
+        | acc
+      ]
+    end)
+  end
+
+  describe "check_element/3, unknown parent" do
+    test "an element is accepted" do
+      assert check_element("tr", [], []) == :ok
+    end
+
+    test "plaintext is refused" do
+      assert check_element("plaintext", [], []) ==
+               {:error, nil, "never closes it, so the rest of the page turns into text"}
+    end
+
+    test "image is accepted" do
+      assert check_element("image", [], []) == :ok
+    end
+  end
+
+  describe "check_element/3, foreign content" do
+    test "an element that ends foreign content inside svg" do
+      assert check_element("div", [], ancestors(~w(body svg g))) ==
+               {:error, 1, "ends the <svg> before it"}
+    end
+
+    test "an element that ends foreign content inside math" do
+      assert check_element("p", [], ancestors(~w(math mrow))) ==
+               {:error, 1, "ends the <math> before it"}
+    end
+
+    test "an element that ends foreign content, written in uppercase" do
+      assert check_element("DIV", [], ancestors(~w(svg))) ==
+               {:error, 0, "ends the <svg> before it"}
+    end
+
+    test "an element that ends foreign content, with no svg or math ancestor in the stack" do
+      stack = [%{tag: "g", namespace: :svg, context: :svg}]
+
+      assert check_element("div", [], stack) == {:error, 0, "ends the <g> before it"}
+    end
+
+    test "an element that ends foreign content inside svg inside annotation-xml" do
+      assert check_element("div", [], ancestors(~w(math annotation-xml svg g))) ==
+               {:error, 3, "ends the <math> before it"}
+    end
+
+    test "an element that ends foreign content inside svg inside foreignObject" do
+      assert check_element("div", [], ancestors(~w(svg foreignObject svg g))) ==
+               {:error, 1, "ends the <svg> before it"}
+    end
+
+    test "an SVG element inside svg" do
+      assert check_element("circle", [], ancestors(~w(svg g))) == :ok
+    end
+
+    test "an element inside foreignObject" do
+      assert check_element("div", [], ancestors(~w(svg foreignObject))) == :ok
+    end
+
+    test "an element inside desc" do
+      assert check_element("div", [], ancestors(~w(svg desc))) == :ok
+    end
+
+    test "font with a color attribute inside svg" do
+      assert check_element("font", [{"color", "red"}], ancestors(~w(svg))) ==
+               {:error, 0, "ends the <svg> before it"}
+    end
+
+    test "font with a size attribute that isn't literal inside svg" do
+      assert check_element("font", [{"SIZE", nil}], ancestors(~w(svg))) ==
+               {:error, 0, "ends the <svg> before it"}
+    end
+
+    test "font without a color, face or size attribute inside svg" do
+      assert check_element("font", [{"class", "a"}], ancestors(~w(svg))) == :ok
+    end
+
+    test "an element inside a MathML text integration point" do
+      assert check_element("b", [], ancestors(~w(math mi))) == :ok
+    end
+
+    test "mglyph inside a MathML text integration point" do
+      assert check_element("mglyph", [], ancestors(~w(math mi))) == :ok
+    end
+
+    test "table structure tag inside a MathML text integration point" do
+      assert check_element("tr", [], ancestors(~w(math mi))) ==
+               {:error, 0, "drops the <tr> start tag outside a table"}
+    end
+
+    test "an element inside annotation-xml with an HTML encoding" do
+      stack = ancestors(["math", {"annotation-xml", [{"encoding", "text/html"}]}])
+
+      assert check_element("div", [], stack) == :ok
+    end
+
+    test "an element inside annotation-xml without an HTML encoding" do
+      assert check_element("div", [], ancestors(~w(math annotation-xml))) ==
+               {:error, 1, "ends the <math> before it"}
+    end
+  end
+
+  describe "check_element/3, template parent" do
+    test "an element directly inside template isn't checked" do
+      assert check_element("tr", [], ancestors(~w(body template))) == :ok
+    end
+
+    test "plaintext directly inside template" do
+      assert check_element("plaintext", [], ancestors(~w(body template))) ==
+               {:error, nil, "never closes it, so the rest of the page turns into text"}
+    end
+
+    test "image directly inside template" do
+      assert check_element("image", [], ancestors(~w(body template))) ==
+               {:error, 0, "renames it to <img>, use <img>"}
+    end
+
+    test "an element deeper inside template is checked" do
+      assert check_element("tr", [], ancestors(~w(body template div))) ==
+               {:error, 0, "drops the <tr> start tag outside a table"}
+    end
+  end
+
+  describe "check_element/3, text-only elements" do
+    test "an element inside textarea, title, iframe, noembed, noframes or xmp" do
+      for parent <- ~w(textarea title iframe noembed noframes xmp) do
+        assert check_element("b", [], ancestors(["body", parent])) ==
+                 {:error, 0, "reads it as text"}
+      end
+    end
+
+    test "an element inside an SVG title" do
+      assert check_element("tspan", [], ancestors(~w(svg title))) == :ok
+    end
+
+    test "plaintext" do
+      assert check_element("plaintext", [], ancestors(~w(body div))) ==
+               {:error, nil, "never closes it, so the rest of the page turns into text"}
+    end
+
+    test "image" do
+      assert check_element("image", [], ancestors(~w(body div))) ==
+               {:error, 0, "renames it to <img>, use <img>"}
+    end
+
+    test "image in a stack that doesn't reach html or body" do
+      assert check_element("image", [], ancestors(~w(g))) == :ok
+    end
+
+    test "image inside svg" do
+      assert check_element("image", [], ancestors(~w(svg))) == :ok
+    end
+
+    test "nothing below noscript is checked" do
+      assert check_element("tr", [], ancestors(~w(body noscript div))) == :ok
+      assert check_element("plaintext", [], ancestors(~w(body noscript))) == :ok
+    end
+  end
+
+  describe "check_element/3, select" do
+    test "an element inside select isn't checked" do
+      assert check_element("div", [], ancestors(~w(body select))) == :ok
+    end
+
+    test "an element deeper inside select isn't checked" do
+      assert check_element("tr", [], ancestors(~w(body select option div))) == :ok
+    end
+  end
+
+  describe "check_element/3, html parent" do
+    test "head" do
+      assert check_element("head", [], ancestors(~w(html))) == :ok
+    end
+
+    test "an element that belongs in head" do
+      assert check_element("meta", [], ancestors(~w(html))) ==
+               {:error, 0, "moves it into the <head>"}
+    end
+
+    test "noscript" do
+      assert check_element("noscript", [], ancestors(~w(html))) ==
+               {:error, 0, "moves it into the <body>"}
+    end
+
+    test "frame" do
+      assert check_element("frame", [], ancestors(~w(html))) ==
+               {:error, 0, "drops the <frame> start tag"}
+    end
+
+    test "another element" do
+      assert check_element("div", [], ancestors(~w(html))) ==
+               {:error, 0, "moves it into the <body>"}
+    end
+  end
+
+  describe "check_element/3, head parent" do
+    test "an element that belongs in head" do
+      assert check_element("meta", [], ancestors(~w(html head))) == :ok
+    end
+
+    test "body" do
+      assert check_element("body", [], ancestors(~w(html head))) ==
+               {:error, 0, "closes the <head> before it"}
+    end
+
+    test "head" do
+      assert check_element("head", [], ancestors(~w(html head))) ==
+               {:error, 0, "drops the <head> start tag"}
+    end
+
+    test "another element" do
+      assert check_element("div", [], ancestors(~w(html head))) ==
+               {:error, 0, "moves it into the <body>"}
+    end
+  end
+
+  describe "check_element/3, table parent" do
+    test "tbody" do
+      assert check_element("tbody", [], ancestors(~w(body table))) == :ok
+    end
+
+    test "hidden input" do
+      assert check_element("input", [{"type", "hidden"}], ancestors(~w(body table))) == :ok
+    end
+
+    test "hidden input written in another case" do
+      assert check_element("input", [{"TYPE", "Hidden"}], ancestors(~w(body table))) == :ok
+    end
+
+    test "input with a type that isn't literal" do
+      assert check_element("input", [{"type", nil}], ancestors(~w(body table))) == :ok
+    end
+
+    test "input with another type" do
+      assert check_element("input", [{"type", "text"}], ancestors(~w(body table))) ==
+               {:error, 0, "moves it out of the <table>"}
+    end
+
+    test "col" do
+      assert check_element("col", [], ancestors(~w(body table))) ==
+               {:error, 0, "wraps it in a <colgroup>"}
+    end
+
+    test "tr, td and th" do
+      for tag_name <- ~w(tr td th) do
+        assert check_element(tag_name, [], ancestors(~w(body table))) ==
+                 {:error, 0, "wraps it in a <tbody>"}
+      end
+    end
+
+    test "table" do
+      assert check_element("table", [], ancestors(~w(body table))) ==
+               {:error, 0, "closes the <table> before it"}
+    end
+
+    test "form" do
+      assert check_element("form", [], ancestors(~w(body table))) ==
+               {:error, 0,
+                "closes the <form> right away and moves its content out of the <table>"}
+    end
+
+    test "form, inside another form" do
+      assert check_element("form", [], ancestors(~w(form table))) ==
+               {:error, 0, "drops the <form> start tag"}
+    end
+
+    test "another element" do
+      assert check_element("div", [], ancestors(~w(body table))) ==
+               {:error, 0, "moves it out of the <table>"}
+    end
+  end
+
+  describe "check_element/3, table section parent" do
+    test "tr" do
+      for section <- ~w(tbody thead tfoot) do
+        assert check_element("tr", [], ancestors(["table", section])) == :ok
+      end
+    end
+
+    test "hidden input" do
+      assert check_element("input", [{"type", "hidden"}], ancestors(~w(table tbody))) == :ok
+    end
+
+    test "td and th" do
+      for tag_name <- ~w(td th) do
+        assert check_element(tag_name, [], ancestors(~w(table tbody))) ==
+                 {:error, 0, "wraps it in a <tr>"}
+      end
+    end
+
+    test "another table section" do
+      assert check_element("tbody", [], ancestors(~w(table thead))) ==
+               {:error, 0, "closes the <thead> before it"}
+    end
+
+    test "another element" do
+      assert check_element("div", [], ancestors(~w(body table tbody))) ==
+               {:error, 1, "moves it out of the <table>"}
+    end
+
+    test "another element, with no table in the stack" do
+      assert check_element("div", [], ancestors(~w(tbody))) ==
+               {:error, 0, "moves it out of the <tbody>"}
+    end
+  end
+
+  describe "check_element/3, tr parent" do
+    test "td" do
+      assert check_element("td", [], ancestors(~w(table tbody tr))) == :ok
+    end
+
+    test "another table structure tag" do
+      assert check_element("tr", [], ancestors(~w(table tbody tr))) ==
+               {:error, 0, "closes the <tr> before it"}
+    end
+
+    test "another element" do
+      assert check_element("div", [], ancestors(~w(table tbody tr))) ==
+               {:error, 2, "moves it out of the <table>"}
+    end
+
+    test "another element, inside template with no table in the stack" do
+      assert check_element("div", [], ancestors(~w(body template tr))) ==
+               {:error, 0, "moves it out of the <tr>"}
+    end
+
+    test "another element, inside template inside a table" do
+      assert check_element("div", [], ancestors(~w(table tbody tr td template tr))) ==
+               {:error, 0, "moves it out of the <tr>"}
+    end
+
+    test "table" do
+      assert check_element("table", [], ancestors(~w(table tbody tr))) ==
+               {:error, 2, "closes the <table> before it"}
+    end
+
+    test "table, inside template with no table in the stack" do
+      assert check_element("table", [], ancestors(~w(body template tr))) ==
+               {:error, 0, "drops the <table> start tag"}
+    end
+
+    test "table, inside template inside a table" do
+      assert check_element("table", [], ancestors(~w(table tbody tr td template tr))) ==
+               {:error, 0, "drops the <table> start tag"}
+    end
+
+    test "form, inside template" do
+      assert check_element("form", [], ancestors(~w(body template tr))) ==
+               {:error, 0, "drops the <form> start tag"}
+    end
+  end
+
+  describe "check_element/3, colgroup parent" do
+    test "col" do
+      assert check_element("col", [], ancestors(~w(table colgroup))) == :ok
+    end
+
+    test "another element" do
+      assert check_element("div", [], ancestors(~w(table colgroup))) ==
+               {:error, 0, "closes the <colgroup> before it"}
+    end
+  end
+
+  describe "check_element/3, option parent" do
+    test "option" do
+      assert check_element("option", [], ancestors(~w(datalist option))) ==
+               {:error, 0, "closes the <option> before it"}
+    end
+
+    test "another element" do
+      assert check_element("b", [], ancestors(~w(datalist option))) == :ok
+    end
+  end
+
+  describe "check_element/3, heading parent" do
+    test "heading" do
+      assert check_element("h2", [], ancestors(~w(body h1))) ==
+               {:error, 0, "closes the <h1> before it"}
+    end
+
+    test "another element" do
+      assert check_element("span", [], ancestors(~w(body h1))) == :ok
+    end
+  end
+
+  describe "check_element/3, table structure tags elsewhere" do
+    test "outside a table" do
+      assert check_element("tr", [], ancestors(~w(body div))) ==
+               {:error, 0, "drops the <tr> start tag outside a table"}
+    end
+
+    test "inside a table cell" do
+      assert check_element("td", [], ancestors(~w(table tbody tr td div))) ==
+               {:error, 1, "closes the <td> before it"}
+    end
+
+    test "inside a caption" do
+      assert check_element("tr", [], ancestors(~w(table caption))) ==
+               {:error, 0, "closes the <caption> before it"}
+    end
+
+    test "inside a table nested in a cell" do
+      assert check_element("td", [], ancestors(~w(td table caption div))) ==
+               {:error, 1, "closes the <caption> before it"}
+    end
+
+    test "a cell beyond a table scope boundary" do
+      assert check_element("td", [], ancestors(~w(td template div))) ==
+               {:error, 0, "drops the <td> start tag outside a table"}
+    end
+
+    test "an element inside a table cell" do
+      assert check_element("div", [], ancestors(~w(table tbody tr td))) == :ok
+    end
+  end
+
+  describe "check_element/3, document structure tags elsewhere" do
+    test "body" do
+      assert check_element("body", [], ancestors(~w(html body div))) ==
+               {:error, 0, "drops the <body> start tag"}
+    end
+
+    test "head" do
+      assert check_element("head", [], ancestors(~w(html body))) ==
+               {:error, 0, "drops the <head> start tag"}
+    end
+  end
+
+  describe "check_text/2" do
+    test "unknown parent" do
+      assert check_text("abc", []) == :ok
+    end
+
+    test "inside a table" do
+      assert check_text("abc", ancestors(~w(body table))) ==
+               {:error, 0, "moves the text out of the <table>"}
+    end
+
+    test "inside a table section or row" do
+      for parent <- ~w(tbody thead tfoot tr) do
+        assert check_text("abc", ancestors(["table", parent])) ==
+                 {:error, 0, "moves the text out of the <table>"}
+      end
+    end
+
+    test "inside a row, inside template with no table in the stack" do
+      assert check_text("abc", ancestors(~w(body template tr))) ==
+               {:error, 0, "moves the text out of the <tr>"}
+    end
+
+    test "whitespace-only text inside a table" do
+      assert check_text(" \t\n\r\f", ancestors(~w(body table))) == :ok
+    end
+
+    test "text with leading whitespace inside a table" do
+      assert check_text("\n  abc", ancestors(~w(body table))) ==
+               {:error, 0, "moves the text out of the <table>"}
+    end
+
+    test "inside colgroup" do
+      assert check_text("abc", ancestors(~w(table colgroup))) ==
+               {:error, 0, "closes the <colgroup> before it"}
+    end
+
+    test "inside head" do
+      assert check_text("abc", ancestors(~w(html head))) ==
+               {:error, 0, "moves the text into the <body>"}
+    end
+
+    test "inside html" do
+      assert check_text("abc", ancestors(~w(html))) ==
+               {:error, 0, "moves the text into the <body>"}
+    end
+
+    test "whitespace-only text inside html" do
+      assert check_text("\n  ", ancestors(~w(html))) == :ok
+    end
+
+    test "inside a text-only element" do
+      assert check_text("abc", ancestors(~w(body textarea))) == :ok
+    end
+
+    test "inside a table below noscript" do
+      assert check_text("abc", ancestors(~w(body noscript table))) == :ok
+    end
+
+    test "inside an SVG element" do
+      assert check_text("abc", ancestors(~w(svg g))) == :ok
+    end
+
+    test "inside a paragraph" do
+      assert check_text("abc", ancestors(~w(body p))) == :ok
+    end
+  end
+end
