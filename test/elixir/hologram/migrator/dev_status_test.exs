@@ -91,7 +91,13 @@ defmodule Hologram.Migrator.DevStatusTest do
       model: model,
       scratch: scratch
     } do
+      # A mismatch stored first, so the in-step status has to replace it rather than read as unset.
+      uncovered_model = fold([@create.ops, [add_attribute(:rank)]])
+
       route(scratch, fn ->
+        assert status([@create], nil, uncovered_model, @context) == :mismatch
+        assert stored_status() == :mismatch
+
         assert status([@create], nil, model, @context) == :in_step
       end)
 
