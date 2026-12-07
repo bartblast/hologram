@@ -601,7 +601,8 @@ defmodule Hologram.Migration.Rows do
   end
 
   # A value of an attribute retyped is cast as its column was, once per chunk, to the type the
-  # chunk leaves. A nil the op makes required is filled after the cast, in the op's type.
+  # chunk leaves. A chunk that deletes the attribute drops its column uncast, so its values stay as
+  # they are. A nil the op makes required is filled after the cast, in the op's type.
   defp apply_step(
          {%{op: :update_attribute} = op, pre_model, post_model, chunk_model} = step,
          graph
@@ -612,9 +613,13 @@ defmodule Hologram.Migration.Rows do
     graph
     |> then(fn graph ->
       # A type the op states the member already has changes nothing.
-      if pre_type != post_type,
-        do: cast_rows(graph, op, {pre_type, pre_opts}, chunk_type(chunk_model, op, post_type)),
-        else: graph
+      case member(chunk_model, op) do
+        {_name, chunk_type, _opts} when pre_type != post_type ->
+          cast_rows(graph, op, {pre_type, pre_opts}, chunk_type)
+
+        _same_type_or_deleted ->
+          graph
+      end
     end)
     |> fill_update(step, op.name, pre_opts, post_opts)
   end
@@ -667,14 +672,6 @@ defmodule Hologram.Migration.Rows do
 
   defp enter_chunk(graph, {_op, pre_model, _post_model, chunk_model}),
     do: %{graph | chunk: chunk_model, chunk_start: pre_model, chunk_typed: MapSet.new()}
-
-  # The type the chunk leaves the attribute, the op's own when the chunk deletes it.
-  defp chunk_type(chunk_model, op, op_type) do
-    case member(chunk_model, op) do
-      {_name, type, _opts} -> type
-      nil -> op_type
-    end
-  end
 
   defp cast_rows(graph, op, from, to_type) do
     Enum.reduce(graph.nodes, graph, fn {key, node}, graph ->

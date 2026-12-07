@@ -1153,6 +1153,17 @@ defmodule Hologram.Migration.RowsTest do
       assert Rows.migrate(context, MyApp.Trip, row) == row
     end
 
+    test "casts no value of an attribute the chunk that changes its type deletes" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, type: :integer
+        delete_attribute :note
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: "Paris", title: "Paris"}) == %{title: "Paris"}
+    end
+
     test "casts a value the way its column is cast, for each pair of types" do
       cases = [
         {:integer, :float, 3, 3.0},
