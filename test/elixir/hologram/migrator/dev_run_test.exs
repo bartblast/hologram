@@ -49,6 +49,9 @@ defmodule Hologram.Migrator.DevRunTest do
   # Where save_draft_on_fill/1 saves the draft, set by the test using it.
   @saved_draft_key {__MODULE__, :saved_draft}
 
+  # Where trace/2 saves the draft and the text it replaces there, set by the test using it.
+  @compile_save_key {__MODULE__, :compile_save}
+
   # The generator key, frozen in Hologram.Migrator.Dev.
   @generator_lock_key -2_174_484_243_514_013_754
 
@@ -63,6 +66,27 @@ defmodule Hologram.Migrator.DevRunTest do
 
     "filled"
   end
+
+  # A compiler tracer saving draft.ex once as the run compiles the draft it wrote, as a developer
+  # saving it right after the run wrote it would. The compile read the file already when the module
+  # starts, and the draft's source is read as its compile ends, so it holds the save.
+  @spec trace(atom | tuple, Macro.Env.t()) :: :ok
+  def trace(:defmodule, env) do
+    case :persistent_term.get(@compile_save_key, nil) do
+      {path, from, to} ->
+        if Path.expand(env.file) == Path.expand(path) do
+          :persistent_term.erase(@compile_save_key)
+          File.write!(path, String.replace(File.read!(path), from, to))
+        end
+
+        :ok
+
+      nil ->
+        :ok
+    end
+  end
+
+  def trace(_event, _env), do: :ok
 
   defp add_attribute(name, line) do
     %{
@@ -517,6 +541,49 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
 
       assert read_draft(opts) == draft.source_code <> "\n# Saved during the run.\n"
+    end
+
+    test "applies and records nothing when draft.ex is saved with an applied fn edited after the run wrote it",
+         %{model: model, scratch: scratch} do
+      opts = opts!("saved_after_written")
+      path = draft_path(opts)
+
+      write_draft(opts, """
+      defmodule #{inspect(opts[:namespace])}.Draft do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          add_attribute :code, :string, optional: true, backfill: fn id -> String.upcase(id) end
+        end
+      end
+      """)
+
+      [{module, _bytecode}] = Code.compile_file(path)
+      draft = Loader.draft([module])
+
+      tracers = Code.get_compiler_option(:tracers)
+      Code.put_compiler_option(:tracers, [__MODULE__ | tracers])
+      :persistent_term.put(@compile_save_key, {path, "String.upcase", "String.downcase"})
+
+      on_exit(fn ->
+        Code.put_compiler_option(:tracers, tracers)
+        :persistent_term.erase(@compile_save_key)
+      end)
+
+      # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
+      current_model = model_after(draft.ops ++ [add_attribute(:note, 9)])
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(draft, draft.ops, model, @context)
+
+        assert {:failed, reason} = run([@create], draft, current_model, @context, opts)
+        assert reason =~ "draft.ex no longer begins with the ops the dev database applied"
+        assert Migrator.draft_row().source_code == draft.source_code
+        refute column_exists?("note")
+      end)
+
+      assert read_draft(opts) =~ "String.downcase(id)"
+      assert read_draft(opts) =~ "add_attribute :note"
     end
 
     test "takes a draft with no text to compare as it is", %{scratch: scratch} do
@@ -1333,6 +1400,50 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
 
       assert stored_status() == :in_step
+    end
+
+    test "finalizes nothing when draft.ex isn't the draft the dev database applied", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("finalize_not_applied")
+      path = draft_path(opts)
+
+      write_draft(opts, """
+      defmodule #{inspect(opts[:namespace])}.Draft do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          add_attribute :city, :string, optional: true, backfill: "Rome"
+        end
+      end
+      """)
+
+      [{module, _bytecode}] = Code.compile_file(path)
+      applied_draft = Loader.draft([module])
+
+      # Saved after the run checked it: the draft given has no text to compare, so the run takes
+      # draft.ex as the draft it applied.
+      saved =
+        opts
+        |> read_draft()
+        |> String.replace(~s("Rome"), ~s("Paris"))
+
+      write_draft(opts, saved)
+      draft = %{applied_draft | source_code: nil}
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(applied_draft, applied_draft.ops, model, @context)
+
+        current_model = model_after(applied_draft.ops)
+
+        assert {:failed, reason} = finalize([@create], draft, current_model, @context, opts)
+        assert reason =~ "draft.ex isn't the draft the dev database applied"
+        assert draft_ops() == [:add_attribute]
+      end)
+
+      assert read_draft(opts) == saved
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
     end
 
     test "returns :no_draft when the run has nothing to do and there's no draft", %{

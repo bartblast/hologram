@@ -185,6 +185,37 @@ defmodule Hologram.Migration.DraftWriterTest do
       assert File.read!(path) == draft_source(opts, expected)
     end
 
+    test "raises and leaves draft.ex as it is when it holds other text than the draft's" do
+      opts = opts!("changed_draft")
+
+      draft =
+        write_draft(opts, """
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true
+        end
+        """)
+
+      saved =
+        draft.path
+        |> File.read!()
+        |> String.replace(":title", ":headline")
+
+      File.write!(draft.path, saved)
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:note, :string, [optional: true]}, {:title, :string, [optional: true]}]
+          }
+        })
+
+      assert_raise RuntimeError, ~r/draft\.ex changed since it last compiled/, fn ->
+        amend(tasks_history(), draft, current, opts)
+      end
+
+      assert File.read!(draft.path) == saved
+    end
+
     test "returns the lines of the questions it writes" do
       opts = opts!("questions")
 

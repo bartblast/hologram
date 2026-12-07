@@ -186,8 +186,9 @@ defmodule Hologram.Migrator.Dev do
       applied, from the ops it applied as the draft, without running it (see `refresh!/3`)
     * `:no_draft` - the run was done or had nothing to do, and there's no draft.ex to finalize
     * `{:failed, reason}` - also when finalizing failed, as when the shadow verification found
-      the finalized migration doesn't produce the model's schema, or the draft holds no ops:
-      draft.ex then stays as it was. Or when the dev database didn't record the finalized
+      the finalized migration doesn't produce the model's schema, the draft holds no ops, or it
+      isn't the draft the dev database applied, as when it was saved since the run: draft.ex then
+      stays as it was. Or when the dev database didn't record the finalized
       migration as applied: the file stays finalized, and the reason says why
     * anything else `run/5` returns, with nothing finalized
 
@@ -316,8 +317,11 @@ defmodule Hologram.Migrator.Dev do
       stays as written, and the next run applies it. Also when draft.ex isn't the text the given
       draft compiled from - saved since, deleted since, or there with no draft given since it
       fails to compile - or can't be read: the run then applies no draft ops and writes nothing,
-      or, found after it applied the draft's ops, writes nothing. Or when draft.ex.compacting is
-      there, a draft a run moved aside to compact it and didn't put back
+      or, found after it applied the draft's ops, writes nothing. Or when draft.ex was saved after
+      the run wrote it and before it compiled, and no longer begins with the ops the database
+      applied and their Elixir fns' code: the save stays, and nothing is applied or recorded. Or
+      when draft.ex.compacting is there, a draft a run moved aside to compact it and didn't put
+      back
     * `:out_of_step` and `:rebuild_needed` - as `status/4` says, which only a reset fixes
 
   On a session of its own holding the generator key, and taking the migration lock for what it
@@ -635,15 +639,26 @@ defmodule Hologram.Migrator.Dev do
     {:question, path, line}
   end
 
+  # The compile reads draft.ex again, so a save since the amend wrote it compiles in its place: one
+  # that keeps the ops the database applied, and their Elixir fns' code, is applied as the draft,
+  # and any other stays as saved, with nothing applied or recorded.
   defp finish_run({:ok, path, []}, _applied?, migrations, draft, model, context, opts) do
     written = Generator.compile_draft(path)
-    draft_count = if draft, do: length(draft.ops), else: 0
-    apply_draft_rest(migrations, written, draft_count, context)
+    applied_draft = Migrator.draft_row()
 
-    compacted = compact_draft(migrations, written, model, context, opts)
+    if applied_draft == nil or applied_prefix?(applied_draft, written) do
+      draft_count = if draft, do: length(draft.ops), else: 0
+      apply_draft_rest(migrations, written, draft_count, context)
 
-    leave_status(migrations, compacted, model, context)
-    :done
+      compacted = compact_draft(migrations, written, model, context, opts)
+
+      leave_status(migrations, compacted, model, context)
+      :done
+    else
+      {:failed,
+       "#{Path.relative_to_cwd(path)} no longer begins with the ops the dev database applied, " <>
+         "as when it was saved while the run wrote it - wait for the reload, then run again"}
+    end
   end
 
   # The first question the draft holds, at its line in draft.ex in the draft's directory.
@@ -716,14 +731,28 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
-  # Past the run, which left draft.ex holding what the dev database applied. The status is stored
-  # again for the finalized migrations and no draft, whether recording the finalized one went
-  # through or not.
+  # Past the run, which left draft.ex holding what the dev database applied, unless it was saved
+  # since: the draft finalized has to be the applied one, as refresh_locked/3 records it only then.
+  # The status is stored again for the finalized migrations and no draft, whether recording the
+  # finalized one went through or not.
   defp finalize_generator(migrations, draft, model, context, opts) do
     with result when result in [:done, :nothing_to_do] <-
            run_generator(migrations, draft, model, context, opts),
          true <- draft_exists?(opts) || :no_draft do
-      migration = Generator.finalize_draft(migrations, model, DateTime.utc_now(), opts)
+      applied_draft = Migrator.draft_row()
+
+      applied? = fn migration ->
+        applied_draft != nil and finalized?([migration], applied_draft, context)
+      end
+
+      migration =
+        Generator.finalize_draft(
+          migrations,
+          model,
+          DateTime.utc_now(),
+          Keyword.put(opts, :applied?, applied?)
+        )
+
       path = Path.join(opts[:dir], "#{migration.version}.ex")
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
       finalized = migrations ++ [migration]

@@ -37,9 +37,11 @@ defmodule Hologram.Migration.Generator do
   the lines of the written file's new resolve! calls, in order.
 
   The draft is `draft.ex` in `:dir`. The new sections go below what it holds, before its module's
-  `end`, so its hand-written code and comments stay as they are. Without a draft, a new one is
-  written there. The given draft holds no resolve! - the fold refuses one, and its questions are
-  answered before new ones are asked.
+  `end`, so its hand-written code and comments stay as they are. A draft.ex holding other text than
+  the given draft compiled from, as one saved since, raises and stays as it is, unless the draft has
+  no text to compare (see `Hologram.Migration`). Without a draft, a new one is written there. The
+  given draft holds no resolve! - the fold refuses one, and its questions are answered before new
+  ones are asked.
 
   What the draft created under a name the finalized migrations don't have never reached production,
   so no tab opened before the deploy reads it: a delete of it asks no question, the rename questions offer no old_clients_get for it, and no note
@@ -104,8 +106,9 @@ defmodule Hologram.Migration.Generator do
   compiled outside the migrations directory and shadow-verified: the finalized migrations and it,
   applied to a scratch database, must produce the given model's schema (see
   `Hologram.Migration.ShadowVerifier.verify!/2`). A draft holding no ops is refused, since it
-  leaves nothing to finalize. A failure on the way leaves the draft as it was, unloads the new
-  module and the modules nested in it, and raises, naming the draft in place of the renamed copy.
+  leaves nothing to finalize, and so is a draft the `:applied?` function returns false for. A
+  failure on the way leaves the draft as it was, unloads the new module and the modules nested in
+  it, and raises, naming the draft in place of the renamed copy.
 
   Options:
     * `:dir` - the directory of the draft (required)
@@ -113,6 +116,9 @@ defmodule Hologram.Migration.Generator do
       locals_without_parens alone; mix holo.gen.migration passes the project's formatter
     * `:formatter_opts` - the formatter options the renamed module is printed with, by default the
       vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
+    * `:applied?` - a function taking the finalized migration, compiled from the renamed copy, and
+      returning whether it holds the draft the dev database applied, checked before the shadow
+      verification; by default every one does
   """
   @spec finalize_draft(list(%{atom => any}), %{atom => any}, DateTime.t(), keyword) ::
           %{atom => any}
@@ -158,6 +164,11 @@ defmodule Hologram.Migration.Generator do
       if verified.ops == [] do
         raise "#{Path.relative_to_cwd(draft_path)} holds no ops, so there's nothing to finalize - " <>
                 "delete it"
+      end
+
+      if not Keyword.get(opts, :applied?, fn _migration -> true end).(verified) do
+        raise "#{Path.relative_to_cwd(draft_path)} isn't the draft the dev database applied, as " <>
+                "when it changed since the run - finalize it again"
       end
 
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
@@ -633,6 +644,14 @@ defmodule Hologram.Migration.Generator do
     dir = Keyword.fetch!(opts, :dir)
     path = Path.join(dir, "draft.ex")
     source = File.read!(path)
+    draft_source = Map.get(draft, :source_code)
+
+    # The draft's ops are the ones its caller applied, so sections below another text would sit
+    # below ops that didn't run.
+    if draft_source != nil and source != draft_source do
+      raise "#{Path.relative_to_cwd(path)} changed since it last compiled - wait for the reload, " <>
+              "then run again"
+    end
 
     {above, below} =
       source
