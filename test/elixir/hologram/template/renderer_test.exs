@@ -4492,6 +4492,23 @@ defmodule Hologram.Template.RendererTest do
                    fn -> render_tree(node, @env, @server) end
     end
 
+    test "an HTML comment inside an element the browser reads as text" do
+      # <textarea><!-- a --></textarea>
+      node = {:element, "textarea", [], [{:public_comment, [text: " a "]}]}
+
+      assert_error Hologram.MisuseError,
+                   "an HTML comment rendered by a template can't be inside the <textarea> rendered by a template, since the browser's HTML parser reads it as text",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "an HTML comment inside an element the browser keeps comments in" do
+      # <div><!-- a --></div>
+      node = {:element, "div", [], [{:public_comment, [text: " a "]}]}
+
+      assert {{:element, "div", [], [{:public_comment, [text: " a "]}]}, _registry, _server} =
+               render_tree(node, @env, @server)
+    end
+
     test "an element no ancestor is known for that the browser never closes" do
       # <plaintext></plaintext>
       node = {:element, "plaintext", [], []}

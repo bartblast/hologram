@@ -749,6 +749,34 @@ defmodule Hologram.Template.NestingTest do
     end
   end
 
+  describe "check_comment/1" do
+    test "unknown parent" do
+      assert check_comment([]) == :ok
+    end
+
+    test "inside an element the browser reads as text" do
+      for parent <- ~w(iframe noembed noframes textarea xmp) do
+        assert check_comment(ancestors(["body", parent])) == {:error, 0, "reads it as text"}
+      end
+    end
+
+    test "inside an HTML title" do
+      assert check_comment(ancestors(~w(html head title))) == {:error, 0, "reads it as text"}
+    end
+
+    test "inside a title the stack doesn't show is in HTML" do
+      assert check_comment(ancestors(~w(title))) == :ok
+    end
+
+    test "inside an element the browser keeps comments in" do
+      assert check_comment(ancestors(~w(body table))) == :ok
+    end
+
+    test "inside noscript" do
+      assert check_comment(ancestors(~w(body noscript textarea))) == :ok
+    end
+  end
+
   describe "check_text/2" do
     test "unknown parent" do
       assert check_text("abc", []) == :ok

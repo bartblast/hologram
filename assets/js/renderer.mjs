@@ -577,6 +577,7 @@ export default class Renderer {
           defaultTarget,
           parentModule,
           slotsParentModule,
+          ancestors,
         );
     }
   }
@@ -4119,7 +4120,10 @@ export default class Renderer {
     defaultTarget,
     parentModule,
     slotsParentModule,
+    ancestors,
   ) {
+    $.#validateCommentNesting(parentModule, ancestors);
+
     const childrenDom = dom.data[1];
 
     // Rendered without a key scope, as render_tree/3's public comment clause renders them: the
@@ -4678,6 +4682,25 @@ export default class Renderer {
     }
 
     return key;
+  }
+
+  // Based on validate_comment_nesting/1
+  //
+  // Refuses an HTML comment the browser's HTML parser would read as text.
+  //
+  // WARNING: must match validate_comment_nesting/1 on the server.
+  static #validateCommentNesting(parentModule, ancestors) {
+    if (ancestors === null) {
+      return;
+    }
+
+    const error = Nesting.checkComment(ancestors);
+
+    if (error !== null) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage("an HTML comment", parentModule, ancestors, error),
+      );
+    }
   }
 
   // Based on validate_text_nesting/2

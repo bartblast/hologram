@@ -204,7 +204,18 @@ defmodule Hologram.Template.DOM do
 
   defp check_html_nesting({{:end_tag, _tag_name}, _line}, [_entry | rest], _source), do: rest
 
-  defp check_html_nesting({:public_comment_start, _line}, stack, _source) do
+  defp check_html_nesting({:public_comment_start, line}, stack, source) do
+    with {:ok, ancestors} <- known_nesting_ancestors(stack),
+         {:error, index, explanation} <- Nesting.check_comment(ancestors) do
+      parent = Enum.at(ancestors, index)
+
+      raise_syntax_error(
+        "an HTML comment can't be inside <#{parent.tag}>, since the browser's HTML parser #{explanation}",
+        [{"<#{parent.tag}>", parent.line}, {"HTML comment", line}],
+        source
+      )
+    end
+
     [:unchecked | stack]
   end
 

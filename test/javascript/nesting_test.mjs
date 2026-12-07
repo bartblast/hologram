@@ -1194,6 +1194,48 @@ describe("Nesting", () => {
     });
   });
 
+  describe("checkComment()", () => {
+    it("unknown parent", () => {
+      assert.isNull(Nesting.checkComment([]));
+    });
+
+    it("inside an element the browser reads as text", () => {
+      for (const parent of [
+        "iframe",
+        "noembed",
+        "noframes",
+        "textarea",
+        "xmp",
+      ]) {
+        assert.deepStrictEqual(
+          Nesting.checkComment(ancestors(["body", parent])),
+          error(0, "reads it as text"),
+        );
+      }
+    });
+
+    it("inside an HTML title", () => {
+      assert.deepStrictEqual(
+        Nesting.checkComment(ancestors(["html", "head", "title"])),
+        error(0, "reads it as text"),
+      );
+    });
+
+    it("inside a title the stack doesn't show is in HTML", () => {
+      assert.isNull(Nesting.checkComment(ancestors(["title"])));
+    });
+
+    it("inside an element the browser keeps comments in", () => {
+      assert.isNull(Nesting.checkComment(ancestors(["body", "table"])));
+    });
+
+    it("inside noscript", () => {
+      assert.isNull(
+        Nesting.checkComment(ancestors(["body", "noscript", "textarea"])),
+      );
+    });
+  });
+
   describe("checkText()", () => {
     it("unknown parent", () => {
       assert.isNull(Nesting.checkText("abc", []));

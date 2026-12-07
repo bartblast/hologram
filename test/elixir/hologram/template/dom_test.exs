@@ -5608,6 +5608,17 @@ defmodule Hologram.Template.DOMTest do
                    fn -> build_markup("<table>\n  abc\n</table>") end
     end
 
+    test "refuses an HTML comment the browser's HTML parser reads as text" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "an HTML comment can't be inside <textarea>, since the browser's HTML parser reads it as text: " <>
+                     "<textarea> on line 1 and HTML comment on line 2 of lib/a.ex",
+                   fn -> build_markup("<textarea>\n<!-- a --></textarea>") end
+    end
+
+    test "accepts an HTML comment in an element the browser keeps comments in" do
+      assert build_markup("<div><!-- a --></div>")
+    end
+
     test "names only the tag when the rule is about no ancestor" do
       assert_error Hologram.TemplateSyntaxError,
                    "<plaintext> can't be used, since the browser's HTML parser never closes it, so the rest of the page turns into text: " <>

@@ -743,6 +743,8 @@ defmodule Hologram.Template.Renderer do
   end
 
   def render_tree({:public_comment, children_dom}, %Env{} = env, server_struct) do
+    validate_comment_nesting(env)
+
     # A comment's children are not the content of the element it sits in, and the browser reads them
     # as text, so their nesting isn't checked. Inside a script or a style element the element clause
     # refuses the comment.
@@ -2436,6 +2438,23 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp validate_spread_key(key), do: key
+
+  # Refuses an HTML comment the browser's HTML parser would read as text.
+  #
+  # WARNING: must match the client renderer's #validateCommentNesting (renderer.mjs).
+  defp validate_comment_nesting(%Env{ancestors: nil}), do: :ok
+
+  defp validate_comment_nesting(%Env{ancestors: ancestors} = env) do
+    case Nesting.check_comment(ancestors) do
+      :ok ->
+        :ok
+
+      {:error, index, explanation} ->
+        raise Hologram.MisuseError,
+          message:
+            nesting_message("an HTML comment", env.parent_module, ancestors, index, explanation)
+    end
+  end
 
   # Refuses text the browser's HTML parser would put somewhere other than where the render puts it.
   #

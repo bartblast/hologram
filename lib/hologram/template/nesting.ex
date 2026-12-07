@@ -204,6 +204,29 @@ defmodule Hologram.Template.Nesting do
   end
 
   @doc """
+  Checks whether the browser's HTML parser keeps an HTML comment as the last child of the innermost
+  ancestor. Inside an element it reads as text, it reads the comment as text too.
+
+  ## Examples
+
+      iex> textarea = put_scopes(%{tag: "textarea", namespace: :html, context: :html}, [])
+      iex> check_comment([textarea])
+      {:error, 0, "reads it as text"}
+  """
+  @spec check_comment([ancestor]) :: result
+  def check_comment(ancestors)
+
+  def check_comment([]), do: :ok
+
+  def check_comment([%{scopes: %{noscript?: true}} | _ancestors]), do: :ok
+
+  def check_comment([parent | _ancestors] = ancestors) do
+    if text_only_html_parent?(parent, ancestors),
+      do: {:error, 0, "reads it as text"},
+      else: :ok
+  end
+
+  @doc """
   Checks whether the browser's HTML parser keeps the given text as the last child of the innermost
   ancestor.
 
@@ -341,10 +364,8 @@ defmodule Hologram.Template.Nesting do
   defp check_in_context(tag_name, attrs, [parent | _rest] = ancestors, _context) do
     cond do
       # Rule 3: text-only elements. plaintext and image are checked before the template rule, since
-      # the parser reads them inside template content the same way as anywhere else in HTML. A
-      # <title> is one only in HTML, see html_context_known?/1.
-      parent.namespace == :html and text_only_parent?(parent.tag) and
-          (parent.tag != "title" or html_context_known?(ancestors)) ->
+      # the parser reads them inside template content the same way as anywhere else in HTML.
+      text_only_html_parent?(parent, ancestors) ->
         {:error, 0, "reads it as text"}
 
       tag_name == "plaintext" ->
@@ -620,6 +641,13 @@ defmodule Hologram.Template.Nesting do
 
   defp html?(ancestor, tag_name) do
     ancestor.namespace == :html and ancestor.tag == tag_name
+  end
+
+  # Whether the parent is an HTML element the browser reads the content of as text. A <title> is
+  # one only in HTML, see html_context_known?/1.
+  defp text_only_html_parent?(parent, ancestors) do
+    parent.namespace == :html and text_only_parent?(parent.tag) and
+      (parent.tag != "title" or html_context_known?(ancestors))
   end
 
   # Whether the stack shows the element sits in HTML: it reaches the <html> or the <body>, or an SVG

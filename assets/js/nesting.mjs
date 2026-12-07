@@ -415,6 +415,18 @@ export default class Nesting {
     );
   }
 
+  // Checks whether the browser's HTML parser keeps an HTML comment as the last child of the innermost
+  // ancestor. Inside an element it reads as text, it reads the comment as text too.
+  static checkComment(ancestors) {
+    if (ancestors.length === 0 || ancestors[0].scopes.noscript) {
+      return null;
+    }
+
+    return Nesting.#isTextOnlyHtmlParent(ancestors[0], ancestors)
+      ? Nesting.#error(0, "reads it as text")
+      : null;
+  }
+
   // Checks whether the browser's HTML parser keeps the given text as the last child of the innermost
   // ancestor.
   static checkText(text, ancestors) {
@@ -754,13 +766,8 @@ export default class Nesting {
     const parent = ancestors[0];
 
     // Rule 3: text-only elements. plaintext and image are checked before the template rule, since
-    // the parser reads them inside template content the same way as anywhere else in HTML. A
-    // <title> is one only in HTML, see #isHtmlContextKnown().
-    if (
-      parent.namespace === "html" &&
-      Nesting.#TEXT_ONLY_PARENTS.has(parent.tag) &&
-      (parent.tag !== "title" || Nesting.#isHtmlContextKnown(ancestors))
-    ) {
+    // the parser reads them inside template content the same way as anywhere else in HTML.
+    if (Nesting.#isTextOnlyHtmlParent(parent, ancestors)) {
       return Nesting.#error(0, "reads it as text");
     }
 
@@ -1117,6 +1124,16 @@ export default class Nesting {
 
   static #isHtml(ancestor, tagName) {
     return ancestor.namespace === "html" && ancestor.tag === tagName;
+  }
+
+  // Whether the parent is an HTML element the browser reads the content of as text. A <title> is
+  // one only in HTML, see #isHtmlContextKnown().
+  static #isTextOnlyHtmlParent(parent, ancestors) {
+    return (
+      parent.namespace === "html" &&
+      Nesting.#TEXT_ONLY_PARENTS.has(parent.tag) &&
+      (parent.tag !== "title" || Nesting.#isHtmlContextKnown(ancestors))
+    );
   }
 
   // Whether the stack shows the element sits in HTML: it reaches the <html> or the <body>, or an SVG

@@ -14631,6 +14631,42 @@ describe("Renderer", () => {
       );
     });
 
+    it("an HTML comment inside an element the browser reads as text", () => {
+      // <textarea><!-- a --></textarea>
+      const node = elementWith(
+        "textarea",
+        [],
+        [
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" a ")])]),
+          ]),
+        ],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "an HTML comment rendered by a template can't be inside the <textarea> rendered by a template, since the browser's HTML parser reads it as text",
+      );
+    });
+
+    it("an HTML comment inside an element the browser keeps comments in", () => {
+      // <div><!-- a --></div>
+      const node = elementWith(
+        "div",
+        [],
+        [
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" a ")])]),
+          ]),
+        ],
+      );
+
+      assert.doesNotThrow(() => render(node));
+    });
+
     it("text a component renders into an element another template wrote", () => {
       // <Module140 />, where Module140 is <table><Module135 /></table> and Module135 is abc
       assertBoxedError(
