@@ -781,6 +781,48 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    test "stores a mismatch while a finalized migration it applies is held up", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      migrations = [@create, unique_slug("20260814091522000")]
+      model = fold(migrations)
+      test_pid = self()
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, fold([@create]), @context)
+
+        # An open transaction holding the task table pauses the migration's apply.
+        {:ok, blocker} = Postgrex.start_link(scratch_opts)
+        Postgrex.query!(blocker, "BEGIN", [])
+
+        Postgrex.query!(
+          blocker,
+          ~s{LOCK TABLE "hologram_data"."my_app_task" IN ROW EXCLUSIVE MODE},
+          []
+        )
+
+        reloading =
+          Task.async(fn ->
+            route(scratch, fn ->
+              send(test_pid, :reloading)
+              reload(migrations, nil, model, @context)
+            end)
+          end)
+
+        assert_receive :reloading
+        wait_for_blocked_sessions(scratch_opts, 1)
+
+        assert stored_status() == :mismatch
+
+        Postgrex.query!(blocker, "ROLLBACK", [])
+
+        assert Task.await(reloading, 30_000) == :in_step
+        assert index_exists?(@slug_index)
+        assert stored_status() == :in_step
+      end)
+    end
+
     test "boot/4 returns and stores a mismatch when the repair raises", %{scratch: scratch} do
       migrations = [@create, unique_slug("20260814091522000")]
       model = fold(migrations)

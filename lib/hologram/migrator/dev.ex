@@ -260,9 +260,10 @@ defmodule Hologram.Migrator.Dev do
   given finalized migrations, ordered by version, migration draft and data model as `status/4`
   does, and when it's `:in_step` repairs the indexes the model derives (see
   `Hologram.Migrator.repair_indexes/1`), as `boot/4` does, so an index a finalized migration's
-  apply failed to build after it committed is built then. While the repair runs, the stored
-  status is `:mismatch`, so requests stay paused while an index the model derives is missing, and
-  it's `:in_step` once the repair succeeded, unless a status was stored since. A repair that raises
+  apply failed to build after it committed is built then. From the start, while what
+  `refresh!/3` applies builds its indexes and while the repair runs, the stored status is
+  `:mismatch`, so requests stay paused while an index the model derives is missing, and it's
+  `:in_step` once the repair succeeded, unless a status was stored since. A repair that raises
   is logged as an error and leaves `:mismatch`, until a run, reload or boot repairs the index. The
   repair runs on a session of its own, under the migration lock.
 
@@ -273,6 +274,7 @@ defmodule Hologram.Migrator.Dev do
   @spec reload(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}) ::
           status
   def reload(migrations, draft, model, context) do
+    with_status_lock(fn -> put_status(:mismatch, model) end)
     refresh!(migrations, model, context)
 
     case held_status(migrations, draft, model, context) do
