@@ -67,6 +67,21 @@ defmodule Hologram.Migrator.DevStatusTest do
     }
   end
 
+  # A migration compiled from the given body, with the text it compiled from, as the files give.
+  defp compiled_migration(version, body) do
+    module = compile_migration(version, body)
+
+    source_code = """
+    defmodule #{inspect(module)} do
+      use Hologram.Migration
+
+    #{body}
+    end
+    """
+
+    Map.put(module.__hologram_migration__(), :source_code, source_code)
+  end
+
   defp fold(ops_lists) do
     Enum.reduce(ops_lists, Model.empty(), &Model.fold(&2, &1))
   end
@@ -227,6 +242,89 @@ defmodule Hologram.Migrator.DevStatusTest do
         apply_draft(applied_ops, model)
 
         assert status([@create], draft(ops), current_model, @context) == :out_of_step
+      end)
+    end
+
+    test "is out of step when an Elixir fn the database applied from the draft was edited", %{
+      model: model,
+      scratch: scratch
+    } do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      applied = compiled_migration("draft", body)
+      edited = compiled_migration("draft", String.replace(body, "upcase", "downcase"))
+
+      current_model = fold([@create.ops, applied.ops])
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
+
+        assert status([@create], compiled_migration("draft", body), current_model, @context) ==
+                 :in_step
+
+        assert status([@create], edited, current_model, @context) == :out_of_step
+      end)
+    end
+
+    test "isn't out of step when the draft grew past an applied Elixir fn, a function of the name it calls added",
+         %{model: model, scratch: scratch} do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> code(title) end
+      end
+
+      defp code(title), do: String.upcase(title)
+      """
+
+      grown_body =
+        body <>
+          """
+
+          update_entity_type MyApp.Task do
+            add_attribute :short_code, :string, backfill: fn title -> code(title, 3) end
+          end
+
+          defp code(title, length), do: title |> code() |> String.slice(0, length)
+          """
+
+      applied = compiled_migration("draft", body)
+      current_model = fold([@create.ops, applied.ops])
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
+
+        assert status([@create], compiled_migration("draft", grown_body), current_model, @context) ==
+                 :mismatch
+      end)
+    end
+
+    test "takes the one pending migration holding the applied draft's ops for the draft finalized, its Elixir fn written otherwise",
+         %{model: model, scratch: scratch} do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      applied = compiled_migration("draft", body)
+
+      # As a formatter plugin can rewrite it when finalize formats the file.
+      finalized =
+        compiled_migration(
+          "20260814080000000",
+          String.replace(body, "String.upcase(title)", "title |> String.upcase()")
+        )
+
+      current_model = fold([@create.ops, applied.ops])
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
+
+        assert status([@create, finalized], nil, current_model, @context) == :mismatch
       end)
     end
 

@@ -646,4 +646,499 @@ defmodule Hologram.Migration.HistoryCheckTest do
                [{:edited, @version, @path}]
     end
   end
+
+  describe "same_fn_code?/4" do
+    # The applied draft's row, its ops read back, and a draft of the given body.
+    defp same_fn_code_of?(applied_body, body) do
+      row =
+        applied_body
+        |> migration("draft")
+        |> record()
+
+      draft = migration(body, "draft")
+
+      same_fn_code?(row.ops, row.source_code, draft.ops, draft.source_code)
+    end
+
+    test "is true for the same fns compiled as another module, written otherwise" do
+      body = """
+      # The tasks.
+      update_entity_type(MyApp.Task) do
+        add_attribute(:slug, :string,
+          backfill: fn(title) -> (slug(title)) end
+        )
+      end
+
+      @separator "-"
+
+      defp slug(title) do
+        String.replace(title, " ", @separator)
+      end
+      """
+
+      assert same_fn_code_of?(@fn_body, body)
+    end
+
+    test "is false for an edited fn" do
+      body = edit(@fn_body, "fn title -> slug(title) end", "fn title -> String.upcase(title) end")
+
+      refute same_fn_code_of?(@fn_body, body)
+    end
+
+    test "is false for an edited old_clients_get fn" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute :slug, old_clients_get: fn title -> String.upcase(title) end
+      end
+      """
+
+      refute same_fn_code_of?(body, edit(body, "upcase", "downcase"))
+    end
+
+    test "is false for an edited function the fn calls" do
+      body = edit(@fn_body, "String.replace(", "String.replace_leading(")
+
+      refute same_fn_code_of?(@fn_body, body)
+    end
+
+    test "is false for a function the fn calls through another one, edited" do
+      applied_body = edit(@fn_body, "String.replace(", "join(")
+      helper = "\ndefp join(title, a, b), do: String.replace(title, a, b)\n"
+
+      refute same_fn_code_of?(
+               applied_body <> helper,
+               applied_body <> edit(helper, "String.replace(", "String.replace_leading(")
+             )
+    end
+
+    test "is false for an edited attribute a function the fn calls reads" do
+      body = edit(@fn_body, "@separator \"-\"", "@separator \"+\"")
+
+      refute same_fn_code_of?(@fn_body, body)
+    end
+
+    test "is true for an edited function no fn calls" do
+      helper = "\ndefp other(title), do: String.upcase(title)\n"
+
+      assert same_fn_code_of?(@fn_body <> helper, @fn_body <> edit(helper, "upcase", "downcase"))
+    end
+
+    test "is true for an fn written past the ones compared" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      body =
+        applied_body <>
+          """
+
+          update_entity_type MyApp.Task do
+            add_attribute :code, :string, backfill: fn title -> String.downcase(title) end
+          end
+          """
+
+      row =
+        applied_body
+        |> migration("draft")
+        |> record()
+
+      draft = migration(body, "draft")
+      leading_ops = Enum.take(draft.ops, length(row.ops))
+
+      assert same_fn_code?(row.ops, row.source_code, leading_ops, draft.source_code)
+    end
+
+    test "is false for an edited function the fn calls on __MODULE__" do
+      applied_body =
+        @fn_body
+        |> edit("-> slug(title)", "-> __MODULE__.slug(title)")
+        |> edit("defp slug", "def slug")
+
+      body = edit(applied_body, "String.replace(", "String.replace_leading(")
+
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited guard the fn calls" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> if short?(title), do: title, else: "x" end
+      end
+
+      defguardp short?(title) when byte_size(title) < 5
+      """
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "< 5", "< 9"))
+    end
+
+    test "is false for an edited attribute an attribute the fn's function reads reads" do
+      applied_body = edit(@fn_body, "@separator \"-\"", "@base \"-\"\n\n@separator @base")
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "@base \"-\"", "@base \"+\""))
+    end
+
+    test "compares the value an attribute has where the fn reads it" do
+      applied_body = """
+      @separator "-"
+
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> title <> @separator end
+      end
+
+      @separator "+"
+
+      def separator, do: @separator
+      """
+
+      # The same lines, the reassignment moved above the op.
+      moved_body = """
+      @separator "-"
+      @separator "+"
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> title <> @separator end
+      end
+
+
+
+      def separator, do: @separator
+      """
+
+      # The same lines, the reassignment below the op taken out.
+      trimmed_body = edit(applied_body, "@separator \"+\"", "")
+
+      refute same_fn_code_of?(applied_body, moved_body)
+      assert same_fn_code_of?(applied_body, trimmed_body)
+    end
+
+    test "is true for an edited function named as a variable the fn reads" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+      end
+
+      def title(text), do: String.upcase(text)
+      """
+
+      assert same_fn_code_of?(applied_body, edit(applied_body, "upcase(text)", "downcase(text)"))
+    end
+
+    test "reads the fns from the migration module, not a module above it" do
+      draft = migration(@fn_body, "draft")
+
+      # Another module on the first line, which keeps the lines the ops are on.
+      source =
+        String.replace(
+          draft.source_code,
+          ~r/^defmodule /,
+          "defmodule MyApp.Migrations.Helper, do: nil; defmodule "
+        )
+
+      edited_source = edit(source, "fn title -> slug(title) end", "fn title -> title end")
+
+      assert same_fn_code?(draft.ops, draft.source_code, draft.ops, source)
+      refute same_fn_code?(draft.ops, draft.source_code, draft.ops, edited_source)
+    end
+
+    test "compares the whole sources when an op's fn isn't on its line" do
+      draft = migration(@fn_body, "draft")
+
+      # The lines moved, so the ops' lines don't find their fns.
+      source = "\n" <> draft.source_code
+
+      edited_source =
+        "\n" <> edit(draft.source_code, "String.replace(", "String.replace_leading(")
+
+      other_source = "\n" <> draft.source_code <> "\ndefmodule MyApp.Migrations.Helper, do: nil\n"
+
+      assert same_fn_code?(draft.ops, source, draft.ops, source)
+      refute same_fn_code?(draft.ops, source, draft.ops, edited_source)
+      refute same_fn_code?(draft.ops, source, draft.ops, other_source)
+    end
+
+    test "is true for a function of another arity added under the name of one the fn calls" do
+      helper = "\ndef slug(title, separator), do: String.replace(title, \" \", separator)\n"
+
+      assert same_fn_code_of?(@fn_body, @fn_body <> helper)
+    end
+
+    test "is false for an edited clause of a function the fn calls with a default argument left out" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> slug(title) end
+      end
+
+      defp slug(title, separator \\\\ "-")
+
+      defp slug(title, separator), do: String.replace(title, " ", separator)
+      """
+
+      body = edit(applied_body, "String.replace(", "String.replace_leading(")
+
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited function the fn pipes into or captures" do
+      piped_body =
+        edit(@fn_body, "fn title -> slug(title) end", "fn title -> title |> slug() end")
+
+      captured_body =
+        edit(
+          @fn_body,
+          "fn title -> slug(title) end",
+          "fn title -> Enum.map_join([title], &slug/1) end"
+        )
+
+      for applied_body <- [piped_body, captured_body] do
+        body = edit(applied_body, "String.replace(", "String.replace_leading(")
+
+        refute same_fn_code_of?(applied_body, body)
+      end
+    end
+
+    test "is false for an import above the op swapped for one of another module" do
+      applied_body = """
+      import Integer, only: [pow: 2]
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_squared, :integer, backfill: fn rank -> pow(rank, 2) end
+      end
+      """
+
+      body = edit(applied_body, "import Integer,", "import :math,")
+
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is true for an import above the op of functions the fn doesn't call" do
+      body = "import Integer, only: [pow: 2]\n" <> @fn_body <> "\ndef squared(n), do: pow(n, 2)\n"
+
+      assert same_fn_code_of?("\n" <> @fn_body, body)
+    end
+
+    test "is true for an import of a whole module added above the op for a new op" do
+      applied_body = """
+
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+      end
+      """
+
+      body =
+        """
+        import Bitwise
+        update_entity_type MyApp.Task do
+          add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+        end
+
+        update_entity_type MyApp.Task do
+          add_attribute :parity, :integer, backfill: fn rank -> band(rank, 1) end
+        end
+        """
+
+      assert same_fn_code_of?(applied_body, body)
+    end
+
+    test "is true for an import of a whole module added above an fn whose functions use for and anonymous calls" do
+      applied_body = """
+
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> slug(title) end
+      end
+
+      defp slug(title) do
+        downcase = &String.downcase/1
+        Enum.join(for word <- String.split(title), do: downcase.(word))
+      end
+      """
+
+      body =
+        "import Bitwise" <>
+          applied_body <>
+          """
+
+          update_entity_type MyApp.Task do
+            add_attribute :parity, :integer, backfill: fn rank -> band(rank, 1) end
+          end
+          """
+
+      assert same_fn_code_of?(applied_body, body)
+    end
+
+    test "is true for an alias of modules nested in the module added above the op" do
+      body = "alias __MODULE__.{Slugs, Codes}, warn: false" <> "\n" <> @fn_body
+
+      assert same_fn_code_of?("\n" <> @fn_body, body)
+    end
+
+    test "is true for an import above the op given another function for a new op" do
+      applied_body = """
+      import Integer, only: [pow: 2]
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_squared, :integer, backfill: fn rank -> pow(rank, 2) end
+      end
+      """
+
+      body =
+        edit(applied_body, "only: [pow: 2]", "only: [pow: 2, mod: 2]") <>
+          """
+
+          update_entity_type MyApp.Task do
+            add_attribute :parity, :integer, backfill: fn rank -> mod(rank, 2) end
+          end
+          """
+
+      assert same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an alias above the op swapped for one of another module" do
+      applied_body = """
+      alias Integer, as: N
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> N.to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "alias Integer,", "alias Float,")
+
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited function the fn calls through an alias of the module" do
+      applied_body =
+        "alias __MODULE__, as: M\n" <>
+          (@fn_body
+           |> edit("-> slug(title)", "-> M.slug(title)")
+           |> edit("defp slug", "def slug"))
+
+      body = edit(applied_body, "String.replace(", "String.replace_leading(")
+
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is true for functions the fn calls moved around each other" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> title |> trimmed() |> slug() end
+      end
+
+      defp trimmed(title), do: String.trim(title)
+
+      defp slug(title), do: String.replace(title, " ", "-")
+      """
+
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> title |> trimmed() |> slug() end
+      end
+
+      defp slug(title), do: String.replace(title, " ", "-")
+
+      defp trimmed(title), do: String.trim(title)
+      """
+
+      assert same_fn_code_of?(applied_body, body)
+    end
+
+    test "compares the whole sources when a function is defined in a way that can't be read" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> slug(title) end
+      end
+
+      def unquote(:slug)(title), do: String.replace(title, " ", "-")
+      """
+
+      helper = "\ndef other(title), do: String.upcase(title)\n"
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\"", "\"+\""))
+      refute same_fn_code_of?(applied_body, applied_body <> helper)
+    end
+
+    test "compares the whole sources when an attribute is set inside another statement" do
+      applied_body = edit(@fn_body, "@separator \"-\"", "if true, do: @separator \"-\"")
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\"", "\"+\""))
+    end
+
+    test "is false for an edited function an attribute the fn reads captures" do
+      applied_body = """
+      def up(title), do: String.upcase(title)
+
+      @transform &__MODULE__.up/1
+
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> @transform.(title) end
+      end
+      """
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "upcase", "downcase"))
+    end
+
+    test "is false for an edited function the fn calls through a delegation to the module" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> up(title) end
+      end
+
+      defdelegate up(title), to: __MODULE__, as: :real_up
+
+      def real_up(title), do: String.upcase(title)
+      """
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "upcase", "downcase"))
+    end
+
+    test "compares the whole sources when an attribute is set through Module" do
+      applied_body =
+        edit(@fn_body, "@separator \"-\"", "Module.put_attribute(__MODULE__, :separator, \"-\")")
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\")", "\"+\")"))
+    end
+
+    test "is false for an edited default of the module's struct the fn builds" do
+      applied_body = """
+      defstruct separator: "-"
+
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> title <> %__MODULE__{}.separator end
+      end
+      """
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\"", "\"+\""))
+    end
+
+    test "is true for the module renamed, its uses in the fns with it" do
+      draft = migration(@fn_body, "draft")
+
+      # The fn calling its helper by the module's name, which the compile in memory can't give.
+      draft_source =
+        draft.source_code
+        |> String.replace(module_name(draft), "MyApp.Migrations.Draft")
+        |> edit(
+          "fn title -> slug(title)",
+          "fn title -> Elixir.MyApp.Migrations.Draft.slug(title)"
+        )
+
+      finalized_source = String.replace(draft_source, ".Draft", ".V20260813091522000")
+
+      other_source =
+        edit(draft_source, "-> Elixir.MyApp.Migrations.Draft.", "-> MyApp.Migrations.Other.")
+
+      assert same_fn_code?(draft.ops, draft_source, draft.ops, finalized_source)
+      refute same_fn_code?(draft.ops, draft_source, draft.ops, other_source)
+    end
+
+    test "is true when either source is missing" do
+      body = edit(@fn_body, "fn title -> slug(title) end", "fn title -> String.upcase(title) end")
+      row = record(migration(@fn_body, "draft"))
+      draft = migration(body, "draft")
+
+      assert same_fn_code?(row.ops, nil, draft.ops, draft.source_code)
+      assert same_fn_code?(row.ops, row.source_code, draft.ops, nil)
+    end
+  end
 end

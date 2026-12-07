@@ -12,6 +12,11 @@ defmodule Hologram.Migration.HistoryCheck do
   # What documents the code, types included. The sources are compared without it.
   @ignored_attributes [:doc, :moduledoc, :opaque, :spec, :type, :typedoc, :typep]
 
+  @def_kinds [:def, :defp, :defdelegate, :defguard, :defguardp, :defmacro, :defmacrop]
+
+  # The nodes of a call's shape that are syntax, not calls.
+  @not_calls [:->, :<-, :|, :\\, :when]
+
   @doc """
   Returns the recorded migrations (see `Hologram.DB.ModelHistory.fetch_migrations/0`) that the given
   migrations, the ones the app's files define ordered by version, no longer match: `:edited` with the
@@ -71,6 +76,41 @@ defmodule Hologram.Migration.HistoryCheck do
     |> :erlang.term_to_binary([:deterministic, minor_version: 2])
   end
 
+  @doc """
+  Returns whether the Elixir fns of the given ops, read from the given source, are the same code as
+  those of the other given ops, read from the other given source. The two op lists are the same
+  ops as `comparable_ops/1` compares them, which leaves an Elixir fn's code out.
+
+  An op's fns are the ones in its statement, found in its source's migration module by the op's
+  name and line. Each is compared with the module's functions it calls, matched by name and arity,
+  the values of the module attributes those read where they read them, and the aliases, imports
+  and struct definitions above them that they use. They're compared as code, the way `changed/3`
+  compares sources: the name of the module they're in, its uses, the layout and the order of the
+  functions aside. When an op's fn isn't found, or the module defines functions or sets attributes
+  in ways that can't be read, the whole sources are compared. True when either source is nil, as a
+  compile of code that is in no file gives.
+  """
+  @spec same_fn_code?(
+          list(%{atom => any}),
+          String.t() | nil,
+          list(%{atom => any}),
+          String.t() | nil
+        ) :: boolean
+  def same_fn_code?(ops_1, source_1, ops_2, source_2)
+
+  def same_fn_code?(_ops_1, nil, _ops_2, _source_2), do: true
+
+  def same_fn_code?(_ops_1, _source_1, _ops_2, nil), do: true
+
+  def same_fn_code?(ops_1, source_1, ops_2, source_2) do
+    pairs =
+      ops_1
+      |> Enum.zip(ops_2)
+      |> Enum.filter(fn {op_1, op_2} -> function_backfill?([op_1, op_2]) end)
+
+    pairs == [] or same_pairs_fn_code?(pairs, source_1, source_2)
+  end
+
   # A block of one expression is that expression: parentheses make one of it, as does a body left
   # with one after an ignored attribute is taken out.
   defp comparable_node({:__block__, _meta, statements}) when is_list(statements) do
@@ -117,6 +157,624 @@ defmodule Hologram.Migration.HistoryCheck do
         not (sources? and same_source?(recorded_source, source))
     end
   end
+
+  # The code an op's fns run: the fns in its statement, the definitions of the module's functions
+  # they call, and theirs in turn, each with the values of the module attributes it reads. An op
+  # whose statement holds no fn, or whose source has no migration module to read, is :not_found.
+  defp fn_code(_op, {:text, _text}), do: :not_found
+
+  defp fn_code(op, {:module, name, statements}) do
+    indexed_statements = Enum.with_index(statements)
+
+    op_statements =
+      Enum.filter(indexed_statements, fn {statement, _index} ->
+        statement_calls([statement], op) != []
+      end)
+
+    fns =
+      op_statements
+      |> Enum.map(fn {statement, _index} -> statement end)
+      |> statement_calls(op)
+      |> Enum.flat_map(&outer_fns/1)
+
+    own_names = own_names(statements, name)
+
+    # Code with what decides what it runs: the attribute values it reads, and the aliases, imports
+    # and struct definitions above it that it uses.
+    with_context = fn code, index ->
+      [
+        code,
+        attribute_values(code, index, indexed_statements),
+        directives(code, index, indexed_statements, name)
+      ]
+    end
+
+    case op_statements do
+      [{_statement, index} | _rest] when fns != [] ->
+        definitions =
+          fns
+          |> called_definitions(indexed_statements, own_names)
+          |> Enum.map(fn {definition, definition_index} ->
+            with_context.(definition, definition_index)
+          end)
+
+        Macro.postwalk([with_context.(fns, index), definitions], &comparable_fn_node(&1, name))
+
+      _no_fns ->
+        :not_found
+    end
+  end
+
+  # The code with the values every assignment of the module attributes it reads gives them, and
+  # those of the attributes those values read in turn.
+  defp with_read_values(code, statements, seen_attributes) do
+    attributes =
+      code
+      |> read_attribute_names()
+      |> Enum.uniq()
+      |> Kernel.--(seen_attributes)
+
+    if attributes == [] do
+      [code]
+    else
+      values =
+        for {:@, _meta, [{name, _name_meta, [value]}]} <- statements,
+            name in attributes,
+            do: value
+
+      [code | with_read_values(values, statements, seen_attributes ++ attributes)]
+    end
+  end
+
+  # The values of the module attributes the code reads, each the one the last assignment above the
+  # statement at the given index gives it, with the values of the attributes that assignment reads.
+  defp attribute_values(code, index, indexed_statements) do
+    statements_above =
+      indexed_statements
+      |> Enum.take(index)
+      |> Enum.reverse()
+
+    code
+    |> read_attribute_names()
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map(fn attribute ->
+      case Enum.find(statements_above, &attribute_assignment?(&1, attribute)) do
+        {{:@, _meta, [{_name, _name_meta, [value]}]}, assignment_index} ->
+          {attribute, {value, attribute_values(value, assignment_index, indexed_statements)}}
+
+        nil ->
+          {attribute, nil}
+      end
+    end)
+  end
+
+  defp attribute_assignment?({{:@, _meta, [{name, _name_meta, [_value]}]}, _index}, name),
+    do: true
+
+  defp attribute_assignment?(_indexed_statement, _name), do: false
+
+  # The definitions of the module's functions the code calls or captures, and the ones those call,
+  # with their indexes, ordered by function and each function's in the module's order. A function
+  # is its name and arity, and a call of fewer arguments is one of a function whose clauses give the
+  # rest defaults.
+  defp called_definitions(code, indexed_statements, own_names) do
+    definitions =
+      Enum.flat_map(indexed_statements, fn {statement, _index} = indexed_statement ->
+        case definition_signature(statement) do
+          {name, arity, required_arity} -> [{indexed_statement, {name, arity}, required_arity}]
+          nil -> []
+        end
+      end)
+
+    required_arities =
+      Enum.reduce(definitions, %{}, fn {_indexed_statement, function, required_arity}, acc ->
+        Map.update(acc, function, required_arity, &min(&1, required_arity))
+      end)
+
+    statements = Enum.map(indexed_statements, fn {statement, _index} -> statement end)
+
+    # The attribute values the code reads can capture or call the module's functions too.
+    functions =
+      code
+      |> with_read_values(statements, [])
+      |> called_functions(definitions, required_arities, {own_names, statements}, [])
+
+    definitions
+    |> Enum.filter(fn {_indexed_statement, function, _required_arity} ->
+      function in functions
+    end)
+    |> Enum.sort_by(fn {_indexed_statement, function, _required_arity} -> function end)
+    |> Enum.map(fn {indexed_statement, _function, _required_arity} -> indexed_statement end)
+  end
+
+  defp called_functions(code, definitions, required_arities, {own_names, statements}, functions) do
+    calls = local_calls(code, own_names)
+
+    new_functions =
+      for {{name, arity} = function, required_arity} <- required_arities,
+          function not in functions,
+          Enum.any?(calls, fn {call_name, call_arity} ->
+            call_name == name and call_arity >= required_arity and call_arity <= arity
+          end),
+          do: function
+
+    if new_functions == [] do
+      functions
+    else
+      new_code =
+        for {{statement, _index}, function, _required_arity} <- definitions,
+            function in new_functions,
+            do: statement
+
+      new_code = with_read_values(new_code, statements, [])
+
+      called_functions(
+        new_code,
+        definitions,
+        required_arities,
+        {own_names, statements},
+        functions ++ new_functions
+      )
+    end
+  end
+
+  # A use of the module's own name, or of a module nested in it, which follow the file's module.
+  # No code parses to an alias beginning with nil, so nothing else equals what stands in for it.
+  defp comparable_fn_node({:__aliases__, _meta, segments} = node, name) do
+    case unrooted(segments) do
+      ^name -> {:__aliases__, [], [nil]}
+      [_segment | _segments] = segments -> nested_alias(node, segments, name)
+      _segments -> comparable_node(node)
+    end
+  end
+
+  defp comparable_fn_node(node, _name), do: comparable_node(node)
+
+  # The name, the arity and the number of arguments without a default of the function the
+  # statement defines a clause of, or nil for a statement that defines none.
+  defp definition_signature({kind, _meta, [head | _rest]}) when kind in @def_kinds do
+    head_signature(head)
+  end
+
+  defp definition_signature(_statement), do: nil
+
+  defp head_signature({:when, _meta, [head | _guards]}), do: head_signature(head)
+
+  defp head_signature({name, _meta, args}) when is_atom(name) do
+    args = if is_list(args), do: args, else: []
+    defaults = Enum.count(args, &match?({:\\, _default_meta, [_arg, _default]}, &1))
+
+    {name, length(args), length(args) - defaults}
+  end
+
+  defp head_signature(_head), do: nil
+
+  # The names and arities of the functions the code calls or captures that can be the module's own:
+  # local ones, and remote ones on __MODULE__ or a name of the module. A capture and a pipe are read
+  # as the calls they make.
+  defp local_calls(code, own_names) do
+    code
+    |> Macro.prewalk(&as_call/1)
+    |> Macro.prewalker()
+    |> Enum.flat_map(fn
+      {:defdelegate, _meta, [head, opts]} ->
+        delegated_call(head, opts, own_names)
+
+      {{:., _dot_meta, [module, name]}, _meta, args} when is_atom(name) and is_list(args) ->
+        if own_module?(module, own_names), do: [{name, length(args)}], else: []
+
+      {name, _meta, args} when is_atom(name) and is_list(args) ->
+        [{name, length(args)}]
+
+      _node ->
+        []
+    end)
+    |> Enum.uniq()
+  end
+
+  # A delegation to the module itself calls the function it names.
+  defp delegated_call(head, opts, own_names) do
+    with {:ok, target} <- keyword_get(opts, :to),
+         true <- own_module?(target, own_names),
+         {name, arity, _required_arity} <- head_signature(head) do
+      case keyword_get(opts, :as) do
+        {:ok, as_name} when is_atom(as_name) -> [{as_name, arity}]
+        _no_as -> [{name, arity}]
+      end
+    else
+      _other -> []
+    end
+  end
+
+  defp as_call({:&, _meta, [{:/, _slash_meta, [{name, name_meta, context}, arity]}]})
+       when is_atom(name) and is_atom(context) and is_integer(arity) do
+    {name, name_meta, List.duplicate(nil, arity)}
+  end
+
+  defp as_call(
+         {:&, _meta,
+          [{:/, _slash_meta, [{{:., _dot_meta, _target} = dot, call_meta, []}, arity]}]}
+       )
+       when is_integer(arity) do
+    {dot, call_meta, List.duplicate(nil, arity)}
+  end
+
+  defp as_call({:|>, _meta, [left, {call, call_meta, args}]}) when is_list(args) do
+    {call, call_meta, [left | args]}
+  end
+
+  defp as_call({:|>, _meta, [left, {name, call_meta, context}]})
+       when is_atom(name) and is_atom(context) do
+    {name, call_meta, [left]}
+  end
+
+  defp as_call(node), do: node
+
+  defp own_module?({:__MODULE__, _meta, context}, _own_names) when is_atom(context), do: true
+
+  defp own_module?({:__aliases__, _meta, segments}, own_names) do
+    unrooted(segments) in own_names
+  end
+
+  defp own_module?(_module, _own_names), do: false
+
+  # The names the module goes by in its code: its own, and the ones its top-level aliases of it give.
+  defp own_names(statements, name) do
+    aliased_names = Enum.flat_map(statements, &own_alias_names(&1, name))
+
+    if name, do: [name | aliased_names], else: aliased_names
+  end
+
+  defp own_alias_names({:alias, _meta, [_target | _opts]} = statement, name) do
+    case alias_entries(statement, name) do
+      {:ok, entries} ->
+        for {short_name, target} <- entries, own_module?(target, [name]), do: [short_name]
+
+      :error ->
+        []
+    end
+  end
+
+  defp own_alias_names(_statement, _name), do: []
+
+  # The short names an alias statement brings in, each with the module it stands for, or :error
+  # when they can't be told.
+  defp alias_entries({:alias, _meta, [target, opts]}, module_name) do
+    case keyword_get(opts, :as) do
+      {:ok, {:__aliases__, _as_meta, [as_name]}} when is_atom(as_name) ->
+        {:ok, [{as_name, target}]}
+
+      {:ok, _as} ->
+        :error
+
+      :error ->
+        alias_entries({:alias, [], [target]}, module_name)
+    end
+  end
+
+  defp alias_entries({:alias, _meta, [{:__aliases__, _alias_meta, segments} = target]}, _name) do
+    case List.last(segments) do
+      last when is_atom(last) -> {:ok, [{last, target}]}
+      _last -> :error
+    end
+  end
+
+  defp alias_entries(
+         {:alias, _meta, [{:__MODULE__, _module_meta, context} = target]},
+         module_name
+       )
+       when is_atom(context) and module_name != nil do
+    {:ok, [{List.last(module_name), target}]}
+  end
+
+  defp alias_entries(
+         {:alias, _meta, [{{:., _dot_meta, [base_node, :{}]}, _call_meta, items}]},
+         _module_name
+       ) do
+    entries =
+      Enum.map(items, fn
+        {:__aliases__, _alias_meta, segments} -> {List.last(segments), segments}
+        _item -> nil
+      end)
+
+    with {:ok, base} <- multi_alias_base(base_node),
+         true <- Enum.all?(entries, &match?({short_name, _segments} when is_atom(short_name), &1)) do
+      {:ok,
+       Enum.map(entries, fn {short_name, segments} ->
+         {short_name, {:__aliases__, [], base ++ segments}}
+       end)}
+    else
+      _unreadable -> :error
+    end
+  end
+
+  defp alias_entries(_statement, _module_name), do: :error
+
+  defp multi_alias_base({:__aliases__, _meta, segments}), do: {:ok, segments}
+
+  defp multi_alias_base({:__MODULE__, _meta, context}) when is_atom(context) do
+    {:ok, [{:__MODULE__, [], nil}]}
+  end
+
+  defp multi_alias_base(_base_node), do: :error
+
+  # The top-level aliases, imports and struct definitions above the statement at the given index
+  # that the code can use: an alias by each short name the code uses and the module it stands for,
+  # an import of listed functions by the module and the ones the code calls, and an import of a
+  # whole module when the code makes a local call that neither the module's functions nor Kernel
+  # answer, as such an import doesn't change what any other call is.
+  defp directives(code, index, indexed_statements, module_name) do
+    used_aliases =
+      code
+      |> Macro.prewalker()
+      |> Enum.flat_map(fn
+        {:__aliases__, _meta, [first | _rest]} when is_atom(first) -> [first]
+        _node -> []
+      end)
+
+    statements = Enum.map(indexed_statements, fn {statement, _index} -> statement end)
+    calls = bare_calls(code)
+
+    unanswered_call? =
+      Enum.any?(calls, fn {name, arity} ->
+        not kernel_call?(name, arity) and not module_function?(statements, name, arity)
+      end)
+
+    struct? =
+      code
+      |> Macro.prewalker()
+      |> Enum.any?(&match?({:%, _meta, [struct, _fields]} when struct != nil, &1))
+
+    used = %{
+      aliases: used_aliases,
+      calls: calls,
+      module_name: module_name,
+      struct?: struct?,
+      unanswered_call?: unanswered_call?
+    }
+
+    statements
+    |> Enum.take(index)
+    |> Enum.flat_map(&directive(&1, used))
+  end
+
+  defp directive({:alias, _meta, [_target | _opts]} = statement, used) do
+    case alias_entries(statement, used.module_name) do
+      {:ok, entries} ->
+        for {short_name, target} <- entries,
+            short_name in used.aliases,
+            do: [:alias, short_name, target]
+
+      :error ->
+        [statement]
+    end
+  end
+
+  defp directive({:import, _meta, [module, opts]} = statement, used) do
+    case keyword_get(opts, :only) do
+      {:ok, only} when is_list(only) ->
+        case Enum.filter(only, &(&1 in used.calls)) do
+          [] -> []
+          called -> [[:import, module, Enum.sort(called)]]
+        end
+
+      _other ->
+        whole_import(statement, module, used.unanswered_call?)
+    end
+  end
+
+  defp directive({:import, _meta, [module]} = statement, used) do
+    whole_import(statement, module, used.unanswered_call?)
+  end
+
+  defp directive({:defstruct, _meta, _args} = statement, used) do
+    if used.struct?, do: [statement], else: []
+  end
+
+  defp directive(_statement, _used), do: []
+
+  defp whole_import(statement, module, unanswered_call?) do
+    kernel? =
+      match?(
+        {:__aliases__, _meta, segments} when segments in [[:Kernel], [:"Elixir", :Kernel]],
+        module
+      )
+
+    if unanswered_call? or kernel?, do: [statement], else: []
+  end
+
+  # The local calls the code makes, a capture and a pipe read as the calls they make.
+  defp bare_calls(code) do
+    code
+    |> Macro.prewalk(&as_call/1)
+    |> Macro.prewalker()
+    |> Enum.flat_map(fn
+      # The function an anonymous call calls.
+      {:., _meta, [_function]} ->
+        []
+
+      {name, _meta, args} when is_atom(name) and is_list(args) and name not in @not_calls ->
+        [{name, length(args)}]
+
+      _node ->
+        []
+    end)
+    |> Enum.uniq()
+  end
+
+  defp kernel_call?(name, arity) do
+    Macro.special_form?(name, arity) or function_exported?(Kernel, name, arity) or
+      macro_exported?(Kernel, name, arity)
+  end
+
+  defp module_function?(statements, name, arity) do
+    Enum.any?(statements, fn statement ->
+      case definition_signature(statement) do
+        {^name, defined_arity, required_arity} ->
+          arity >= required_arity and arity <= defined_arity
+
+        _other ->
+          false
+      end
+    end)
+  end
+
+  defp keyword_get(opts, key) do
+    if is_list(opts) and Keyword.keyword?(opts), do: Keyword.fetch(opts, key), else: :error
+  end
+
+  defp nested_alias(node, segments, name) do
+    if name != nil and List.starts_with?(segments, name) do
+      {:__aliases__, [], [nil | Enum.drop(segments, length(name))]}
+    else
+      comparable_node(node)
+    end
+  end
+
+  # The fns in the code, not the ones inside them, which are part of theirs.
+  defp outer_fns({:fn, _meta, _clauses} = fn_ast), do: [fn_ast]
+
+  defp outer_fns({form, _meta, args}) when is_list(args) do
+    Enum.flat_map([form | args], &outer_fns/1)
+  end
+
+  defp outer_fns(list) when is_list(list), do: Enum.flat_map(list, &outer_fns/1)
+
+  defp outer_fns({left, right}), do: outer_fns(left) ++ outer_fns(right)
+
+  defp outer_fns(_node), do: []
+
+  defp read_attribute_names(code) do
+    code
+    |> Macro.prewalker()
+    |> Enum.flat_map(fn
+      {:@, _meta, [{name, _name_meta, context}]} when is_atom(name) and is_atom(context) -> [name]
+      _node -> []
+    end)
+  end
+
+  # The name and the body statements of the source's migration module, the one that uses
+  # Hologram.Migration, as the file can hold other modules too.
+  defp read_module(text) do
+    lf_text = String.replace(text, "\r\n", "\n")
+
+    with {:ok, ast} <- Code.string_to_quoted(lf_text, emit_warnings: false),
+         {:defmodule, _meta, [name_ast, [do: body]]} <- migration_module(ast) do
+      name =
+        case name_ast do
+          {:__aliases__, _alias_meta, segments} -> unrooted(segments)
+          _name_ast -> nil
+        end
+
+      statements = block_statements(body)
+
+      if unreadable_statements?(statements),
+        do: {:text, lf_text},
+        else: {:module, name, statements}
+    else
+      _unreadable -> {:text, lf_text}
+    end
+  end
+
+  # Statements that define functions or set attributes in ways the functions and attribute values
+  # an fn uses can't be read from: a definition whose head isn't a plain call, a definition or an
+  # attribute assignment inside another statement, and the Module functions that set or read
+  # attributes.
+  defp unreadable_statements?(statements) do
+    Enum.any?(statements, fn
+      {kind, _meta, [_head | _rest]} = statement when kind in @def_kinds ->
+        definition_signature(statement) == nil or module_attribute_call?(statement)
+
+      {:@, _meta, [{_name, _name_meta, [_value]}]} = statement ->
+        module_attribute_call?(statement)
+
+      statement ->
+        contains_definition?(statement) or contains_attribute_assignment?(statement) or
+          module_attribute_call?(statement)
+    end)
+  end
+
+  defp contains_attribute_assignment?(statement) do
+    statement
+    |> Macro.prewalker()
+    |> Enum.any?(&match?({:@, _meta, [{_name, _name_meta, [_value]}]}, &1))
+  end
+
+  defp contains_definition?(statement) do
+    statement
+    |> Macro.prewalker()
+    |> Enum.any?(&match?({kind, _meta, [_head | _rest]} when kind in @def_kinds, &1))
+  end
+
+  defp module_attribute_call?(statement) do
+    statement
+    |> Macro.prewalker()
+    |> Enum.any?(
+      &match?(
+        {{:., _dot_meta, [{:__aliases__, _alias_meta, [:Module]}, fun]}, _meta, _args}
+        when fun in [:delete_attribute, :get_attribute, :put_attribute, :register_attribute],
+        &1
+      )
+    )
+  end
+
+  defp migration_module(ast) do
+    ast
+    |> block_statements()
+    |> Enum.find(fn
+      {:defmodule, _meta, [_name_ast, [do: body]]} ->
+        body
+        |> block_statements()
+        |> Enum.any?(&migration_use?/1)
+
+      _statement ->
+        false
+    end)
+  end
+
+  defp migration_use?({:use, _meta, [{:__aliases__, _alias_meta, segments} | _opts]}) do
+    unrooted(segments) == [:Hologram, :Migration]
+  end
+
+  defp migration_use?(_statement), do: false
+
+  defp block_statements({:__block__, _meta, statements}), do: statements
+
+  defp block_statements(statement), do: [statement]
+
+  # An op whose fn isn't found in its statement is compared by the whole sources.
+  defp same_pairs_fn_code?(pairs, source_1, source_2) do
+    module_1 = read_module(source_1)
+    module_2 = read_module(source_2)
+
+    codes =
+      Enum.map(pairs, fn {op_1, op_2} -> {fn_code(op_1, module_1), fn_code(op_2, module_2)} end)
+
+    if Enum.any?(codes, fn {code_1, code_2} -> :not_found in [code_1, code_2] end) do
+      same_source?(source_1, source_2)
+    else
+      Enum.all?(codes, fn {code_1, code_2} -> code_1 == code_2 end)
+    end
+  end
+
+  # The calls written for the op, by its name on its line, wherever in the module they stand, as
+  # inside an entity type's block.
+  defp statement_calls(statements, %{op: op_name, line: line}) do
+    statements
+    |> Macro.prewalker()
+    |> Enum.filter(fn
+      {^op_name, meta, args} when is_list(args) -> meta[:line] == line
+      _node -> false
+    end)
+  end
+
+  defp statement_calls(_statements, _op), do: []
+
+  # Elixir.MyApp.Trip is MyApp.Trip.
+  defp unrooted([:"Elixir" | segments]), do: segments
+
+  defp unrooted(segments), do: segments
 
   # Only an Elixir fn, of a backfill or an old_clients_get, has a name to take out.
   defp function_backfill?(ops), do: unname_functions(ops) != ops

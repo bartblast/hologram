@@ -381,8 +381,9 @@ defmodule Hologram.Migrator.Dev do
       raising included
     * `:in_step` - none of the above
 
-  The ops are compared as `Hologram.Migration.HistoryCheck.comparable_ops/1` compares them, so an
-  edit to the code of an Elixir fn in an op the database applied from the draft isn't seen.
+  The ops are compared as `Hologram.Migration.HistoryCheck.comparable_ops/1` compares them. The
+  draft's code of the Elixir fns in the ops the database applied from it is compared too, as
+  `Hologram.Migration.HistoryCheck.same_fn_code?/4` compares it, so an edit to one is out of step.
   """
   @spec status(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}) ::
           status
@@ -546,7 +547,7 @@ defmodule Hologram.Migrator.Dev do
       draft_ops = if draft, do: draft.ops, else: []
 
       cond do
-        out_of_step?(recorded, migrations, pending, applied_draft, draft_ops, context) ->
+        out_of_step?(recorded, migrations, pending, applied_draft, draft, context) ->
           :out_of_step
 
         in_step?(migrations, pending, applied_draft, draft_ops, model) ->
@@ -738,6 +739,8 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # The draft finalized: the one migration the database hasn't applied holds the applied draft's ops.
+  # Their Elixir fns aren't compared: finalize runs the draft first, so they're the code that ran,
+  # and it formats the finalized file with the project's formatter, whose plugins can rewrite them.
   defp finalized?([migration], applied_draft) do
     HistoryCheck.comparable_ops(migration.ops) == HistoryCheck.comparable_ops(applied_draft.ops)
   end
@@ -862,18 +865,30 @@ defmodule Hologram.Migrator.Dev do
       produces?(migrations, draft_ops, model)
   end
 
-  defp out_of_step?(recorded, migrations, pending, applied_draft, draft_ops, context) do
+  defp out_of_step?(recorded, migrations, pending, applied_draft, draft, context) do
     history_changed?(recorded, migrations, context) or
       (applied_draft != nil and not finalized?(pending, applied_draft) and
-         (pending != [] or not prefix?(applied_draft.ops, draft_ops)))
+         (pending != [] or not applied_prefix?(applied_draft, draft)))
   end
 
-  defp prefix?(applied_ops, ops) do
-    applied_count = length(applied_ops)
-    leading_ops = Enum.take(ops, applied_count)
+  # The draft begins with the ops the database applied from the draft, and their Elixir fns are the
+  # code that ran: an edited one would fill the rows otherwise where the draft runs next.
+  defp applied_prefix?(applied_draft, nil) do
+    applied_prefix?(applied_draft, %{ops: [], source_code: nil})
+  end
 
-    applied_count <= length(ops) and
-      HistoryCheck.comparable_ops(applied_ops) == HistoryCheck.comparable_ops(leading_ops)
+  defp applied_prefix?(applied_draft, draft) do
+    applied_count = length(applied_draft.ops)
+    leading_ops = Enum.take(draft.ops, applied_count)
+
+    applied_count <= length(draft.ops) and
+      HistoryCheck.comparable_ops(applied_draft.ops) == HistoryCheck.comparable_ops(leading_ops) and
+      HistoryCheck.same_fn_code?(
+        applied_draft.ops,
+        applied_draft.source_code,
+        leading_ops,
+        draft.source_code
+      )
   end
 
   # The draft finalized: the migration holds the applied draft's ops, which the database ran already,
