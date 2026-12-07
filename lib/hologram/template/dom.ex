@@ -20,6 +20,9 @@ defmodule Hologram.Template.DOM do
   # is printed as whatever HTML fills it.
   @html_nesting_unknown_tags ["document", "hologram-fill", "slot", "window"]
 
+  # The attributes a nesting rule reads: an input's type, and a font's color, face and size.
+  @nesting_attribute_names ["color", "face", "size", "type"]
+
   # The elements whose text the HTML parser reads as it is written, without decoding entities in it,
   # unless they are SVG or MathML elements.
   @raw_text_tags ["script", "style"]
@@ -721,8 +724,9 @@ defmodule Hologram.Template.DOM do
 
   # The attributes as Nesting takes them, each with its value as a string, or nil when an expression
   # gives it. Spreads are left out, since what they give is only known at render time.
-  # A spread can set any attribute, and the last value written wins, so a type no literal one
-  # follows the last spread with is known only to the render, which the nil value says.
+  # A spread can set any attribute, and the last value written wins, so an attribute a nesting rule
+  # reads that no literal one follows the last spread with is known only to the render, which the
+  # nil value says.
   defp nesting_attributes(attributes) do
     literal_attributes =
       Enum.flat_map(attributes, fn
@@ -730,24 +734,19 @@ defmodule Hologram.Template.DOM do
         _spread -> []
       end)
 
-    last_type_or_spread =
+    spread_set_names =
       attributes
-      |> Enum.filter(fn
-        {name, _value_parts} when is_binary(name) -> String.downcase(name) == "type"
-        _spread -> true
+      |> Enum.reduce(MapSet.new(), fn
+        {:spread, _expression}, _acc ->
+          MapSet.new(@nesting_attribute_names)
+
+        {name, _value_parts}, acc when is_binary(name) ->
+          MapSet.delete(acc, String.downcase(name))
       end)
-      |> List.last()
+      |> Enum.sort()
 
-    case last_type_or_spread do
-      {:spread, _expression} ->
-        [
-          {"type", nil}
-          | Enum.reject(literal_attributes, &(String.downcase(elem(&1, 0)) == "type"))
-        ]
-
-      _type_or_nil ->
-        literal_attributes
-    end
+    Enum.map(spread_set_names, &{&1, nil}) ++
+      Enum.reject(literal_attributes, &(String.downcase(elem(&1, 0)) in spread_set_names))
   end
 
   defp nesting_attribute_value(value_parts) do

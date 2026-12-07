@@ -5731,6 +5731,19 @@ defmodule Hologram.Template.DOMTest do
                    end
     end
 
+    test "allows a font in SVG whose color, face or size a spread may remove" do
+      assert build_markup(~s(<svg><font color="red" ...{@attrs}>x</font></svg>))
+      assert build_markup(~s(<svg><font face="serif" ...{@attrs}>x</font></svg>))
+      assert build_markup(~s(<svg><font size="3" ...{@attrs}>x</font></svg>))
+    end
+
+    test "refuses a font in SVG whose literal color follows a spread" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<font> can't be inside <svg>, since the browser's HTML parser ends the <svg> before it: " <>
+                     "<svg> on line 1 and <font> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<svg><font ...{@attrs} color="red">x</font></svg>)) end
+    end
+
     test "doesn't check what's inside a noscript element" do
       assert build_markup("<body><noscript><table><tr></tr></table></noscript></body>")
       assert build_markup("<body><noscript><table>abc</table></noscript></body>")
