@@ -192,6 +192,20 @@ defmodule Hologram.DBTest do
 
   # Waits for the time limit of the transaction the calling process is in to pass and the driver to
   # close its connection, without sending anything on it.
+  # Runs the test as in dev, with the given stored status of the dev database and a dev index plan
+  # converged to that no mapping gives.
+  defp put_dev_status(status) do
+    System.put_env("HOLOGRAM_ENV", "dev")
+
+    on_exit(fn ->
+      System.delete_env("HOLOGRAM_ENV")
+      :persistent_term.erase({Hologram.Migrator.Dev, :status})
+    end)
+
+    :persistent_term.put({Hologram.Migrator.Dev, :status}, status)
+    :persistent_term.put({Hologram.Migrator.Dev, :plan}, :none)
+  end
+
   defp wait_until_closed do
     {:transaction, connection, 1} = Process.get({Connection, :transaction})
 
@@ -1501,14 +1515,17 @@ defmodule Hologram.DBTest do
 
   describe "reload_indexes/0" do
     @plan_key {Hologram.DB, :plan}
+    @dev_plan_key {Hologram.Migrator.Dev, :plan}
 
     setup do
-      original_plan = :persistent_term.get(@plan_key, nil)
+      original_plans =
+        Map.new([@plan_key, @dev_plan_key], &{&1, :persistent_term.get(&1, nil)})
 
       on_exit(fn ->
-        if original_plan,
-          do: :persistent_term.put(@plan_key, original_plan),
-          else: :persistent_term.erase(@plan_key)
+        Enum.each(original_plans, fn
+          {key, nil} -> :persistent_term.erase(key)
+          {key, plan} -> :persistent_term.put(key, plan)
+        end)
       end)
     end
 
@@ -1524,23 +1541,29 @@ defmodule Hologram.DBTest do
       assert :persistent_term.get(@plan_key) == IndexPlan.plan(mapping())
     end
 
-    test "in dev, leaves the schema alone when the dev database isn't in step" do
-      System.put_env("HOLOGRAM_ENV", "dev")
+    test "in dev, leaves the indexes alone when the dev database isn't in step" do
+      put_dev_status(:rebuild_needed)
 
-      on_exit(fn ->
-        System.delete_env("HOLOGRAM_ENV")
-        :persistent_term.erase({Hologram.Migrator.Dev, :status})
-      end)
+      plan = IndexPlan.plan(mapping())
+      {table, indexes} = Enum.find(plan, fn {_table, indexes} -> indexes != %{} end)
+      index = indexes |> Map.keys() |> Enum.min()
 
-      :persistent_term.put({Hologram.Migrator.Dev, :status}, :rebuild_needed)
-      :persistent_term.put(@plan_key, :none)
-
-      {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
+      {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{index}"))
 
       assert reload_indexes() == :ok
 
-      refute Map.has_key?(Introspection.schema().tables, Mapper.table_name(Module1))
-      assert :persistent_term.get(@plan_key) == :none
+      refute Map.has_key?(Introspection.schema().tables[table].indexes, index)
+      assert :persistent_term.get(@dev_plan_key) == :none
+    end
+
+    # The converge runs on a session of its own, which the test's uncommitted changes would block,
+    # so the indexes it builds are another test's: here it stores the plan once it converged.
+    test "in dev, converges the plan when the dev database is in step" do
+      put_dev_status(:in_step)
+
+      assert reload_indexes() == :ok
+
+      assert :persistent_term.get(@dev_plan_key) == IndexPlan.plan(mapping())
     end
 
     test "leaves the schema alone when the index plan is the last one converged to" do
