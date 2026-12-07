@@ -1311,6 +1311,31 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "fills a nil from the default the chunk leaves when a later op of it changes a uuid to an id" do
+      body = """
+      update_entity_type MyApp.Probe do
+        update_attribute :value, optional: false, default: "11111111-1111-1111-1111-111111111111"
+        update_attribute :value, type: :id, default: "035AcivUdKQvzL2LKLOpVu"
+      end
+      """
+
+      base_extra = """
+
+      create_entity_type MyApp.Probe do
+        add_attribute :value, :uuid, optional: true
+      end
+      """
+
+      context = context(body, base_extra)
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: nil}) == %{
+               value: "035AcivUdKQvzL2LKLOpVu"
+             }
+
+      assert Rows.migrate(context, MyApp.Probe, %{value: "11111111-1111-1111-1111-111111111111"}) ==
+               %{value: "0WCfTognxqNqfz8qrH12uH"}
+    end
+
     test "fills a nil from the declared default when one op changes a uuid to an id and requires it" do
       context =
         context(

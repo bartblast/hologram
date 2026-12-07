@@ -121,7 +121,8 @@ defmodule Hologram.Mutation.Translation.Fill do
   took it, and so is whether the attribute is required and unique. An attribute added and retyped in
   one chunk takes it in the type the chunk leaves, as its column never had another, so a declared
   default read off the chunk, which `chunk_default` says, is cast by none of the chunk's later ops.
-  One made required and retyped in one chunk keeps what is declared right after the op.
+  So is one made required in a chunk that retypes it between types sharing a column, as a uuid and
+  an id do.
   """
   @spec of(History.step()) :: t | nil
   def of({op, pre_model, post_model, chunk_model}) do
@@ -593,14 +594,22 @@ defmodule Hologram.Mutation.Translation.Fill do
     {_name, to_type, _to_opts} =
       declared = member(post_model, op.entity_type, :attribute, op.name)
 
-    declared =
+    {declared, chunk?} =
       case member(chunk_model, op.entity_type, :attribute, op.name) do
-        {_name, ^to_type, _opts} = chunk_declared -> chunk_declared
-        _retyped_or_gone -> declared
+        {_name, ^to_type, _opts} = chunk_declared ->
+          {chunk_declared, false}
+
+        {_name, chunk_type, _opts} = chunk_declared ->
+          if column_type(chunk_type) == column_type(to_type),
+            do: {chunk_declared, true},
+            else: {declared, false}
+
+        nil ->
+          {declared, false}
       end
 
     if from_opts[:optional] == true and column_type(from_type) == column_type(to_type),
-      do: default_fill(op, declared, nulls_only: true, chunk_default: false)
+      do: default_fill(op, declared, nulls_only: true, chunk_default: chunk?)
   end
 
   defp declared_default(_op, _pre_model, _post_model, _chunk_model), do: nil
