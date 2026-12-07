@@ -2375,23 +2375,18 @@ With parameters:
 <Link to={MyPage, a: 1, b: 2}>MyPage with params</Link>
 ```
 
-Params the route names go into the path. The page's other params go into the query string, sorted by name. A query param that is left out, `nil`, `""` or equal to its default doesn't appear in the URL. With the `ProductsPage` from the Pages documentation, `<Link to={ProductsPage, page: 2, category: "books"}>` links to `/products?category=books&page=2`, and `<Link to={ProductsPage, page: 1}>` links to `/products`.
-
-Since a link leaves out a param equal to its default, the URL doesn't record that value. If you change the default later, those links show the new default, shared and bookmarked links included. For a param whose default may change, declare `default: nil` and pick the real default in `init/3`:
+Params the route names go into the path, and the page's other params go into the query string, sorted by name. Take a `ProductsPage` that declares:
 
 ```elixir
-route "/posts"
+route "/products"
 
-param :sort, :string, default: nil
-
-state :order, :string
-
-def init(params, component, _server) do
-  put_state(component, :order, params.sort || "newest")
-end
+param :category, :string, default: nil
+param :page, :integer, default: 1
 ```
 
-A picked value, like `sort: "newest"`, is then written to the URL and keeps its meaning, while `/posts` shows whatever the current default is. Links that pass the param on as it came, `sort: @sort`, link to `/posts` until the visitor picks a sort, since the param is `nil` until then. Links that pass the value from state, `sort: @order`, write `?sort=newest` into every URL.
+`<Link to={ProductsPage, category: "books", page: 2}>` links to `/products?category=books&page=2`, and `<Link to={ProductsPage, page: 1}>` links to `/products`, since 1 is the default.
+
+A query param is left out of the URL when it isn't given, or is `nil`, `""` or equal to its default, and the page then gets its default.
 
 Pass values in the param's type, like `page: 2`, not `page: "2"`. Links don't cast values before comparing them with the default, so `page: "01"` writes `?page=01`, even though the page reads it as 1.
 
