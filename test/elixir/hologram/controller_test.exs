@@ -3416,6 +3416,23 @@ defmodule Hologram.ControllerTest do
       assert conn.resp_body == "param_a = x, category = nil, page = 3"
     end
 
+    test "raises for a query param whose value isn't valid UTF-8" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module100/x?category=%E0%A4")
+        |> Plug.Test.init_test_session(%{})
+
+      assert_raise Hologram.ParamError,
+                   ~s/can't cast param "category" with value <<224, 164>> to string / <>
+                     ~s/in page "Hologram.Test.Fixtures.Controller.Module100", / <>
+                     "because it's not valid UTF-8",
+                   fn ->
+                     handle_initial_page_request(conn, Module100)
+                   end
+    end
+
     test "keeps the path value of a route param the query string names too" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
 

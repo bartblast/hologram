@@ -154,6 +154,27 @@ defmodule Hologram.PageTest do
       end
     end
 
+    test "string value that isn't valid UTF-8 for a string param" do
+      expected_msg =
+        ~s/can't cast param "d" with value <<224, 164>> to string / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6", because it's not valid UTF-8/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{d: <<224, 164>>}, Module6)
+      end
+    end
+
+    test "string value that isn't valid UTF-8 for an atom param" do
+      expected_msg =
+        ~s/can't cast param "a" with value <<224, 164>> to atom / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6", / <>
+          "because it's not an already existing atom"
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{a: <<224, 164>>}, Module6)
+      end
+    end
+
     test "value of invalid type for a string param" do
       expected_msg =
         ~s/can't cast param "d" with value 123 to string / <>
@@ -562,6 +583,15 @@ defmodule Hologram.PageTest do
                    ~s/page "Hologram.Test.Fixtures.Page.Module9" expects "d" param/,
                    fn ->
                      resolve_params(%{"a" => "x", "d" => ""}, Module9)
+                   end
+    end
+
+    test "raises when a present value isn't valid UTF-8" do
+      assert_raise Hologram.ParamError,
+                   ~s/can't cast param "c" with value <<224, 164>> to string / <>
+                     ~s/in page "Hologram.Test.Fixtures.Page.Module9", because it's not valid UTF-8/,
+                   fn ->
+                     resolve_params(%{"a" => "x", "c" => <<224, 164>>, "d" => "3"}, Module9)
                    end
     end
 

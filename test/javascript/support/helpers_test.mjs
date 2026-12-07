@@ -256,21 +256,6 @@ describe("defineElixirHologramRouterHelpersModule", () => {
       );
     });
 
-    // The values written as empty text use :"" rather than [], because the stubbed
-    // String.Chars.to_string/1 doesn't convert lists.
-    it("query param with a default given a value written as empty text", () => {
-      const params = keywordList([
-        ["id", Type.integer(7)],
-        ["q", Type.bitstring("elixir")],
-        ["page", Type.atom("")],
-      ]);
-
-      assert.deepStrictEqual(
-        page_path(module5, params),
-        Type.bitstring(`${module5Path}/7?q=elixir`),
-      );
-    });
-
     it("URL encodes query params", () => {
       const params = keywordList([
         ["id", Type.integer(7)],
@@ -304,29 +289,17 @@ describe("defineElixirHologramRouterHelpersModule", () => {
       );
     });
 
-    it("route param given a value written as empty text", () => {
-      const params = keywordList([
-        ["id", Type.atom("")],
-        ["q", Type.bitstring("elixir")],
-      ]);
-
-      assertBoxedError(
-        () => page_path(module5, params),
-        "ArgumentError",
-        'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "id" param',
-      );
-    });
-
-    it("required query param given a value written as empty text", () => {
+    // Only nil and "" count as not given. The value written as empty text is :"" rather than [],
+    // because the stubbed String.Chars.to_string/1 doesn't convert lists.
+    it("required query param given a value written as empty text other than nil or empty string", () => {
       const params = keywordList([
         ["id", Type.integer(7)],
         ["q", Type.atom("")],
       ]);
 
-      assertBoxedError(
-        () => page_path(module5, params),
-        "ArgumentError",
-        'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got ""',
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?q=`),
       );
     });
 

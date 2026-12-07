@@ -232,8 +232,16 @@ defmodule Hologram.Page do
       message: cast_error_msg(name, value, :integer, page_module) <> @invalid_type_reason
   end
 
-  defp cast_param(:string, value, _name, _page_module) when is_binary(value) do
-    value
+  # A query string is decoded with URI.decode_query/1, which doesn't check UTF-8, so a URL like
+  # ?category=%E0%A4 would hand the page a string that isn't valid text.
+  defp cast_param(:string, value, name, page_module) when is_binary(value) do
+    if String.valid?(value) do
+      value
+    else
+      raise Hologram.ParamError,
+        message:
+          cast_error_msg(name, value, :string, page_module) <> ", because it's not valid UTF-8"
+    end
   end
 
   defp cast_param(:string, value, name, page_module) do

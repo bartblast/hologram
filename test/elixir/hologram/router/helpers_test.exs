@@ -257,11 +257,6 @@ defmodule Hologram.Router.HelpersTest do
                "/hologram-test-fixtures-router-helpers-module5/7?q=elixir"
     end
 
-    test "query param with a default given a value written as empty text" do
-      assert page_path(Module5, id: 7, q: "elixir", page: [], category: :"") ==
-               "/hologram-test-fixtures-router-helpers-module5/7?q=elixir"
-    end
-
     test "query param with a nil default given a value" do
       assert page_path(Module5, id: 7, q: "elixir", category: :news) ==
                "/hologram-test-fixtures-router-helpers-module5/7?category=news&q=elixir"
@@ -288,20 +283,11 @@ defmodule Hologram.Router.HelpersTest do
                    end
     end
 
-    test "route param given a value written as empty text" do
-      assert_raise ArgumentError,
-                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "id" param',
-                   fn ->
-                     page_path(Module5, id: [], q: "elixir")
-                   end
-    end
-
-    test "required query param given a value written as empty text" do
-      assert_raise ArgumentError,
-                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got ""',
-                   fn ->
-                     page_path(Module5, id: 7, q: :"")
-                   end
+    # Only nil and "" count as not given, the same values the client's page fetch leaves out or
+    # sends empty, so a value like [] isn't taken as missing.
+    test "required query param given a value written as empty text other than nil or empty string" do
+      assert page_path(Module5, id: 7, q: []) ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q="
     end
 
     test "required query param given empty string" do

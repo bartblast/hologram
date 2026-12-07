@@ -617,7 +617,9 @@ function defineElixirHologramRouterHelpersModule() {
       const toText = (term) =>
         Bitstring.toText(Elixir_String_Chars["to_string/1"](term));
 
-      const isBlank = (value) => toText(value) === "";
+      // Mirrors blank?/1: only nil and "" count as not given.
+      const isBlank = (value) =>
+        Type.isNil(value) || (Type.isBinary(value) && toText(value) === "");
 
       // Mirrors URI.encode(value, &URI.char_unreserved?/1).
       const encode = (term) =>

@@ -52,11 +52,11 @@ defmodule Hologram.Router.Helpers do
   Builds relative URL for the given page module and params.
 
   Params the route names go into the path. The page's other params go into the query string, sorted
-  by name. A query param that isn't given, is blank, or equals its default is left out, so the page
-  takes its default. A blank value is one written as empty text, like nil, "" or [].
+  by name. A query param that isn't given, is nil or "", or equals its default is left out, so the
+  page takes its default.
 
   Raises if the page module is an error page, which has no route, if a route param or a query param
-  without a default isn't given or is blank, or if a param isn't declared by the page.
+  without a default isn't given or is nil or "", or if a param isn't declared by the page.
   """
   @spec page_path(module, keyword | map) :: String.t()
 
@@ -110,8 +110,8 @@ defmodule Hologram.Router.Helpers do
     collect_route_param_names(segments)
   end
 
-  # A value written as empty text, like nil, "" or [], which the server takes as missing.
-  defp blank?(value), do: to_string(value) == ""
+  # The values the client's page fetch leaves out or sends empty, which the server takes as missing.
+  defp blank?(value), do: value == nil or value == ""
 
   defp build_query_string([]), do: ""
 
@@ -152,10 +152,10 @@ defmodule Hologram.Router.Helpers do
   end
 
   defp ensure_query_param_not_blank!(value, key, page_module) do
-    cond do
-      value == nil -> raise_missing_param!(key, page_module, ", got nil")
-      blank?(value) -> raise_missing_param!(key, page_module, ~s(, got ""))
-      true -> :ok
+    case value do
+      nil -> raise_missing_param!(key, page_module, ", got nil")
+      "" -> raise_missing_param!(key, page_module, ~s(, got ""))
+      _value -> :ok
     end
   end
 

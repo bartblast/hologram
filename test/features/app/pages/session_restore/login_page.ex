@@ -26,6 +26,7 @@ defmodule HologramFeatureTests.SessionRestore.LoginPage do
     </p>
     <p>
       <Link to={AccountPage}>Account page link</Link>
+      <Link to={AccountPage, tab: "settings"}>Account settings link</Link>
       <Link to={ProtectedPage}>Protected page link</Link>
     </p>
     <p>Result: <strong id="result">{@result}</strong></p>
