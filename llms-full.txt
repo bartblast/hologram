@@ -2377,6 +2377,20 @@ With parameters:
 
 Params the route names go into the path. The page's other params go into the query string, sorted by name. A query param that is left out, `nil`, `""` or equal to its default doesn't appear in the URL. With the `ProductsPage` from the Pages documentation, `<Link to={ProductsPage, page: 2, category: "books"}>` links to `/products?category=books&page=2`, and `<Link to={ProductsPage, page: 1}>` links to `/products`.
 
+Since a link leaves out a param equal to its default, the URL doesn't record that value. If you change the default later, those links show the new default, shared and bookmarked links included. For a param whose default may change, declare `default: nil` and pick the real default in `init/3`:
+
+```elixir
+route "/posts"
+
+param :sort, :string, default: nil
+
+def init(params, component, _server) do
+  put_state(component, :order, params.sort || "newest")
+end
+```
+
+A picked value, like `sort: "newest"`, is then written to the URL and keeps its meaning, while `/posts` shows whatever the current default is. Links that pass the param on as it came, `sort: @sort`, link to `/posts` until the visitor picks a sort, since the param is `nil` until then. Links that pass the value from state, `sort: @order`, write `?sort=newest` into every URL.
+
 Pass values in the param's type, like `page: 2`, not `page: "2"`. Links don't cast values before comparing them with the default, so `page: "01"` writes `?page=01`, even though the page reads it as 1.
 
 Building the URL raises when a route param, or a query param with no default, is missing, `nil` or `""`. It also raises when the page doesn't declare a param, and when a value isn't an atom, number or string. `put_page` and `put_redirect` build URLs the same way.
