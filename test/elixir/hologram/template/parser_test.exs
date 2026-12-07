@@ -109,6 +109,16 @@ defmodule Hologram.Template.ParserTest do
              ]
     end
 
+    test "form feeds before the first non-whitespace character count as whitespace" do
+      markup = "<p>\f\nabc</p>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"p", []}}, 1},
+               {{:text, "\f\nabc"}, 2},
+               {{:end_tag, "p"}, 2}
+             ]
+    end
+
     test "whitespace-only text takes the line of its first character" do
       markup = "<p>\n</p>  \n\n<p></p>"
 

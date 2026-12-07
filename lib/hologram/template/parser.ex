@@ -1531,13 +1531,20 @@ defmodule Hologram.Template.Parser do
     tokens = Enum.reverse(token_buffer)
 
     counted_tokens =
-      case Enum.drop_while(tokens, &match?({:whitespace, _value}, &1)) do
+      case Enum.drop_while(tokens, &whitespace_token?/1) do
         [] -> tokens
         non_whitespace_start -> non_whitespace_start
       end
 
     line - Enum.count(counted_tokens, &(&1 == {:whitespace, "\n"}))
   end
+
+  # The tokenizer gives a form feed, which HTML counts as whitespace, as a string token.
+  defp whitespace_token?({:whitespace, _value}), do: true
+
+  defp whitespace_token?({:string, value}), do: String.trim_leading(value, "\f") == ""
+
+  defp whitespace_token?(_token), do: false
 
   defp void_element?({:expression, _source}), do: false
 
