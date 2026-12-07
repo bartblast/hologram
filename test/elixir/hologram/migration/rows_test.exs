@@ -311,6 +311,329 @@ defmodule Hologram.Migration.RowsTest do
     end
   end
 
+  describe "migrate/3 computed fills" do
+    test "fills added attributes with an expression of each word" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :heading, :string, backfill: title
+        add_attribute :banner, :string, backfill: "Trip to " <> title
+        add_attribute :city, :string, optional: true, backfill: at(split(title, ", "), 0)
+        add_attribute :memo, :string, backfill: coalesce(note, "none")
+        add_attribute :tag_count, :integer, backfill: count(tags)
+        add_attribute :top_tag, :string, optional: true, backfill: most_common(tags, label)
+      end
+      """
+
+      tags = [%{label: "food"}, %{label: "art"}, %{label: "food"}]
+      row = %{note: nil, tags: tags, title: "Paris, France"}
+
+      assert migrate(body, MyApp.Trip, row) == %{
+               banner: "Trip to Paris, France",
+               city: "Paris",
+               heading: "Paris, France",
+               memo: "none",
+               note: nil,
+               tag_count: 3,
+               tags: tags,
+               title: "Paris, France",
+               top_tag: "food"
+             }
+    end
+
+    test "fills an added attribute with a fn querying the rows pointing at the row" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :stop_count, :integer,
+          backfill: fn id -> MyApp.Stop |> filter(trip_id == ^id) |> count() end
+
+        add_attribute :top_place, :string,
+          optional: true,
+          backfill: fn id -> MyApp.Stop |> filter(trip_id == ^id) |> most_common(place) end
+      end
+      """
+
+      stops = [%{place: "Lyon"}, %{place: "Nice"}, %{place: "Lyon"}]
+
+      assert migrate(body, MyApp.Trip, %{{MyApp.Stop, :trip} => stops, :id => "trip"}) == %{
+               {MyApp.Stop, :trip} => stops,
+               :id => "trip",
+               :stop_count => 3,
+               :top_place => "Lyon"
+             }
+    end
+
+    test "fills an added attribute with an Elixir fn calling the migration's own function" do
+      body = """
+      def shout(text), do: String.upcase(text) <> "!"
+
+      update_entity_type MyApp.Trip do
+        add_attribute :loud, :string, backfill: fn title -> shout(title) end
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{loud: "PARIS!", title: "Paris"}
+    end
+
+    test "lets through what an Elixir fn raises" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :loud, :string, backfill: fn title -> raise KeyError, key: title end
+      end
+      """
+
+      assert_raise KeyError, fn -> migrate(body, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "raises for an Elixir fn returning a value of the wrong type" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :size, :integer, backfill: fn title -> Function.identity(title) end
+      end
+      """
+
+      assert_raise RuntimeError,
+                   ~s(the backfill of :size at line 5 returned "Paris" for a MyApp.Trip row, ) <>
+                     "which isn't a value of type :integer",
+                   fn -> migrate(body, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "raises for an Elixir fn returning a value an enum or a reference can't take" do
+      cases = [
+        {"add_attribute :status, :enum, values: [:draft], backfill: fn title -> String.to_atom(title) end",
+         "returned :Paris for a MyApp.Trip row, which isn't one of [:draft]"},
+        {"add_relationship :leader, MyApp.Guide, backfill: fn title -> Function.identity(title) end",
+         ~s(returned "Paris" for a MyApp.Trip row, which isn't the id of a MyApp.Guide)}
+      ]
+
+      for {op, refusal} <- cases do
+        context = context("update_entity_type MyApp.Trip do\n  #{op}\nend\n")
+
+        assert_raise RuntimeError, ~r/#{Regex.escape(refusal)}$/, fn ->
+          Rows.migrate(context, MyApp.Trip, %{title: "Paris"})
+        end
+      end
+    end
+
+    test "reads the nil reference of a to-one given as a nil row" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :has_guide, :boolean, backfill: fn guide_id -> guide_id != nil end
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{guide: nil}) == %{guide: nil, has_guide: false}
+    end
+
+    test "fills an added to-one's reference with an expression" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, optional: true, backfill: guide.id
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{guide: %{id: "ann", name: "Ann"}}) == %{
+               guide: %{id: "ann", name: "Ann"},
+               leader_id: "ann"
+             }
+    end
+
+    test "reads a field an earlier op of the file renamed or added" do
+      body = """
+      update_entity_type MyApp.Trip do
+        rename_attribute :title, :name
+        add_attribute :city, :string, default: "Paris"
+        add_attribute :label, :string, backfill: name <> " in " <> city
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Trip"}) == %{
+               city: "Paris",
+               label: "Trip in Paris",
+               name: "Trip"
+             }
+    end
+
+    test "reads through a to-one's row, nil when the row or its reference is nil" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_attribute :guide_name, :string, optional: true, backfill: guide.name
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{guide: %{name: "Ann"}}) == %{
+               guide: %{name: "Ann"},
+               guide_name: "Ann"
+             }
+
+      assert migrate(body, MyApp.Trip, %{guide: nil}) == %{guide: nil, guide_name: nil}
+      assert migrate(body, MyApp.Trip, %{guide_id: nil}) == %{guide_id: nil, guide_name: nil}
+    end
+
+    test "reads through a to-one the row holding the list the row is in" do
+      body = """
+      update_entity_type MyApp.Stop do
+        add_attribute :trip_title, :string, backfill: trip.title
+      end
+      """
+
+      row = %{{MyApp.Stop, :trip} => [%{place: "Lyon"}], :id => "trip", :title => "Paris"}
+
+      assert migrate(body, MyApp.Trip, row) == %{
+               {MyApp.Stop, :trip} => [%{place: "Lyon", trip_title: "Paris"}],
+               :id => "trip",
+               :title => "Paris"
+             }
+    end
+
+    test "raises for a field, to-one, list or nested field a fill reads that isn't given" do
+      cases = [
+        {":string, backfill: title", %{note: "x"}, ":title of a MyApp.Trip row"},
+        {":integer, backfill: count(tags)", %{title: "Paris"}, ":tags of a MyApp.Trip row"},
+        {":integer, backfill: fn id -> MyApp.Stop |> filter(trip_id == ^id) |> count() end",
+         %{id: "trip"}, "{MyApp.Stop, :trip} of a MyApp.Trip row"},
+        {":string, backfill: guide.name", %{title: "Paris"}, ":guide of a MyApp.Trip row"},
+        {":string, backfill: guide.name", %{guide_id: "ann"}, ":guide of a MyApp.Trip row"},
+        {":string, backfill: guide.name", %{guide: %{id: "ann"}}, ":name of a MyApp.Guide row"},
+        {":datetime, backfill: created_at", %{title: "Paris"}, ":created_at of a MyApp.Trip row"},
+        {":string, backfill: fn id -> Function.identity(id) end", %{title: "Paris"},
+         ":id of a MyApp.Trip row"},
+        {":string, backfill: fn guide_id -> Function.identity(guide_id) end",
+         %{guide: %{name: "Ann"}}, ":guide_id of a MyApp.Trip row"}
+      ]
+
+      for {type_and_backfill, row, read} <- cases do
+        context =
+          context("""
+          update_entity_type MyApp.Trip do
+            add_attribute :value, #{type_and_backfill}, optional: true
+          end
+          """)
+
+        assert_raise ArgumentError,
+                     ~r/the add_attribute op at line 5 reads #{Regex.escape(read)}, which the row doesn't give/,
+                     fn -> Rows.migrate(context, MyApp.Trip, row) end
+      end
+    end
+  end
+
+  describe "migrate/3 required members" do
+    test "fills only the nil values of an attribute turned required" do
+      for {change, filled} <- [
+            {~s(backfill: "none"), "none"},
+            {~s(default: "none"), "none"},
+            {"backfill: title", "Paris"},
+            {"backfill: fn title -> String.upcase(title) end", "PARIS"}
+          ] do
+        body = """
+        update_entity_type MyApp.Trip do
+          update_attribute :note, optional: false, #{change}
+        end
+        """
+
+        assert migrate(body, MyApp.Trip, %{note: nil, title: "Paris"}) == %{
+                 note: filled,
+                 title: "Paris"
+               }
+
+        # A row holding a value isn't read, so it needn't give what the fill reads.
+        assert migrate(body, MyApp.Trip, %{note: "x"}) == %{note: "x"}
+      end
+    end
+
+    test "leaves nil a member made required and optional again in one chunk" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, optional: false
+        update_attribute :note, optional: true
+        add_attribute :status, :string, default: "draft"
+        update_attribute :status, optional: true
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: nil}) == %{note: nil, status: nil}
+
+      # Nothing reads the member, so a row needn't give it.
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{status: nil, title: "Paris"}
+    end
+
+    test "leaves the rows of a type deleted in the chunk that changes its member" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, optional: false
+      end
+
+      delete_entity_type MyApp.Stop
+      delete_entity_type MyApp.Trip
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: nil}) == :deleted
+    end
+
+    test "fills only a nil reference of a to-one turned required" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, optional: false, backfill: "0Xq8x4bWZi7mIgbB9A3dBQ"
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{guide: nil, title: "Paris"}) == %{
+               guide_id: "0Xq8x4bWZi7mIgbB9A3dBQ",
+               title: "Paris"
+             }
+
+      assert migrate(body, MyApp.Trip, %{guide: %{name: "Ann"}}) == %{guide: %{name: "Ann"}}
+      assert migrate(body, MyApp.Trip, %{guide_id: "ann"}) == %{guide_id: "ann"}
+    end
+
+    test "fills a nil reference of a to-one turned required with an Elixir fn" do
+      body = """
+      def fallback(nil), do: "0Xq8x4bWZi7mIgbB9A3dBQ"
+
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, optional: false, backfill: fn guide_id -> fallback(guide_id) end
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{guide: nil}) == %{guide_id: "0Xq8x4bWZi7mIgbB9A3dBQ"}
+    end
+
+    test "raises for a member turned required the row doesn't give" do
+      context =
+        context("""
+        update_entity_type MyApp.Trip do
+          update_attribute :note, optional: false, backfill: "none"
+        end
+        """)
+
+      assert_raise ArgumentError,
+                   ~r/the update_attribute op at line 5 reads :note of a MyApp.Trip row/,
+                   fn -> Rows.migrate(context, MyApp.Trip, %{title: "Paris"}) end
+    end
+
+    test "raises for a required member left nil" do
+      cases = [
+        {"add_attribute :heading, :string, backfill: note", "the backfill gives nil for it"},
+        {"add_attribute :heading, :string, backfill: fn note -> Function.identity(note) end",
+         "the fn returned nil for it"},
+        {"update_attribute :note, optional: false", "nothing fills it"},
+        {"update_relationship :guide, optional: false", "nothing fills it"},
+        {"add_attribute :code, :string, unique: true, default: \"x\"",
+         "nothing fills it, as a unique attribute takes no declared default"}
+      ]
+
+      for {op, reason} <- cases do
+        context = context("update_entity_type MyApp.Trip do\n  #{op}\nend\n")
+        [_create, name | _rest] = String.split(op, [" ", ","], trim: true)
+
+        row = %{guide_id: nil, note: nil, title: "Paris"}
+
+        assert_raise RuntimeError,
+                     ~r/the \w+ op at line 5 leaves #{name} of a MyApp.Trip row nil, but it's required - #{Regex.escape(reason)}$/,
+                     fn -> Rows.migrate(context, MyApp.Trip, row) end
+      end
+    end
+  end
+
   describe "migrate/3 deletes" do
     test "deletes an attribute" do
       body = """
@@ -551,8 +874,6 @@ defmodule Hologram.Migration.RowsTest do
 
     test "raises for an op it doesn't handle yet" do
       for op <- [
-            "add_attribute :heading, :string, backfill: title",
-            "update_attribute :note, optional: false, backfill: \"none\"",
             "update_attribute :title, type: :integer",
             "update_relationship :guide, type: [MyApp.Guide]"
           ] do

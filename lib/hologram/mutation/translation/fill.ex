@@ -668,22 +668,24 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
+  @doc false
   # The paths of names the term reads from the row it fills: a set of rows pointing at it under
   # its type and relationship, an attribute ranked over a set after the set's path.
-  defp read_paths({:name, path, _type}), do: [path]
+  @spec read_paths(Resolver.resolved()) :: list(list(atom | {module, atom}))
+  def read_paths({:name, path, _type}), do: [path]
 
-  defp read_paths({:function, _module, _function, args, _type}), do: Enum.map(args, &[&1])
+  def read_paths({:function, _module, _function, args, _type}), do: Enum.map(args, &[&1])
 
-  defp read_paths({:value, _value, _type}), do: []
+  def read_paths({:value, _value, _type}), do: []
 
-  defp read_paths({kind, terms}) when kind in [:concat, :coalesce],
+  def read_paths({kind, terms}) when kind in [:concat, :coalesce],
     do: Enum.flat_map(terms, &read_paths/1)
 
-  defp read_paths({:at, {:split, text, _separator}, _position}), do: read_paths(text)
+  def read_paths({:at, {:split, text, _separator}, _position}), do: read_paths(text)
 
-  defp read_paths({:count, set}), do: [set_path(set)]
+  def read_paths({:count, set}), do: [set_path(set)]
 
-  defp read_paths({:most_common, set, attribute, _type, _ranks}) do
+  def read_paths({:most_common, set, attribute, _type, _ranks}) do
     path =
       set
       |> set_path()
