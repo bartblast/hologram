@@ -81,6 +81,7 @@ defmodule Hologram.Template.HTMLNormalizer do
   # See: https://html.spec.whatwg.org/multipage/parsing.html#mathml-text-integration-point
   @mathml_text_integration_points ~w(mi mn mo ms mtext)
 
+  # WARNING: must match Nesting.childrenContext() in the client (nesting.mjs).
   @doc """
   Returns the context the content of an element with the given tag name, attributes and namespace
   sits in (see `t:context/0`).
@@ -118,6 +119,7 @@ defmodule Hologram.Template.HTMLNormalizer do
 
   def children_context(_tag_name, _attrs, :math), do: :math
 
+  # WARNING: must match Nesting.elementNamespace() in the client (nesting.mjs).
   @doc """
   Returns the namespace an element with the given tag name is in when it sits in the given context
   (see `t:context/0`).
