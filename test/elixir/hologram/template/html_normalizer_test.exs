@@ -636,6 +636,19 @@ defmodule Hologram.Template.HTMLNormalizerTest do
       assert page_nodes("a</p>b", "p", :html) == ["a", {"p", [], []}, "b"]
     end
 
+    test "the shadowroot attributes of template elements are dropped" do
+      assert page_nodes(
+               ~s(<template id="t" shadowrootmode="open"><p>a</p></template>),
+               "div",
+               :html
+             ) == [{"template", [{"id", "t"}], [{"p", [], ["a"]}]}]
+    end
+
+    test "the shadowroot attributes of an SVG template element are kept" do
+      assert page_nodes(~s(<template shadowrootmode="open"></template>), "svg", :svg) ==
+               [{"template", [{"shadowrootmode", "open"}], []}]
+    end
+
     test "rows under a table parent get the tbody the browser adds" do
       assert page_nodes("<tr><td>a</td></tr>", "table", :html) ==
                [{"tbody", [], [{"tr", [], [{"td", [], ["a"]}]}]}]

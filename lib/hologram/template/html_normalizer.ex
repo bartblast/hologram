@@ -221,7 +221,7 @@ defmodule Hologram.Template.HTMLNormalizer do
     html
     |> parse_in_wrappers(wrappers)
     |> unwrap(wrapper_tag_names)
-    |> reject_dropped_nodes()
+    |> reject_dropped_nodes(context)
   end
 
   @doc """
@@ -366,13 +366,7 @@ defmodule Hologram.Template.HTMLNormalizer do
   defp print_element(tag_name, attrs, children, context) do
     namespace = element_namespace(tag_name, context)
 
-    attrs =
-      if tag_name == "template" and namespace == :html do
-        Enum.reject(attrs, fn {name, _value} -> String.starts_with?(name, "shadowroot") end)
-      else
-        attrs
-      end
-
+    attrs = reject_shadowroot_attrs(attrs, tag_name, namespace)
     start_tag = ["<", tag_name, print_attributes(attrs), ">"]
 
     # Dropped before the leading line feed check, which a dropped node in front of the text would
@@ -437,14 +431,28 @@ defmodule Hologram.Template.HTMLNormalizer do
     ]
   end
 
-  defp reject_dropped_nodes(nodes) do
+  # Also drops the shadowroot* attributes of template elements, as print_element/4 does.
+  defp reject_dropped_nodes(nodes, context) do
     nodes
     |> Enum.reject(&dropped_node?/1)
     |> Enum.map(fn
-      {tag_name, attrs, children} -> {tag_name, attrs, reject_dropped_nodes(children)}
-      comment_or_text -> comment_or_text
+      {tag_name, attrs, children} ->
+        namespace = element_namespace(tag_name, context)
+        children_context = children_context(tag_name, attrs, namespace)
+
+        {tag_name, reject_shadowroot_attrs(attrs, tag_name, namespace),
+         reject_dropped_nodes(children, children_context)}
+
+      comment_or_text ->
+        comment_or_text
     end)
   end
+
+  defp reject_shadowroot_attrs(attrs, "template", :html) do
+    Enum.reject(attrs, fn {name, _value} -> String.starts_with?(name, "shadowroot") end)
+  end
+
+  defp reject_shadowroot_attrs(attrs, _tag_name, _namespace), do: attrs
 
   # Returns what follows the first match of one of the given patterns, or nothing when none matches.
   defp rest_after(binary, patterns) do
