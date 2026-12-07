@@ -1690,7 +1690,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [created]}, _info} =
              translate(batch([create(%{"memo" => nil})]), steps)
 
-    assert created["new_data"]["memo"] == nil
+    assert %{"memo" => nil} = created["new_data"]
   end
 
   test "counts only the links the batch leaves on an old create" do
