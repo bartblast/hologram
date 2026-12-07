@@ -216,9 +216,10 @@ defmodule Hologram.Migration.Compactor do
   # A statement that cuts the chunks - a rename, an op that fills or retargets apart, an entity
   # type op - joins the chunks around it when it goes, and two updates landing in one chunk render
   # as one change: a column made required and then optional again fills no nils, a type changed
-  # and changed back casts nothing. So an edit dropping one needs at most one update left in the
-  # file, counting ops the rules don't read, wherever they stand - the chunk it joins from above
-  # can start above its first statement.
+  # and changed back casts nothing, a column added required to a type's rows and then made optional
+  # fills them with nothing. So an edit dropping one needs at most one update or add filling rows
+  # left in the file, counting ops the rules don't read, wherever they stand - the chunk it joins
+  # from above can start above its first statement.
   defp joined_chunks_clear?(edit, entries) do
     {dropped, kept} = Enum.split_with(entries, &(&1.id in edit.drop))
 
@@ -232,9 +233,14 @@ defmodule Hologram.Migration.Compactor do
 
   defp cuts_chunks?(_entry), do: true
 
-  defp changes_rows?(entry) do
-    entry.class == :op or (entry.class == :member and entry.action == :update)
+  defp changes_rows?(%{class: :member, action: :update}), do: true
+
+  # An entity type created has no rows to fill.
+  defp changes_rows?(%{class: :member, action: :add, kind: :attribute} = entry) do
+    entry.block == :update_entity_type and fills_with_default?(entry)
   end
+
+  defp changes_rows?(entry), do: entry.class == :op
 
   defp default_change?(entry) do
     entry.class == :member and entry.action == :update and has?(entry, :default)

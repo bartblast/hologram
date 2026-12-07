@@ -197,6 +197,41 @@ defmodule Hologram.Migration.CompactorTest do
       end
       """)
     end
+
+    test "stay when going joins an add filling rows and an update in one chunk, since the renames cut the chunks" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, default: "Rome"
+        rename_attribute :name, :title
+        rename_attribute :title, :name
+        update_attribute :city, optional: true
+      end
+      """)
+    end
+
+    test "go when the add before them is to an entity type created, which has no rows to fill" do
+      assert_compacts(
+        """
+        create_entity_type MyApp.Trip do
+          add_attribute :city, :string, default: "Rome"
+          add_attribute :name, :string
+        end
+
+        update_entity_type MyApp.Trip do
+          rename_attribute :name, :title
+          rename_attribute :title, :name
+          update_attribute :city, optional: true
+        end
+        """,
+        """
+        create_entity_type MyApp.Trip do
+          add_attribute :city, :string, default: "Rome"
+          add_attribute :name, :string
+          update_attribute :city, optional: true
+        end
+        """
+      )
+    end
   end
 
   describe "rule 2, an add then a rename" do
