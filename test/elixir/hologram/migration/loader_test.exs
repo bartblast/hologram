@@ -437,6 +437,49 @@ defmodule Hologram.Migration.LoaderTest do
       assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
     end
 
+    test "passes a file that creates a new entity by the name it renamed away, using it from there on" do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 4},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Trip,
+          name: :city,
+          type: :string,
+          opts: [],
+          line: 5
+        }
+      ]
+
+      assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
+    end
+
+    test "passes a file that renames another entity to the name it renamed away, using it from there on" do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 3},
+        %{op: :rename_entity_type, from: MyApp.Tour, to: MyApp.Trip, line: 4},
+        %{op: :delete_attribute, entity_type: MyApp.Trip, name: :city, line: 5}
+      ]
+
+      assert verify_rename_order!(ops, "app/migrations/20260813091522000.ex") == :ok
+    end
+
+    test "rejects an op scoped to the renamed-away name before a new entity takes it" do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Journey, line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Trip, name: :city, line: 4},
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 5}
+      ]
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:4 references MyApp.Trip, renamed on line 3 - " <>
+          "move the rename first and use MyApp.Journey"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        verify_rename_order!(ops, "app/migrations/20260813091522000.ex")
+      end
+    end
+
     test "rejects an op scoped to the pre-rename name after the rename of an entity the file creates" do
       ops = [
         %{op: :create_entity_type, entity_type: MyApp.Draft, line: 3},

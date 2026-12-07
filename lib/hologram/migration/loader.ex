@@ -250,8 +250,10 @@ defmodule Hologram.Migration.Loader do
   that no longer exists. A file that creates the entity type, or renames another one to
   its name, before renaming it away has no ordering with the rename first, as a draft
   applied in dev and renamed in a later run does, so the ops from that point up to the
-  rename may use the old name. Returns :ok, or raises naming the offending line and the
-  fix.
+  rename may use the old name. Likewise, once a later op creates an entity type by the old
+  name, or renames another one to it, the old name refers to that new entity type, so the
+  ops from that point on may use it. Returns :ok, or raises naming the offending line and
+  the fix.
   """
   @spec verify_rename_order!(list(%{atom => any}), String.t()) :: :ok
   def verify_rename_order!(ops, path) do
@@ -263,9 +265,15 @@ defmodule Hologram.Migration.Loader do
         |> Enum.take(rename_index)
         |> Enum.find_index(&names_into_existence?(&1, rename.from))
 
+      reborn_index =
+        ops
+        |> Enum.drop(rename_index + 1)
+        |> Enum.find_index(&names_into_existence?(&1, rename.from))
+
       for {op, index} <- indexed_ops,
           index != rename_index,
-          born_index == nil or index not in born_index..rename_index do
+          born_index == nil or index not in born_index..rename_index,
+          reborn_index == nil or index <= rename_index + reborn_index do
         verify_rename_reference!(op, rename, path)
       end
     end
