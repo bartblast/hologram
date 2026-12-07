@@ -1312,6 +1312,21 @@ defmodule Hologram.Migrator.DevRunTest do
       assert stored_status() == :mismatch
     end
 
+    test "converges the given plan's indexes when it leaves the database in step", %{
+      scratch: scratch
+    } do
+      opts = opts!("apply_draft_converges_plan")
+      ops = [parent_relationship(3)]
+      draft = saved_draft(opts, ops)
+      current_model = model_after(ops)
+      plan_opts = Keyword.put(opts, :plan, plan(current_model))
+
+      route(scratch, fn ->
+        assert apply_draft([@create], draft, current_model, @context, plan_opts) == :done
+        assert index_exists?(@parent_index)
+      end)
+    end
+
     test "returns :nothing_to_do when there's no draft", %{scratch: scratch} do
       opts = opts!("apply_draft_none")
       current_model = model_after([add_attribute(:title, 3)])

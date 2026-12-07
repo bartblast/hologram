@@ -112,7 +112,8 @@ defmodule Hologram.Migrator.Dev do
   `run/5` takes and runs its steps up to the amend, under the same generator key: first the
   finalized migrations, as `refresh!/3` applies them, then the draft ops past the ones the
   database applied. Writes nothing to the draft, and compacts nothing. Repairs the indexes the
-  model derives as `run/5` repairs them.
+  model derives as `run/5` repairs them, and converges the given plan's as `run/5` converges them,
+  so the indexes the queries need stand once the draft applied, which the boot left to it.
 
     * `:done` - the database applied draft ops
     * `:nothing_to_do` - there were no draft ops to apply
@@ -120,7 +121,7 @@ defmodule Hologram.Migrator.Dev do
       path, and none of its ops applied
     * `{:failed, reason}`, `:out_of_step` and `:rebuild_needed` - as for `run/5`
 
-  Options: `:dir`, the directory of the draft (required).
+  Options: `:dir`, the directory of the draft (required), and `:plan`, as for `run/5`.
   """
   @spec apply_draft(
           list(%{atom => any}),
@@ -131,7 +132,7 @@ defmodule Hologram.Migrator.Dev do
         ) :: run_result
   def apply_draft(migrations, draft, model, context, opts) do
     with_exits_trapped(fn ->
-      run_on_session(&apply_draft_generator/5, migrations, draft, model, context, opts)
+      run_and_converge(&apply_draft_generator/5, migrations, draft, model, context, opts)
     end)
   end
 
@@ -363,13 +364,7 @@ defmodule Hologram.Migrator.Dev do
           run_result
   def run(migrations, draft, model, context, opts) do
     with_exits_trapped(fn ->
-      result = run_on_session(&run_generator/5, migrations, draft, model, context, opts)
-
-      if result in [:done, :nothing_to_do] and Keyword.has_key?(opts, :plan) do
-        converge_after_run(opts[:plan], migrations)
-      end
-
-      result
+      run_and_converge(&run_generator/5, migrations, draft, model, context, opts)
     end)
   end
 
@@ -1094,6 +1089,17 @@ defmodule Hologram.Migrator.Dev do
         Generator.put_back_draft(aside_path, path)
         uncompacted(draft, reason, opts)
     end
+  end
+
+  # Given a plan, a run that was done or had nothing to do converges it (see converge_plan/2).
+  defp run_and_converge(step, migrations, draft, model, context, opts) do
+    result = run_on_session(step, migrations, draft, model, context, opts)
+
+    if result in [:done, :nothing_to_do] and Keyword.has_key?(opts, :plan) do
+      converge_after_run(opts[:plan], migrations)
+    end
+
+    result
   end
 
   # A raise, a throw or an exit inside, like the session's when PostgreSQL restarts, ends the run

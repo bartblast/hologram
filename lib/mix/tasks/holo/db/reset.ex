@@ -62,6 +62,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
 
   alias Hologram.DB
   alias Hologram.DB.Config
+  alias Hologram.DB.IndexPlan
   alias Hologram.DB.Reset
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
@@ -275,7 +276,8 @@ defmodule Mix.Tasks.Holo.Db.Reset do
             Loader.draft(),
             Model.current(),
             Migrator.run_context(),
-            dir: dir
+            dir: dir,
+            plan: IndexPlan.plan(DB.mapping())
           )
 
         report_dev_build(result, Dev.stored_status(), database)
