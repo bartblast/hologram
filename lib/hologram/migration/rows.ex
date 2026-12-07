@@ -94,13 +94,44 @@ defmodule Hologram.Migration.Rows do
         {steps, _model} =
           [bounded]
           |> History.chunks()
-          |> Enum.flat_map_reduce(model, &History.chunk_steps/2)
+          |> Enum.flat_map_reduce(model, fn chunk, model ->
+            chunk
+            |> mark_dropped()
+            |> History.chunk_steps(model)
+          end)
 
         %{model: model, post_model: post_model, steps: steps}
 
       _no_migration ->
         raise ArgumentError, "there is no migration of version #{version}"
     end
+  end
+
+  # An attribute updated that a later op of its chunk deletes keeps no column to change, as the
+  # migrator drops the column whole and adds any new one the chunk gives the name.
+  defp mark_dropped(ops) do
+    {marked, _dropped} =
+      ops
+      |> Enum.reverse()
+      |> Enum.map_reduce(MapSet.new(), fn
+        %{op: :delete_attribute} = op, dropped ->
+          {op, MapSet.put(dropped, {op.entity_type, op.name})}
+
+        %{op: :delete_entity_type} = op, dropped ->
+          {op, MapSet.put(dropped, op.entity_type)}
+
+        %{op: :update_attribute} = op, dropped ->
+          gone =
+            MapSet.member?(dropped, op.entity_type) or
+              MapSet.member?(dropped, {op.entity_type, op.name})
+
+          {if(gone, do: Map.put(op, :column_dropped, true), else: op), dropped}
+
+        op, dropped ->
+          {op, dropped}
+      end)
+
+    Enum.reverse(marked)
   end
 
   @doc """
@@ -605,9 +636,15 @@ defmodule Hologram.Migration.Rows do
     graph
   end
 
+  # A chunk that deletes the attribute later drops its column whole, with nothing cast or filled.
+  defp apply_step(
+         {%{op: :update_attribute, column_dropped: true}, _pre_model, _post_model, _chunk_model},
+         graph
+       ),
+       do: graph
+
   # A value of an attribute retyped is cast as its column was, once per chunk, to the type the
-  # chunk leaves. A chunk that deletes the attribute drops its column uncast, so its values stay as
-  # they are. A nil the op makes required is filled after the cast, in the op's type.
+  # chunk leaves. A nil the op makes required is filled after the cast, in the op's type.
   defp apply_step(
          {%{op: :update_attribute} = op, pre_model, post_model, chunk_model} = step,
          graph
@@ -622,7 +659,7 @@ defmodule Hologram.Migration.Rows do
         {_name, chunk_type, _opts} when pre_type != post_type ->
           cast_rows(graph, op, {pre_type, pre_opts}, chunk_type)
 
-        _same_type_or_deleted ->
+        _same_type ->
           graph
       end
     end)

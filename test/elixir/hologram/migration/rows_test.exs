@@ -1311,6 +1311,19 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "casts and fills nothing of an attribute a later op of the chunk deletes and adds back" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :note, type: :integer, optional: false
+        delete_attribute :note
+        add_attribute :note, :integer, default: 7
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: "Paris"}) == %{note: 7}
+      assert migrate(body, MyApp.Trip, %{note: nil}) == %{note: 7}
+    end
+
     test "fills a nil from the default the chunk leaves when a later op of it changes a uuid to an id" do
       body = """
       update_entity_type MyApp.Probe do
