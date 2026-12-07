@@ -488,6 +488,7 @@ defmodule Hologram.Compiler.CallGraph do
       {Hologram.PropError, :message, 1},
       {String.Chars, :to_string, 1},
       {:erlang, :binary_to_atom, 1},
+      {:erlang, :float_to_binary, 2},
       {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
       {:lists, :keymember, 3},
