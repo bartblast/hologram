@@ -69,9 +69,11 @@ defmodule Hologram.Template do
   Interpolated as an element's content, as in `{@body}`, the HTML goes on the page inline among
   its siblings, with no wrapper element. Malformed markup, like an unclosed or a stray tag, is
   fixed first. Interpolating it where markup can't go raises, for example in an attribute, in a
-  `<script>`, `<style>`, `<textarea>` or `<title>` element, or inside an HTML comment. If the
-  browser moves the HTML out of place when it loads the page, because it isn't valid there, like a
-  `<div>` inside a `<p>`, the client raises.
+  `<script>`, `<style>`, `<textarea>` or `<title>` element, or inside an HTML comment. If the HTML
+  isn't valid where it's placed, like a `<div>` inside a `<p>`, rendering raises a
+  `Hologram.MisuseError`, on the server and in the browser. If the browser still moves part of it
+  when it loads the page, which takes broken HTML like a link inside another link, the client
+  raises.
 
   `trust_html/1` doesn't sanitize the HTML you give it. If users wrote any of it, sanitize it before
   you mark it. Script elements are removed, so they never run, but that isn't sanitizing. Event
