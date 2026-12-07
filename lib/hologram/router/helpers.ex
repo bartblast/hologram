@@ -50,7 +50,13 @@ defmodule Hologram.Router.Helpers do
 
   @doc """
   Builds relative URL for the given page module and params.
-  Raises if the page module is an error page, which has no route.
+
+  Params the route names go into the path. The page's other params go into the query string, sorted
+  by name. A query param that isn't given, is blank, or equals its default is left out, so the page
+  takes its default. A blank value is one written as empty text, like nil, "" or [].
+
+  Raises if the page module is an error page, which has no route, if a route param or a query param
+  without a default isn't given or is blank, or if a param isn't declared by the page.
   """
   @spec page_path(module, keyword | map) :: String.t()
 
@@ -59,15 +65,21 @@ defmodule Hologram.Router.Helpers do
   end
 
   def page_path(page_module, params) do
-    required_params = page_module.__params__()
-    initial_acc = {params, route!(page_module)}
+    declared_params = page_module.__params__()
+    route = route!(page_module)
+    route_param_names = route_param_names(route)
+    initial_acc = {params, route, []}
 
-    {remaining_params, path} =
-      Enum.reduce(required_params, initial_acc, &process_param(&1, &2, page_module, params))
+    {remaining_params, path, query_params} =
+      Enum.reduce(
+        declared_params,
+        initial_acc,
+        &process_param(&1, &2, page_module, params, route_param_names)
+      )
 
     ensure_no_extra_params!(remaining_params, page_module)
 
-    path
+    path <> build_query_string(query_params)
   end
 
   @doc """
@@ -98,10 +110,36 @@ defmodule Hologram.Router.Helpers do
     collect_route_param_names(segments)
   end
 
+  # A value written as empty text, like nil, "" or [], which the server takes as missing.
+  defp blank?(value), do: to_string(value) == ""
+
+  defp build_query_string([]), do: ""
+
+  defp build_query_string(query_params) do
+    "?" <> encode_query_params(:lists.sort(query_params))
+  end
+
+  defp default?(value, default) do
+    # page_path/2 doesn't cast, so page: "1" is the default 1 too.
+    value == default or
+      ((is_binary(default) or is_number(default) or is_atom(default)) and
+         to_string(value) == to_string(default))
+  end
+
   defp encode_param_value(value) do
     value
     |> to_string()
     |> URI.encode(&URI.char_unreserved?/1)
+  end
+
+  defp encode_query_params([{key, value}]), do: encode_query_param(key, value)
+
+  defp encode_query_params([{key, value} | query_params]) do
+    encode_query_param(key, value) <> "&" <> encode_query_params(query_params)
+  end
+
+  defp encode_query_param(key, value) do
+    encode_param_value(key) <> "=" <> encode_param_value(value)
   end
 
   defp ensure_no_extra_params!([], _page_module), do: :ok
@@ -113,21 +151,68 @@ defmodule Hologram.Router.Helpers do
           ~s/page "#{Reflection.module_name(page_module)}" doesn't expect "#{key}" param/
   end
 
-  defp ensure_param_exists!(params, key, page_module) do
-    if not Keyword.has_key?(params, key) do
-      raise ArgumentError,
-            ~s'page "#{Reflection.module_name(page_module)}" expects "#{key}" param'
+  defp ensure_query_param_not_blank!(value, key, page_module) do
+    cond do
+      value == nil -> raise_missing_param!(key, page_module, ", got nil")
+      blank?(value) -> raise_missing_param!(key, page_module, ~s(, got ""))
+      true -> :ok
     end
   end
 
-  defp process_param({key, _type, _opts}, {params_acc, path_acc}, page_module, original_params) do
-    ensure_param_exists!(params_acc, key, page_module)
-
-    encoded_value = encode_param_value(original_params[key])
-    new_path = String.replace(path_acc, ":#{key}", encoded_value)
+  defp process_param(
+         {key, _type, opts},
+         {params_acc, path_acc, query_acc},
+         page_module,
+         original_params,
+         route_param_names
+       ) do
     new_params = Keyword.drop(params_acc, [key])
 
-    {new_params, new_path}
+    if :lists.member(key, route_param_names) do
+      {new_params, put_route_param(path_acc, key, original_params, page_module), query_acc}
+    else
+      {new_params, path_acc, put_query_param(query_acc, key, opts, original_params, page_module)}
+    end
+  end
+
+  defp put_query_param(query_acc, key, opts, params, page_module) do
+    case {:lists.keyfind(key, 1, params), :lists.keyfind(:default, 1, opts)} do
+      {{_key, value}, {:default, default}} ->
+        if default?(value, default) or blank?(value) do
+          query_acc
+        else
+          [{key, value} | query_acc]
+        end
+
+      {{_key, value}, false} ->
+        ensure_query_param_not_blank!(value, key, page_module)
+        [{key, value} | query_acc]
+
+      {false, {:default, _default}} ->
+        query_acc
+
+      {false, false} ->
+        raise_missing_param!(key, page_module, "")
+    end
+  end
+
+  defp put_route_param(path, key, params, page_module) do
+    value =
+      case :lists.keyfind(key, 1, params) do
+        {_key, value} -> value
+        false -> nil
+      end
+
+    if blank?(value) do
+      raise_missing_param!(key, page_module, "")
+    end
+
+    String.replace(path, ":#{key}", encode_param_value(value))
+  end
+
+  defp raise_missing_param!(key, page_module, suffix) do
+    raise ArgumentError,
+          ~s'page "#{Reflection.module_name(page_module)}" expects "#{key}" param#{suffix}'
   end
 
   # A loaded page with no route is an error page. The route is called rather than looked for with

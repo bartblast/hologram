@@ -9,6 +9,7 @@ defmodule Hologram.Router.HelpersTest do
   alias Hologram.Test.Fixtures.Router.Helpers.Module2
   alias Hologram.Test.Fixtures.Router.Helpers.Module3
   alias Hologram.Test.Fixtures.Router.Helpers.Module4
+  alias Hologram.Test.Fixtures.Router.Helpers.Module5
 
   use_module_stub :asset_path_registry
 
@@ -61,6 +62,10 @@ defmodule Hologram.Router.HelpersTest do
 
     test "route with params" do
       assert route_param_names("/posts/:id/comments/:comment_id") == [:id, :comment_id]
+    end
+
+    test "root route" do
+      assert route_param_names("/") == []
     end
   end
 
@@ -201,6 +206,117 @@ defmodule Hologram.Router.HelpersTest do
                    ~s/page "Hologram.Test.Fixtures.Router.Helpers.Module2" doesn't expect "param_3" param/,
                    fn ->
                      page_path(Module2, param_1: :abc, param_2: 123, param_3: "xyz", param_4: 987)
+                   end
+    end
+
+    test "route param given nil" do
+      assert_raise ArgumentError,
+                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module2" expects "param_1" param',
+                   fn ->
+                     page_path(Module2, param_1: nil, param_2: 123)
+                   end
+    end
+
+    test "route param given empty string" do
+      assert_raise ArgumentError,
+                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module2" expects "param_2" param',
+                   fn ->
+                     page_path(Module2, param_1: :abc, param_2: "")
+                   end
+    end
+
+    test "query params sorted by name" do
+      params = [q: "elixir", page: 2, id: 7, "sort by&x": "date", category: "news"]
+
+      assert page_path(Module5, params) ==
+               "/hologram-test-fixtures-router-helpers-module5/7?category=news&page=2&q=elixir&sort%20by%26x=date"
+    end
+
+    test "query params given as a map" do
+      assert page_path(Module5, %{id: 7, q: "elixir", page: 2}) ==
+               "/hologram-test-fixtures-router-helpers-module5/7?page=2&q=elixir"
+    end
+
+    test "query params with defaults not given" do
+      assert page_path(Module5, id: 7, q: "elixir") ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q=elixir"
+    end
+
+    test "query param equal to its default" do
+      assert page_path(Module5, id: 7, q: "elixir", page: 1, "sort by&x": "name") ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q=elixir"
+    end
+
+    test "query param equal to its default in string form" do
+      assert page_path(Module5, id: 7, q: "elixir", page: "1", "sort by&x": :name) ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q=elixir"
+    end
+
+    test "query param with a default given nil or empty string" do
+      assert page_path(Module5, id: 7, q: "elixir", page: nil, category: "") ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q=elixir"
+    end
+
+    test "query param with a default given a value written as empty text" do
+      assert page_path(Module5, id: 7, q: "elixir", page: [], category: :"") ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q=elixir"
+    end
+
+    test "query param with a nil default given a value" do
+      assert page_path(Module5, id: 7, q: "elixir", category: :news) ==
+               "/hologram-test-fixtures-router-helpers-module5/7?category=news&q=elixir"
+    end
+
+    test "URL encodes query params" do
+      assert page_path(Module5, id: 7, q: "a b&c=d") ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q=a%20b%26c%3Dd"
+    end
+
+    test "missing required query param" do
+      assert_raise ArgumentError,
+                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param',
+                   fn ->
+                     page_path(Module5, id: 7)
+                   end
+    end
+
+    test "required query param given nil" do
+      assert_raise ArgumentError,
+                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got nil',
+                   fn ->
+                     page_path(Module5, id: 7, q: nil)
+                   end
+    end
+
+    test "route param given a value written as empty text" do
+      assert_raise ArgumentError,
+                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "id" param',
+                   fn ->
+                     page_path(Module5, id: [], q: "elixir")
+                   end
+    end
+
+    test "required query param given a value written as empty text" do
+      assert_raise ArgumentError,
+                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got ""',
+                   fn ->
+                     page_path(Module5, id: 7, q: :"")
+                   end
+    end
+
+    test "required query param given empty string" do
+      assert_raise ArgumentError,
+                   ~s'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got ""',
+                   fn ->
+                     page_path(Module5, id: 7, q: "")
+                   end
+    end
+
+    test "extraneous param on a page with query params" do
+      assert_raise ArgumentError,
+                   ~s/page "Hologram.Test.Fixtures.Router.Helpers.Module5" doesn't expect "utm_source" param/,
+                   fn ->
+                     page_path(Module5, id: 7, q: "elixir", utm_source: "x")
                    end
     end
   end

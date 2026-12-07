@@ -19,14 +19,22 @@ import Type from "../../../assets/js/type.mjs";
 
 import {defineModule1Fixture} from "./fixtures/router/helpers/module_1.mjs";
 import {defineModule2Fixture} from "./fixtures/router/helpers/module_2.mjs";
+import {defineModule5Fixture} from "./fixtures/router/helpers/module_5.mjs";
 
 defineRuntimeGlobals();
 
 defineModule1Fixture();
 defineModule2Fixture();
+defineModule5Fixture();
 
 const module1 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module1");
 const module2 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module2");
+const module5 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module5");
+
+const module5Path = "/hologram-test-fixtures-router-helpers-module5";
+
+const keywordList = (entries) =>
+  Type.keywordList(entries.map(([key, value]) => [Type.atom(key), value]));
 
 describe("defineElixirHologramRouterHelpersModule", () => {
   describe("page_path/1", () => {
@@ -122,6 +130,230 @@ describe("defineElixirHologramRouterHelpersModule", () => {
         () => page_path(module2, params),
         "ArgumentError",
         `page "Hologram.Test.Fixtures.Router.Helpers.Module2" doesn't expect "param_3" param`,
+      );
+    });
+
+    it("route param given nil", () => {
+      const params = keywordList([
+        ["param_1", Type.nil()],
+        ["param_2", Type.integer(123)],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module2, params),
+        "ArgumentError",
+        'page "Hologram.Test.Fixtures.Router.Helpers.Module2" expects "param_1" param',
+      );
+    });
+
+    it("route param given empty string", () => {
+      const params = keywordList([
+        ["param_1", Type.atom("abc")],
+        ["param_2", Type.bitstring("")],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module2, params),
+        "ArgumentError",
+        'page "Hologram.Test.Fixtures.Router.Helpers.Module2" expects "param_2" param',
+      );
+    });
+
+    it("query params sorted by name", () => {
+      const params = keywordList([
+        ["q", Type.bitstring("elixir")],
+        ["page", Type.integer(2)],
+        ["id", Type.integer(7)],
+        ["sort by&x", Type.bitstring("date")],
+        ["category", Type.bitstring("news")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(
+          `${module5Path}/7?category=news&page=2&q=elixir&sort%20by%26x=date`,
+        ),
+      );
+    });
+
+    it("query params with defaults not given", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?q=elixir`),
+      );
+    });
+
+    it("query param equal to its default", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["page", Type.integer(1)],
+        ["sort by&x", Type.bitstring("name")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?q=elixir`),
+      );
+    });
+
+    it("query param equal to its default in string form", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["page", Type.bitstring("1")],
+        ["sort by&x", Type.atom("name")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?q=elixir`),
+      );
+    });
+
+    it("query param with a default given nil or empty string", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["page", Type.nil()],
+        ["category", Type.bitstring("")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?q=elixir`),
+      );
+    });
+
+    it("query params given as a map", () => {
+      const params = Type.map([
+        [Type.atom("id"), Type.integer(7)],
+        [Type.atom("q"), Type.bitstring("elixir")],
+        [Type.atom("page"), Type.integer(2)],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?page=2&q=elixir`),
+      );
+    });
+
+    it("query param with a nil default given a value", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["category", Type.atom("news")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?category=news&q=elixir`),
+      );
+    });
+
+    // The values written as empty text use :"" rather than [], because the stubbed
+    // String.Chars.to_string/1 doesn't convert lists.
+    it("query param with a default given a value written as empty text", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["page", Type.atom("")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?q=elixir`),
+      );
+    });
+
+    it("URL encodes query params", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("a b&c=d")],
+      ]);
+
+      assert.deepStrictEqual(
+        page_path(module5, params),
+        Type.bitstring(`${module5Path}/7?q=a%20b%26c%3Dd`),
+      );
+    });
+
+    it("missing required query param", () => {
+      assertBoxedError(
+        () => page_path(module5, keywordList([["id", Type.integer(7)]])),
+        "ArgumentError",
+        'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param',
+      );
+    });
+
+    it("required query param given nil", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.nil()],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got nil',
+      );
+    });
+
+    it("route param given a value written as empty text", () => {
+      const params = keywordList([
+        ["id", Type.atom("")],
+        ["q", Type.bitstring("elixir")],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "id" param',
+      );
+    });
+
+    it("required query param given a value written as empty text", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.atom("")],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got ""',
+      );
+    });
+
+    it("extraneous param on a page with query params", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("elixir")],
+        ["utm_source", Type.bitstring("x")],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        `page "Hologram.Test.Fixtures.Router.Helpers.Module5" doesn't expect "utm_source" param`,
+      );
+    });
+
+    it("required query param given empty string", () => {
+      const params = keywordList([
+        ["id", Type.integer(7)],
+        ["q", Type.bitstring("")],
+      ]);
+
+      assertBoxedError(
+        () => page_path(module5, params),
+        "ArgumentError",
+        'page "Hologram.Test.Fixtures.Router.Helpers.Module5" expects "q" param, got ""',
       );
     });
   });
