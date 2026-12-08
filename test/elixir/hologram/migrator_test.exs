@@ -1378,7 +1378,7 @@ defmodule Hologram.MigratorTest do
           "point the config at another database"
 
       assert_error RuntimeError, expected_msg, fn ->
-        ensure_managed!(%{@context | env: "dev"} |> Map.put(:system_upgrades, [{2, []}]))
+        ensure_managed!(Map.merge(@context, %{env: "dev", system_upgrades: [{2, []}]}))
       end
     end
   end
