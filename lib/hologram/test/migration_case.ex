@@ -65,9 +65,10 @@ defmodule Hologram.Test.MigrationCase do
 
   Both functions raise `Hologram.MisuseError` for a row the test gets wrong: one that isn't a map, a
   type the model doesn't have at that point, a field the type doesn't have there (`:id` and the
-  system fields are always allowed), a value of the wrong kind for a to-one or a to-many, and a
-  field a backfill or an `old_clients_get:` reads that the row doesn't give, so a row written for
-  the wrong side of the migration fails at once. The one exception is a type the migration deletes:
+  system fields are always allowed), a value of the wrong kind for a to-one or a to-many, a nested
+  row whose id or reference the row holding it contradicts, and a field a backfill or an
+  `old_clients_get:` reads that the row doesn't give, so a row written for the wrong side of the
+  migration fails at once. The one exception is a type the migration deletes:
   `down/2` gives `:withheld` for its rows, spelled as the model has it right before the migration,
   without checking their fields.
 

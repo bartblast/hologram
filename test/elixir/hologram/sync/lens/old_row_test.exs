@@ -178,7 +178,7 @@ defmodule Hologram.Sync.Lens.OldRowTest do
     assert old_row(ops, @trip, %{title: "Paris", rating: 3, places: []}) ==
              {:ok, %{title: "Paris"}}
 
-    assert old_row(ops, @stop, %{city: "Lyon", place_id: "p1", place: nil}) ==
+    assert old_row(ops, @stop, %{city: "Lyon", place_id: "p1", place: %{id: "p1"}}) ==
              {:ok, %{city: "Lyon"}}
   end
 
@@ -349,6 +349,78 @@ defmodule Hologram.Sync.Lens.OldRowTest do
     end
   end
 
+  test "a nested row whose id or reference the row holding it contradicts raises" do
+    assert_raise Hologram.MisuseError,
+                 ~s(:id of a MyApp.Person row is "p2", but the row it is nested in says "p1"),
+                 fn -> old_row([], @trip, %{creator_id: "p1", creator: %{id: "p2"}}) end
+
+    row = %{:id => "t1", {@stop, :trip} => [%{trip_id: "t2"}]}
+
+    assert_raise Hologram.MisuseError,
+                 ~s(:trip_id of a MyApp.Stop row is "t2", but the row it is nested in says "t1"),
+                 fn -> old_row([], @trip, row) end
+  end
+
+  test "a to-one given as both its reference and its row, nil in only one, raises" do
+    assert_raise Hologram.MisuseError,
+                 ~s(:creator_id of a MyApp.Trip row is nil, but the row under :creator is %{id: "p1"}),
+                 fn -> old_row([], @trip, %{creator_id: nil, creator: %{id: "p1"}}) end
+
+    assert_raise Hologram.MisuseError,
+                 ~s(:creator_id of a MyApp.Trip row is "p1", but the row under :creator is nil),
+                 fn -> old_row([], @trip, %{creator_id: "p1", creator: nil}) end
+  end
+
+  test "a {Type, ref} row giving the row under ref gives the row holding the list again" do
+    holder = %{:id => "t1", :title => "Paris"}
+
+    assert old_row([], @trip, Map.put(holder, {@stop, :trip}, [%{trip: %{id: "t1"}}])) ==
+             {:ok, Map.put(holder, {@stop, :trip}, [%{trip: %{id: "t1"}}])}
+
+    assert_raise Hologram.MisuseError,
+                 ~s(:title of the row under :trip of a MyApp.Stop row is "Rome", but the row ) <>
+                   ~s(holding the list, which it is, says "Paris"),
+                 fn ->
+                   old_row(
+                     [],
+                     @trip,
+                     Map.put(holder, {@stop, :trip}, [%{trip: %{title: "Rome"}}])
+                   )
+                 end
+
+    assert_raise Hologram.MisuseError,
+                 ":trip of a MyApp.Stop row is nil, but the row is in a list of the row it " <>
+                   "points at by :trip",
+                 fn -> old_row([], @trip, Map.put(holder, {@stop, :trip}, [%{trip: nil}])) end
+
+    assert_raise Hologram.MisuseError,
+                 ~r/the row under :trip of a MyApp.Stop row gives :stops, but it is the row holding/,
+                 fn ->
+                   old_row([], @trip, Map.put(holder, {@stop, :trip}, [%{trip: %{stops: []}}]))
+                 end
+  end
+
+  test "a {Type, ref} row's row under ref takes struct values and refuses a struct row" do
+    row = %{:id => "t1", {@stop, :trip} => [%{trip: %{day: ~D[2026-01-01]}}]}
+
+    assert old_row([], @trip, row) == {:ok, row}
+
+    assert_raise Hologram.MisuseError,
+                 ~r/:trip of a MyApp.Stop row is a to-one, given as a row/,
+                 fn ->
+                   old_row([], @trip, %{:id => "t1", {@stop, :trip} => [%{trip: ~D[2026-01-01]}]})
+                 end
+  end
+
+  test "{Type, ref} rows giving the row under ref that disagree with each other raise" do
+    row = %{:id => "t1", {@stop, :trip} => [%{trip: %{area: "X"}}, %{trip: %{area: "Y"}}]}
+
+    assert_raise Hologram.MisuseError,
+                 ~s(:area of the row under :trip of a MyApp.Stop row is "Y", but the row ) <>
+                   ~s(holding the list, which it is, says "X"),
+                 fn -> old_row([], @trip, row) end
+  end
+
   describe "given members" do
     test "a deleted attribute goes out as what old clients get" do
       assert old_row([delete_note("none")], @trip, %{title: "Paris"}) ==
@@ -498,6 +570,150 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       row = %{:id => "t1", {@stop, :trip} => [%{city: "Lyon"}, %{city: "Nice"}]}
 
       assert old_row(ops, @trip, row) == {:ok, Map.put(row, :rank, 2)}
+    end
+
+    test "a member of a nested to-one row reads its id from the reference beside it" do
+      name = function(:shout, [:id])
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity_type: @person,
+          name: :name,
+          line: 3,
+          opts: [old_clients_get: name]
+        }
+      ]
+
+      assert old_row(ops, @trip, %{creator_id: "p1", creator: %{}}) ==
+               {:ok, %{creator_id: "p1", creator: %{name: "P1"}}}
+    end
+
+    test "a member reads the id of a nested to-one row from the reference beside it" do
+      value = expression({:name, [:creator, :id]})
+      ops = [trip_op(:delete_relationship, name: :owner, opts: [old_clients_get: value])]
+
+      assert old_row(ops, @trip, %{creator_id: "p1", creator: %{}}) ==
+               {:ok, %{creator_id: "p1", creator: %{}, owner_id: "p1"}}
+    end
+
+    test "a row nested in a nested row reads what its own holder implies" do
+      city = function(:shout, [:trip_id])
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity_type: @stop,
+          name: :city,
+          line: 3,
+          opts: [old_clients_get: city]
+        }
+      ]
+
+      row = %{trip_id: "t1", trip: %{{@stop, :trip} => [%{}]}}
+
+      assert old_row(ops, @stop, row) ==
+               {:ok, %{city: "T1", trip_id: "t1", trip: %{{@stop, :trip} => [%{city: "T1"}]}}}
+    end
+
+    test "the rows of a {Type, ref} list and the row holding it read what one of them gives under ref" do
+      city = expression({:name, [:trip, :area]})
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity_type: @stop,
+          name: :city,
+          line: 3,
+          opts: [old_clients_get: city]
+        },
+        delete_note(expression({:name, [:area]}))
+      ]
+
+      row = %{:id => "t1", {@stop, :trip} => [%{trip: %{area: "X"}}, %{}]}
+
+      assert old_row(ops, @trip, row) ==
+               {:ok,
+                %{
+                  :id => "t1",
+                  :note => "X",
+                  {@stop, :trip} => [%{trip: %{area: "X", note: "X"}, city: "X"}, %{city: "X"}]
+                }}
+    end
+
+    test "the row a {Type, ref} row gives under ref reads the fields of the row holding the list" do
+      ops = [delete_note(expression({:name, [:title]}))]
+      row = %{:id => "t1", :title => "Paris", {@stop, :trip} => [%{trip: %{id: "t1"}}]}
+
+      assert old_row(ops, @trip, row) ==
+               {:ok,
+                %{
+                  :id => "t1",
+                  :title => "Paris",
+                  :note => "Paris",
+                  {@stop, :trip} => [%{trip: %{id: "t1", note: "Paris"}}]
+                }}
+    end
+
+    test "a member of a {Type, ref} row reads the title its own row under ref gives with the holder's" do
+      city = expression({:name, [:trip, :title]})
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity_type: @stop,
+          name: :city,
+          line: 3,
+          opts: [old_clients_get: city]
+        }
+      ]
+
+      row = %{:id => "t1", :title => "Paris", {@stop, :trip} => [%{trip: %{id: "t1"}}]}
+
+      assert old_row(ops, @trip, row) ==
+               {:ok,
+                %{
+                  :id => "t1",
+                  :title => "Paris",
+                  {@stop, :trip} => [%{trip: %{id: "t1"}, city: "Paris"}]
+                }}
+    end
+
+    test "a member of a {Type, ref} row reads the row holding it through the to-one" do
+      city = expression({:name, [:trip, :title]})
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity_type: @stop,
+          name: :city,
+          line: 3,
+          opts: [old_clients_get: city]
+        }
+      ]
+
+      row = %{:id => "t1", :title => "Paris", {@stop, :trip} => [%{}]}
+
+      assert old_row(ops, @trip, row) ==
+               {:ok, %{:id => "t1", :title => "Paris", {@stop, :trip} => [%{city: "Paris"}]}}
+    end
+
+    test "a member of a {Type, ref} row reads its reference from the id of the row holding it" do
+      city = function(:shout, [:trip_id])
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity_type: @stop,
+          name: :city,
+          line: 3,
+          opts: [old_clients_get: city]
+        }
+      ]
+
+      row = %{:id => "t1", {@stop, :trip} => [%{}]}
+
+      assert old_row(ops, @trip, row) == {:ok, %{:id => "t1", {@stop, :trip} => [%{city: "T1"}]}}
     end
 
     test "a field a member is computed from that the row doesn't give raises" do
