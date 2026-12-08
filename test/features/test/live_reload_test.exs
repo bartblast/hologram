@@ -398,8 +398,9 @@ defmodule HologramFeatureTests.LiveReloadTest do
   end
 
   describe "Phoenix's live reload frame" do
-    # The server sends the page with the frame, as Phoenix's live reload plug does in dev. Until
-    # #1380 the first render removes it anyway, along with every other node it did not render.
+    # The server sends the page with the frame, as Phoenix's live reload plug does in dev. Hologram
+    # leaves other tools' nodes in the body alone, but removes this one, since its own live reload
+    # runs on the page.
     feature "is removed from the page", %{session: session} do
       session = visit(session, Page3)
 
