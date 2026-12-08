@@ -20,7 +20,7 @@ defmodule HologramFeatureTests.LiveReloadTest do
 
   @overlay css("#hologram-live-reload-error-overlay")
 
-  @phoenix_reload_frame css(~s(iframe[src*="/phoenix/live_reload/frame"]))
+  @phoenix_reload_frame css(~s(iframe[src*="/phoenix/live_reload/frame"]), visible: :any)
 
   @reload_timeout_ms 10_000
 
