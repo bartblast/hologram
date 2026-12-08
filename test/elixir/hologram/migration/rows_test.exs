@@ -1851,6 +1851,31 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "keeps the id hidden on a row a retargeted to-one reuses from another link of the same row" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :leader, type: MyApp.Guide
+        update_relationship :leader, type: [MyApp.Guide]
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Tag, optional: true
+      end
+      """
+
+      context = context(body, base_extra)
+      row = %{guide: %{name: "Ann"}, guide_id: "ann", leader: %{id: "ann", label: "Lead"}}
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               guide: %{name: "Ann"},
+               guide_id: "ann",
+               leader: [%{id: "ann", name: "Ann"}]
+             }
+    end
+
     test "widens nil into no link" do
       assert migrate(@widen, MyApp.Trip, %{guide_id: nil}) == %{guide: []}
       assert migrate(@widen, MyApp.Trip, %{guide: nil}) == %{guide: []}

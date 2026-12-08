@@ -922,7 +922,7 @@ defmodule Hologram.Migration.Rows do
 
     case {node.slots[op.name], node.fields, node.internal} do
       {{:one, nil}, _fields, _internal} -> {[], graph}
-      {{:one, nested}, _fields, _internal} -> expose_given_id(graph, key, nested)
+      {{:one, nested}, _fields, _internal} -> expose_given_id(graph, {key, op.name}, nested)
       {nil, %{^reference_field => nil}, _internal} -> {[], graph}
       {nil, %{^reference_field => id}, _internal} -> stub_keys(graph, key, target, id)
       {nil, _fields, %{^reference_field => id}} -> stub_keys(graph, key, target, id)
@@ -964,12 +964,12 @@ defmodule Hologram.Migration.Rows do
 
   defp held_elsewhere?(graph, holder, key) do
     Enum.any?(graph.nodes, fn {other, node} ->
-      other != holder and
-        Enum.any?(node.slots, fn
-          {_name, {:one, ^key}} -> true
-          {_name, {:many, keys}} -> key in keys
-          _other -> false
-        end)
+      Enum.any?(node.slots, fn
+        {name, _slot} when {other, name} == holder -> false
+        {_name, {:one, ^key}} -> true
+        {_name, {:many, keys}} -> key in keys
+        _other -> false
+      end)
     end)
   end
 
