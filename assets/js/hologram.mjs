@@ -170,6 +170,10 @@ export default class Hologram {
   // reads its terms. Null in a document with no block.
   static #bootData = null;
 
+  // The boot data block the boot data was read from, held until the first render takes it out of
+  // the page (see #removeBootNodes). Null in a document with no block, and once it is removed.
+  static #bootDataBlock = null;
+
   // The digests of the chunks this document was told of: the ones the document the server sent
   // carries and the ones requested since. A snapshot saves the loaded ones.
   static #chunkDigests = new Set();
@@ -868,6 +872,7 @@ export default class Hologram {
   // Made public to make tests easier
   static readBootData() {
     $.#bootData = null;
+    $.#bootDataBlock = null;
     $.#serverError = null;
 
     const blocks = Array.from(
@@ -904,6 +909,7 @@ export default class Hologram {
     globalThis.Hologram.instanceId = bootData.instanceId;
 
     $.#bootData = bootData;
+    $.#bootDataBlock = block;
     $.#serverError = bootData.serverError ?? null;
   }
 
@@ -948,9 +954,11 @@ export default class Hologram {
       // On a full document load the old side is built by mirroring this render onto the page the
       // server sent. The patch then adopts those nodes instead of recreating the whole page.
       if (isBootRender) {
-        // Phoenix's live reload iframe is taken out before the mirror reads the page (see
-        // LiveReload.removePhoenixReloader()).
+        // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
+        // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader()
+        // and #removeBootNodes()).
         LiveReload.removePhoenixReloader();
+        $.#removeBootNodes();
 
         Hologram.virtualDocument = Vdom.mirror(
           newVirtualDocument,
@@ -2791,6 +2799,51 @@ export default class Hologram {
 
   static #registerPageModule(pageModule) {
     $.#registeredPageModules.add(pageModule.value);
+  }
+
+  // Takes out of the page the nodes Hologram.UI.Runtime renders for the first load only, which the
+  // client render leaves out: the boot data block the boot data was read from, and the scripts
+  // that loaded the runtime bundle, the document's chunks and its page bundle. Its inline script
+  // has removed itself already. The block taken is the very one that was read, since another
+  // block, one without the document's nonce, is some other tool's node. The page bundle is found
+  // by the digest, not the page module, since a snapshot restore mounts the snapshot's page.
+  //
+  // A script still loading keeps loading when its element is removed. The scripts the runtime
+  // requested since the document loaded are not taken out, as the element of a loaded script holds
+  // nothing the page needs.
+  static #removeBootNodes() {
+    $.#bootDataBlock?.remove();
+    $.#bootDataBlock = null;
+
+    const paths = new Set(
+      (globalThis.Hologram.initialChunkDigests ?? []).map((digest) =>
+        $.#chunkBundlePath(digest),
+      ),
+    );
+
+    const runtimePath =
+      globalThis.Hologram.assetManifest?.["hologram/runtime.js"];
+
+    if (runtimePath) {
+      paths.add(runtimePath);
+    }
+
+    const pageDigest = globalThis.Hologram.initialPageDigest;
+    const pageBundleSuffix = pageDigest ? `-${pageDigest}.js` : null;
+
+    document.querySelectorAll("script[src]").forEach((script) => {
+      // The attribute, as the property holds the absolute URL.
+      const src = script.getAttribute("src");
+
+      const isPageBundle =
+        pageBundleSuffix !== null &&
+        src.startsWith("/hologram/page-") &&
+        src.endsWith(pageBundleSuffix);
+
+      if (paths.has(src) || isPageBundle) {
+        script.remove();
+      }
+    });
   }
 
   // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A

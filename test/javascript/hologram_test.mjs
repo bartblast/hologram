@@ -7380,6 +7380,191 @@ describe("Hologram", () => {
       });
     });
 
+    describe("the runtime's first-load nodes", () => {
+      const fieldNames = [
+        "assetManifest",
+        "initialChunkDigests",
+        "initialPageDigest",
+      ];
+
+      let originalFields;
+
+      const appendBlock = (instanceId, nonce) => {
+        const block = document.createElement("script");
+        block.type = "application/json";
+        block.id = "hologram-boot-data";
+        block.nonce = nonce;
+
+        block.textContent = JSON.stringify({
+          assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
+          chunks: ["CCCCCCCC"],
+          instanceId: instanceId,
+          pageDigest: "my_page_digest",
+        });
+
+        document.body.appendChild(block);
+
+        return block;
+      };
+
+      const appendScript = (parent, src) => {
+        const script = document.createElement("script");
+        script.setAttribute("src", src);
+        parent.appendChild(script);
+
+        return script;
+      };
+
+      const nameInitialScripts = () => {
+        globalThis.Hologram.assetManifest = {
+          "hologram/runtime.js": "/hologram/runtime-AAAA.js",
+        };
+
+        globalThis.Hologram.initialChunkDigests = ["CCCCCCCC", "DDDDDDDD"];
+        globalThis.Hologram.initialPageDigest = "my_page_digest";
+      };
+
+      const stubFirstRender = () => {
+        sinon.stub(Renderer, "renderPage").returns({
+          sel: "html",
+          data: {},
+          children: [],
+        });
+
+        sinon.stub(EventListenerRegistry, "reconcile");
+        sinon.stub(EventListeners, "recheckScrollEdges");
+        sinon.stub(Vdom, "patchVirtualDocument");
+
+        return sinon
+          .stub(Vdom, "mirror")
+          .returns({sel: "html", data: {}, children: []});
+      };
+
+      beforeEach(() => {
+        originalFields = Object.fromEntries(
+          fieldNames.map((name) => [name, globalThis.Hologram[name]]),
+        );
+      });
+
+      afterEach(() => {
+        document
+          .querySelectorAll("#hologram-boot-data, script[src]")
+          .forEach((element) => element.remove());
+
+        // With no block left, a read holds no boot data, so none leaks into a later test.
+        Hologram.readBootData();
+
+        for (const name of fieldNames) {
+          globalThis.Hologram[name] = originalFields[name];
+        }
+
+        App.cspNonce = null;
+      });
+
+      it("removes the runtime, chunk and page bundle scripts by their exact paths, in head and body, before the mirror", () => {
+        nameInitialScripts();
+
+        const scripts = [
+          appendScript(document.head, "/hologram/runtime-AAAA.js"),
+          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
+          appendScript(document.body, "/hologram/chunk-DDDDDDDD.js"),
+          appendScript(
+            document.body,
+            "/hologram/page-MyPage-my_page_digest.js",
+          ),
+        ];
+
+        const mirrorStub = stubFirstRender();
+
+        mirrorStub.callsFake(() => {
+          assert.isTrue(scripts.every((script) => !script.isConnected));
+          return {sel: "html", data: {}, children: []};
+        });
+
+        Hologram.render();
+
+        sinon.assert.calledOnce(mirrorStub);
+      });
+
+      it("leaves other scripts alone", () => {
+        nameInitialScripts();
+
+        const scripts = [
+          appendScript(document.head, "/assets/app.js"),
+          appendScript(document.head, "/hologram/runtime-BBBB.js"),
+          appendScript(document.head, "/hologram/chunk-EEEEEEEE.js"),
+          appendScript(document.body, "/hologram/page-MyPage-other_digest.js"),
+          appendScript(document.body, "/cdn/page-MyPage-my_page_digest.js"),
+          appendScript(
+            document.body,
+            "https://example.com/hologram/runtime-AAAA.js",
+          ),
+        ];
+
+        stubFirstRender();
+
+        Hologram.render();
+
+        assert.isTrue(scripts.every((script) => script.isConnected));
+      });
+
+      it("removes the boot data block that was read and leaves a block without the document's nonce", () => {
+        App.cspNonce = "my_nonce";
+        const forgedBlock = appendBlock("forged_instance_id", "other_nonce");
+        const block = appendBlock("my_instance_id", "my_nonce");
+
+        Hologram.readBootData();
+        stubFirstRender();
+
+        Hologram.render();
+
+        assert.isFalse(block.isConnected);
+        assert.isTrue(forgedBlock.isConnected);
+      });
+
+      it("removes nothing when the document names none", () => {
+        const scripts = [
+          appendScript(document.head, "/hologram/runtime-AAAA.js"),
+          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
+          appendScript(
+            document.body,
+            "/hologram/page-MyPage-my_page_digest.js",
+          ),
+        ];
+
+        stubFirstRender();
+
+        Hologram.render();
+
+        assert.isTrue(scripts.every((script) => script.isConnected));
+      });
+
+      it("are not looked for again by a later render", () => {
+        App.cspNonce = "my_nonce";
+        const block = appendBlock("my_instance_id", "my_nonce");
+
+        Hologram.readBootData();
+        nameInitialScripts();
+
+        const scripts = [
+          appendScript(document.head, "/hologram/runtime-AAAA.js"),
+          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
+          appendScript(
+            document.body,
+            "/hologram/page-MyPage-my_page_digest.js",
+          ),
+        ];
+
+        stubFirstRender();
+        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+
+        Hologram.render();
+
+        assert.isTrue(block.isConnected);
+        assert.isTrue(scripts.every((script) => script.isConnected));
+      });
+    });
+
     it("reconciles the global, drag and resolved observer bindings collected during the render", () => {
       const listenerBindings = [
         {target: window, eventName: "keydown", handler: () => {}},

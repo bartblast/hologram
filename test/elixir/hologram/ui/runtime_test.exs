@@ -107,6 +107,8 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
                  }
+
+                 document.currentScript.remove();
                </script>\
              """)
   end
@@ -132,6 +134,8 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
                  }
+
+                 document.currentScript.remove();
                </script>\
              """)
   end

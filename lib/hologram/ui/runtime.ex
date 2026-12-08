@@ -8,6 +8,10 @@ defmodule Hologram.UI.Runtime do
   prop :page_module, :module, from_context: {Hologram.Runtime, :page_module}
   prop :page_mounted?, :boolean, from_context: {Hologram.Runtime, :page_mounted?}
 
+  # The client render leaves out everything this template renders, so the first render takes it
+  # out of the page before it mirrors the page. The inline script removes itself as it runs. The
+  # boot data block, the runtime bundle script, the chunk scripts and the page bundle script are
+  # removed by #removeBootNodes() in assets/js/hologram.mjs.
   @impl Component
   def template do
     ~HOLO"""
@@ -20,6 +24,8 @@ defmodule Hologram.UI.Runtime do
         globalThis.Hologram.dispatchAction = function(actionName, target, params) \{
           globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
         \}
+
+        document.currentScript.remove();
       </script>
       <hologram-fill name="boot_data" />
       <script async src={asset_path("hologram/runtime.js")}></script>
