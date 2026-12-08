@@ -625,6 +625,12 @@ defmodule Hologram.Migration.HistoryCheck do
     {:defdelegate, [], [head, opts]}
   end
 
+  # An alias, import or require of such an atom too, which finalizing renames the same way.
+  defp comparable_fn_node({directive, meta, [module | rest]}, name)
+       when directive in @directives and is_atom(module) do
+    comparable_node({directive, meta, [comparable_module_atom(module, name) | rest]})
+  end
+
   defp comparable_fn_node(node, _name), do: comparable_node(node)
 
   # The name, the arity and the number of arguments without a default of the function the
@@ -741,10 +747,9 @@ defmodule Hologram.Migration.HistoryCheck do
   defp own_alias_names({:alias, _meta, [_target | _opts]} = statement, name, names) do
     case alias_entries(statement, name) do
       {:ok, entries} ->
-        # An alias of an atom naming the module isn't one of its names: finalizing leaves the atom
-        # naming the draft (see Hologram.Migration.Compactor.rename_module/3).
+        # An alias of an atom naming the module is one of its names too: finalizing renames the atom
+        # with the module (see Hologram.Migration.Compactor.rename_module/3).
         for {short_name, target} <- entries,
-            not is_atom(target),
             own_module?(target, names),
             do: [short_name]
 
@@ -912,7 +917,7 @@ defmodule Hologram.Migration.HistoryCheck do
       {:ok, entries} ->
         for {short_name, target} <- entries,
             short_name in used.aliases,
-            do: [:alias, short_name, target]
+            do: [:alias, short_name, comparable_target(target, used.module_name)]
 
       :error ->
         [statement]
@@ -924,7 +929,7 @@ defmodule Hologram.Migration.HistoryCheck do
       {:ok, only} when is_list(only) ->
         case Enum.filter(only, &(&1 in used.calls)) do
           [] -> []
-          called -> [[:import, module, Enum.sort(called)]]
+          called -> [[:import, comparable_target(module, used.module_name), Enum.sort(called)]]
         end
 
       _other ->
@@ -941,6 +946,13 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   defp directive(_statement, _used), do: []
+
+  # An atom naming the module, which finalizing renames, reads as the module's name does.
+  defp comparable_target(target, module_name) when is_atom(target) do
+    comparable_module_atom(target, module_name)
+  end
+
+  defp comparable_target(target, _module_name), do: target
 
   defp whole_import(statement, module, unanswered_call?) do
     if unanswered_call? or kernel_module?(module), do: [statement], else: []
