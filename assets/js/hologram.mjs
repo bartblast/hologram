@@ -2290,12 +2290,14 @@ export default class Hologram {
     // page stays as it is, and the browser scrolls. Not while a navigation is under way: the
     // page on screen is then giving way to another, whose id the history id does not hold yet.
     //
-    // App code can push entries with no state too, for a query string of the page's own (a tab, a
-    // filter) and with handling of its own, so an entry with no state under the page's path is left
-    // to it the same way. One under another path is another page's, and takes the path below,
-    // where it is reloaded, since nothing was saved for it. So does one made while the page on screen
-    // had not followed the browser to another page's entry, a navigation having taken over from that
-    // popstate: the entry is under that other page's URL, even where the two share a path.
+    // App code can push entries with no state too, for a query string of its own (a tab, a filter)
+    // and with handling of its own, so an entry with no state under the page's path is left to it
+    // the same way, and the page keeps its params. Hologram reads the query params a page declares,
+    // so app code that pushes such entries should use names the page doesn't declare. One under
+    // another path is another page's, and takes the path below, where it is reloaded, since
+    // nothing was saved for it. So does one made while the page on screen had not followed the
+    // browser to another page's entry, a navigation having taken over from that popstate: the entry
+    // is under that other page's URL, even where the two share a path.
     if (!$.#isNavigationUnderWay()) {
       const takesPageId =
         event.state === null &&

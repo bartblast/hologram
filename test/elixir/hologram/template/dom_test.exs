@@ -4,6 +4,7 @@ defmodule Hologram.Template.DOMTest do
 
   alias Hologram.Compiler.AST
   alias Hologram.Template.Parser
+  alias Hologram.Template.Tokenizer
 
   # The key an element carries for the place it holds in the given template, counted over the
   # elements in source order. Built the way the compiler builds it rather than written out, so that
@@ -5421,6 +5422,481 @@ defmodule Hologram.Template.DOMTest do
                 ]}
              }
            ]
+  end
+
+  describe "build_ast/2, pairing error location" do
+    @source %{file: "lib/a.ex", module: nil}
+
+    test "names the file, the module and the lines of both tags" do
+      # <div>
+      #   <span>
+      # </div>
+      tags = [
+        {:start_tag, {"div", []}},
+        {:text, "\n  "},
+        {:start_tag, {"span", []}},
+        {:text, "\n"},
+        {:end_tag, "div"}
+      ]
+
+      opts = [
+        lines: [10, 10, 11, 11, 12],
+        source: %{file: "lib/my_app/home_page.ex", module: MyApp.HomePage}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <span> tag isn't closed before </div>, add </span>: " <>
+                     "<span> on line 11 and </div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)",
+                   fn -> build_ast(tags, opts) end
+    end
+
+    test "names the line of the one tag the error is about" do
+      # <div></div>
+      # </div>
+      tags = [{:start_tag, {"div", []}}, {:end_tag, "div"}, {:text, "\n"}, {:end_tag, "div"}]
+
+      opts = [
+        lines: [3, 3, 3, 4],
+        source: %{file: "lib/my_app/home_page.ex", module: MyApp.HomePage}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "</div> has no matching <div>: " <>
+                     "</div> on line 4 of lib/my_app/home_page.ex (MyApp.HomePage)",
+                   fn -> build_ast(tags, opts) end
+    end
+
+    test "locates an {%if} block reopened by {%else} at its {%if}" do
+      # <div>{%if @a}
+      # {%else}
+      # </div>
+      tags = [
+        {:start_tag, {"div", []}},
+        {:block_start, {"if", "{@a}"}},
+        {:text, "\n"},
+        {:block_start, "else"},
+        {:text, "\n"},
+        {:end_tag, "div"}
+      ]
+
+      opts = [lines: [1, 1, 1, 2, 2, 3], source: %{file: "lib/my_app/home_page.ex", module: nil}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the {%if} block isn't closed before </div>, add {/if}: " <>
+                     "{%if} on line 1 and </div> on line 3 of lib/my_app/home_page.ex",
+                   fn -> build_ast(tags, opts) end
+    end
+
+    test "locates {%else} outside an {%if} block" do
+      # {%for x <- @xs}
+      # {%else}
+      tags = [{:block_start, {"for", "{x <- @xs}"}}, {:text, "\n"}, {:block_start, "else"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "{%else} can only be used in an {%if} block: {%else} on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 2], source: @source) end
+    end
+
+    test "locates a void element's end tag" do
+      # <div>
+      # </input></div>
+      tags = [{:start_tag, {"div", []}}, {:text, "\n"}, {:end_tag, "input"}, {:end_tag, "div"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "</input> isn't allowed, since <input> has no end tag: " <>
+                     "</input> on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 2, 2], source: @source) end
+    end
+
+    test "locates a closer that belongs outside a public comment" do
+      # {%raw}<!--
+      # {/raw}
+      tags = [
+        {:block_start, "raw"},
+        :public_comment_start,
+        {:text, "\n"},
+        {:block_end, "raw"}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "{/raw} belongs to the {%raw} block outside the public comment: " <>
+                     "{/raw} on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 1, 2], source: @source) end
+    end
+
+    test "locates a closer with no opener inside an open entry" do
+      # {%raw}
+      # </div>
+      tags = [{:block_start, "raw"}, {:text, "\n"}, {:end_tag, "div"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "</div> has no matching <div> inside the {%raw} block: " <>
+                     "</div> on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 2], source: @source) end
+    end
+
+    test "locates an unclosed public comment" do
+      # <div><!--
+      # </div>
+      tags = [
+        {:start_tag, {"div", []}},
+        :public_comment_start,
+        {:text, "\n"},
+        {:end_tag, "div"}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the public comment isn't closed before </div>, add -->: " <>
+                     "<!-- on line 1 and </div> on line 2 of lib/a.ex",
+                   fn -> build_ast(tags, lines: [1, 1, 1, 2], source: @source) end
+    end
+
+    test "names no location without a source" do
+      # <div>abc
+      tags = [{:start_tag, {"div", []}}, {:text, "abc"}]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the <div> tag isn't closed, add </div>",
+                   fn -> build_ast(tags, lines: [1, 1]) end
+    end
+  end
+
+  describe "build_ast/2, HTML nesting" do
+    @source %{file: "lib/a.ex", module: nil}
+
+    # Builds the markup with the lines its tags start on, in lib/a.ex.
+    defp build_markup(markup) do
+      {tags, lines} =
+        markup
+        |> Tokenizer.tokenize()
+        |> Parser.parse()
+
+      build_ast(tags, lines: lines, source: @source)
+    end
+
+    test "refuses an element the browser's HTML parser moves, with its location" do
+      markup = """
+      <p>
+        <form></form>
+      </p>\
+      """
+
+      {tags, lines} =
+        markup
+        |> Tokenizer.tokenize()
+        |> Parser.parse()
+
+      source = %{file: "lib/my_app/home_page.ex", module: MyApp.HomePage}
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "<form> can't be inside <p>, since the browser's HTML parser closes the <p> before it: " <>
+                     "<p> on line 1 and <form> on line 2 of lib/my_app/home_page.ex (MyApp.HomePage)",
+                   fn -> build_ast(tags, lines: lines, source: source) end
+    end
+
+    test "names the ancestor the rule is about, not the parent" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <p>, since the browser's HTML parser closes the <p> before it: " <>
+                     "<p> on line 1 and <div> on line 2 of lib/a.ex",
+                   fn -> build_markup("<p><span>\n<div></div></span></p>") end
+    end
+
+    test "refuses text the browser's HTML parser moves" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "text can't be directly inside <table>, since the browser's HTML parser moves the text out of the <table>: " <>
+                     "<table> on line 1 and text on line 2 of lib/a.ex",
+                   fn -> build_markup("<table>\n  abc\n</table>") end
+    end
+
+    test "refuses an HTML comment the browser's HTML parser reads as text" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "an HTML comment can't be inside <textarea>, since the browser's HTML parser reads it as text: " <>
+                     "<textarea> on line 1 and HTML comment on line 2 of lib/a.ex",
+                   fn -> build_markup("<textarea>\n<!-- a --></textarea>") end
+    end
+
+    test "accepts an HTML comment in an element the browser keeps comments in" do
+      assert build_markup("<div><!-- a --></div>")
+    end
+
+    test "names only the tag when the rule is about no ancestor" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<plaintext> can't be used, since the browser's HTML parser never closes it, so the rest of the page turns into text: " <>
+                     "<plaintext> on line 2 of lib/a.ex",
+                   fn -> build_markup("<div>\n<plaintext></plaintext></div>") end
+    end
+
+    test "names no location without a source" do
+      tags = [
+        {:start_tag, {"p", []}},
+        {:start_tag, {"div", []}},
+        {:end_tag, "div"},
+        {:end_tag, "p"}
+      ]
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <p>, since the browser's HTML parser closes the <p> before it",
+                   fn -> build_ast(tags) end
+    end
+
+    test "refuses an element in an {%if} branch" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <p>, since the browser's HTML parser closes the <p> before it: " <>
+                     "<p> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn -> build_markup("<p>{%if @a}<div></div>{/if}</p>") end
+    end
+
+    test "reads an {%else} branch from where the block starts" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <p>, since the browser's HTML parser closes the <p> before it: " <>
+                     "<p> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn -> build_markup("<p>{%if @a}<span></span>{%else}<div></div>{/if}</p>") end
+    end
+
+    test "reads the tags after a block from where the block starts" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<tr> can't be inside <table>, since the browser's HTML parser wraps it in a <tbody>: " <>
+                     "<table> on line 1 and <tr> on line 1 of lib/a.ex",
+                   fn -> build_markup("<table>{%if @a}<tbody></tbody>{/if}<tr></tr></table>") end
+    end
+
+    test "refuses an element in a {%for} block" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<tr> can't be inside <table>, since the browser's HTML parser wraps it in a <tbody>: " <>
+                     "<table> on line 1 and <tr> on line 1 of lib/a.ex",
+                   fn -> build_markup("<table>{%for x <- @xs}<tr></tr>{/for}</table>") end
+    end
+
+    test "checks a self-closing element without opening it" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<col> can't be inside <table>, since the browser's HTML parser wraps it in a <colgroup>: " <>
+                     "<table> on line 1 and <col> on line 1 of lib/a.ex",
+                   fn -> build_markup("<table><col /></table>") end
+
+      assert build_markup("<table><colgroup><col /><col /></colgroup></table>")
+    end
+
+    test "doesn't check a component's children against the elements around it" do
+      assert build_markup("<p><MyComponent><div></div></MyComponent></p>")
+    end
+
+    test "still checks the elements inside a component's children" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <p>, since the browser's HTML parser closes the <p> before it: " <>
+                     "<p> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn -> build_markup("<MyComponent><p><div></div></p></MyComponent>") end
+    end
+
+    test "doesn't check a dynamic tag's children against the elements around it" do
+      assert build_markup("<p><{@tag}><div></div></{@tag}></p>")
+    end
+
+    test "doesn't check what a slot, a fill, a window or a document tag sit in" do
+      assert build_markup(~s(<head><slot /><hologram-fill name="a" /></head>))
+      assert build_markup("<table><window /><document /></table>")
+    end
+
+    test "refuses an element in a {%raw} block" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<tr> can't be inside <table>, since the browser's HTML parser wraps it in a <tbody>: " <>
+                     "<table> on line 1 and <tr> on line 1 of lib/a.ex",
+                   fn -> build_markup("<table>{%raw}<tr></tr>{/raw}</table>") end
+    end
+
+    test "doesn't check a component's text against the elements around it" do
+      assert build_markup("<table><MyComponent>abc</MyComponent></table>")
+    end
+
+    test "doesn't check a component's or dynamic tag's children in SVG or MathML" do
+      assert build_markup("<svg><MyComponent><g><div></div></g></MyComponent></svg>")
+      assert build_markup("<math><MyComponent><mrow><div></div></mrow></MyComponent></math>")
+      assert build_markup("<svg><{@tag}><g><div></div></g></{@tag}></svg>")
+
+      assert build_markup(
+               "<math><mi><MyComponent><mglyph><div></div></mglyph></MyComponent></mi></math>"
+             )
+    end
+
+    test "allows whitespace written as entities where only whitespace is kept" do
+      assert build_markup("<table>&#32;&#10;</table>")
+    end
+
+    test "closes a void element whose end tag is written" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<tr> can't be inside <table>, since the browser's HTML parser wraps it in a <tbody>: " <>
+                     "<table> on line 1 and <tr> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(~s(<table><iNPUT type="hidden"></input><tr></tr></table>))
+                   end
+    end
+
+    test "allows an input in a table whose type a spread may set" do
+      assert build_markup(~s(<table><input ...{@attrs}><tbody></tbody></table>))
+      assert build_markup(~s(<table><input type="text" ...{@attrs}><tbody></tbody></table>))
+    end
+
+    test "refuses an input in a table whose literal type follows a spread" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<input> can't be inside <table>, since the browser's HTML parser moves it out of the <table>: " <>
+                     "<table> on line 1 and <input> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<table><input ...{@attrs} type="text"><tbody></tbody></table>)
+                     )
+                   end
+    end
+
+    test "allows a font in SVG whose color, face or size a spread may remove" do
+      assert build_markup(~s(<svg><font color="red" ...{@attrs}>x</font></svg>))
+      assert build_markup(~s(<svg><font face="serif" ...{@attrs}>x</font></svg>))
+      assert build_markup(~s(<svg><font size="3" ...{@attrs}>x</font></svg>))
+    end
+
+    test "refuses a font in SVG whose literal color follows a spread" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<font> can't be inside <svg>, since the browser's HTML parser ends the <svg> before it: " <>
+                     "<svg> on line 1 and <font> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<svg><font ...{@attrs} color="red">x</font></svg>)) end
+    end
+
+    test "doesn't check what's inside a noscript element" do
+      assert build_markup("<body><noscript><table><tr></tr></table></noscript></body>")
+      assert build_markup("<body><noscript><table>abc</table></noscript></body>")
+    end
+
+    test "doesn't check what's inside a noscript element past a component" do
+      assert build_markup(
+               "<body><noscript><MyComponent><table><tr></tr></table></MyComponent></noscript></body>"
+             )
+    end
+
+    test "refuses an HTML element in SVG" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <svg>, since the browser's HTML parser ends the <svg> before it: " <>
+                     "<svg> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn -> build_markup("<svg><g><div></div></g></svg>") end
+    end
+
+    test "allows an HTML element in an SVG foreignObject" do
+      assert build_markup("<svg><foreignObject><div></div></foreignObject></svg>")
+    end
+
+    test "doesn't check what's inside annotation-xml with an encoding that isn't literal" do
+      assert build_markup(
+               ~s(<math><annotation-xml encoding={@e}><div>x</div></annotation-xml></math>)
+             )
+
+      assert build_markup(
+               ~s(<math><annotation-xml ...{@attrs}><div>x</div></annotation-xml></math>)
+             )
+    end
+
+    test "still checks the elements after annotation-xml with an encoding that isn't literal" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <math>, since the browser's HTML parser ends the <math> before it: " <>
+                     "<math> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<math><annotation-xml encoding={@e}></annotation-xml><div></div></math>)
+                     )
+                   end
+    end
+
+    test "checks what's inside annotation-xml with a literal encoding" do
+      assert build_markup(
+               ~s(<math><annotation-xml encoding="text/html"><div>x</div></annotation-xml></math>)
+             )
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "<div> can't be inside <math>, since the browser's HTML parser ends the <math> before it: " <>
+                     "<math> on line 1 and <div> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<math><annotation-xml encoding="MathML-Content"><div>x</div></annotation-xml></math>)
+                     )
+                   end
+    end
+
+    test "allows font with an attribute that isn't literal in SVG" do
+      assert build_markup("<svg><font color={@c}>x</font></svg>")
+    end
+
+    test "refuses font with a literal color attribute in SVG" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<font> can't be inside <svg>, since the browser's HTML parser ends the <svg> before it: " <>
+                     "<svg> on line 1 and <font> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<svg><font color="red">x</font></svg>)) end
+    end
+
+    test "doesn't check a public comment's content" do
+      assert build_markup("<table><!-- abc --></table>")
+      assert build_markup("<p><!--<div></div>--></p>")
+    end
+
+    test "builds valid markup" do
+      assert build_markup("""
+             <!DOCTYPE html>
+             <html>
+               <head><title>abc</title></head>
+               <body>
+                 <table><tbody><tr><td><div>abc</div></td></tr></tbody></table>
+                 <p><span>abc</span></p>
+               </body>
+             </html>
+             """)
+    end
+  end
+
+  describe "build_ast/2, attribute written twice" do
+    test "refuses an element attribute written twice, with its location" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the class attribute is written twice on <div>: <div> on line 2 of lib/a.ex",
+                   fn -> build_markup(~s(<p>\n<div class="a" id="b" class="c"></div></p>)) end
+    end
+
+    test "refuses an element attribute written twice in a different case" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the CLASS attribute is written twice on <div>: <div> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div class="a" CLASS="b"></div>)) end
+    end
+
+    test "accepts element attribute names that differ only in the case of a non-ASCII letter" do
+      assert build_markup(~s(<div data-É="a" data-é="b"></div>))
+    end
+
+    test "refuses an attribute written twice on a self-closing tag" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the src attribute is written twice on <img>: <img> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<img src="a" src={@b} />)) end
+    end
+
+    test "refuses a dynamic tag attribute written twice in a different case" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the Id attribute is written twice on <{@tag}>: <{@tag}> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<{@tag} id="a" Id="b"></{@tag}>)) end
+    end
+
+    test "refuses a component prop written twice" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the label attribute is written twice on <MyComponent>: <MyComponent> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<MyComponent label="a" label="b" />)) end
+    end
+
+    test "allows component props that differ in case" do
+      assert build_markup(~s(<MyComponent label="a" Label="b" />))
+    end
+
+    test "allows an event binding written twice" do
+      assert build_markup(~s(<button $click="a" $click="b"></button>))
+    end
+
+    test "allows a spread next to a literal attribute with the same name" do
+      assert build_markup(~s(<div class="a" ...{@attrs}></div>))
+    end
+
+    test "allows the same attribute on two tags" do
+      assert build_markup(~s(<div class="a"><span class="b"></span></div>))
+    end
   end
 
   defp keys(ast) do

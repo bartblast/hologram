@@ -26,7 +26,7 @@ defmodule Hologram.DB.Oplog do
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Job.Ref, as: JobRef
-  alias Hologram.Mutation.Ref, as: MutationRef
+  alias Hologram.WriteBatch.Ref, as: WriteBatchRef
 
   @channel "hologram_oplog"
 
@@ -123,7 +123,7 @@ defmodule Hologram.DB.Oplog do
 
   def append(effects) do
     {data_model_digest, model} = Model.identified()
-    batch = MutationRef.get()
+    batch = WriteBatchRef.get()
     job = JobRef.get()
 
     written = %{

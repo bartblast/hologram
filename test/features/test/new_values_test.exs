@@ -93,12 +93,12 @@ defmodule HologramFeatureTests.NewValuesTest do
 
     session
     |> sign_in([start])
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Reject the errand"))
     |> assert_text(css("#result"), refusal(:status))
     |> assert_text(css("#errands"), "the errand pending")
     |> await_pending_writes(0)
-    |> release_mutations()
+    |> release_writes()
 
     assert stored_errand().status == :pending
   end
@@ -151,14 +151,14 @@ defmodule HologramFeatureTests.NewValuesTest do
     session =
       session
       |> sign_in([start, joined])
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Move to other squad"))
       |> assert_text(css("#result"), "moved_other_ok")
       |> assert_text(css("#errands"), "squad=#{other.id}")
 
     assert stored_errand().squad_id == start.id
 
-    release_mutations(session)
+    release_writes(session)
 
     assert [%{"rejectionReason" => reason, "rejectionWriteIndex" => 0, "seq" => 1}] =
              await_rejected_writes(session)
@@ -182,12 +182,12 @@ defmodule HologramFeatureTests.NewValuesTest do
       |> sign_in([joined])
       |> click(button("Ask about moving to joined"))
       |> assert_text(css("#result"), "move_joined_false")
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Move to joined squad"))
       |> assert_text(css("#result"), "moved_joined_ok")
       |> assert_text(css("#errands"), "squad=#{joined.id}")
 
-    release_mutations(session)
+    release_writes(session)
 
     assert [%{"rejectionReason" => reason, "rejectionWriteIndex" => 0, "seq" => 1}] =
              await_rejected_writes(session)

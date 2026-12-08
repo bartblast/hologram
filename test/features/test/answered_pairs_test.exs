@@ -74,7 +74,7 @@ defmodule HologramFeatureTests.AnsweredPairsTest do
     |> visit(AnsweredPairsPage)
     |> await_local_fill()
     |> assert_text(css("#decals"), ~r/^red$/)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Add decal"))
     |> assert_text(css("#binders"), "main(a)[red]")
 
@@ -83,7 +83,7 @@ defmodule HologramFeatureTests.AnsweredPairsTest do
     session
     |> assert_text(css("#decals"), ~r/^$/)
     |> await_pending_writes(1)
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> assert_binder_stores_no_decal(binder)
   end
@@ -111,10 +111,10 @@ defmodule HologramFeatureTests.AnsweredPairsTest do
     |> await_held(
       ~s|event.type === "sync_deltas" && JSON.parse(event.data).deltas.unsync_entity?.["#{inspect(Decal)}"]?.includes("#{decal.id}")|
     )
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Add decal"))
     |> await_pending_writes(1)
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
     |> release_sync_frames()
     |> assert_text(css("#decals"), ~r/^$/)

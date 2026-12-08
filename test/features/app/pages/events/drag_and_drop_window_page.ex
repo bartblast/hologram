@@ -17,9 +17,9 @@ defmodule HologramFeatureTests.Events.DragAndDropWindowPage do
   def template do
     ~HOLO"""
     <window $drop="dropped" />
-    <p>
+    <div>
       <div id="area">Area</div>
-    </p>
+    </div>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>

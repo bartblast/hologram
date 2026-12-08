@@ -143,7 +143,7 @@ defmodule Hologram.AuthTest do
     end)
   end
 
-  # The row a batch's grant write arrives as - what Hologram.Mutation.Write.to_entity/1 hands the
+  # The row a batch's grant write arrives as - what Hologram.WriteBatch.Write.to_entity/1 hands the
   # applier, with the granter already taken from the acting user.
   defp grant_struct(opts) do
     entity_id = Keyword.get(opts, :entity_id)

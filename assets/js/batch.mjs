@@ -129,7 +129,7 @@ export default class Batch {
     let total = this.#totals.at(-1) ?? 0;
 
     for (const write of writes) {
-      // Spelled the way the request spells it (see Mutations.encodePayload).
+      // Spelled the way the request spells it (see Writes.encodePayload).
       const json = Utils.stringifyWellFormed(write);
 
       total += encoder.encode(json).byteLength + 1;

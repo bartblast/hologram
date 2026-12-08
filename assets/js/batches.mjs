@@ -8,13 +8,13 @@ import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
-import Mutations from "./mutations.mjs";
 import Overlay from "./overlay.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
 import Type from "./type.mjs";
+import Writes from "./writes.mjs";
 
 // How long a tab that can't read the queue waits for its store writes and its messages to the other
 // tabs before it reads again (see Batches.flush).
@@ -41,7 +41,7 @@ export default class Batches {
   // Sealed and waiting to ship, oldest first.
   static pending = [];
 
-  // Refused, holding the reason - the server's, or a 413's (see Mutations.send). The queue surface
+  // Refused, holding the reason - the server's, or a 413's (see Writes.send). The queue surface
   // an app can list, and the devtools inspector, are the readers.
   //
   // TODO: filled when the sender loop records a refusal.
@@ -187,10 +187,10 @@ export default class Batches {
   // anything about the writes. A malformed envelope is NOT - that is this client's own bug, and it
   // is raised rather than retried forever.
   //
-  // The origin is what a batch of an older bundle goes out under (see Mutations.send).
+  // The origin is what a batch of an older bundle goes out under (see Writes.send).
   static async answerFor(batch, origin) {
     try {
-      return await Mutations.send(batch, origin);
+      return await Writes.send(batch, origin);
     } catch (error) {
       if (error instanceof HologramRuntimeError) {
         batch.mark("pending");

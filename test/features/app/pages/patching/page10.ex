@@ -31,7 +31,7 @@ defmodule HologramFeatureTests.Patching.Page10 do
         <CommonLayoutStyles />
       </head>
       <body>
-        <p>
+        <div>
           <form>
             <button type="button" $click="clear_all_state">Clear All State</button>
             <br /><br />
@@ -57,7 +57,7 @@ defmodule HologramFeatureTests.Patching.Page10 do
             <div id="textarea_result">{@textarea}</div>           
             <br /><br />        
           </form>
-        </p>
+        </div>
       </body>
     </html>
     """

@@ -18,13 +18,13 @@ defmodule Hologram.JobWithoutUserEntityTest do
   alias Hologram.Entity.Model
   alias Hologram.Job
   alias Hologram.MisuseError
-  alias Hologram.Mutation.Envelope
   alias Hologram.Policy
   alias Hologram.Policy.Validator
   alias Hologram.Query.Stage
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module3
   alias Hologram.Test.Fixtures.Job.Module4
+  alias Hologram.WriteBatch.Envelope
 
   setup do
     on_exit(fn ->

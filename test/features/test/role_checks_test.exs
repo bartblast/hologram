@@ -133,7 +133,7 @@ defmodule HologramFeatureTests.RoleChecksTest do
     |> await_local_fill()
     |> mark_this_page_load()
     |> assert_text(css("#editor_documents"), ~r/^ledger$/)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Leave"))
     |> assert_text(css("#result"), "left")
     |> assert_text(css("#editor_documents"), ~r/^$/)
@@ -142,7 +142,7 @@ defmodule HologramFeatureTests.RoleChecksTest do
     assert grants(session_user().id) == [:editor]
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert grants(session_user().id) == []

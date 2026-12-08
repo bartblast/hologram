@@ -86,14 +86,14 @@ defmodule HologramFeatureTests.FieldRulesTest do
     session =
       session
       |> sign_in_as(bulletin, :member)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Change title"))
       |> assert_text(css("#result"), "changed_title")
       |> assert_text(css("#title"), "renamed")
 
     assert [%Bulletin{title: "original"}] = DB.read(Bulletin)
 
-    release_mutations(session)
+    release_writes(session)
 
     assert [%{"rejectionReason" => reason, "rejectionWriteIndex" => 0, "seq" => 1}] =
              await_rejected_writes(session)

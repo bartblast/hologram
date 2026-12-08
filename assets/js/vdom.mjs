@@ -34,6 +34,16 @@ const TRUSTED_HTML_DOCS_URL = "https://hologram.page/docs/template-syntax";
 // WARNING: must match @dropped_elements in Hologram.Template.HTMLNormalizer.
 const TRUSTED_HTML_DROPPED_ELEMENTS = "noscript, plaintext, script";
 
+// The namespace URIs of the namespaces Hologram.Template.Nesting names.
+const NAMESPACE_URIS = {
+  html: "http://www.w3.org/1999/xhtml",
+  math: "http://www.w3.org/1998/Math/MathML",
+  svg: "http://www.w3.org/2000/svg",
+};
+
+// How many parses of trusted HTML Vdom.trustedHtmlParseCache keeps.
+const TRUSTED_HTML_PARSE_CACHE_SIZE = 32;
+
 // A trusted HTML vnode stands for a range of nodes rather than one: its elm is the comment the
 // range starts with, which knows the comment it ends with, and the content sits between the two.
 // The diff makes every change to the DOM through this API, so moving, inserting and removing the
@@ -224,6 +234,10 @@ export default class Vdom {
   // created script's URL and code, and a trusted HTML range's content.
   static patchModules = patchModules;
 
+  // The latest parses of trusted HTML, least recently used first, so that HTML a render checks and
+  // then puts in the page is parsed once. The keys are made by #trustedHtmlParseKey().
+  static trustedHtmlParseCache = new Map();
+
   // Parses the given trusted HTML the way innerHTML parses it on the given parent, with what the
   // server removes removed, and returns its nodes.
   //
@@ -234,35 +248,50 @@ export default class Vdom {
   // WARNING: must match what Hologram.Template.HTMLNormalizer drops, or a range the server printed
   // wouldn't be the range the client builds from the same HTML.
   static parseTrustedHtml(html, parent) {
-    trustedHtmlParsingDocument ??=
-      document.implementation.createHTMLDocument("");
+    return $.#cloneNodes($.#parsedTrustedHtmlForParent(html, parent));
+  }
 
-    const context =
-      parent?.nodeType === Node.ELEMENT_NODE
-        ? trustedHtmlParsingDocument.createElementNS(
-            parent.namespaceURI,
-            parent.localName,
-          )
-        : trustedHtmlParsingDocument.createElement("div");
+  // Returns the nodes parseTrustedHtml() returns for the given trusted HTML on the given parent,
+  // without copying them: they're shared with the cache and must not be changed or put in a
+  // document.
+  static #parsedTrustedHtmlForParent(html, parent) {
+    if (parent?.nodeType !== Node.ELEMENT_NODE) {
+      return $.#parsedTrustedHtml(html, NAMESPACE_URIS.html, "div", false);
+    }
 
     // An element the client created keeps the case an attribute's name is written in, while the
     // parser ignores it and takes the first of two attributes with one name.
-    if (context.localName === "annotation-xml") {
-      const encoding = Array.from(parent.attributes).find(
-        (attribute) => attribute.name.toLowerCase() === "encoding",
+    const encoding =
+      parent.localName === "annotation-xml"
+        ? Array.from(parent.attributes).find(
+            (attribute) => attribute.name.toLowerCase() === "encoding",
+          )
+        : undefined;
+
+    const htmlEncoding =
+      encoding !== undefined &&
+      ["application/xhtml+xml", "text/html"].includes(
+        encoding.value.toLowerCase(),
       );
 
-      if (encoding !== undefined) {
-        context.setAttribute("encoding", encoding.value);
-      }
-    }
+    return $.#parsedTrustedHtml(
+      html,
+      parent.namespaceURI,
+      parent.localName,
+      htmlEncoding,
+    );
+  }
 
-    context.innerHTML = TrustedTypes.html(html);
-
-    const root = $.#isHtmlTemplate(context) ? context.content : context;
-    $.#dropFromTrustedHtml(root);
-
-    return Array.from(root.childNodes);
+  // Returns the nodes parseTrustedHtml() returns for the given trusted HTML on a parent described by
+  // the given entry of a render's ancestors (see Nesting), without copying them: they're shared
+  // with the cache and must not be changed or put in a document.
+  static parsedTrustedHtmlForAncestor(html, ancestor) {
+    return $.#parsedTrustedHtml(
+      html,
+      NAMESPACE_URIS[ancestor.namespace],
+      ancestor.tag,
+      ancestor.tag === "annotation-xml" && ancestor.context === "html",
+    );
   }
 
   // Returns the vnode trusted HTML renders to: a range whose content is parsed from the HTML once
@@ -476,6 +505,64 @@ export default class Vdom {
     root.normalize();
   }
 
+  static #cloneNodes(nodes) {
+    return nodes.map((node) => node.cloneNode(true));
+  }
+
+  // The parsed nodes of the given trusted HTML on a parent of the given namespace and name, taken
+  // from trustedHtmlParseCache when it has them. The parent's encoding counts only for an
+  // annotation-xml, whose content is HTML when its encoding is an HTML one.
+  static #parsedTrustedHtml(html, namespaceUri, localName, htmlEncoding) {
+    const key = `${namespaceUri} ${localName} ${htmlEncoding}\n${html}`;
+    const cache = $.trustedHtmlParseCache;
+    let nodes = cache.get(key);
+
+    if (nodes === undefined) {
+      nodes = $.#parseTrustedHtmlUncached(
+        html,
+        namespaceUri,
+        localName,
+        htmlEncoding,
+      );
+
+      if (cache.size >= TRUSTED_HTML_PARSE_CACHE_SIZE) {
+        cache.delete(cache.keys().next().value);
+      }
+    } else {
+      cache.delete(key);
+    }
+
+    cache.set(key, nodes);
+
+    return nodes;
+  }
+
+  static #parseTrustedHtmlUncached(
+    html,
+    namespaceUri,
+    localName,
+    htmlEncoding,
+  ) {
+    trustedHtmlParsingDocument ??=
+      document.implementation.createHTMLDocument("");
+
+    const context = trustedHtmlParsingDocument.createElementNS(
+      namespaceUri,
+      localName,
+    );
+
+    if (localName === "annotation-xml" && htmlEncoding) {
+      context.setAttribute("encoding", "text/html");
+    }
+
+    context.innerHTML = TrustedTypes.html(html);
+
+    const root = $.#isHtmlTemplate(context) ? context.content : context;
+    $.#dropFromTrustedHtml(root);
+
+    return Array.from(root.childNodes);
+  }
+
   // An element's attributes in the vdom convention: a valueless attribute reads as true.
   static #domNodeAttrs(domNode) {
     const attrs = {};
@@ -499,7 +586,7 @@ export default class Vdom {
   static #isHtmlTemplate(element) {
     return (
       element.localName === "template" &&
-      element.namespaceURI === "http://www.w3.org/1999/xhtml"
+      element.namespaceURI === NAMESPACE_URIS.html
     );
   }
 
@@ -642,7 +729,9 @@ export default class Vdom {
     const end = domNodes[endIndex];
     const content = Array.from(domNodes).slice(startIndex + 1, endIndex);
     const {html, module} = renderedVnode.data.hologramHtml;
-    const parsedNodes = $.parseTrustedHtml(html, start.parentNode);
+
+    // The nodes are only compared, so the cached ones are read without copying them.
+    const parsedNodes = $.#parsedTrustedHtmlForParent(html, start.parentNode);
 
     // An empty range for HTML that isn't empty is the browser's parser moving all of it out, as it
     // moves what a table can't hold before the table. Nothing else empties a range: an extension

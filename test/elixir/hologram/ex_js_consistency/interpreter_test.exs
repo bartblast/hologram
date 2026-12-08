@@ -263,6 +263,26 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect(123.45, []) == "123.45"
     end
 
+    test "float, whole float below 1.0e16" do
+      assert Kernel.inspect(1.0e15, []) == "1000000000000000.0"
+    end
+
+    test "float, large float" do
+      assert Kernel.inspect(1.0e16, []) == "1.0e16"
+    end
+
+    test "float, very large float" do
+      assert Kernel.inspect(1.5e300, []) == "1.5e300"
+    end
+
+    test "float, small float" do
+      assert Kernel.inspect(1.0e-7, []) == "1.0e-7"
+    end
+
+    test "float, negative zero" do
+      assert Kernel.inspect(-0.0, []) == "-0.0"
+    end
+
     test "integer" do
       assert Kernel.inspect(123, []) == "123"
     end

@@ -190,7 +190,7 @@ defmodule HologramFeatureTests.MultiTabTest do
     sender =
       session
       |> visit(WriteQueuePage)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
 
     first = tab_handle(sender)
 
@@ -205,7 +205,7 @@ defmodule HologramFeatureTests.MultiTabTest do
     writer
     |> focus_tab(first)
     |> assert_text(css("#todos"), "alpha 0")
-    |> release_mutations()
+    |> release_writes()
 
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
   end
@@ -231,7 +231,7 @@ defmodule HologramFeatureTests.MultiTabTest do
     assert [
              %{seq: 1, status: "confirmed"},
              %{seq: 2, status: "confirmed"}
-           ] = mutation_record_rows(replica)
+           ] = write_batch_rows(replica)
   end
 
   # The write is made in the tab that does not send, refused at the server, and rolled back in BOTH
@@ -250,7 +250,7 @@ defmodule HologramFeatureTests.MultiTabTest do
     sender =
       session
       |> visit(WriteQueuePage)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
 
     first = tab_handle(sender)
 
@@ -270,7 +270,7 @@ defmodule HologramFeatureTests.MultiTabTest do
       |> focus_tab(first)
       |> assert_text(css("#todos"), "dup 0")
 
-    release_mutations(releasing)
+    release_writes(releasing)
 
     assert [%{"rejectionWriteIndex" => 0, "seq" => 1}] = await_rejected_writes(releasing)
 
@@ -319,7 +319,7 @@ defmodule HologramFeatureTests.MultiTabTest do
     sender =
       session
       |> visit(WriteQueuePage)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
 
     first = tab_handle(sender)
 
@@ -333,7 +333,7 @@ defmodule HologramFeatureTests.MultiTabTest do
 
     writer
     |> close_tab(first)
-    |> release_mutations()
+    |> release_writes()
 
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
   end
@@ -665,7 +665,7 @@ defmodule HologramFeatureTests.MultiTabTest do
     writer =
       session
       |> visit(WriteQueuePage)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Create alpha"))
       |> await_pending_writes(1)
       |> await_durable_writes()
@@ -690,7 +690,7 @@ defmodule HologramFeatureTests.MultiTabTest do
 
     assert [%Todo{title: "alpha"}, %Todo{title: "gamma"}] = await_server_todos(2)
 
-    assert [%{seq: 1}, %{seq: 2}] = mutation_record_rows(stored)
+    assert [%{seq: 1}, %{seq: 2}] = write_batch_rows(stored)
   end
 
   # A batch is taken up only by a page mounted under the user who made it, and a starting tab is
@@ -711,7 +711,7 @@ defmodule HologramFeatureTests.MultiTabTest do
       |> simulate_slow_page_bundle(@bundle_hold_ms)
       |> visit(WriteQueuePage)
       |> await_page_mount(WriteQueuePage)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
 
     # Signed in: an anonymous page takes up every batch whenever it does.
     group = script_result(writer, "return globalThis.Hologram.durability.group();")

@@ -14,10 +14,10 @@ defmodule Hologram.Auth.RoleGrantTest do
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Job
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram, as: CompileHologram
-  alias Hologram.Test.Fixtures.Mutation
   alias Hologram.Test.Fixtures.Policy
   alias Hologram.Test.Fixtures.Role
   alias Hologram.Test.Fixtures.Sync.Lens.Related
+  alias Hologram.Test.Fixtures.WriteBatch
 
   @other_user_id "02y1zRviSAYGVwSyzxs4qB"
   @entity_id "02y1zRviSAYGVwSyzxs4q8"
@@ -124,19 +124,6 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Job.Module7,
                     Job.Module8,
                     CompileHologram.Module12,
-                    Mutation.Module1,
-                    Mutation.Module10,
-                    Mutation.Module11,
-                    Mutation.Module12,
-                    Mutation.Module13,
-                    Mutation.Module2,
-                    Mutation.Module3,
-                    Mutation.Module4,
-                    Mutation.Module5,
-                    Mutation.Module6,
-                    Mutation.Module7,
-                    Mutation.Module8,
-                    Mutation.Module9,
                     Policy.Module1,
                     Policy.Module10,
                     Policy.Module11,
@@ -244,7 +231,20 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Related.Module3,
                     Related.Module4,
                     Related.Module5,
-                    Related.Module6
+                    Related.Module6,
+                    WriteBatch.Module1,
+                    WriteBatch.Module10,
+                    WriteBatch.Module11,
+                    WriteBatch.Module12,
+                    WriteBatch.Module13,
+                    WriteBatch.Module2,
+                    WriteBatch.Module3,
+                    WriteBatch.Module4,
+                    WriteBatch.Module5,
+                    WriteBatch.Module6,
+                    WriteBatch.Module7,
+                    WriteBatch.Module8,
+                    WriteBatch.Module9
                   ]
                 ]},
                {:role, :enum,

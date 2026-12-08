@@ -3,7 +3,7 @@ defmodule Hologram.Query.Shape do
 
   # The shape of a query server code writes on an entity type: the type and the stages called on it,
   # in order, with what each stage was given and every pinned value a placeholder. A query read on
-  # the server - DB.read/1 in a page, a command, a mutation or a job - is built at runtime, so the
+  # the server - DB.read/1 in a page, a command, a write batch or a job - is built at runtime, so the
   # build knows it only by the code that writes it. The stage macros record the shapes they stand
   # in, and the build replays them into the indexes those reads need (see
   # Hologram.Compiler.build_index_needs/5).

@@ -422,6 +422,30 @@ Every element and component needs an end tag, unless it's a void element like `<
 
 A missing, extra or misplaced end tag fails the build with a `Hologram.TemplateSyntaxError` that names the tag, like `the <span> tag isn't closed before </div>, add </span>`. The same goes for an `{%if}`, `{%for}` or `{%raw}` block without its `{/if}`, `{/for}` or `{/raw}`, and for an `{%else}` outside an `{%if}` block.
 
+A tag can't have the same attribute written twice, since the browser keeps only the first one. That fails the build too, with an error like `the class attribute is written twice on <div>`. Element attribute names count as the same regardless of case, and component props only when spelled the same. Event bindings and spreads don't count, since an element takes several bindings and spreads resolve by position, as described under Attribute and Prop Spread.
+
+These build errors end with the file and line of each tag they name, like `<div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)`.
+
+##### Nesting
+
+The browser's HTML parser doesn't keep every element where the markup puts it. A `<div>` inside a `<p>` closes the `<p>`, so the `<div>` lands after it. A `<table>` moves text and most elements out in front of it. Hologram needs the page the browser builds to match the template, so each element has to be valid where it sits.
+
+Invalid nesting written in one template fails the build with a `Hologram.TemplateSyntaxError` that names both tags and says what the browser would do:
+
+```
+<div> can't be inside <p>, since the browser's HTML parser closes the <p> before it: <p> on line 10 and <div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)
+```
+
+Some invalid nesting only appears once templates are put together, like a component that renders a `<div>` used inside another template's `<p>`, or an expression whose text lands directly in a `<table>`. Rendering raises `Hologram.MisuseError` for it, on the server and in the browser. The message names the module whose template wrote each tag, like `<div> rendered by MyApp.Card can't be inside the <p> rendered by MyApp.HomePage, since the browser's HTML parser closes the <p> before it`.
+
+The rules that catch people most often:
+
+- A `<p>` can't hold block elements like `<div>`, `<ul>`, `<form>`, `<table>` or `<h2>`, or a component that renders one. Use a `<div>` instead.
+- Table rows go in a `<tbody>`, `<thead>` or `<tfoot>`, cells in a `<tr>` and `<col>` in a `<colgroup>`. The browser adds a missing `<tbody>` on its own, but Hologram doesn't, so a `<tr>` directly in a `<table>` fails the build and asks for the `<tbody>`.
+- Text other than whitespace can't go directly in a `<table>`, `<tbody>`, `<thead>`, `<tfoot>` or `<tr>`. Put it in a cell or a `<caption>`.
+- Inside `<svg>`, HTML elements like `<div>`, `<p>` or `<span>` end the `<svg>` element. Put them in a `<foreignObject>`.
+- The browser reads the content of `<textarea>`, `<iframe>` and `<title>` as text, so they can hold text and expressions, but no elements or HTML comments. A `<title>` inside `<svg>` is the exception: it can hold elements. `<plaintext>` can't be used at all.
+
 #### Accessing Props and State
 
 Props and state are accessible in templates using the `@var` syntax. This provides a convenient way to reference component data. For example, if you have a prop or state variable named `count`, you can access it as `@count` in your template.
@@ -646,7 +670,7 @@ Hologram changes the HTML in two ways:
 
 Trusted HTML can only be an element's content. Hologram raises an `ArgumentError` when you interpolate it in an attribute, in a prop value made of several parts, inside an HTML comment, or inside an element whose content the browser reads as text, like `<script>`, `<style>`, `<textarea>` or `<title>`. It raises the same error for the `{:safe, ...}` tuple that `Phoenix.HTML.raw/1` returns, which Hologram doesn't support.
 
-The HTML also has to be valid where it's placed. The browser parses the page before Hologram starts and moves HTML that can't go where it is: a `<div>` closes the `<p>` it sits in, and a table moves what it can't hold out in front of it. Hologram can't keep track of HTML that moved, so the page raises an error when it loads. You can put trusted table rows straight into a `<table>`. Hologram puts them in a `<tbody>`, as the browser does with rows written into a table without one. If you write rows into a `<table>` yourself and add trusted rows after them, write the `<tbody>` too.
+The HTML also has to be valid where it's placed, by the same rules as markup in a template (see Nesting). Rendering raises a `Hologram.MisuseError` when the browser would move part of the HTML out of the elements around it, like `<div> in trusted HTML rendered by MyApp.Card can't be inside the <p> rendered by MyApp.HomePage, since the browser's HTML parser closes the <p> before it`. How the HTML nests inside itself isn't checked: Hologram reads it the way the browser does and fixes it up the same way. A few rare broken patterns, like a link inside another link, still come out differently, and the page then raises an error when it loads. You can put trusted table rows straight into a `<table>`. Hologram puts them in a `<tbody>`, as the browser does with rows written into a table without one.
 
 Sometimes the HTML stays in its place, but the page holds different nodes than the HTML parses to. Hologram keeps those nodes, logs a warning and replaces them the next time the HTML changes. The browser may have changed HTML that isn't valid there, or something else changed the page, like a translation extension.
 
@@ -1327,6 +1351,27 @@ Supported parameter types:
 - `:id` - keeps the parameter as a string, after checking it's an entity ID (22 letters and digits)
 - `:integer` - converts to integer
 - `:string` - keeps the parameter as string
+
+##### Query Parameters
+
+A declared param that the route doesn't name comes from the query string:
+
+```elixir
+route "/products"
+
+param :category, :string, default: nil
+param :page, :integer, default: 1
+```
+
+For `/products?category=books&page=2`, `init/3` gets `%{category: "books", page: 2}`. For `/products` it gets the defaults, `%{category: nil, page: 1}`.
+
+- A query param with no `default:` is required. A request without it raises `Hologram.ParamError`.
+- An empty value, like `?category=`, counts as missing and gets the default.
+- A value that can't be cast to the param's type raises `Hologram.ParamError`, the same as a route param. So does a value that isn't valid UTF-8, or a number followed by anything else, like `2abc`. That last rule covers route params too.
+- When a route param and a query param have the same name, the route param wins.
+- Hologram ignores query params the page doesn't declare, so `?utm_source=newsletter` works on any page.
+
+Only query params can have a default. A default on a param the route names is a compile error, and so is a default that doesn't fit the param's type. `nil` fits every type.
 
 ##### Route Resolution
 
@@ -2354,6 +2399,23 @@ With parameters:
 ```holo
 <Link to={MyPage, a: 1, b: 2}>MyPage with params</Link>
 ```
+
+Params the route names go into the path, and the page's other params go into the query string, sorted by name. Take a `ProductsPage` that declares:
+
+```elixir
+route "/products"
+
+param :category, :string, default: nil
+param :page, :integer, default: 1
+```
+
+`<Link to={ProductsPage, category: "books", page: 2}>` links to `/products?category=books&page=2`, and `<Link to={ProductsPage, page: 1}>` links to `/products`, since 1 is the default.
+
+A query param is left out of the URL when it isn't given, or is `nil`, `""` or equal to its default, and the page then gets its default.
+
+Pass values in the param's type, like `page: 2`, not `page: "2"`. Links don't cast values before comparing them with the default, so `page: "01"` writes `?page=01`, even though the page reads it as 1.
+
+Building the URL raises when a route param, or a query param with no default, is missing, `nil` or `""`. It also raises when the page doesn't declare a param, and when a value isn't an atom, number or string. `put_page` and `put_redirect` build URLs the same way.
 
 #### Programmatic Navigation
 
@@ -3432,7 +3494,7 @@ Hologram sends the response as it is when it has a body (an empty string counts 
 
 URLs that no route matches don't show an error page, and neither do these exceptions:
 
-- A URL param that can't be cast to its type, like `/posts/abc` when the param is an integer.
+- A URL param that can't be cast to its type, like `/posts/abc` when the param is an integer, or a required query param that's missing.
 - An exception in a plug that runs before Hologram.
 - An exception in a command or its middleware.
 - An exception while Hologram sends the response, like one in a `before_send` callback.

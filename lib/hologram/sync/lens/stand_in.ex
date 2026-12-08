@@ -26,8 +26,8 @@ defmodule Hologram.Sync.Lens.StandIn do
   alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Evaluator
   alias Hologram.Migration.Value.Resolver
-  alias Hologram.Mutation.Translation.Cast
   alias Hologram.Sync.Lens
+  alias Hologram.WriteBatch.Translation.Cast
 
   # What each node gives:
   #

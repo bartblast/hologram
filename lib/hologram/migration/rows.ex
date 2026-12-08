@@ -21,8 +21,8 @@ defmodule Hologram.Migration.Rows do
   alias Hologram.Migration.Value.Check
   alias Hologram.Migration.Value.Evaluator
   alias Hologram.Migration.Value.Resolver
-  alias Hologram.Mutation.Translation.Cast
-  alias Hologram.Mutation.Translation.Fill
+  alias Hologram.WriteBatch.Translation.Cast
+  alias Hologram.WriteBatch.Translation.Fill
 
   @type context :: %{
           model: %{atom => any},
@@ -1031,7 +1031,7 @@ defmodule Hologram.Migration.Rows do
   end
 
   # Fills the given field of every row of the op's type with what the op fills (see
-  # `Hologram.Mutation.Translation.Fill.of/1`), nil where it fills nothing, or with nulls_only
+  # `Hologram.WriteBatch.Translation.Fill.of/1`), nil where it fills nothing, or with nulls_only
   # only the rows holding nil. Every value is worked out on the graph as the ops before left it,
   # as one statement of the migrator fills every row, then written.
   #

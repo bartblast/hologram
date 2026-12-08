@@ -26,11 +26,11 @@ defmodule Hologram.Sync.Fill do
   alias Hologram.DB.Connection
   alias Hologram.DB.QueryRunner
   alias Hologram.Entity
-  alias Hologram.Mutation.Record
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Reflection
   alias Hologram.Sync.PackedIds
+  alias Hologram.WriteBatch.Record
 
   @held_chunk_size 500
 
