@@ -1355,9 +1355,12 @@ export default class Hologram {
         ScriptRegistry.markFailedUnlessAnnounced(digest),
       );
 
-    // Told by name rather than with instanceof, which an element of another realm fails. An
-    // error a script raises targets the window, which has no name.
-    const isScript = (event) => event.target.localName === "script";
+    // Told by name and namespace rather than with instanceof, which an element of another realm
+    // fails. An SVG script has no src, and the document's own scripts are HTML ones. An error a
+    // script raises targets the window, which has no name.
+    const isScript = (event) =>
+      event.target.localName === "script" &&
+      event.target.namespaceURI === "http://www.w3.org/1999/xhtml";
 
     window.addEventListener(
       "error",

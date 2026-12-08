@@ -10982,6 +10982,23 @@ describe("Hologram", () => {
       ]);
     });
 
+    it("leaves the document's own scripts as they are when an SVG script fails or loads", () => {
+      Hologram.trackInitialScripts();
+
+      const svgScript = document.createElementNS(
+        "http://www.w3.org/2000/svg",
+        "script",
+      );
+
+      errorListener()({target: svgScript});
+      loadListener()({target: svgScript});
+
+      assert.deepStrictEqual(statuses(), [
+        ["CCCCCCCC", "requested"],
+        ["my_page_digest", "requested"],
+      ]);
+    });
+
     // A script that runs without announcing itself never defines anything, so nothing waiting for
     // it would ever be done.
     it("marks failed the document's own scripts that ran before it without announcing themselves, from the URLs the shell recorded", () => {
