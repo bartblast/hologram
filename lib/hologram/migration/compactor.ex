@@ -1005,6 +1005,8 @@ defmodule Hologram.Migration.Compactor do
   #     required add refuses what its backfill leaves nil, as a default never fills it
   #   * an update turning the member optional leaves no rows unfilled that the add filled with its
   #     default
+  #   * the update's backfill doesn't read the member, as fn trip -> trip.city end does: the merged
+  #     add's backfill runs before the member is there
   #   * no comment stands inside the update, see commented?/2
   defp merge_add_update(%{class: :member, action: :add} = entry, index, entries) do
     with {%{action: :update} = update, between} <- next_on(entries, index, entry, entry.name),
@@ -1021,6 +1023,7 @@ defmodule Hologram.Migration.Compactor do
 
   defp add_update_merges?(add, update) do
     not update.commented? and not has?(update, :old_clients_get) and
+      not mentions?(%{ast: option(update, :backfill)}, [add.name]) and
       fills_merge?(add, update) and defaults_merge?(add, update)
   end
 

@@ -405,6 +405,24 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "keeps an update's backfill that reads the member off the add" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+        update_attribute :city, optional: false, backfill: fn trip -> trip.city || "Rome" end
+      end
+      """)
+    end
+
+    test "keeps an update's backfill that reads the member by its argument off the add" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+        update_attribute :city, optional: false, backfill: fn city -> city || "Rome" end
+      end
+      """)
+    end
+
     test "keeps a backfill off an add that fills its rows" do
       refute_compacts("""
       update_entity_type MyApp.Trip do
