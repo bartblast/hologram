@@ -1860,6 +1860,46 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V1}
     end
 
+    test "renames an alias, import or require of an atom naming the module, keeping the name it binds" do
+      source = """
+      alias :"Elixir.MyApp.Migrations.Draft", as: Self
+
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        alias :"Elixir.MyApp.Migrations.Draft"
+        import :"Elixir.MyApp.Migrations.Draft.Texts"
+        require :"Elixir.MyApp.Migrations.Drafts"
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: fn r -> Self.title(r) end
+          update_attribute :body, backfill: fn r -> Draft.title(r) end
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected =
+        source
+        |> String.replace("Draft do", "V1 do")
+        |> String.replace(
+          ~S(alias :"Elixir.MyApp.Migrations.Draft", as: Self),
+          ~S(alias :"Elixir.MyApp.Migrations.V1", as: Self)
+        )
+        |> String.replace(
+          ~s(alias :"Elixir.MyApp.Migrations.Draft"\n),
+          ~s(alias :"Elixir.MyApp.Migrations.V1", as: Draft\n)
+        )
+        |> String.replace(
+          ~S(import :"Elixir.MyApp.Migrations.Draft.Texts"),
+          ~S(import :"Elixir.MyApp.Migrations.V1.Texts")
+        )
+
+      assert rename_module(source, "V1", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V1}
+    end
+
     test "renames a migration module whose use spells Hologram.Migration with a leading Elixir" do
       source = """
       defmodule MyApp.Migrations.Draft do

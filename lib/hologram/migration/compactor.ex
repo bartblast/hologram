@@ -433,6 +433,23 @@ defmodule Hologram.Migration.Compactor do
     end
   end
 
+  # So does an alias of an atom naming the module, as alias :"Elixir.MyApp.Migrations.Draft".
+  defp keep_alias_name(
+         {:alias, meta, [{:__block__, _atom_meta, [module]} = target | rest]} = node,
+         root
+       )
+       when is_atom(module) and (rest == [] or (tl(rest) == [] and is_list(hd(rest)))) do
+    opts = List.first(rest, [])
+
+    if module_names(module) == Enum.map(root, &Atom.to_string/1) and
+         not Enum.any?(opts, &as_option?/1) do
+      as = {{:__block__, [format: :keyword], [:as]}, {:__aliases__, [], [List.last(root)]}}
+      {:alias, meta, [target, [as | opts]]}
+    else
+      node
+    end
+  end
+
   # A grouped alias binds the last segment of each of its members, so a member naming the module,
   # or a module nested in it, gets an alias of its own, which the clause above and rename_alias/3
   # then rewrite as they rewrite any alias. A grouped import or require of a module nested in it
@@ -619,6 +636,16 @@ defmodule Hologram.Migration.Compactor do
        when is_atom(module) and is_atom(function) do
     {:., dot_meta,
      [{:__block__, atom_meta, [rename_atom(module, segments, new_segments)]}, function]}
+  end
+
+  # An alias, import or require of such an atom names the new one, keeping its as:.
+  defp rename_alias(
+         {op, meta, [{:__block__, atom_meta, [module]} | rest]},
+         segments,
+         new_segments
+       )
+       when op in [:alias, :import, :require] and is_atom(module) do
+    {op, meta, [{:__block__, atom_meta, [rename_atom(module, segments, new_segments)]} | rest]}
   end
 
   defp rename_alias({:defdelegate, meta, [head, opts]}, segments, new_segments)
