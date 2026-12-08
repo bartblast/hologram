@@ -621,6 +621,21 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       assert old_row(ops, @trip, row) == {:ok, Map.put(row, :rank, 2)}
     end
 
+    test "a member computed from {Type, ref} rows, one of which gives the row holding it" do
+      counted = expression({:count, {:referencing, @stop, :trip}})
+      ops = [trip_op(:delete_attribute, name: :rank, opts: [old_clients_get: counted])]
+      stops = [%{city: "Lyon", trip: %{id: "t1"}}, %{city: "Nice"}]
+      row = %{:id => "t1", {@stop, :trip} => stops}
+
+      assert old_row(ops, @trip, row) ==
+               {:ok,
+                %{
+                  :id => "t1",
+                  :rank => 2,
+                  {@stop, :trip} => [%{city: "Lyon", trip: %{id: "t1", rank: 2}}, %{city: "Nice"}]
+                }}
+    end
+
     test "a member of a {Type, ref} row reads back through the row holding it the list it's in" do
       visits = %{
         op: :add_attribute,

@@ -1687,10 +1687,15 @@ defmodule Hologram.Sync.Lens do
   defp merge_holder_values(_list_row, full, _key), do: full
 
   # The values of the given row under a to-one, with the ones the row holding a {Type, ref} list
-  # gives when it's that row, so the nested row reads them as its own.
+  # gives when it's that row, so the nested row reads them as its own. Its {Type, ref} lists come
+  # along to be read, as the row holding the list a row is in holds the list whatever copy of it the
+  # row gives.
   defp row_values(row) when is_map(row) and not is_struct(row) do
     row
-    |> Enum.filter(fn {field, value} -> is_atom(field) and holder_value?(value) end)
+    |> Enum.filter(fn
+      {{type, ref}, rows} -> is_atom(type) and is_atom(ref) and is_list(rows)
+      {field, value} -> is_atom(field) and holder_value?(value)
+    end)
     |> Map.new()
   end
 
