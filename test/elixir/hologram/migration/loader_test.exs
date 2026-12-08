@@ -182,6 +182,16 @@ defmodule Hologram.Migration.LoaderTest do
     end
   end
 
+  describe "list!/1" do
+    test "returns the finalized migrations among the given modules, leaving the draft out" do
+      draft = compile_migration("draft", "create_entity_type MyApp.Note")
+      second = compile_migration("20260813091523000", "create_entity_type MyApp.Tag")
+      first = compile_migration("20260813091522000", "create_entity_type MyApp.Task")
+
+      assert [%{module: ^first}, %{module: ^second}] = list!([draft, second, first])
+    end
+  end
+
   describe "migrations_dir!/0" do
     test "refuses a project that does not compile app/migrations/" do
       expected_msg =

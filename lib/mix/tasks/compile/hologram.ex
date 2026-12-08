@@ -2377,7 +2377,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp maybe_warn_uncovered_data_model(entity_types, role_modules, opts) do
     if opts[:env] == :dev do
       model = Model.from_modules(entity_types, role_modules)
-      warning = uncovered_data_model_warning(Loader.list!(), Loader.draft(), model)
+      modules = Reflection.list_migrations()
+      warning = uncovered_data_model_warning(Loader.list!(modules), Loader.draft(modules), model)
 
       if warning, do: Mix.shell().info([:yellow, warning, :reset])
     end

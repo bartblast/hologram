@@ -27,7 +27,16 @@ defmodule Hologram.Migration.Loader do
   """
   @spec list!() :: list(%{atom => any})
   def list! do
-    Reflection.list_migrations()
+    list!(Reflection.list_migrations())
+  end
+
+  @doc """
+  Returns the finalized migrations among the given migration modules, ordered by version, as
+  `list!/0` does for the project's.
+  """
+  @spec list!(list(module)) :: list(%{atom => any})
+  def list!(modules) do
+    modules
     |> Enum.map(&migration/1)
     |> Enum.reject(&draft?/1)
     |> sort_and_validate!()
