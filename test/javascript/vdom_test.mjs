@@ -1698,6 +1698,35 @@ describe("Vdom", () => {
         assert.equal(preload.getAttribute("rel"), "preload");
       });
 
+      it("pairs a stylesheet that gained attributes with its own link rather than a link another tool added after it to preload the same file", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "link",
+              {
+                attrs: {rel: "stylesheet", href: "/app.css"},
+                key: "__hologramLink__:/app.css",
+              },
+              [],
+            ),
+          ],
+          '<link rel="stylesheet" href="/app.css" data-x-a="1" data-x-b="1" data-x-c="1"><link rel="preload" href="/app.css" as="style">',
+        );
+
+        const [stylesheet, preload] = element.children;
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          stylesheet,
+          preload,
+        ]);
+
+        assert.equal(booted.children[0].elm, stylesheet);
+        assert.equal(preload.getAttribute("rel"), "preload");
+        assert.equal(preload.getAttribute("as"), "style");
+      });
+
       it("pairs a stylesheet whose attributes changed before boot rather than a changed element of another type it can't pair along with", () => {
         const {element, patched} = adoptIn(
           "head",
@@ -2081,12 +2110,13 @@ describe("Vdom", () => {
             pageAttrs.get(name) === value ? (shared += 1) : (differences += 1);
           }
 
-          for (const name of pageAttrs.keys()) {
-            differences += renderedAttrs.has(name) ? 0 : 1;
-          }
-
+          // A link counts no attribute only the page element has: another tool can add those.
           if (renderedItem.tag === "link") {
             return {differences, exact: true, shared};
+          }
+
+          for (const name of pageAttrs.keys()) {
+            differences += renderedAttrs.has(name) ? 0 : 1;
           }
 
           if (renderedItem.tag === "style") {

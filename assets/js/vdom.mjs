@@ -1417,8 +1417,10 @@ export default class Vdom {
   // element loading the same thing (see #renderedResourceKey): it can
   // change its own attributes before the first render, like a stylesheet loaded with media="print"
   // switching itself on, and taking it for another tool's would have the patch load or run it
-  // again. Its differences still count, so of two elements loading the same thing, like a preload
-  // link another tool adds next to a stylesheet, it takes the one it would print.
+  // again. Its differences still count, all but the attributes only the DOM element has, which
+  // another tool can add to the element, so of two elements loading the same thing, like a preload
+  // link another tool adds next to a stylesheet, it takes the one whose own attributes are as it
+  // would print them, however many attributes were added to it.
   static #pairScore(renderedInfo, domInfo) {
     if (
       domInfo.namespace !== renderedInfo.namespace ||
@@ -1440,6 +1442,10 @@ export default class Vdom {
       }
     }
 
+    if (renderedInfo.resourceKey !== null) {
+      return {differences, exact: true, shared};
+    }
+
     for (const name of domInfo.comparableAttrs.keys()) {
       if (
         !renderedInfo.skippedNames.has(name) &&
@@ -1447,10 +1453,6 @@ export default class Vdom {
       ) {
         differences += 1;
       }
-    }
-
-    if (renderedInfo.resourceKey !== null) {
-      return {differences, exact: true, shared};
     }
 
     // A script is what it loads or runs, so one loading or running something else is another
