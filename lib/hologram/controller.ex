@@ -1096,10 +1096,16 @@ defmodule Hologram.Controller do
       {:built, built_conn} ->
         send_built_response(built_conn)
 
+      # A save during the wait for the error page's bundle can leave the dev database out of step
+      # too, and the error page waits behind the notice then the way the page does.
       {:error_page, error_page, terminal_server_struct} ->
-        error_page
-        |> build_error_page_response.(terminal_server_struct, nil)
-        |> send_built_response()
+        if DevNotice.paused?() do
+          DevNotice.send_document(initial_conn)
+        else
+          error_page
+          |> build_error_page_response.(terminal_server_struct, nil)
+          |> send_built_response()
+        end
 
       {:exception, kind, reason, stacktrace} ->
         answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response)

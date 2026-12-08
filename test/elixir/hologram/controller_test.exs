@@ -4722,6 +4722,31 @@ defmodule Hologram.ControllerTest do
       assert %Plug.Conn{resp_body: "ErrorPage2, status = 404", status: 404} = Task.await(request)
     end
 
+    test "in dev, answers with the notice document when the database falls behind during the error page's bundle wait" do
+      put_hologram_env("dev")
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      # The pass leaves the dev database out of step with the code.
+      :persistent_term.put({Dev, :status}, :mismatch)
+      send(pid, {pass_ref, :ok})
+
+      conn = Task.await(request)
+
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      refute conn.resp_body =~ "ErrorPage1"
+    end
+
     test "in dev, waits for the bundle of the error page a live reload moved the status to" do
       put_hologram_env("dev")
       pid = start_live_reload()
