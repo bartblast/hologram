@@ -719,7 +719,9 @@ defmodule Hologram.Migration.Rows do
        ) do
     to_many? = match?({_name, [_target], _opts}, member(post_model, op))
 
-    if not to_many? and
+    # A column the chunk started required holds no nil to fill, whatever an op of it loosens on
+    # the way, as the migrator renders the chunk as one change.
+    if not to_many? and not required?(graph.chunk_start, op) and
          (Value.fetch_backfill(op) != :error or
             (pre_opts[:optional] == true and post_opts[:optional] != true)),
        do: fill(graph, step, field, true),

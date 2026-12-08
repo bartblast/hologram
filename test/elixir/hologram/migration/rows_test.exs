@@ -1446,6 +1446,17 @@ defmodule Hologram.Migration.RowsTest do
       assert migrate(body, MyApp.Trip, %{note: nil}) == %{note: 7}
     end
 
+    test "reads nothing for an attribute the chunk loosens and makes required again" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :title, optional: true
+        update_attribute :title, optional: false
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: "Louvre"}) == %{note: "Louvre"}
+    end
+
     test "fills nothing for an attribute added that a later op of the chunk deletes and adds back" do
       body = """
       update_entity_type MyApp.Trip do
