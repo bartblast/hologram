@@ -19,7 +19,10 @@ defmodule Hologram.Migration do
   the UTC time it was made at down to the millisecond, as 17 digits like
   `20260813091500945.ex`, and the module name ends in `V` followed by the same digits. The
   build refuses a migration module that breaks any of these, or whose digits aren't a real
-  date and time.
+  date and time. The one exception is the migration draft, `app/migrations/draft.ex`, whose
+  module name ends in `Draft`: the generator writes it and the dev database applies it, so it
+  compiles in dev and test only, and finalizing it gives it a version and a module name ending in
+  `V` and the same digits.
 
   The module's `__hologram_migration__/0` returns the version, the file path, the file's text -
   nil when the build couldn't read it as text a database can hold - and the ops as a plain list
