@@ -1196,6 +1196,7 @@ describe("Vdom", () => {
         patched();
 
         assert.deepStrictEqual(Array.from(element.children), nodes);
+        assert.equal(nodes[0].getAttribute("media"), "print");
       });
 
       it("claims as many identical elements as the render has and leaves a surplus one alone", () => {
