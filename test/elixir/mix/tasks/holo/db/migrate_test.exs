@@ -1,4 +1,4 @@
-defmodule Mix.Tasks.Holo.Gen.MigrationTest do
+defmodule Mix.Tasks.Holo.Db.MigrateTest do
   # async: false - the env refusal test sets HOLOGRAM_ENV, which every test reads.
   use Hologram.Test.BasicCase, async: false
 
@@ -6,12 +6,12 @@ defmodule Mix.Tasks.Holo.Gen.MigrationTest do
 
   alias Hologram.Migrator.Dev
   alias Hologram.Reflection
-  alias Mix.Tasks.Holo.Gen.Migration, as: Task
+  alias Mix.Tasks.Holo.Db.Migrate, as: Task
 
-  @finalize_hint "When this branch is ready to merge, run mix holo.gen.migration --finalize\n"
+  @finalize_hint "When your changes are ready to merge, run mix holo.db.finalize\n"
 
   setup do
-    dir = Path.join([Reflection.tmp_dir(), "tests", "mix", "tasks", "holo", "gen", "migration"])
+    dir = Path.join([Reflection.tmp_dir(), "tests", "mix", "tasks", "holo", "db", "migrate"])
     clean_dir(dir)
 
     [dir: dir, draft_path: Path.join(dir, "draft.ex")]
@@ -27,29 +27,32 @@ defmodule Mix.Tasks.Holo.Gen.MigrationTest do
       on_exit(fn -> restore_env("HOLOGRAM_ENV", original_env) end)
     end
 
-    test "refuses every env but dev" do
+    test "refuses the test env" do
       System.put_env("HOLOGRAM_ENV", "test")
 
       message =
-        "mix holo.gen.migration runs in the dev env only, since it applies the migration draft to the dev database - the current env is :test"
+        "mix holo.db.migrate runs in the dev env only, since it applies the migration draft to the dev database. In the test env, each test run builds a database of its own from the data model."
 
       assert_raise Mix.Error, message, fn -> Task.run([]) end
     end
 
-    test "refuses every env but dev when finalizing too" do
-      System.put_env("HOLOGRAM_ENV", "test")
+    test "refuses an env other than dev and test" do
+      System.put_env("HOLOGRAM_ENV", "prod")
 
-      assert_raise Mix.Error, ~r/runs in the dev env only/, fn -> Task.run(["--finalize"]) end
+      message =
+        "mix holo.db.migrate runs in the dev env only, since it applies the migration draft to the dev database. In the prod env, the app applies its migrations when it boots."
+
+      assert_raise Mix.Error, message, fn -> Task.run([]) end
     end
 
     test "refuses arguments" do
-      assert_raise Mix.Error, "mix holo.gen.migration takes no arguments, got: foo", fn ->
+      assert_raise Mix.Error, "mix holo.db.migrate takes no arguments, got: foo", fn ->
         Task.run(["foo"])
       end
     end
 
-    test "refuses an unknown option" do
-      assert_raise OptionParser.ParseError, fn -> Task.run(["--final"]) end
+    test "refuses the finalize option" do
+      assert_raise OptionParser.ParseError, fn -> Task.run(["--finalize"]) end
     end
   end
 

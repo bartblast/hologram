@@ -1,5 +1,5 @@
 defmodule Mix.Tasks.Holo.Db.Reset do
-  @shortdoc "Rebuilds the dev or test database's Hologram schema from nothing and runs the seeds"
+  @shortdoc "Rebuilds the dev or test database's Hologram schema from nothing, applying the migration draft in dev, and runs the seeds"
 
   @moduledoc """
   Rebuilds the Hologram part of the dev or test database from nothing: its schema and its seed

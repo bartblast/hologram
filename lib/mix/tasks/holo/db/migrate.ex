@@ -1,26 +1,24 @@
-defmodule Mix.Tasks.Holo.Gen.Migration do
-  @shortdoc "Writes the data model's changes into the migration draft and applies it to the dev database"
+defmodule Mix.Tasks.Holo.Db.Migrate do
+  @shortdoc "Applies new migrations to the dev database, writes the data model's changes into the migration draft and applies it"
 
   @moduledoc """
   Writes what changed in the data model into the migration draft, `app/migrations/draft.ex`,
   and applies the draft to the dev database.
 
-      $ mix holo.gen.migration
-      $ mix holo.gen.migration --finalize
+      $ mix holo.db.migrate
 
   Migrations are modules in the project's `app/migrations/` directory, compiled with the
   app - the task refuses to run when the project does not compile that directory. The finalized
   migrations are the numbered files there, the history production runs. The draft holds the
-  changes the branch makes on top of them, and the task keeps amending it while the branch
-  is under way: each run appends what the data model changed since the last one, below what
-  the draft already holds, comments and hand-written code included. A new draft's module is
-  named after the newest migration's namespace, or `<App>.Migrations` for the first one, where
-  `<App>` is the app's root module, and what the task writes is formatted with the project's
-  formatter.
+  changes in progress on top of them, and the task keeps amending it while they're in progress:
+  each run appends what the data model changed since the last one, below what the draft already
+  holds, comments and hand-written code included. A new draft's module is named after the
+  newest migration's namespace, or `<App>.Migrations` for the first one, where `<App>` is the
+  app's root module, and what the task writes is formatted with the project's formatter.
 
   The task runs in the dev env only, since it applies the draft to the dev database. It runs
-  beside a running dev server, which picks up the applied draft, and refuses while another run
-  of it, or the dev server's button, is working on the same database.
+  beside a running dev server, which picks up the applied draft, and refuses while another run,
+  or the dev server's button, is working on the same database.
 
   What it does follows the state of the draft and the dev database:
 
@@ -41,23 +39,9 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   the code no longer holds, like another branch's draft, or one built from the data model by an
   earlier Hologram version, is rebuilt with `mix holo.db.reset`.
 
-  ## Finalizing the draft
-
   The draft compiles only in dev and test builds - any other build refuses it, and
-  `mix holo.check.migrations` fails on it. When the branch is ready to merge,
-  `mix holo.gen.migration --finalize` turns the draft into a finalized migration. It runs the
-  task as above first, and when that leaves the draft in step with the data model and the dev
-  database, it renames `draft.ex` after a new version, `<version>.ex`, renames its module from
-  `Draft` to `V<version>`, comments and hand-written code kept, and checks that the finalized
-  migrations, the new one included, build the data model's schema on a scratch database. A
-  failing check puts the draft back as it was. The dev database records the new migration as
-  applied, since it applied its ops as the draft. The finalized migration comes with a starting
-  test file, `test/migrations/<version>_test.exs` in the app's directory, which uses
-  `Hologram.Test.MigrationCase` and holds no tests yet, only a comment showing how to write them:
-  `up/2`, `down/2` and, for a migration that should keep everything, like a rename, a round trip.
-  Finalizing asks no questions: the task asked
-  them all while it wrote the draft. Anything else the run ends with - a question, a failure -
-  is printed as above, and nothing is finalized.
+  `mix holo.check.migrations` fails on it. When your changes are ready to merge,
+  `mix holo.db.finalize` turns the draft into a finalized migration.
   """
 
   use Mix.Task
@@ -71,22 +55,26 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
   @doc false
   @impl Mix.Task
-  def run(args) do
-    {parsed, argv} = OptionParser.parse!(args, strict: [finalize: :boolean])
+  def run(args), do: run_step(args, "holo.db.migrate", &Dev.run/5)
+
+  @doc false
+  # Runs the given step (Hologram.Migrator.Dev.run/5 or finalize/5) on the dev database and prints
+  # what its result means, for the task of the given name, which the refusals name.
+  @spec run_step([String.t()], String.t(), (... -> Dev.finalize_result())) :: :ok
+  def run_step(args, task, step) do
+    {_parsed, argv} = OptionParser.parse!(args, strict: [])
 
     if argv != [] do
-      Mix.raise("mix holo.gen.migration takes no arguments, got: #{Enum.join(argv, " ")}")
+      Mix.raise("mix #{task} takes no arguments, got: #{Enum.join(argv, " ")}")
     end
 
-    refuse_env!(Hologram.env())
+    refuse_env!(Hologram.env(), task)
 
     Mix.Task.run("app.config")
 
     opts = Dev.app_run_opts()
 
     model = Model.from_modules(Reflection.list_entities(), Reflection.list_roles())
-
-    step = if parsed[:finalize], do: &Dev.finalize/5, else: &Dev.run/5
 
     model
     |> run_on_dev_database(step, opts)
@@ -174,7 +162,7 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
 
   defp print_finalize_hint(draft_path) do
     if File.exists?(draft_path) do
-      print("When this branch is ready to merge, run mix holo.gen.migration --finalize")
+      print("When your changes are ready to merge, run mix holo.db.finalize")
     end
 
     :ok
@@ -214,13 +202,27 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
     end)
   end
 
-  defp refuse_env!(:dev), do: :ok
+  defp refuse_env!(:dev, _task), do: :ok
 
-  defp refuse_env!(env) do
+  # The test env never applies migrations: each test run builds a database of its own from the
+  # data model.
+  defp refuse_env!(:test, task) do
     Mix.raise(
-      "mix holo.gen.migration runs in the dev env only, since it applies the migration draft " <>
-        "to the dev database - the current env is #{inspect(env)}"
+      dev_only_message(task) <>
+        " In the test env, each test run builds a database of its own from the data model."
     )
+  end
+
+  defp refuse_env!(env, task) do
+    Mix.raise(
+      dev_only_message(task) <>
+        " In the #{env} env, the app applies its migrations when it boots."
+    )
+  end
+
+  defp dev_only_message(task) do
+    "mix #{task} runs in the dev env only, since it applies the migration draft to the dev " <>
+      "database."
   end
 
   # On a pool of its own, with no boot step, since a dev server may be running beside it. The
