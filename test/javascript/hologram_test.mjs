@@ -6378,6 +6378,32 @@ describe("Hologram", () => {
         );
       });
 
+      // The snapshot would be put on screen for an entry app code made another page's.
+      it("reads the entry's id as it is after the first render when app code replaced the entry while it waited", async () => {
+        seedSnapshot("history-before-first-render-5", IdentityTracker.period);
+
+        const popstate = Hologram.handlePopstateEvent({
+          state: "history-before-first-render-5",
+        });
+
+        await flushPromises();
+
+        history.replaceState("history-replaced-entry", null);
+
+        try {
+          firstRender();
+
+          await popstate;
+          await flushPromises();
+
+          sinon.assert.calledOnce(reloadStub);
+          sinon.assert.notCalled(fetchPageDigestStub);
+          assert.equal(App.instanceId, instanceId);
+        } finally {
+          history.replaceState(null, null);
+        }
+      });
+
       it("reloads the entry at once when the start failed", async () => {
         Hologram.bootState = "failed";
         seedSnapshot("history-before-first-render-3", IdentityTracker.period);

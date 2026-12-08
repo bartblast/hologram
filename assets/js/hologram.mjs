@@ -2170,6 +2170,7 @@ export default class Hologram {
     // Read before anything is awaited: the browser can be on another entry by then.
     const entryKey = globalThis.navigation?.currentEntry?.key ?? null;
     const entryHref = window.location.href;
+    const entryState = history.state;
     const untaggedEntry = $.#findUntaggedEntry(
       entryKey,
       window.location.pathname,
@@ -2223,7 +2224,8 @@ export default class Hologram {
     //
     // The entry was looked up before the wait for the first render, and app code can replace it in
     // the meantime, keeping its key for another page. The entry is then dropped as findUntaggedEntry
-    // drops it, and its id is read from the entry as it is now, not from the event.
+    // drops it, and its id is read from the entry as it is now, not from the event. The same goes
+    // for any entry whose address or state app code replaced during the wait.
     let historyEntryId = event.state;
 
     if (
@@ -2238,6 +2240,11 @@ export default class Hologram {
       }
 
       $.#removeUntaggedEntry(entryKey);
+    } else if (
+      window.location.href !== entryHref ||
+      history.state !== entryState
+    ) {
+      historyEntryId = history.state;
     }
 
     // The browser fires popstate for a jump to a #fragment too, with the entry it made for it and
